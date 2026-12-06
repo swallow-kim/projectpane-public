@@ -17,7 +17,7 @@ use super::{
     volume_profile::{VolumeKind, VolumeProfile},
 };
 use crate::domain::{
-    Fault, FaultCode,
+    EntryKind, Fault, FaultCode,
     operations::{ItemStatus, OperationSource},
 };
 use std::{
@@ -216,6 +216,154 @@ fn copyfile2_keeps_bytes_streams_attributes_and_creation_time() {
     set_readonly(&target, false);
 }
 
+/// A checked success hands back a duplicate of the handle CopyFile2 wrote the
+/// target through: the very file at the target path, with the access every
+/// post-check needs (the file information, a by-path stream listing and
+/// re-applying the basic info).
+#[test]
+fn checked_copy_returns_a_handle_to_the_file_it_wrote() {
+    let f = Fixture::new();
+    let source = f.file("payload.bin", &pattern(MIB), &STREAMS);
+    let target = f.copied("payload.bin");
+
+    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(false));
+
+    assert_eq!((result.hresult, result.checked), (0, true));
+    let copied = copied.expect("a checked success returns the target handle");
+    let opened = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(7)
+        .open(&target)
+        .unwrap();
+    let (info, by_path) = (
+        guarded_io::info(&copied).unwrap(),
+        guarded_io::info(&opened).unwrap(),
+    );
+    assert_eq!(
+        (
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow
+        ),
+        (
+            by_path.dwVolumeSerialNumber,
+            by_path.nFileIndexHigh,
+            by_path.nFileIndexLow
+        )
+    );
+    let identity = OperationSource {
+        path: target.clone(),
+        kind: EntryKind::File,
+        volume: info.dwVolumeSerialNumber,
+        file_index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    };
+    assert_eq!(
+        stream_inventory(&identity, &copied).unwrap(),
+        inventory(&source.path)
+    );
+    let mut basic = read_basic(&copied).unwrap();
+    basic.CreationTime = CREATED_2001;
+    apply_basic(&copied, &basic).unwrap();
+    drop(copied);
+    assert_eq!(
+        fs::metadata(&target).unwrap().creation_time(),
+        CREATED_2001 as u64
+    );
+}
+
+/// Opens `path` with no sharing at all, which fails while any other handle to
+/// the file is open, then deletes it.
+fn assert_unheld_and_delete(path: &str) {
+    drop(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap(),
+    );
+    fs::remove_file(path).unwrap();
+}
+
+/// `apply_entry` holds no target handle once it returns: neither after a
+/// checked success nor after a planted target's FILE_EXISTS row, whose
+/// planted bytes stay as they were.
+#[test]
+fn apply_entry_holds_no_target_handle_once_it_returns() {
+    let f = Fixture::new();
+    let parent = f.parent();
+    let local = plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs);
+    let copied = f.file("copied.bin", &pattern(MIB), &STREAMS);
+    let applied = apply_entry(
+        prepare(&copied, &parent, &local),
+        &AtomicBool::new(false),
+        &mut vec![0; MIB],
+    );
+    assert_eq!(
+        (applied.outcome.status, applied.outcome.hresult),
+        (ItemStatus::Changed, 0)
+    );
+    assert_unheld_and_delete(&f.copied("copied.bin"));
+
+    let planted = f.file("planted.bin", b"source", &[]);
+    let prepared = prepare(&planted, &parent, &local);
+    fs::write(f.copied("planted.bin"), b"planted").unwrap();
+    let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
+    assert_eq!(
+        (applied.outcome.status, applied.outcome.hresult),
+        (ItemStatus::Failed, HRESULT_FILE_EXISTS)
+    );
+    assert_eq!(
+        applied.error.map(|error| error.code),
+        Some(FaultCode::DestinationExists)
+    );
+    assert_eq!(fs::read(f.copied("planted.bin")).unwrap(), b"planted");
+    assert_unheld_and_delete(&f.copied("planted.bin"));
+}
+
+/// A copy that fails after stream 1 started, once the duplicate is taken,
+/// returns no handle: it is closed before `copy_file2` returns, so nothing
+/// holds the partial target CopyFile2 deletes. Through `apply_entry` the row
+/// is (Failed, the HRESULT) and no target is left.
+#[test]
+fn failure_after_stream_start_returns_no_handle_and_leaves_no_target() {
+    const HRESULT_LOCK_VIOLATION: i32 = 0x8007_0021_u32 as i32;
+    let f = Fixture::new();
+    let source = f.file("locked.bin", &pattern(4 * MIB), &[]);
+    let target = f.copied("locked.bin");
+    // Every read of the source through another handle now fails.
+    let lock = File::open(&source.path).unwrap();
+    lock.lock().unwrap();
+
+    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(false));
+
+    assert_eq!(
+        (result.hresult, result.checked),
+        (HRESULT_LOCK_VIOLATION, true),
+        "HRESULT {:#010x}",
+        result.hresult
+    );
+    assert!(copied.is_none());
+    assert_absent(&target);
+
+    let prepared = prepare(
+        &source,
+        &f.parent(),
+        &plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs),
+    );
+    let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
+    assert_eq!(
+        (applied.outcome.status, applied.outcome.hresult),
+        (ItemStatus::Failed, HRESULT_LOCK_VIOLATION)
+    );
+    assert_eq!(
+        applied.error.map(|error| error.code),
+        Some(FaultCode::IoError)
+    );
+    assert_absent(&target);
+    drop(lock);
+}
+
 #[test]
 fn copyfile2_runs_while_deny_write_pins_are_held() {
     let f = Fixture::new();
@@ -234,7 +382,7 @@ fn copyfile2_runs_while_deny_write_pins_are_held() {
         assert!(OpenOptions::new().write(true).open(stream).is_err());
     }
 
-    let result = copy_file2(
+    let (result, copied) = copy_file2(
         &prepared.source,
         &prepared.target_path,
         &AtomicBool::new(false),
@@ -251,6 +399,8 @@ fn copyfile2_runs_while_deny_write_pins_are_held() {
         "HRESULT {:#010x}",
         result.hresult
     );
+    assert!(copied.is_some());
+    drop(copied);
     assert_eq!(fs::read(&prepared.target_path).unwrap(), bytes);
     drop(prepared);
 }
@@ -395,10 +545,11 @@ fn copyfile2_cancelled_at_stream_start_reports_failed_abort_without_target() {
     let source = f.file("cancelled.bin", &pattern(MIB), &[]);
     let target = f.copied("cancelled.bin");
 
-    let result = copy_file2(&source, &target, &AtomicBool::new(true));
+    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(true));
 
     assert_eq!(result.hresult, HRESULT_REQUEST_ABORTED);
     assert!(result.cancelled && !result.checked && !result.changed);
+    assert!(copied.is_none());
     assert_absent(&target);
     assert_eq!(
         copy2_outcome(&result, false, false),

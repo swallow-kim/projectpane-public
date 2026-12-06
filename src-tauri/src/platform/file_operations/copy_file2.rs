@@ -3,7 +3,9 @@
 //! existing target (`COPY_FILE_FAIL_IF_EXISTS` is the only flag) and only from
 //! the captured source: the handle `CopyFile2` opened is checked against the
 //! captured identity at `STREAM_STARTED` of stream 1. A copy whose source was
-//! never checked is not kept.
+//! never checked is not kept. A checked copy hands back its own duplicate of
+//! the target handle CopyFile2 wrote through, so the post-checks need no
+//! second open of the file.
 //!
 //! Follows `fast_copy_bench::{copy_file2, progress, remove_target}` and the
 //! private reference engine's `direct/copy_file.rs`.
@@ -16,13 +18,17 @@ use std::{
     ffi::{OsString, c_void},
     fs::{File, OpenOptions},
     mem::size_of,
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        ffi::OsStringExt,
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle},
+    },
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
 use windows_sys::Win32::{
-    Foundation::HANDLE,
+    Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE},
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED,
         COPYFILE2_CALLBACK_STREAM_STARTED, COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE,
@@ -33,6 +39,7 @@ use windows_sys::Win32::{
         FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo,
         GetFileInformationByHandle, SetFileInformationByHandle,
     },
+    System::Threading::GetCurrentProcess,
 };
 
 /// `E_CHANGED_STATE`: the copied source is not known to be the captured one.
@@ -71,6 +78,9 @@ struct Watch<'a> {
     checked: bool,
     changed: bool,
     cancelled: bool,
+    /// A duplicate of CopyFile2's target handle, taken once the source is
+    /// checked.
+    target: Option<File>,
 }
 
 impl Watch<'_> {
@@ -104,7 +114,11 @@ impl Watch<'_> {
                 // union member CopyFile2 wrote; the read is a copy.
                 let started = unsafe { message.Info.StreamStarted };
                 if started.dwStreamNumber == 1 {
-                    self.stream_started(started.hSourceFile)
+                    let action = self.stream_started(started.hSourceFile);
+                    if self.checked {
+                        self.target = duplicate(started.hDestinationFile);
+                    }
+                    action
                 } else {
                     COPYFILE2_PROGRESS_CONTINUE
                 }
@@ -121,11 +135,18 @@ impl Watch<'_> {
 /// and after each chunk. A cancelled or failed call normally leaves no target
 /// (CopyFile2 deletes its partial one); a finished call whose source was never
 /// checked leaves one, which the caller removes with `remove_target`.
+///
+/// A checked success also returns a handle to the very file CopyFile2 wrote,
+/// with CopyFile2's own access and sharing, for the post-checks (`None` if it
+/// could not be duplicated). Every other result returns no handle: the
+/// duplicate is closed before this returns, so it never holds open a partial
+/// target that CopyFile2 deletes on close, and nothing is held while the
+/// caller probes for or removes a target.
 pub(super) fn copy_file2(
     source: &OperationSource,
     target_path: &str,
     cancel: &AtomicBool,
-) -> Copy2 {
+) -> (Copy2, Option<File>) {
     let (source_path, target) = (long_path(&source.path), long_path(target_path));
     let mut watch = Watch {
         expected: (source.volume, source.file_index),
@@ -133,6 +154,7 @@ pub(super) fn copy_file2(
         checked: false,
         changed: false,
         cancelled: false,
+        target: None,
     };
     let parameters = COPYFILE2_EXTENDED_PARAMETERS {
         dwSize: size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
@@ -148,12 +170,18 @@ pub(super) fn copy_file2(
     // the call; `watch` outlives it and is not touched here until CopyFile2
     // returns.
     let hresult = unsafe { CopyFile2(source_path.as_ptr(), target.as_ptr(), &parameters) };
-    Copy2 {
+    let copied = match watch.target.take() {
+        Some(file) if hresult >= 0 && watch.checked => Some(file),
+        // Dropping the duplicate closes it.
+        _ => None,
+    };
+    let result = Copy2 {
         hresult,
         checked: watch.checked,
         changed: watch.changed,
         cancelled: watch.cancelled,
-    }
+    };
+    (result, copied)
 }
 
 /// The `CopyFile2` progress routine: checks the opened source's identity when
@@ -174,6 +202,35 @@ unsafe extern "system" fn progress(
         watch.on(message)
     }))
     .unwrap_or(COPYFILE2_PROGRESS_CANCEL)
+}
+
+/// A handle of this process's own, with the same access, to the target file
+/// CopyFile2 has open, or `None` if it cannot be duplicated.
+fn duplicate(target: HANDLE) -> Option<File> {
+    let mut copy: HANDLE = ptr::null_mut();
+    // SAFETY: FFI category 8: GetCurrentProcess returns a pseudo handle that
+    // is never closed. CopyFile2 owns `target` and keeps it open while the
+    // progress routine runs; it is only borrowed for this synchronous call
+    // and never closed here. `copy` is an initialized, exclusively borrowed
+    // output.
+    let duplicated = unsafe {
+        let process = GetCurrentProcess();
+        DuplicateHandle(
+            process,
+            target,
+            process,
+            &mut copy,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if duplicated == 0 {
+        return None;
+    }
+    // SAFETY: on success `copy` is a new handle of this process that nothing
+    // else owns or closes; the File takes sole ownership and closes it once.
+    Some(unsafe { File::from_raw_handle(copy) })
 }
 
 /// `(volume, file index)` of the source handle CopyFile2 opened.

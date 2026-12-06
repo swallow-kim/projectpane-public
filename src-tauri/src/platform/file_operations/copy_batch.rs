@@ -26,8 +26,7 @@ use std::{
     time::Duration,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_BASIC_INFO, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_BASIC_INFO, FILE_READ_ATTRIBUTES,
 };
 
 /// Most intent-carrying items (entries and folder finalizes) one barrier covers.
@@ -196,18 +195,21 @@ fn apply_copyfile2(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> A
     if let Err(error) = cancelled(cancel) {
         return stopped(source, target_path, ItemStatus::Failed, E_ABORT, error);
     }
-    let result = timed!(DataCopy, copy_file2(source, target_path, cancel));
+    let (result, copied) = timed!(DataCopy, copy_file2(source, target_path, cancel));
+    if result.hresult >= 0 && result.checked {
+        return match post_checks(&entry, copied) {
+            Ok(()) => Applied {
+                outcome: outcome(source, target_path, ItemStatus::Changed, 0),
+                folder: None,
+                error: None,
+            },
+            Err(error) => stopped(source, target_path, ItemStatus::Unknown, E_FAIL, error),
+        };
+    }
+    // `copy_file2` returns a target handle only for a checked success, so no
+    // handle is held while the target is probed or removed below.
+    drop(copied);
     let (status, hresult) = match result.hresult {
-        0.. if result.checked => {
-            return match post_checks(&entry) {
-                Ok(()) => Applied {
-                    outcome: outcome(source, target_path, ItemStatus::Changed, 0),
-                    folder: None,
-                    error: None,
-                },
-                Err(error) => stopped(source, target_path, ItemStatus::Unknown, E_FAIL, error),
-            };
-        }
         // Finished from a source that was never checked. Under
         // COPY_FILE_FAIL_IF_EXISTS this call created the target, so it is
         // removed.
@@ -245,25 +247,22 @@ fn target_present(parent: &File, name: &str) -> bool {
 }
 
 /// The checks after a checked CopyFile2 success, in order:
-/// 1. the target, opened relative to the pinned parent, is a file on the
-///    parent's volume and not the source itself;
+/// 1. the target is a file on the pinned parent's volume and not the source
+///    itself;
 /// 2. the source and its streams are unchanged;
 /// 3. the target's streams match the source's (skipped on WSL: 9P lists no
 ///    streams, and the pre-check proved there are none);
 /// 4. the basic info is re-applied, restoring the creation time CopyFile2
 ///    stamped.
-fn post_checks(entry: &Prepared) -> Result<(), Fault> {
-    let name: Vec<u16> = entry.name.encode_utf16().collect();
-    let (target, info) = timed!(
-        CreateTarget,
-        guarded_io::open_named(
-            &entry.parent.handle,
-            &name,
-            FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES,
-            FILE_SHARE_READ,
-        )
-        .and_then(|target| guarded_io::info(&target).map(|info| (target, info)))
-    )?;
+///
+/// `target` is `copy_file2`'s duplicate of the handle CopyFile2 wrote the
+/// file through, so the checks run on that very file, under CopyFile2's own
+/// access and sharing, without opening it again: a second open with data
+/// access made the antivirus filter scan every copy again. A checked success
+/// without it fails closed.
+fn post_checks(entry: &Prepared, target: Option<File>) -> Result<(), Fault> {
+    let target = target.ok_or_else(|| Fault::new(FaultCode::IoError))?;
+    let info = timed!(CreateTarget, guarded_io::info(&target))?;
     let parent = timed!(CreateTarget, guarded_io::info(&entry.parent.handle))?;
     let file_index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
     if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
