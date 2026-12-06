@@ -310,18 +310,9 @@ fn prepare_child(
     depth: usize,
     skip_existing: bool,
 ) -> Result<Entry, PrepareFailure> {
-    // A listing error reports the folder as today's failed `read_dir` did: its
-    // children may be partial. No intent is pending at this point, so this
-    // intent-less outcome is valid in the journal.
-    let listed = listed.map_err(|error| {
-        let failed = outcome(
-            &folder.source,
-            &folder.target.path,
-            ItemStatus::Unknown,
-            E_FAIL,
-        );
-        (error, Some(failed))
-    })?;
+    // A later listing error stops the copy with no outcome, as `ReadDir::next`
+    // errors did. The first query already ran in `apply_entry`.
+    let listed = listed.map_err(|error| (error, None))?;
     let target = Path::new(&folder.target.path).join(&listed.name);
     let target = path_text(&target).map_err(|error| (error, None))?;
     let (child, input) = open_child(&folder.pin, &folder.source, &listed).map_err(|error| {

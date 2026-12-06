@@ -63,7 +63,7 @@ enum State {
 }
 
 impl Listing {
-    /// Queries nothing: the first `next` lists the folder.
+    /// Queries nothing: `start`, or the first `next`, lists the folder.
     pub fn new(path: &str) -> Listing {
         Listing {
             path: path.to_owned(),
@@ -71,9 +71,40 @@ impl Listing {
         }
     }
 
-    /// The next child of `folder`, the pinned handle of the folder at `path`.
-    /// `.` and `..` are skipped.
+    /// Runs the first query of `folder`, the pinned handle of the folder at
+    /// `path`, including the by-path fallback decision, so a folder that cannot
+    /// be listed fails here. Does nothing once started.
+    pub fn start(&mut self, folder: &File) -> Result<(), Fault> {
+        if !matches!(self.state, State::Start) {
+            return Ok(());
+        }
+        // Until the query succeeds the listing is over: an error ends it.
+        self.state = State::Done;
+        let mut buffer = vec![0u64; LISTING_BATCH_BYTES / 8].into_boxed_slice();
+        if let Err(error) = query(folder, FileIdBothDirectoryRestartInfo, &mut buffer) {
+            return match error.raw_os_error().map(|code| code as u32) {
+                Some(ERROR_NO_MORE_FILES | ERROR_FILE_NOT_FOUND) => Ok(()),
+                Some(code) if by_path_fallback(code) => {
+                    self.state = State::ByPath(Box::new(fs::read_dir(&self.path)?));
+                    Ok(())
+                }
+                _ => Err(error.into()),
+            };
+        }
+        self.state = State::Batch {
+            buffer,
+            next: Some(0),
+        };
+        Ok(())
+    }
+
+    /// The next child of `folder`, starting the listing if `start` was not
+    /// called. `.` and `..` are skipped. A name must be valid UTF-16; the
+    /// leaf-name rules are checked when the child is opened.
     pub fn next(&mut self, folder: &File) -> Option<Result<ListedChild, Fault>> {
+        if let Err(error) = self.start(folder) {
+            return Some(Err(error));
+        }
         let item = self.advance(folder);
         if !matches!(item, Some(Ok(_))) {
             self.state = State::Done;
@@ -84,30 +115,9 @@ impl Listing {
     fn advance(&mut self, folder: &File) -> Option<Result<ListedChild, Fault>> {
         loop {
             match &mut self.state {
-                State::Done => return None,
+                // `start` has already run, so `Start` cannot occur here.
+                State::Start | State::Done => return None,
                 State::ByPath(entries) => return Some(by_path(entries.next()?)),
-                State::Start => {
-                    let mut buffer = vec![0u64; LISTING_BATCH_BYTES / 8].into_boxed_slice();
-                    if let Err(error) = query(folder, FileIdBothDirectoryRestartInfo, &mut buffer) {
-                        return match error.raw_os_error().map(|code| code as u32) {
-                            Some(ERROR_NO_MORE_FILES | ERROR_FILE_NOT_FOUND) => None,
-                            Some(code) if by_path_fallback(code) => {
-                                match fs::read_dir(&self.path) {
-                                    Ok(entries) => {
-                                        self.state = State::ByPath(Box::new(entries));
-                                        continue;
-                                    }
-                                    Err(error) => Some(Err(error.into())),
-                                }
-                            }
-                            _ => Some(Err(error.into())),
-                        };
-                    }
-                    self.state = State::Batch {
-                        buffer,
-                        next: Some(0),
-                    };
-                }
                 State::Batch { buffer, next } => match *next {
                     None => {
                         if let Err(error) = query(folder, FileIdBothDirectoryInfo, buffer) {
@@ -135,12 +145,26 @@ impl Listing {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the Win32 error this thread's next first query fails with.
+    /// A pinned NTFS folder cannot be made to fail that query naturally.
+    pub(super) static FAIL_FIRST_QUERY: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// One `GetFileInformationByHandleEx` directory query into `buffer`.
 fn query(
     folder: &File,
     class: FILE_INFO_BY_HANDLE_CLASS,
     buffer: &mut [u64],
 ) -> std::io::Result<()> {
+    #[cfg(test)]
+    if class == FileIdBothDirectoryRestartInfo
+        && let Some(code) = FAIL_FIRST_QUERY.take()
+    {
+        return Err(std::io::Error::from_raw_os_error(code as i32));
+    }
     // SAFETY: `folder` is a borrowed live handle. `buffer` is an exclusively
     // borrowed, initialized u64 allocation, so it meets the 8-byte alignment
     // FILE_ID_BOTH_DIR_INFO needs, and the length passed is its exact byte
@@ -205,12 +229,14 @@ fn parse(batch: &[u8], at: usize) -> Result<Record, Fault> {
     )?);
     let size = i64::from_ne_bytes(field(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, EndOfFile))?);
     let file_id = u64::from_ne_bytes(field(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, FileId))?);
-    let child = leaf(String::from_utf16(&name).ok()).map(|name| ListedChild {
-        name,
-        file_id,
-        attributes,
-        size: size.max(0) as u64,
-    });
+    let child = String::from_utf16(&name)
+        .map_err(|_| invalid_name())
+        .map(|name| ListedChild {
+            name,
+            file_id,
+            attributes,
+            size: size.max(0) as u64,
+        });
     Ok(Record {
         next,
         child: Some(child),
@@ -228,17 +254,18 @@ fn malformed() -> Fault {
     Fault::new(FaultCode::IoError)
 }
 
-/// A listed name must decode and be a valid leaf.
-fn leaf(name: Option<String>) -> Result<String, Fault> {
-    let name = name.ok_or_else(|| Fault::new(FaultCode::InvalidPath))?;
-    validate_leaf_name(&name)?;
-    Ok(name)
+/// A listed name that is not valid UTF-16.
+fn invalid_name() -> Fault {
+    Fault::new(FaultCode::InvalidPath)
 }
 
 /// A `read_dir` child, opened by path later (`file_id` 0).
 fn by_path(entry: std::io::Result<DirEntry>) -> Result<ListedChild, Fault> {
     let entry = entry?;
-    let name = leaf(entry.file_name().into_string().ok())?;
+    let name = entry
+        .file_name()
+        .into_string()
+        .map_err(|_| invalid_name())?;
     let metadata = entry.metadata()?;
     Ok(ListedChild {
         name,

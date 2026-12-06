@@ -223,9 +223,12 @@ pub(super) fn apply_entry(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8
             error: None,
         };
     }
-    // Queries nothing: a listing error surfaces from the first `Listing::next`,
-    // where the traversal reports this folder as today's `read_dir` failure did.
-    let listing = Listing::new(&source.path);
+    // The first query runs while this folder's intent is open, so a folder
+    // that cannot be listed gets today's paired outcome for a failed `read_dir`.
+    let mut listing = Listing::new(&source.path);
+    if let Err(error) = timed!(Enumerate, listing.start(&input)) {
+        return stopped(&source, &target_path, ItemStatus::Unknown, E_FAIL, error);
+    }
     Applied {
         outcome: outcome(&source, &target_path, ItemStatus::Changed, 0),
         folder: Some(CreatedFolder {

@@ -2,17 +2,18 @@
 //! pinned parent, with an identity check instead of an ancestor walk.
 use super::{
     capture_source,
-    child_listing::{ListedChild, Listing, by_path_fallback, open_child},
+    child_listing::{FAIL_FIRST_QUERY, ListedChild, Listing, by_path_fallback, open_child},
     copy_root,
     phase_probe::{Phase, Session},
     stream_copy::E_FAIL,
 };
 use crate::domain::{
-    FaultCode,
+    Fault, FaultCode,
     operations::{ItemOutcome, ItemStatus, OperationSource},
 };
 use std::{
-    collections::HashSet,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
@@ -83,40 +84,111 @@ impl Fixture {
         assert!(created.success());
         (link, real)
     }
-    /// Copies `parent` into a fresh %TEMP% target, expecting an error.
-    fn copy_failing(&self) -> FailedCopy {
+    /// Copies `parent` into a fresh %TEMP% target, logging every intent slice
+    /// and outcome in order.
+    fn copy(&self) -> Run {
         let target = tempfile::tempdir().unwrap();
         let destination = capture_source(target.path().to_str().unwrap()).unwrap();
-        let mut outcomes = Vec::new();
-        let error = copy_root(
+        let events = RefCell::new(Vec::new());
+        let result = copy_root(
             &self.parent,
             &destination,
             None,
             false,
             &AtomicBool::new(false),
-            |_: &[(&str, &str)]| Ok(()),
-            |item: ItemOutcome| {
-                outcomes.push((item.source, item.destination, item.status, item.hresult));
+            |slice: &[(&str, &str)]| {
+                let pairs = slice
+                    .iter()
+                    .map(|&(source, target)| (source.to_owned(), target.to_owned()))
+                    .collect();
+                events.borrow_mut().push(Event::Intents(pairs));
                 Ok(())
             },
-        )
-        .unwrap_err();
-        FailedCopy {
-            code: error.code,
-            outcomes,
+            |item: ItemOutcome| {
+                events.borrow_mut().push(Event::Outcome((
+                    item.source,
+                    item.destination,
+                    item.status,
+                    item.hresult,
+                )));
+                Ok(())
+            },
+        );
+        Run {
+            result,
+            events: events.into_inner(),
             copied: Path::new(&destination.path).join("parent"),
             _target: target,
         }
     }
 }
 
-/// A failed `copy_root`: its error, its outcomes as (source, destination,
-/// status, HRESULT), and where `parent` was copied to.
-struct FailedCopy {
-    code: FaultCode,
-    outcomes: Vec<(String, Option<String>, ItemStatus, i32)>,
+/// An outcome as (source, destination, status, HRESULT).
+type Reported = (String, Option<String>, ItemStatus, i32);
+
+enum Event {
+    Intents(Vec<(String, String)>),
+    Outcome(Reported),
+}
+
+/// One `copy_root` of `parent`: its result, its callbacks in order, and where
+/// `parent` was copied to.
+struct Run {
+    result: Result<(), Fault>,
+    events: Vec<Event>,
     copied: PathBuf,
     _target: tempfile::TempDir,
+}
+impl Run {
+    fn code(&self) -> FaultCode {
+        self.result.as_ref().unwrap_err().code
+    }
+    fn outcomes(&self) -> Vec<Reported> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Outcome(outcome) => Some(outcome.clone()),
+                Event::Intents(_) => None,
+            })
+            .collect()
+    }
+    /// Pairs outcomes with intents as the journal reader does: an outcome
+    /// takes a pending intent with its exact pair, and one with none must be
+    /// Skipped or Failed. So every Changed or Unknown outcome follows an
+    /// `on_intents` slice naming it, and no intent is answered twice.
+    fn assert_paired(&self) {
+        let mut pending: HashMap<(String, String), usize> = HashMap::new();
+        for event in &self.events {
+            match event {
+                Event::Intents(pairs) => {
+                    for pair in pairs {
+                        *pending.entry(pair.clone()).or_default() += 1;
+                    }
+                }
+                Event::Outcome((source, destination, status, _)) => {
+                    let open = destination.as_ref().and_then(|destination| {
+                        pending
+                            .get_mut(&(source.clone(), destination.clone()))
+                            .filter(|count| **count > 0)
+                    });
+                    match open {
+                        Some(count) => *count -= 1,
+                        None => assert!(
+                            matches!(status, ItemStatus::Skipped | ItemStatus::Failed),
+                            "intent-less {status:?} outcome for {source}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A by-path open counts `CaptureChild` in the process-wide phase recorder.
+/// Holding its session keeps `ntfs_children_open_relative_to_the_pinned_parent`
+/// from counting another test's opens.
+fn by_path_opens() -> Session {
+    Session::start()
 }
 
 fn text(path: &Path) -> String {
@@ -187,12 +259,14 @@ fn reparse_children_fail_like_capture_source() {
 fn copy_root_reports_a_junction_child_without_following_it() {
     let f = Fixture::new();
     let (link, real) = f.junction();
-    let run = f.copy_failing();
-    assert_eq!(run.code, FaultCode::UnsafeReparsePoint);
-    assert_eq!(run.outcomes.len(), 2);
-    assert_eq!(run.outcomes[0].2, ItemStatus::Changed);
+    let run = f.copy();
+    assert_eq!(run.code(), FaultCode::UnsafeReparsePoint);
+    run.assert_paired();
+    let outcomes = run.outcomes();
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(outcomes[0].2, ItemStatus::Changed);
     assert_eq!(
-        run.outcomes[1],
+        outcomes[1],
         (
             text(&link),
             Some(text(&run.copied.join("link"))),
@@ -215,6 +289,7 @@ fn zero_file_id_opens_by_path() {
         attributes: FILE_ATTRIBUTE_ARCHIVE,
         size: 5,
     };
+    let _recorder = by_path_opens();
     let (source, _pin) = open_child(&folder, &f.parent, &child).unwrap();
     assert_eq!(
         source,
@@ -231,50 +306,101 @@ fn write_raw(parent: &str, name: &[u16]) {
 }
 
 #[test]
-fn listing_rejects_invalid_and_non_utf16_names() {
-    let reserved: Vec<u16> = "aux.txt".encode_utf16().collect();
-    let trailing_space: Vec<u16> = "a ".encode_utf16().collect();
-    let lone_surrogate = [u16::from(b'a'), 0xd800];
-    for name in [&reserved[..], &trailing_space, &lone_surrogate] {
+fn listing_rejects_only_non_utf16_names() {
+    // Leaf-name rules are checked when the child is opened, not while listing.
+    for name in ["aux.txt", "a "] {
         let f = Fixture::new();
-        write_raw(&f.parent.path, name);
+        write_raw(&f.parent.path, &name.encode_utf16().collect::<Vec<_>>());
         let folder = f.open();
-        let mut listing = Listing::new(&f.parent.path);
-        assert_eq!(
-            listing.next(&folder).unwrap().unwrap_err().code,
-            FaultCode::InvalidPath,
-            "{name:?}"
-        );
-        assert!(listing.next(&folder).is_none(), "an error ends the listing");
+        let listed: Vec<String> = f.list(&folder).into_iter().map(|c| c.name).collect();
+        assert_eq!(listed, vec![name.to_owned()]);
     }
+    let f = Fixture::new();
+    write_raw(&f.parent.path, &[u16::from(b'a'), 0xd800]);
+    let folder = f.open();
+    let mut listing = Listing::new(&f.parent.path);
+    assert_eq!(
+        listing.next(&folder).unwrap().unwrap_err().code,
+        FaultCode::InvalidPath
+    );
+    assert!(listing.next(&folder).is_none(), "an error ends the listing");
 }
 
 #[test]
-fn a_listing_error_reports_its_folder_as_unknown() {
+fn invalid_child_name_is_reported_on_the_child() {
     let f = Fixture::new();
-    write_raw(
-        &f.parent.path,
-        &"aux.txt".encode_utf16().collect::<Vec<_>>(),
-    );
-    let run = f.copy_failing();
-    assert_eq!(run.code, FaultCode::InvalidPath);
-    let folder = |status, hresult| {
-        (
+    fs::write(f.child("a.txt"), b"a").unwrap();
+    write_raw(&f.parent.path, &"b.".encode_utf16().collect::<Vec<_>>());
+    let run = f.copy();
+    assert_eq!(run.code(), FaultCode::InvalidPath);
+    run.assert_paired();
+    let outcomes = run.outcomes();
+    assert!(outcomes.contains(&(
+        text(&f.child("b.")),
+        Some(text(&run.copied.join("b."))),
+        ItemStatus::Failed,
+        E_FAIL
+    )));
+    let folder: Vec<_> = outcomes
+        .iter()
+        .filter(|outcome| outcome.0 == f.parent.path)
+        .collect();
+    assert_eq!(
+        folder,
+        vec![&(
             f.parent.path.clone(),
             Some(text(&run.copied)),
-            status,
-            hresult,
-        )
-    };
-    // The folder was created, then its listing failed as `read_dir` used to.
+            ItemStatus::Changed,
+            0
+        )]
+    );
+}
+
+#[test]
+fn first_query_failure_fails_the_folder_on_its_own_intent() {
+    let f = Fixture::new();
+    fs::write(f.child("a.txt"), b"a").unwrap();
+    FAIL_FIRST_QUERY.set(Some(5)); // ERROR_ACCESS_DENIED
+    let run = f.copy();
+    FAIL_FIRST_QUERY.set(None);
+    assert_eq!(run.code(), FaultCode::AccessDenied);
+    run.assert_paired();
+    // Today's failed `read_dir`: the created folder is Unknown on its own intent.
     assert_eq!(
-        run.outcomes,
-        vec![
-            folder(ItemStatus::Changed, 0),
-            folder(ItemStatus::Unknown, E_FAIL)
-        ]
+        run.outcomes(),
+        vec![(
+            f.parent.path.clone(),
+            Some(text(&run.copied)),
+            ItemStatus::Unknown,
+            E_FAIL
+        )]
     );
     assert!(run.copied.is_dir());
+    assert!(!run.copied.join("a.txt").exists());
+}
+
+#[test]
+fn unsupported_first_query_lists_by_path() {
+    let f = Fixture::new();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(f.child(name), name.as_bytes()).unwrap();
+    }
+    fs::create_dir(f.child("c")).unwrap();
+    let folder = f.open();
+    FAIL_FIRST_QUERY.set(Some(50)); // ERROR_NOT_SUPPORTED
+    let children = f.list(&folder);
+    FAIL_FIRST_QUERY.set(None);
+    let names: Vec<&str> = children.iter().map(|child| child.name.as_str()).collect();
+    assert_eq!(names, ["a.txt", "b.txt", "c"]);
+    assert!(children.iter().all(|child| child.file_id == 0));
+    assert_eq!(children[0].size, 5);
+    assert_ne!(children[2].attributes & FILE_ATTRIBUTE_DIRECTORY, 0);
+    let _recorder = by_path_opens();
+    let (source, _pin) = open_child(&folder, &f.parent, &children[0]).unwrap();
+    assert_eq!(
+        source,
+        capture_source(f.child("a.txt").to_str().unwrap()).unwrap()
+    );
 }
 
 #[test]
