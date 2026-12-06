@@ -79,3 +79,21 @@ test('an incomplete result journal keeps valid rows and warns without replay', a
   await expect(result.getByRole('listitem')).toHaveCount(1); await expect(result).toContainText('saved.txt');
   expect(await page.evaluate(() => Reflect.get(window, 'p4Calls').filter((c: any) => c.command === 'begin_copy_job').length)).toBe(1);
 });
+
+test('byte progress shows size and rate always and remaining time only after the scan', async ({ page }) => {
+  const dialog = await start(page);
+  const set = (values: Record<string, unknown>) => page.evaluate(v => { for (const job of Reflect.get(window, 'p4CopyJobs').values()) Object.assign(job, v); }, values);
+  await set({ bytesCopied: 0 });
+  await page.waitForTimeout(1100);
+  await set({ bytesCopied: 10 * 1024 * 1024, scanComplete: false });
+  await expect(dialog).toContainText('복사한 크기');
+  await expect(dialog).toContainText('속도');
+  await expect(dialog).not.toContainText('남은 시간');
+  await page.evaluate(() => {
+    for (const job of Reflect.get(window, 'p4CopyJobs').values()) Object.assign(job, { bytesFound: 100 * 1024 * 1024, scanComplete: true });
+    const timer = setInterval(() => { for (const job of Reflect.get(window, 'p4CopyJobs').values()) job.bytesCopied += 10 * 1024 * 1024; }, 500);
+    Reflect.set(window, 'p4RateTimer', timer);
+  });
+  await expect(dialog).toContainText('남은 시간 약', { timeout: 5000 });
+  await page.evaluate(() => clearInterval(Reflect.get(window, 'p4RateTimer')));
+});

@@ -5,6 +5,19 @@ import { cancelCopyJob, copyJobActive, listCopyJobs, readCopyOutcomes, type Copy
 import { operationError } from './operation-client';
 import { nativeResultReason } from './native-result';
 import { operationStatusText } from '../../shared/operations';
+import { formatSize } from '../explorer/metadata';
+import { formatRemaining, remainingSeconds, transferRate, type RateSample } from './transfer-rate';
+
+const RATE_WINDOW_MS = 2000;
+
+function byteProgressText(job: CopyJob, samples: readonly RateSample[]): string {
+  const rate = transferRate(samples);
+  const parts = [t('복사한 크기 {copied}', 'Copied {copied}', { copied: formatSize(job.bytesCopied) }) + (job.scanComplete ? t(' / 전체 {total}', ' of {total}', { total: formatSize(job.bytesFound) }) : '')];
+  if (rate > 0) parts.push(t('속도 {rate}/s', 'Rate {rate}/s', { rate: formatSize(Math.round(rate)) }));
+  const remaining = job.scanComplete ? remainingSeconds(job.bytesFound, job.bytesCopied, rate) : null;
+  if (remaining !== null) parts.push(formatRemaining(remaining));
+  return parts.join(' · ');
+}
 
 
 export function CopyJobTray({ revision, refresh }: { readonly revision: number; readonly refresh: () => void }) {
@@ -20,6 +33,7 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
   const pending = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const previous = useRef(new Map<string, string>());
+  const samples = useRef(new Map<string, RateSample[]>());
   const refreshRef = useRef(refresh); refreshRef.current = refresh;
   useEffect(() => { if (expanded) dialog.current?.showModal(); else dialog.current?.close(); }, [expanded]);
   useEffect(() => {
@@ -31,6 +45,10 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
         if (disposed) return;
         if (next.some(job => !copyJobActive(job) && previous.current.get(job.id) !== job.status)) refreshRef.current();
         previous.current = new Map(next.map(job => [job.id, job.status]));
+        const now = Date.now();
+        const kept = new Map<string, RateSample[]>();
+        for (const job of next) kept.set(job.id, [...(samples.current.get(job.id) ?? []), { at: now, bytes: job.bytesCopied }].filter(sample => now - sample.at <= RATE_WINDOW_MS));
+        samples.current = kept;
         if (version === actionRevision.current && !pending.current) setJobs(next);
         setPollError(null);
         timer = setTimeout(() => void poll(), next.some(copyJobActive) ? 500 : 5000);
@@ -61,7 +79,8 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
       <ol>{jobs.slice().reverse().map(job => <li key={job.id}>
         <strong>{job.status === 'failed' && job.counts.changed > 0 ? t("일부 완료 · 실패", "Partly completed · Failed") : operationStatusText[job.status]}</strong> {t(" 선택 항목 ", " Selected items: ")}{job.rootsCompleted}/{job.rootsTotal}
         <span>{t("처리 기록: 완료 ", "Results: Copied ")}{job.counts.changed} {t(" · 건너뜀 ", " · Skipped ")}{job.counts.skipped} {t(" · 실패 ", " · Failed ")}{job.counts.failed} {t(" · 확인 필요 ", " · Needs review ")}{job.counts.unknown}</span>
-        {copyJobActive(job) && <progress aria-label={t("복사 진행", "Copy progress")} value={job.rootsCompleted} max={Math.max(1, job.rootsTotal)} />}
+        {copyJobActive(job) && <span>{byteProgressText(job, samples.current.get(job.id) ?? [])}</span>}
+        {copyJobActive(job) && <progress aria-label={t("복사 진행", "Copy progress")} value={job.scanComplete ? Math.min(job.bytesCopied, job.bytesFound) : job.rootsCompleted} max={job.scanComplete ? Math.max(1, job.bytesFound) : Math.max(1, job.rootsTotal)} />}
         {!job.journalSaved && <span>{t("결과 저장 여부 확인 필요", "Result storage needs review")}</span>}
         {job.failure && <span>{operationError(job.failure)}</span>}
         {copyJobActive(job) && <button disabled={busy || job.status === 'cancel_requested'} onClick={() => void cancel(job.id)}>{t("복사 취소", "Cancel copy")}</button>}
