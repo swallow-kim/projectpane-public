@@ -1,4 +1,4 @@
-//! One durable intent at a time. Results share the next intent's barrier.
+//! Intents are appended in batches; one barrier covers a batch and any records before it.
 use super::{Event, Snapshot, storage::record_bytes};
 use crate::domain::{Fault, FaultCode};
 use crate::platform::file_operations::phase_probe::timed;
@@ -7,6 +7,10 @@ use std::{
     io::{self, Seek, Write},
     time::{Duration, Instant},
 };
+
+pub(super) const RESULT_CHECKPOINT_RECORDS: usize = 64;
+pub(super) const RESULT_CHECKPOINT_BYTES: u64 = 64 * 1024;
+pub(super) const RESULT_CHECKPOINT_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(super) trait JournalIo: Write + Seek {
     fn sync(&mut self) -> io::Result<()>;
@@ -24,12 +28,6 @@ pub(super) struct JobLog<W: JournalIo> {
     poisoned: bool,
     legacy: bool,
     syncs: u64,
-    /// Test-only upper-bound experiment (P0): intents share a barrier until
-    /// this many are pending or the interval has passed. Never in a product build.
-    #[cfg(test)]
-    intent_batch: Option<(usize, Duration)>,
-    #[cfg(test)]
-    pending_intents: usize,
 }
 impl<W: JournalIo> JobLog<W> {
     pub fn new(mut io: W, legacy: bool) -> Result<Self, Fault> {
@@ -42,16 +40,11 @@ impl<W: JournalIo> JobLog<W> {
             poisoned: false,
             legacy,
             syncs: 0,
-            #[cfg(test)]
-            intent_batch: None,
-            #[cfg(test)]
-            pending_intents: 0,
         })
     }
-    /// Test-only: lets intents skip their own barrier (see `intent_batch`).
     #[cfg(test)]
-    pub fn batch_intents(&mut self, batch: Option<(usize, Duration)>) {
-        self.intent_batch = batch;
+    pub fn io(&self) -> &W {
+        &self.io
     }
     pub fn durable_end(&self) -> u64 {
         self.durable_end
@@ -92,10 +85,6 @@ impl<W: JournalIo> JobLog<W> {
             self.durable_end = end;
             self.records = 0;
             self.last_sync = Instant::now();
-            #[cfg(test)]
-            {
-                self.pending_intents = 0;
-            }
             Ok(())
         })();
         if result.is_err() {
@@ -103,19 +92,38 @@ impl<W: JournalIo> JobLog<W> {
         }
         result
     }
-    pub fn intent(&mut self, source: &str, destination: &str) -> Result<(), Fault> {
-        self.append(&Event::Intent {
-            source: source.into(),
-            destination: destination.into(),
-        })?;
-        #[cfg(test)]
-        if let Some((intents, interval)) = self.intent_batch {
-            self.pending_intents += 1;
-            if self.pending_intents < intents && self.last_sync.elapsed() < interval {
-                return Ok(());
+    /// Appends one intent per pair, in order, without syncing. Returns the
+    /// stream position after the last one; pass it to `barrier`.
+    pub fn intents(&mut self, batch: &[(&str, &str)]) -> Result<u64, Fault> {
+        for (source, destination) in batch {
+            self.append(&Event::Intent {
+                source: (*source).into(),
+                destination: (*destination).into(),
+            })?;
+        }
+        match self.io.stream_position() {
+            Ok(position) => Ok(position),
+            Err(error) => {
+                self.poisoned = true;
+                Err(error.into())
             }
         }
-        timed!(IntentSync, self.checkpoint())
+    }
+    /// Makes everything up to `through` durable. Returns false when an earlier
+    /// checkpoint already covered it, so no sync ran.
+    pub fn barrier(&mut self, through: u64) -> Result<bool, Fault> {
+        if self.poisoned {
+            return Err(Fault::new(FaultCode::IoError));
+        }
+        if self.durable_end >= through {
+            return Ok(false);
+        }
+        timed!(IntentSync, self.checkpoint())?;
+        Ok(true)
+    }
+    pub fn intent(&mut self, source: &str, destination: &str) -> Result<(), Fault> {
+        let through = self.intents(&[(source, destination)])?;
+        self.barrier(through).map(|_| ())
     }
     /// Returns true only when this result is covered by a successful barrier.
     pub fn result(&mut self, event: &Event) -> Result<bool, Fault> {
@@ -127,18 +135,10 @@ impl<W: JournalIo> JobLog<W> {
                 return Err(error.into());
             }
         };
-        // Test-only experiment: batched intents also hold results until the interval.
-        #[cfg(test)]
-        if self
-            .intent_batch
-            .is_some_and(|(_, interval)| self.last_sync.elapsed() < interval)
-        {
-            return Ok(false);
-        }
         if self.legacy
-            || self.records >= 64
-            || position.saturating_sub(self.durable_end) >= 65536
-            || self.last_sync.elapsed() >= Duration::from_millis(250)
+            || self.records >= RESULT_CHECKPOINT_RECORDS
+            || position.saturating_sub(self.durable_end) >= RESULT_CHECKPOINT_BYTES
+            || self.last_sync.elapsed() >= RESULT_CHECKPOINT_INTERVAL
         {
             timed!(ResultSync, self.checkpoint())?;
             Ok(true)
@@ -155,18 +155,17 @@ impl<W: JournalIo> JobLog<W> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::operations::{ItemOutcome, ItemStatus};
-    use std::io::{Cursor, Read, SeekFrom};
+pub(super) mod fake {
+    use super::JournalIo;
+    use std::io::{self, Cursor, Seek, SeekFrom, Write};
     #[derive(Default)]
-    struct Fake {
-        bytes: Cursor<Vec<u8>>,
-        synced: Vec<u8>,
-        writes: usize,
-        syncs: usize,
-        fail_write: Option<usize>,
-        fail_sync: Option<usize>,
+    pub(in crate::services::copy_jobs) struct Fake {
+        pub bytes: Cursor<Vec<u8>>,
+        pub synced: Vec<u8>,
+        pub writes: usize,
+        pub syncs: usize,
+        pub fail_write: Option<usize>,
+        pub fail_sync: Option<usize>,
     }
     impl Write for Fake {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -196,6 +195,14 @@ mod tests {
             Ok(())
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::Fake;
+    use super::*;
+    use crate::domain::operations::{ItemOutcome, ItemStatus};
+    use std::io::{Cursor, Read};
     fn outcome() -> Event {
         Event::Outcome {
             item: ItemOutcome {
@@ -288,14 +295,51 @@ mod tests {
     #[test]
     fn outcome_only_runs_checkpoint_by_count_and_elapsed_time() {
         let mut log = JobLog::new(Fake::default(), false).unwrap();
-        for _ in 0..63 {
+        for _ in 0..RESULT_CHECKPOINT_RECORDS - 1 {
             assert!(!log.result(&outcome()).unwrap());
         }
         assert!(log.result(&outcome()).unwrap());
         assert_eq!(log.syncs(), 1);
-        log.last_sync = Instant::now() - Duration::from_millis(300);
+        log.last_sync = Instant::now() - RESULT_CHECKPOINT_INTERVAL - Duration::from_millis(50);
         assert!(log.result(&outcome()).unwrap());
         assert_eq!(log.syncs(), 2);
+    }
+    #[test]
+    fn barrier_skips_the_sync_when_an_earlier_barrier_covered_it() {
+        let mut log = JobLog::new(Fake::default(), false).unwrap();
+        let a = log.intents(&[("s1", "t1")]).unwrap();
+        let b = log.intents(&[("s2", "t2"), ("s3", "t3")]).unwrap();
+        assert!(log.barrier(a).unwrap());
+        assert_eq!(log.io().syncs, 1);
+        assert!(!log.barrier(b).unwrap());
+        assert_eq!(log.io().syncs, 1);
+        assert_eq!(log.durable_end(), b);
+    }
+    #[test]
+    fn result_checkpoint_covers_a_later_intent_barrier() {
+        let mut log = JobLog::new(Fake::default(), false).unwrap();
+        let t = log.intents(&[("s1", "t1")]).unwrap();
+        let mut calls = 0;
+        while !log.result(&outcome()).unwrap() {
+            calls += 1;
+            assert!(calls < RESULT_CHECKPOINT_RECORDS);
+        }
+        assert!(calls + 1 < RESULT_CHECKPOINT_RECORDS);
+        assert!(!log.barrier(t).unwrap());
+    }
+    #[test]
+    fn failed_batch_barrier_poisons_without_advancing_the_watermark() {
+        let fake = Fake {
+            fail_sync: Some(1),
+            ..Default::default()
+        };
+        let mut log = JobLog::new(fake, false).unwrap();
+        let t = log.intents(&[("s1", "t1"), ("s2", "t2")]).unwrap();
+        assert!(log.barrier(t).is_err());
+        assert_eq!(log.durable_end(), 0);
+        assert!(log.poisoned());
+        assert!(log.io().synced.is_empty());
+        assert!(log.intents(&[("s3", "t3")]).is_err());
     }
     #[test]
     fn cancellation_finishes_staged_results_with_one_final_barrier() {

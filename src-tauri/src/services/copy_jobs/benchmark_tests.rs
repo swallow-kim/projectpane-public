@@ -309,7 +309,7 @@ fn p0_phases(totals: &[phase_probe::Total], elapsed_ms: f64) -> serde_json::Valu
     ];
     let a = ms(Phase::IntentSync);
     let b = ms(Phase::ResultSync) + ms(Phase::FinishSync);
-    let c = ms(Phase::DataCopy) + ms(Phase::TargetFlush);
+    let c = ms(Phase::DataCopy);
     let d: f64 = per_item.iter().map(|&phase| ms(phase)).sum();
     let e = elapsed_ms - a - b - c - d;
     let percent = |value: f64| 100.0 * value / elapsed_ms.max(f64::MIN_POSITIVE);
@@ -317,14 +317,14 @@ fn p0_phases(totals: &[phase_probe::Total], elapsed_ms: f64) -> serde_json::Valu
         "groups_ms": {
             "a_intent_sync": a,
             "b_result_and_finish_sync": b,
-            "c_data_copy_and_target_flush": c,
+            "c_data_copy": c,
             "d_per_item_metadata": d,
             "e_rest": e,
         },
         "groups_percent": {
             "a_intent_sync": percent(a),
             "b_result_and_finish_sync": percent(b),
-            "c_data_copy_and_target_flush": percent(c),
+            "c_data_copy": percent(c),
             "d_per_item_metadata": percent(d),
             "e_rest": percent(e),
         },
@@ -369,13 +369,11 @@ fn p0_run(
     journal_base: &Path,
     run: usize,
     phases: bool,
-    batch: Option<(usize, Duration)>,
 ) -> Result<P0Run, String> {
     let target = target_base.join(format!("target-{run:02}"));
     let data = journal_base.join(format!("journal-{run:02}"));
     fs::create_dir(&target).map_err(failure)?;
     let jobs = CopyJobs::open(&data, None).map_err(failure)?;
-    *jobs.intent_batch.lock().map_err(failure)? = batch;
     let capture = jobs.begin_capture().map_err(failure)?;
     jobs.append(
         &capture.id,
@@ -443,14 +441,13 @@ fn p0_run(
     })
 }
 
-/// P0 baseline, phase split and batched-intent experiment for one set. Run by
+/// P0 baseline and phase split for one set. Run by
 /// hand, one invocation per set:
 /// - `PROJECTPANE_COPY_BENCH_ROOT`: existing target base (fresh child per run)
 /// - `PROJECTPANE_COPY_BENCH_SOURCE_ROOT`: existing source base (default: target base)
 /// - `PROJECTPANE_COPY_BENCH_JOURNAL_ROOT`: local journal base (default: target base)
 /// - `PROJECTPANE_COPY_BENCH_COUNT` (600), `_SIZE` bytes (4096), `_SHAPE` (`flat`/`tree`), `_RUNS` (3)
 /// - `PROJECTPANE_COPY_BENCH_PHASES=1`: record the test-only phase split
-/// - `PROJECTPANE_COPY_BENCH_INTENT_BATCH=<intents>:<ms>`: test-only batched intents
 #[test]
 #[ignore = "requires explicit PROJECTPANE_COPY_BENCH_ROOT synthetic storage base"]
 fn copy_job_p0_benchmark() {
@@ -470,17 +467,6 @@ fn copy_job_p0_benchmark() {
             .as_deref(),
     );
     let phases = std::env::var("PROJECTPANE_COPY_BENCH_PHASES").is_ok_and(|value| value == "1");
-    let batch = std::env::var("PROJECTPANE_COPY_BENCH_INTENT_BATCH")
-        .ok()
-        .map(|value| {
-            let (intents, ms) = value
-                .split_once(':')
-                .expect("PROJECTPANE_COPY_BENCH_INTENT_BATCH is <intents>:<ms>");
-            (
-                intents.parse::<usize>().expect("batch intents").max(1),
-                Duration::from_millis(ms.parse().expect("batch milliseconds")),
-            )
-        });
     let target_fixture = tempfile::Builder::new()
         .prefix("pp-p0-target-")
         .tempdir_in(&base)
@@ -504,7 +490,6 @@ fn copy_job_p0_benchmark() {
                 journal_fixture.path(),
                 run,
                 phases,
-                batch,
             )?);
         }
         let elapsed: Vec<f64> = measured.iter().map(|m| m.elapsed_ms).collect();
@@ -522,10 +507,6 @@ fn copy_job_p0_benchmark() {
             "journal_base": fixture_kit::redact(&journal_base),
             "phases_recorded": phases,
             "settle_ms_before_each_run": fixture_kit::env_number("PROJECTPANE_COPY_BENCH_SETTLE_MS", 0),
-            "intent_batch": batch.map(|(intents, interval)| serde_json::json!({
-                "intents": intents,
-                "interval_ms": interval.as_millis() as u64,
-            })),
             "timing_scope": "begin through durable terminal snapshot; fixture creation, SHA-256 verification and journal reopen excluded",
             "cache_caveat": "source written and hashed just before the runs, so it is in the OS cache; target and journal are fresh per run",
             "runs": measured,

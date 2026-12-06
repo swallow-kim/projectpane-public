@@ -51,8 +51,6 @@ mod recorder {
         Publish,
         /// (c) The unnamed stream's 1 MiB Read/Write loop.
         DataCopy,
-        /// (c) `sync_all` on each copied file before its outcome.
-        TargetFlush,
         /// (d) `ReadDir::next` in the traversal.
         Enumerate,
         /// (d) `capture_source` of each child the traversal found.
@@ -78,14 +76,13 @@ mod recorder {
         EntryTotal,
     }
 
-    pub(crate) const PHASES: [Phase; 18] = [
+    pub(crate) const PHASES: [Phase; 17] = [
         Phase::IntentSync,
         Phase::ResultSync,
         Phase::FinishSync,
         Phase::JournalAppend,
         Phase::Publish,
         Phase::DataCopy,
-        Phase::TargetFlush,
         Phase::Enumerate,
         Phase::CaptureChild,
         Phase::OpenSource,

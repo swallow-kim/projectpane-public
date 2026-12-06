@@ -381,7 +381,6 @@ fn copy_entry_inner(
         )?;
         if !folder {
             timed!(ApplyBasic, apply_basic(&output, &basic))?;
-            timed!(TargetFlush, output.sync_all()).map_err(Fault::from)?;
         }
         Ok(())
     })();
@@ -657,7 +656,6 @@ fn copy_named_streams(
         if bytes != stream.description.size {
             return Err(Fault::new(FaultCode::StaleRequest));
         }
-        target.sync_all().map_err(Fault::from)?;
         handles.push(target);
     }
     Ok(handles)
