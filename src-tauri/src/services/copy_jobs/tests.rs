@@ -927,3 +927,65 @@ fn no_target_changes_before_the_intent_batch_is_durable() {
         );
     }
 }
+/// W1 appends an intent batch and releases the log. W2's intents and barrier
+/// cover it, then W3 appends an outcome that no checkpoint covers yet. W1's
+/// barrier then finds its batch durable, so W1 must not publish W3's count.
+#[test]
+fn covered_intent_barrier_publishes_no_undurable_counts() {
+    fn other_workers(sink: &JobSink<'_>) {
+        sink.intents(&[("src/b", "dst/b")]).unwrap();
+        sink.outcome(ItemOutcome {
+            source: "src/b".into(),
+            destination: Some("dst/b".into()),
+            status: ItemStatus::Changed,
+            hresult: 0,
+        })
+        .unwrap();
+    }
+    let (temp, jobs, _, _) = fixture();
+    let path = temp.path().join("interleaved.journal");
+    let mut file = open_file(&path, true).unwrap();
+    let sink = JobSink {
+        jobs: &jobs,
+        log: Mutex::new(writer::JobLog::new(&mut file, false).unwrap()),
+        snapshot: Mutex::new(Snapshot {
+            id: "interleaved".into(),
+            project_id: None,
+            status: CopyStatus::Running,
+            counts: Counts::default(),
+            roots_total: 2,
+            roots_completed: 0,
+            outcome_count: 0,
+            journal_saved: true,
+            failure: None,
+        }),
+        between: Mutex::new(Some(other_workers as fn(&JobSink<'_>))),
+    };
+    sink.intents(&[("src/a", "dst/a")]).unwrap();
+    assert!(
+        sink.between.lock().unwrap().is_none(),
+        "W2 and W3 never ran"
+    );
+    assert_eq!(sink.snapshot.lock().unwrap().outcome_count, 1);
+    drop(sink);
+    drop(file);
+    let bytes = fs::read(&path).unwrap();
+    let published = jobs.published.lock().unwrap().clone();
+    assert!(!published.is_empty(), "W2's barrier published nothing");
+    for (outcomes, durable_end) in published {
+        let durable = bytes[..durable_end as usize]
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .filter(|line| {
+                matches!(
+                    serde_json::from_slice::<Event>(line).unwrap(),
+                    Event::Outcome { .. }
+                )
+            })
+            .count() as u64;
+        assert!(
+            outcomes <= durable,
+            "published {outcomes} outcomes with {durable} durable through byte {durable_end}"
+        );
+    }
+}

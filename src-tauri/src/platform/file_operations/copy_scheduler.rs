@@ -75,8 +75,11 @@ pub(super) struct RunStats {
     pub max_unconfirmed: usize,
 }
 
-/// The most roots in flight, or done but waiting for an earlier root.
-pub(super) const ROOT_WINDOW: usize = 64;
+/// The most roots in flight, or done but waiting for an earlier root. Wide
+/// enough that every worker can fill a whole intent batch past the roots still
+/// in flight. A done RootSlot holds only its index and target string (its pins
+/// drop when the slot is done), so memory stays bounded.
+pub(super) const ROOT_WINDOW: usize = 2 * INTENT_BATCH_LIMIT * MAX_WORKERS;
 
 /// Keys a root by its volume and plans the run that root starts.
 pub(super) type Planner<'a> =

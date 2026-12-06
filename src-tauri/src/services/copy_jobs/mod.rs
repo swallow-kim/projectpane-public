@@ -127,6 +127,9 @@ pub struct CopyJobs {
     legacy_sync: AtomicBool,
     #[cfg(test)]
     journal_syncs: std::sync::atomic::AtomicU64,
+    /// Every `publish` as (outcome count, durable end), in call order.
+    #[cfg(test)]
+    published: Mutex<Vec<(u64, u64)>>,
     directory: PathBuf,
     _lease: File,
     _pins: Vec<File>,
@@ -194,6 +197,8 @@ impl CopyJobs {
             legacy_sync: AtomicBool::new(false),
             #[cfg(test)]
             journal_syncs: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            published: Mutex::new(Vec::new()),
             directory,
             _lease: lease,
             _pins: pins,
@@ -555,6 +560,8 @@ impl CopyJobs {
             jobs: self,
             log: Mutex::new(log),
             snapshot: Mutex::new(initial(&header)),
+            #[cfg(test)]
+            between: Mutex::new(None),
         };
         let result = (|| {
             let mut reader = BufReader::new(read_file(
@@ -613,6 +620,11 @@ impl CopyJobs {
         }
     }
     fn publish(&self, snapshot: &Snapshot, durable_end: u64) {
+        #[cfg(test)]
+        self.published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((snapshot.outcome_count, durable_end));
         if let Ok(mut state) = self.lock()
             && let Some(job) = state.jobs.get_mut(&snapshot.id)
         {
@@ -679,6 +691,10 @@ struct JobSink<'a> {
     jobs: &'a CopyJobs,
     log: Mutex<writer::JobLog<&'a mut File>>,
     snapshot: Mutex<Snapshot>,
+    /// Runs once between an intent batch's append and its barrier, so a test
+    /// can put other workers' records there.
+    #[cfg(test)]
+    between: Mutex<Option<fn(&JobSink<'a>)>>,
 }
 impl<'a> JobSink<'a> {
     fn log(&self) -> Result<MutexGuard<'_, writer::JobLog<&'a mut File>>, Fault> {
@@ -695,13 +711,28 @@ impl<'a> JobSink<'a> {
 impl CopySink for JobSink<'_> {
     fn intents(&self, batch: &[(&str, &str)]) -> Result<(), Fault> {
         let through = self.log()?.intents(batch)?;
+        #[cfg(test)]
+        {
+            let between = self
+                .between
+                .lock()
+                .map_err(|_| Fault::new(FaultCode::InvalidState))?
+                .take();
+            if let Some(between) = between {
+                between(self);
+            }
+        }
         // The log is released between the append and the barrier, so one
         // barrier can cover other workers' intents too. No target changes
         // before it returns.
         let mut log = self.log()?;
-        log.barrier(through)?;
-        let snapshot = self.snapshot()?;
-        timed!(Publish, self.jobs.publish(&snapshot, log.durable_end()));
+        // When an earlier checkpoint covered `through`, whoever ran it
+        // published then. Outcomes appended since may not be durable yet, so
+        // publishing them here would show counts a crash could lose.
+        if log.barrier(through)? {
+            let snapshot = self.snapshot()?;
+            timed!(Publish, self.jobs.publish(&snapshot, log.durable_end()));
+        }
         Ok(())
     }
     fn outcome(&self, item: ItemOutcome) -> Result<(), Fault> {

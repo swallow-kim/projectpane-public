@@ -17,10 +17,11 @@ use std::{
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, ThreadId},
+    time::Duration,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
@@ -218,7 +219,7 @@ impl Fixture {
         roots: &[OperationSource],
         workers: usize,
         cancel: &AtomicBool,
-        sink: &RecordingSink,
+        sink: &dyn CopySink,
     ) -> (Result<(), Fault>, RunStats) {
         copy_roots_with(
             &mut roots.iter().cloned().map(Ok::<_, Fault>),
@@ -549,6 +550,69 @@ fn same_leaf_roots_never_share_a_pending_destination() {
 
 #[test]
 fn many_file_roots_share_intent_batches() {
+    let recording = RecordingSink::default();
+    many_file_roots_in_few_batches(1, &recording, &recording);
+}
+
+/// With more workers, a free worker fills a whole new batch while earlier
+/// roots are still in flight, instead of flushing a batch of one root each
+/// time a root completes.
+#[test]
+fn many_file_roots_share_intent_batches_with_workers() {
+    let recording = RecordingSink::default();
+    let sink = SlowFirstBatch {
+        inner: &recording,
+        batches: Mutex::new(0),
+        written: Condvar::new(),
+        timed_out: AtomicBool::new(false),
+    };
+    many_file_roots_in_few_batches(8, &sink, &recording);
+    assert!(
+        !sink.timed_out.load(Ordering::Acquire),
+        "no second intent batch was written while the first was in flight"
+    );
+}
+
+/// Holds every outcome until a second intent batch is written, as a first
+/// batch whose copies are slower than reading roots would. The wait is
+/// bounded only so a scheduler that never writes that batch fails instead of
+/// hanging; once it times out, nothing waits again.
+struct SlowFirstBatch<'s> {
+    inner: &'s RecordingSink<'s>,
+    batches: Mutex<usize>,
+    written: Condvar,
+    timed_out: AtomicBool,
+}
+
+impl CopySink for SlowFirstBatch<'_> {
+    fn intents(&self, batch: &[(&str, &str)]) -> Result<(), Fault> {
+        self.inner.intents(batch)?;
+        *self.batches.lock().unwrap() += 1;
+        self.written.notify_all();
+        Ok(())
+    }
+    fn outcome(&self, item: ItemOutcome) -> Result<(), Fault> {
+        if !self.timed_out.load(Ordering::Acquire) {
+            let batches = self.batches.lock().unwrap();
+            let (batches, wait) = self
+                .written
+                .wait_timeout_while(batches, Duration::from_secs(30), |batches| *batches < 2)
+                .unwrap();
+            drop(batches);
+            if wait.timed_out() {
+                self.timed_out.store(true, Ordering::Release);
+            }
+        }
+        self.inner.outcome(item)
+    }
+    fn root_done(&self, index: u64) -> Result<(), Fault> {
+        self.inner.root_done(index)
+    }
+}
+
+/// 200 file roots take at most 8 intent batches. `recording` is `sink` or
+/// the log behind it.
+fn many_file_roots_in_few_batches(workers: usize, sink: &dyn CopySink, recording: &RecordingSink) {
     let f = Fixture::new();
     let roots: Vec<OperationSource> = (0..200)
         .map(|n| {
@@ -557,10 +621,9 @@ fn many_file_roots_share_intent_batches() {
         })
         .collect();
     let targets: Vec<String> = (0..200).map(|n| f.copied(&format!("{n:03}.txt"))).collect();
-    let sink = RecordingSink::default();
-    let (result, _) = f.copy(&roots, 1, &AtomicBool::new(false), &sink);
+    let (result, _) = f.copy(&roots, workers, &AtomicBool::new(false), sink);
     result.unwrap();
-    let records = sink.records();
+    let records = recording.records();
     assert!(replay(&records, &targets).is_empty());
     let batches = intents(&records);
     assert!(
