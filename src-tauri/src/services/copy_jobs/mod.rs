@@ -84,9 +84,13 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Fault>,
     /// Bytes of the files' unnamed streams copied so far.
+    /// It counts bytes written to targets only.
     #[serde(default)]
     pub bytes_copied: u64,
     /// Bytes the size scan found so far; a lower bound until `scan_complete`.
+    /// It counts every source file the scan saw, including files later skipped
+    /// or failed, so `bytes_copied / bytes_found` is not a completion ratio when
+    /// items are skipped.
     #[serde(default)]
     pub bytes_found: u64,
     /// The size scan saw every root.
@@ -136,6 +140,38 @@ struct ByteProgress {
     found: AtomicU64,
     /// Set once the scan saw every root, after its last addition to `found`.
     scan_complete: AtomicBool,
+    /// Stops the size scan. The job's cancel sets it at any time, and `run()`
+    /// when the copy returns `Err` or panics.
+    scan_stop: AtomicBool,
+}
+impl Job {
+    /// Asks an active job to stop: its copy and its size scan.
+    fn request_cancel(&mut self) {
+        if self.snapshot.status.active() {
+            self.cancel.store(true, Ordering::Release);
+            self.progress.scan_stop.store(true, Ordering::Release);
+            self.snapshot.status = CopyStatus::CancelRequested;
+        }
+    }
+}
+/// Stops the size scan when dropped, unless the copy returned `Ok`: a copy
+/// that returns `Err` or unwinds stops it, so `thread::scope` never waits for
+/// a walk nobody needs.
+struct ScanStopper<'a>(Option<&'a AtomicBool>);
+impl ScanStopper<'_> {
+    /// The copy returned; after an `Ok` the scan runs on to its end.
+    fn copy_returned(mut self, ok: bool) {
+        if ok {
+            self.0 = None;
+        }
+    }
+}
+impl Drop for ScanStopper<'_> {
+    fn drop(&mut self) {
+        if let Some(stop) = self.0 {
+            stop.store(true, Ordering::Release);
+        }
+    }
 }
 /// The job's snapshot, with the live byte progress while it is active.
 fn view(job: &Job) -> Snapshot {
@@ -163,6 +199,17 @@ pub struct CopyJobs {
     /// Every `publish` as (outcome count, durable end), in call order.
     #[cfg(test)]
     published: Mutex<Vec<(u64, u64)>>,
+    /// Run once by the next job's `run()`, just before and just after its
+    /// copy, with the job's id: a test cancels or panics there.
+    #[cfg(test)]
+    before_copy: CopyHook,
+    #[cfg(test)]
+    after_copy: CopyHook,
+    /// Run by the next job's size scan before it takes each root, with the
+    /// root's index and the scan's stop flag: a test holds the scan there as
+    /// a long walk would, polling the flag.
+    #[cfg(test)]
+    scan_gate: ScanGate,
     directory: PathBuf,
     _lease: File,
     _pins: Vec<File>,
@@ -233,6 +280,12 @@ impl CopyJobs {
             journal_syncs: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             published: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            before_copy: Mutex::new(None),
+            #[cfg(test)]
+            after_copy: Mutex::new(None),
+            #[cfg(test)]
+            scan_gate: Mutex::new(None),
             directory,
             _lease: lease,
             _pins: pins,
@@ -427,10 +480,7 @@ impl CopyJobs {
         state.closing = true;
         if cancel {
             for job in state.jobs.values_mut() {
-                if job.snapshot.status.active() {
-                    job.cancel.store(true, Ordering::Release);
-                    job.snapshot.status = CopyStatus::CancelRequested;
-                }
+                job.request_cancel();
             }
         }
         Ok(())
@@ -445,10 +495,7 @@ impl CopyJobs {
             .jobs
             .get_mut(id)
             .ok_or_else(|| Fault::new(FaultCode::NotFound))?;
-        if job.snapshot.status.active() {
-            job.cancel.store(true, Ordering::Release);
-            job.snapshot.status = CopyStatus::CancelRequested;
-        }
+        job.request_cancel();
         Ok(view(job))
     }
     pub fn begin(self: &Arc<Self>, request: BeginJob) -> Result<Snapshot, Fault> {
@@ -602,22 +649,36 @@ impl CopyJobs {
             between: Mutex::new(None),
         };
         // The size scan runs beside the copy over its own reader of the
-        // sources. It never fails the copy. A copy that fails or is cancelled
-        // stops it; after a successful copy it runs to its end, which it
-        // normally reached first, as it only lists.
-        let stop = AtomicBool::new(false);
+        // sources, and never fails the copy. The job's cancel stops it at any
+        // time, even after the copy returned; so does a copy that returns
+        // `Err` or panics. After an uncancelled `Ok` it runs to its end: a
+        // skipped root's tree may still be walked then.
         let result = std::thread::scope(|scope| {
             let scan = std::thread::Builder::new()
                 .name("projectpane-copy-scan".into())
                 .spawn_scoped(scope, || {
-                    if self.scan(&header, &stop, &progress.found).is_ok() {
+                    if self
+                        .scan(&header, &progress.scan_stop, &progress.found)
+                        .is_ok()
+                    {
                         progress.scan_complete.store(true, Ordering::Release);
                     }
                 });
-            let result = self.copy(&header, cancel, &sink);
-            if result.is_err() {
-                stop.store(true, Ordering::Release);
+            let stopper = ScanStopper(Some(&progress.scan_stop));
+            #[cfg(test)]
+            {
+                if let Some(hook) = take_hook(&self.before_copy) {
+                    hook(self, &header.id);
+                }
             }
+            let result = self.copy(&header, cancel, &sink);
+            #[cfg(test)]
+            {
+                if let Some(hook) = take_hook(&self.after_copy) {
+                    hook(self, &header.id);
+                }
+            }
+            stopper.copy_returned(result.is_ok());
             // A scan that could not start leaves `scan_complete` false.
             if let Ok(scan) = scan {
                 let _ = scan.join();
@@ -683,7 +744,19 @@ impl CopyJobs {
     /// Sums the sizes under the capture's roots into `found` with a second
     /// reader of the sources. Read only.
     fn scan(&self, header: &Header, stop: &AtomicBool, found: &AtomicU64) -> Result<(), Fault> {
-        scan_sizes(&mut self.sources(header)?, stop, found)
+        let roots = self.sources(header)?;
+        #[cfg(test)]
+        let roots = {
+            let gate = take_hook(&self.scan_gate);
+            roots.enumerate().map(move |(index, root)| {
+                if let Some(gate) = gate {
+                    gate(index, stop);
+                }
+                root
+            })
+        };
+        let mut roots = roots;
+        scan_sizes(&mut roots, stop, found)
     }
     /// A fresh reader of the capture's sources, in capture order.
     fn sources(
@@ -764,6 +837,17 @@ impl CopyJobs {
             _ => journal_evidence(&self.directory, id, durable_end),
         }
     }
+}
+/// A test hook around a job's copy, taken by the next job.
+#[cfg(test)]
+type CopyHook = Mutex<Option<fn(&CopyJobs, &str)>>;
+/// A test hook before each root of a job's size scan, taken by the next job.
+#[cfg(test)]
+type ScanGate = Mutex<Option<fn(usize, &AtomicBool)>>;
+/// Takes a test hook, so it runs once.
+#[cfg(test)]
+fn take_hook<T>(slot: &Mutex<Option<T>>) -> Option<T> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 /// `run()`'s journal and progress, shared by the copy workers. Locks nest as
 /// `log`, then `snapshot`, then the job table in `publish`, and never wait on

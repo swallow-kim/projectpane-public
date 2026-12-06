@@ -1005,6 +1005,7 @@ fn view_overlays_byte_progress_only_while_active() {
             copied: 5.into(),
             found: 10.into(),
             scan_complete: true.into(),
+            ..ByteProgress::default()
         }),
     };
     let running = view(&job);
@@ -1188,5 +1189,206 @@ fn covered_intent_barrier_publishes_no_undurable_counts() {
             outcomes <= durable,
             "published {outcomes} outcomes with {durable} durable through byte {durable_end}"
         );
+    }
+}
+/// Waits until the job is no longer active, for at most `limit`.
+fn wait_within(jobs: &CopyJobs, id: &str, limit: Duration) -> Snapshot {
+    let start = Instant::now();
+    loop {
+        let snapshot = jobs.snapshot(id).unwrap();
+        if !snapshot.status.active() {
+            return snapshot;
+        }
+        assert!(
+            start.elapsed() < limit,
+            "still {:?} after {limit:?}",
+            snapshot.status
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+/// Polls `stop` as a long walk would, for up to a minute; true once stopped.
+fn hold_scan(stop: &AtomicBool) -> bool {
+    let start = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        if start.elapsed() > Duration::from_secs(60) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+fn cancel_job(jobs: &CopyJobs, id: &str) {
+    jobs.cancel(id).unwrap();
+}
+/// Captures `roots` and begins a job into `target`.
+fn begin_job(jobs: &Arc<CopyJobs>, roots: &[&Path], target: &Path, skip: bool) -> Snapshot {
+    let capture = jobs.begin_capture().unwrap();
+    jobs.append(
+        &capture.id,
+        roots
+            .iter()
+            .map(|root| root.to_str().unwrap().to_owned())
+            .collect(),
+    )
+    .unwrap();
+    jobs.seal(&capture.id).unwrap();
+    let started = jobs
+        .begin(BeginJob {
+            capture_id: capture.id.clone(),
+            destination: target.to_str().unwrap().into(),
+            project_id: None,
+            conflict_policy: if skip {
+                ConflictPolicy::Skip
+            } else {
+                ConflictPolicy::Fail
+            },
+            name: None,
+        })
+        .unwrap();
+    jobs.discard_capture(&capture.id).unwrap();
+    started
+}
+/// A tree of 20 folders of 10 files of 100 bytes each.
+fn tree_of_files(root: &Path) {
+    for folder in 0..20 {
+        let folder = root.join(format!("sub-{folder}"));
+        fs::create_dir_all(&folder).unwrap();
+        for n in 0..10 {
+            fs::write(folder.join(format!("{n}.bin")), [7; 100]).unwrap();
+        }
+    }
+}
+/// Under Skip, an occupied folder root is skipped without being entered, so
+/// the copy returns Ok at once while the size scan still walks the source.
+/// A cancel then stops the scan: the job ends with the copy's own state and
+/// an incomplete scan instead of waiting for the walk.
+#[test]
+fn cancel_after_a_skipped_copy_stops_the_size_scan() {
+    fn gate(index: usize, stop: &AtomicBool) {
+        if index == 0 {
+            hold_scan(stop);
+        }
+    }
+    let (_temp, jobs, source, target) = fixture();
+    let tree = source.join("tree");
+    tree_of_files(&tree);
+    fs::create_dir(target.join("tree")).unwrap();
+    *jobs.scan_gate.lock().unwrap() = Some(gate);
+    *jobs.after_copy.lock().unwrap() = Some(cancel_job);
+
+    let started = begin_job(&jobs, &[&tree], &target, true);
+
+    let complete = wait_within(&jobs, &started.id, Duration::from_secs(5));
+    assert_eq!(
+        complete.status,
+        CopyStatus::Succeeded,
+        "{:?}",
+        complete.failure
+    );
+    assert_eq!(complete.counts.skipped, 1);
+    assert_eq!(
+        (
+            complete.bytes_copied,
+            complete.bytes_found,
+            complete.scan_complete
+        ),
+        (0, 0, false)
+    );
+}
+/// A cancelled job's Finished snapshot carries the byte progress, and the
+/// cancel stops the size scan instead of waiting for it.
+#[test]
+fn cancelled_job_finishes_with_byte_progress_and_a_stopped_scan() {
+    static REACHED: AtomicBool = AtomicBool::new(false);
+    /// The scan sums the first root, then holds before the second.
+    fn gate(index: usize, stop: &AtomicBool) {
+        if index == 1 {
+            REACHED.store(true, Ordering::Release);
+            hold_scan(stop);
+        }
+    }
+    fn cancel_once_scanned(jobs: &CopyJobs, id: &str) {
+        let start = Instant::now();
+        while !REACHED.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        jobs.cancel(id).unwrap();
+    }
+    let (temp, jobs, source, target) = fixture();
+    let loose = source.join("3000.bin");
+    fs::write(&loose, vec![3; 3000]).unwrap();
+    let tree = source.join("tree");
+    tree_of_files(&tree);
+    *jobs.scan_gate.lock().unwrap() = Some(gate);
+    *jobs.before_copy.lock().unwrap() = Some(cancel_once_scanned);
+
+    let started = begin_job(&jobs, &[&loose, &tree], &target, false);
+
+    let complete = wait_within(&jobs, &started.id, Duration::from_secs(5));
+    assert_eq!(complete.status, CopyStatus::Cancelled);
+    let copied = jobs.lock().unwrap().jobs[&started.id]
+        .progress
+        .copied
+        .load(Ordering::Acquire);
+    assert_eq!(
+        (
+            complete.bytes_copied,
+            complete.bytes_found,
+            complete.scan_complete
+        ),
+        (copied, 3000, false)
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let replayed = reopened.snapshot(&started.id).unwrap();
+    assert!(replayed.journal_saved);
+    assert_eq!(replayed.status, CopyStatus::Cancelled);
+    assert_eq!(
+        (
+            replayed.bytes_copied,
+            replayed.bytes_found,
+            replayed.scan_complete
+        ),
+        (copied, 3000, false)
+    );
+}
+/// A copy that panics stops the size scan, so the job thread does not wait
+/// for the whole walk before it unwinds.
+#[test]
+fn copy_panic_stops_the_size_scan() {
+    static REACHED: AtomicBool = AtomicBool::new(false);
+    static STOPPED: AtomicBool = AtomicBool::new(false);
+    fn gate(index: usize, stop: &AtomicBool) {
+        if index == 0 {
+            REACHED.store(true, Ordering::Release);
+            if hold_scan(stop) {
+                STOPPED.store(true, Ordering::Release);
+            }
+        }
+    }
+    /// Panics once the scan is walking, so the gate sees the stop.
+    fn panic_in_copy(_: &CopyJobs, _: &str) {
+        let start = Instant::now();
+        while !REACHED.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the copy panics");
+    }
+    let (_temp, jobs, source, target) = fixture();
+    let tree = source.join("tree");
+    tree_of_files(&tree);
+    *jobs.scan_gate.lock().unwrap() = Some(gate);
+    *jobs.before_copy.lock().unwrap() = Some(panic_in_copy);
+
+    begin_job(&jobs, &[&tree], &target, false);
+
+    let start = Instant::now();
+    while !STOPPED.load(Ordering::Acquire) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the scan was not stopped"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
