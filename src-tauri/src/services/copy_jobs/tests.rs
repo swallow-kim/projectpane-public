@@ -260,6 +260,10 @@ fn torn_outcome_preserves_valid_prefix_and_pending_unknown() {
     assert_eq!(page.items.len(), 2);
     assert_eq!(page.items[0].status, ItemStatus::Changed);
     assert_eq!(page.items[1].status, ItemStatus::Unknown);
+    // The item limit lands exactly on the rejected record: still a failure.
+    let page = read_page(&jobs.directory, "partial", 0, 2, true).unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.done && page.failure.is_some());
 }
 #[test]
 fn resolved_long_paths_are_spooled_in_byte_bounded_chunks() {
@@ -532,6 +536,9 @@ fn outcome_for_an_unknown_pair_is_rejected() {
         statuses(&page.items),
         [(ItemStatus::Unknown, Some(a.as_str()))]
     );
+    assert!(page.done && page.failure.is_some());
+    let page = reopened.outcomes("unpaired", 0, 1).unwrap();
+    assert_eq!(page.items.len(), 1);
     assert!(page.done && page.failure.is_some());
 }
 #[test]

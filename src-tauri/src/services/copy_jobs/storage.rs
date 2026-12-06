@@ -470,10 +470,6 @@ pub(super) fn read_page_until(
     while items.len() < limit {
         let before = reader.stream_position().map_err(Fault::from)?;
         if before >= end {
-            if corrupt_at.is_some_and(|corrupt_at| before >= corrupt_at) {
-                failure = Some(Fault::new(FaultCode::InvalidState));
-                next_offset = end;
-            }
             break;
         }
         let item = match read_record::<Event>(&mut reader) {
@@ -509,6 +505,11 @@ pub(super) fn read_page_until(
             items.push(item);
         }
         next_offset = reader.stream_position().map_err(Fault::from)?;
+    }
+    // Reaching the rejected record fails the page, also when the item limit
+    // lands exactly on it.
+    if failure.is_none() && corrupt_at.is_some_and(|corrupt_at| next_offset >= corrupt_at) {
+        failure = Some(Fault::new(FaultCode::InvalidState));
     }
     Ok(OutcomePage {
         items,
