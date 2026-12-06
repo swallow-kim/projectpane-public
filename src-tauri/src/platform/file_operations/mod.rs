@@ -28,6 +28,7 @@ mod sink;
 mod sink_checks;
 mod sink_state;
 mod skip_existing;
+mod volume_profile;
 mod wsl_move;
 mod zip_directory;
 
@@ -61,6 +62,8 @@ mod skip_existing_tests;
 mod tests;
 #[cfg(test)]
 mod tree_boundary_tests;
+#[cfg(test)]
+mod volume_profile_tests;
 #[cfg(test)]
 mod wsl_tests;
 
