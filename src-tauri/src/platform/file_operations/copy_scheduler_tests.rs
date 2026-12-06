@@ -111,7 +111,7 @@ impl CopySink for RecordingSink<'_> {
 ///
 /// Returns the intents still pending at the end, which recovery would report
 /// as unknown.
-fn replay(records: &[Recorded], roots: &[String]) -> Vec<(String, String)> {
+pub(super) fn replay(records: &[Recorded], roots: &[String]) -> Vec<(String, String)> {
     // Pending intents by destination, as the reader keys them.
     let mut pending: HashMap<String, String> = HashMap::new();
     let mut next_root = 0u64;

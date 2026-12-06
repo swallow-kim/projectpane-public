@@ -63,7 +63,8 @@ pub(super) fn outcome(
 /// returns, every listed intent must be durable, and only then does the target
 /// change. Callback errors stop immediately, leaving the durable intents for
 /// recovery. There is no tree-size limit; depth, batch size and live handles
-/// are bounded. It is `copy_roots` with one root and one worker.
+/// are bounded. It is `copy_roots` with one root, one worker and no volume
+/// profiles, so it never uses CopyFile2: every file takes the byte loop.
 pub fn copy_root(
     source: &OperationSource,
     destination: &OperationSource,
@@ -207,9 +208,11 @@ pub(super) fn has_named_streams(file: &File) -> Result<bool, Fault> {
     Ok(flags & 0x0004_0000 != 0) // FILE_NAMED_STREAMS
 }
 
-// Only captured, canonical ordinary paths reach this FFI boundary. Use the
-// extended namespace so legal long paths do not depend on process manifest flags.
-fn stream_query_path(path: &str) -> Vec<u16> {
+/// The NUL-terminated extended-namespace form of a path, for the by-path FFI
+/// calls (stream queries and CopyFile2). Only captured, canonical ordinary
+/// paths reach them; the extended namespace keeps legal long paths from
+/// depending on process manifest flags.
+pub(super) fn long_path(path: &str) -> Vec<u16> {
     let extended = if let Some(unc) = path.strip_prefix(r"\\") {
         format!(r"\\?\UNC\{unc}")
     } else {
@@ -222,7 +225,7 @@ pub(super) fn stream_inventory(
     source: &OperationSource,
     primary: &File,
 ) -> Result<Vec<StreamDescription>, Fault> {
-    let path = stream_query_path(&source.path);
+    let path = long_path(&source.path);
     let mut stream = WIN32_FIND_STREAM_DATA::default();
     // SAFETY: pinned namespace, terminated path, exclusive fixed-size output.
     let handle = unsafe {
@@ -433,7 +436,7 @@ mod tests {
                 r"\\?\UNC\server\share\owned\name.txt",
             ),
         ] {
-            let wide = stream_query_path(path);
+            let wide = long_path(path);
             assert_eq!(wide.last(), Some(&0));
             assert_eq!(
                 String::from_utf16(&wide[..wide.len() - 1]).unwrap(),

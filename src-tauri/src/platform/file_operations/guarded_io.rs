@@ -140,12 +140,22 @@ fn create_named(parent: &File, name: &[u16], folder: bool) -> Result<File, Fault
 /// Opens the existing entry `name` directly under `parent`, never following a
 /// reparse point. `SYNCHRONIZE` is always added: NtCreateFile refuses
 /// synchronous I/O without it.
+///
+/// `name` must be a single validated leaf. `FILE_OPEN_REPARSE_POINT` protects
+/// only the final path component: a `\` or `/` would make NtCreateFile resolve
+/// intermediate components and follow their reparse points, a `:` would open
+/// an alternate data stream, and an empty name would open `parent` itself. Such
+/// a name fails with `InvalidPath` before NtCreateFile is called.
 pub(super) fn open_named(
     parent: &File,
     name: &[u16],
     access: u32,
     share: u32,
 ) -> Result<File, Fault> {
+    // `\`, `/` and `:`.
+    if name.is_empty() || name.iter().any(|unit| matches!(*unit, 92 | 47 | 58)) {
+        return Err(Fault::new(FaultCode::InvalidPath));
+    }
     relative(
         parent,
         name,

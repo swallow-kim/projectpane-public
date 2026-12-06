@@ -4,13 +4,19 @@
 use super::{
     capture_source,
     child_listing::Listing,
+    copy_file2::{
+        HRESULT_ALREADY_EXISTS, HRESULT_FILE_EXISTS, copy_file2, copy2_outcome,
+        falls_back_to_byte_loop, fault_of, remove_target,
+    },
+    copy_scheduler::EnginePlan,
     guarded_io,
     phase_probe::timed,
     stream_copy::{
         E_ABORT, E_FAIL, NamedStream, apply_basic, cancelled, capture_streams, copy_bytes,
-        copy_named_streams, has_named_streams, inspect_basic, outcome, path_text,
+        copy_named_streams, has_named_streams, inspect_basic, long_path, outcome, path_text,
         verify_source_streams, verify_stream_inventory,
     },
+    volume_profile::{VolumeKind, use_copyfile2},
 };
 use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
 use std::{
@@ -19,7 +25,10 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
-use windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_BASIC_INFO, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
+};
 
 /// Most intent-carrying items (entries and folder finalizes) one barrier covers.
 pub(super) const INTENT_BATCH_LIMIT: usize = 64;
@@ -45,6 +54,10 @@ pub(super) struct Prepared {
     input: File,
     basic: FILE_BASIC_INFO,
     streams: Vec<NamedStream>,
+    /// A file whose bytes CopyFile2 copies: the run's volume pair allows it.
+    copyfile2: bool,
+    /// The run's destination is WSL (9P), which lists no named streams.
+    destination_wsl: bool,
 }
 impl Prepared {
     /// Source handles this entry pins: the primary stream and each named stream.
@@ -55,6 +68,10 @@ impl Prepared {
     pub fn intent(&self) -> (&str, &str) {
         (&self.source.path, &self.target_path)
     }
+    /// Whether `apply_entry` copies this file's bytes with CopyFile2.
+    pub fn uses_copyfile2(&self) -> bool {
+        self.copyfile2
+    }
 }
 
 pub(super) enum Entry {
@@ -64,12 +81,15 @@ pub(super) enum Entry {
 
 /// Today's pre-intent checks, without any record: the leaf name, the occupied
 /// target, basic info, stream capture and the destination ADS pre-check.
+/// `plan` is the run's: its volume pair decides whether CopyFile2 copies a
+/// file's bytes.
 pub(super) fn prepare_entry(
     source: &OperationSource,
     input: File,
     parent: &Arc<TargetFolder>,
     name: &str,
     skip_existing: bool,
+    plan: &EnginePlan,
 ) -> Result<Entry, Fault> {
     validate_leaf_name(name)?;
     let target = Path::new(&parent.path).join(name);
@@ -101,15 +121,23 @@ pub(super) fn prepare_entry(
     if !streams.is_empty() && !has_named_streams(&parent.handle)? {
         return Err(Fault::new(FaultCode::DestinationStreamsUnsupported));
     }
+    let folder = source.kind == EntryKind::Folder;
+    let copyfile2 = !folder
+        && matches!(
+            (plan.source, plan.destination),
+            (Some(s), Some(d)) if use_copyfile2(&s, &d, !streams.is_empty())
+        );
     Ok(Entry::Copy(Prepared {
         source: source.clone(),
         target_path: target_path.to_owned(),
-        folder: source.kind == EntryKind::Folder,
+        folder,
         parent: Arc::clone(parent),
         name: name.to_owned(),
         input,
         basic,
         streams,
+        copyfile2,
+        destination_wsl: matches!(plan.destination, Some(d) if d.kind == VolumeKind::Wsl),
     }))
 }
 
@@ -146,8 +174,126 @@ fn stopped(
     }
 }
 
-/// Today's post-intent body. Call it only once `entry`'s intent is durable.
+/// The post-intent body. Call it only once `entry`'s intent is durable. A file
+/// whose volume pair allows it is copied with CopyFile2; everything else takes
+/// the byte loop.
 pub(super) fn apply_entry(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> Applied {
+    if entry.uses_copyfile2() {
+        return apply_copyfile2(entry, cancel, buffer);
+    }
+    apply_bytes(entry, cancel, buffer)
+}
+
+/// Copies a file's bytes with CopyFile2 while `entry` keeps holding the source
+/// pin and the ADS guards (Ruling N9), then maps the result to one row of the
+/// outcome table. A failed or unknown outcome stops the copy.
+fn apply_copyfile2(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> Applied {
+    let Prepared {
+        source,
+        target_path,
+        ..
+    } = &entry;
+    if let Err(error) = cancelled(cancel) {
+        return stopped(source, target_path, ItemStatus::Failed, E_ABORT, error);
+    }
+    let result = timed!(DataCopy, copy_file2(source, target_path, cancel));
+    let (status, hresult) = match result.hresult {
+        0.. if result.checked => {
+            return match post_checks(&entry) {
+                Ok(()) => Applied {
+                    outcome: outcome(source, target_path, ItemStatus::Changed, 0),
+                    folder: None,
+                    error: None,
+                },
+                Err(error) => stopped(source, target_path, ItemStatus::Unknown, E_FAIL, error),
+            };
+        }
+        // Finished from a source that was never checked. Under
+        // COPY_FILE_FAIL_IF_EXISTS this call created the target, so it is
+        // removed.
+        0.. => {
+            let removed = remove_target(&long_path(target_path));
+            copy2_outcome(&result, removed, true)
+        }
+        // Someone else's item: never probed, never removed.
+        HRESULT_FILE_EXISTS | HRESULT_ALREADY_EXISTS => copy2_outcome(&result, false, true),
+        _ => {
+            let present = timed!(
+                TargetProbe,
+                target_present(&entry.parent.handle, &entry.name)
+            );
+            if falls_back_to_byte_loop(&result, present) {
+                // CopyFile2 could not open the source, and no target exists.
+                // The durable intent already names this exact pair, so the
+                // byte loop copies the file under the same pins.
+                return apply_bytes(entry, cancel, buffer);
+            }
+            copy2_outcome(&result, false, present)
+        }
+    };
+    stopped(source, target_path, status, hresult, fault_of(hresult))
+}
+
+/// Whether an item named `name` exists under `parent`. Only `NotFound` counts
+/// as absent: any other error counts as present, which is the safe side.
+fn target_present(parent: &File, name: &str) -> bool {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    !matches!(
+        guarded_io::open_named(parent, &name, FILE_READ_ATTRIBUTES, 7),
+        Err(error) if error.code == FaultCode::NotFound
+    )
+}
+
+/// The checks after a checked CopyFile2 success, in order:
+/// 1. the target, opened relative to the pinned parent, is a file on the
+///    parent's volume and not the source itself;
+/// 2. the source and its streams are unchanged;
+/// 3. the target's streams match the source's (skipped on WSL: 9P lists no
+///    streams, and the pre-check proved there are none);
+/// 4. the basic info is re-applied, restoring the creation time CopyFile2
+///    stamped.
+fn post_checks(entry: &Prepared) -> Result<(), Fault> {
+    let name: Vec<u16> = entry.name.encode_utf16().collect();
+    let (target, info) = timed!(
+        CreateTarget,
+        guarded_io::open_named(
+            &entry.parent.handle,
+            &name,
+            FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ,
+        )
+        .and_then(|target| guarded_io::info(&target).map(|info| (target, info)))
+    )?;
+    let parent = timed!(CreateTarget, guarded_io::info(&entry.parent.handle))?;
+    let file_index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
+        || info.dwVolumeSerialNumber != parent.dwVolumeSerialNumber
+        || (info.dwVolumeSerialNumber, file_index) == (entry.source.volume, entry.source.file_index)
+    {
+        return Err(Fault::new(FaultCode::StaleRequest));
+    }
+    timed!(
+        StreamVerify,
+        verify_source_streams(&entry.source, &entry.input, &entry.basic, &entry.streams)
+    )?;
+    if !entry.destination_wsl {
+        let target_identity = OperationSource {
+            path: entry.target_path.clone(),
+            kind: entry.source.kind,
+            volume: info.dwVolumeSerialNumber,
+            file_index,
+        };
+        timed!(
+            StreamVerify,
+            verify_stream_inventory(&target_identity, &target, &entry.streams)
+        )?;
+    }
+    timed!(ApplyBasic, apply_basic(&target, &entry.basic))
+}
+
+/// Today's byte-loop body: create the target relative to `parent`, check its
+/// identity, copy the bytes and named streams, verify, and apply basic info.
+fn apply_bytes(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> Applied {
     let Prepared {
         source,
         target_path,
@@ -157,6 +303,7 @@ pub(super) fn apply_entry(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8
         mut input,
         basic,
         mut streams,
+        ..
     } = entry;
     if let Err(error) = cancelled(cancel) {
         return stopped(&source, &target_path, ItemStatus::Failed, E_ABORT, error);

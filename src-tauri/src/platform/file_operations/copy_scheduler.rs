@@ -58,9 +58,8 @@ pub trait CopySink: Sync {
 pub(super) struct EnginePlan {
     /// Workers for the run, clamped to `1..=MAX_WORKERS`.
     pub workers: usize,
-    #[allow(dead_code)] // read from Task 7 (prepare_entry)
+    /// With `destination`, decides whether CopyFile2 copies a file's bytes.
     pub source: Option<VolumeProfile>,
-    #[allow(dead_code)] // read from Task 7 (prepare_entry)
     pub destination: Option<VolumeProfile>,
 }
 
@@ -258,13 +257,15 @@ fn copy_planned<'r>(
             Some(Err(error)) => return (Err(error), stats),
             Some(Ok(first)) => first,
         };
-        let workers = first.plan.workers.clamp(1, MAX_WORKERS);
+        let plan = first.plan;
+        let workers = plan.workers.clamp(1, MAX_WORKERS);
         cursor.key = first.key.clone();
         cursor.fresh = true;
         cursor.peeked = Some(first);
         let engine = Engine {
             request,
             planner,
+            plan,
             target: Arc::clone(&target),
             state: Mutex::new(State::new(cursor)),
             wake: Condvar::new(),
@@ -550,6 +551,9 @@ impl Drop for StopOnPanic<'_, '_> {
 struct Engine<'r> {
     request: Request<'r>,
     planner: &'r Planner<'r>,
+    /// The run's plan: its first root's. Every root of a run shares its
+    /// volume key, and children sit on their root's volume.
+    plan: EnginePlan,
     target: Arc<TargetFolder>,
     state: Mutex<State<'r>>,
     wake: Condvar,
@@ -900,7 +904,13 @@ impl<'r> Engine<'r> {
                 break true;
             };
             claimed += 1;
-            match prepare_child(listed, &folder, depth, self.request.skip_existing) {
+            match prepare_child(
+                listed,
+                &folder,
+                depth,
+                self.request.skip_existing,
+                &self.plan,
+            ) {
                 Ok(entry) => batch.push(Item::new(entry, Parent::Folder(id), depth + 1)),
                 Err((error, failed)) => {
                     // Release every pin of the discarded batch before reporting.
@@ -1012,6 +1022,7 @@ impl<'r> Engine<'r> {
                 &self.target,
                 &checked.leaf,
                 self.request.skip_existing,
+                &self.plan,
             ) {
                 Ok(entry) => batch.push(Item::new(entry, Parent::Root(index), 1)),
                 Err((error, failed)) => {
@@ -1154,9 +1165,10 @@ fn open_and_prepare(
     parent: &Arc<TargetFolder>,
     name: &str,
     skip_existing: bool,
+    plan: &EnginePlan,
 ) -> Result<Entry, PrepareFailure> {
     timed!(OpenSource, guarded_io::open(source, false))
-        .and_then(|input| prepare_entry(source, input, parent, name, skip_existing))
+        .and_then(|input| prepare_entry(source, input, parent, name, skip_existing, plan))
         .map_err(|error| {
             let target = Path::new(&parent.path).join(name);
             let failed = path_text(&target)
@@ -1172,6 +1184,7 @@ fn prepare_child(
     folder: &CreatedFolder,
     depth: usize,
     skip_existing: bool,
+    plan: &EnginePlan,
 ) -> Result<Entry, PrepareFailure> {
     // A later listing error stops the copy with no outcome, as `ReadDir::next`
     // errors did. The first query already ran in `apply_entry`.
@@ -1191,7 +1204,15 @@ fn prepare_child(
     if child.kind == EntryKind::Folder && depth >= MAX_DEPTH {
         return Err((Fault::new(FaultCode::ResourceLimit), None));
     }
-    prepare_entry(&child, input, &folder.target, &listed.name, skip_existing).map_err(|error| {
+    prepare_entry(
+        &child,
+        input,
+        &folder.target,
+        &listed.name,
+        skip_existing,
+        plan,
+    )
+    .map_err(|error| {
         let failed = outcome(&child, target, ItemStatus::Failed, E_FAIL);
         (error, Some(failed))
     })

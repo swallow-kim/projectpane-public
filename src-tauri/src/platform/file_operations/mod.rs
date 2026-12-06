@@ -73,6 +73,9 @@ mod child_listing_tests;
 mod copy_batch;
 #[cfg(test)]
 mod copy_batch_tests;
+mod copy_file2;
+#[cfg(test)]
+mod copy_file2_tests;
 mod copy_scheduler;
 #[cfg(test)]
 mod copy_scheduler_tests;

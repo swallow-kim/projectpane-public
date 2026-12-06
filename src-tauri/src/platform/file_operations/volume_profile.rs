@@ -1,4 +1,3 @@
-#![cfg_attr(not(test), allow(dead_code))] // used from Task 6 (scheduler) and Task 7 (use_copyfile2); Task 7 removes this
 //! Volume profiles for the copy engine: what kind of volume a path sits on,
 //! which volume it belongs to, how many files to copy at once and whether
 //! CopyFile2 is safe for a source/destination pair.

@@ -1,0 +1,571 @@
+//! D2/P3: CopyFile2 copies a file's bytes only where the volume pair is proven
+//! safe, under the source pin and ADS guards `prepare_entry` holds, and every
+//! result maps to exactly one outcome row.
+use super::{
+    capture_source,
+    copy_batch::{Entry, Prepared, TargetFolder, apply_entry, prepare_entry},
+    copy_file2::{
+        Copy2, E_CHANGED_STATE, HRESULT_ALREADY_EXISTS, HRESULT_FILE_EXISTS,
+        HRESULT_REQUEST_ABORTED, HRESULT_SHARING_VIOLATION, copy_file2, copy2_outcome,
+        falls_back_to_byte_loop, fault_of, remove_target,
+    },
+    copy_roots,
+    copy_scheduler::EnginePlan,
+    copy_scheduler_tests::{Recorded, RecordingSink, replay},
+    guarded_io,
+    stream_copy::{E_ABORT, StreamDescription, apply_basic, read_basic, stream_inventory},
+    volume_profile::{VolumeKind, VolumeProfile},
+};
+use crate::domain::{
+    Fault, FaultCode,
+    operations::{ItemStatus, OperationSource},
+};
+use std::{
+    env,
+    fs::{self, File, OpenOptions},
+    io,
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+    FILE_WRITE_ATTRIBUTES,
+};
+
+const MIB: usize = 1024 * 1024;
+/// 2001-01-01 00:00 UTC as a FILETIME.
+const CREATED_2001: i64 = 126_227_808_000_000_000;
+const STREAMS: [(&str, &[u8]); 2] = [
+    ("Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=3\r\n"),
+    ("한글스트림", b"korean stream"),
+];
+
+fn profile(kind: VolumeKind) -> VolumeProfile {
+    VolumeProfile {
+        kind,
+        serial: 1,
+        seek_penalty: Some(false),
+    }
+}
+
+/// A one-worker plan with both profiles known.
+fn plan(source: VolumeKind, destination: VolumeKind) -> EnginePlan {
+    EnginePlan {
+        workers: 1,
+        source: Some(profile(source)),
+        destination: Some(profile(destination)),
+    }
+}
+
+/// Bytes that a shifted, repeated or truncated copy does not reproduce.
+fn pattern(length: usize) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
+}
+
+fn assert_absent(path: &str) {
+    assert_eq!(
+        fs::symlink_metadata(path).unwrap_err().kind(),
+        io::ErrorKind::NotFound,
+        "{path}"
+    );
+}
+
+fn set_readonly(path: &str, readonly: bool) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)] // Windows-only fixture cleanup.
+    permissions.set_readonly(readonly);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+/// A %TEMP% `source` folder and an empty `target` folder.
+struct Fixture {
+    _root: tempfile::TempDir,
+    source: PathBuf,
+    target: OperationSource,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let target = root.path().join("target");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&target).unwrap();
+        Self {
+            source: PathBuf::from(capture_source(source.to_str().unwrap()).unwrap().path),
+            target: capture_source(target.to_str().unwrap()).unwrap(),
+            _root: root,
+        }
+    }
+
+    /// Writes a source file with named streams and captures it.
+    fn file(&self, leaf: &str, bytes: &[u8], streams: &[(&str, &[u8])]) -> OperationSource {
+        let path = self.source.join(leaf);
+        fs::write(&path, bytes).unwrap();
+        for (name, value) in streams {
+            fs::write(format!("{}:{name}", path.display()), value).unwrap();
+        }
+        capture_source(path.to_str().unwrap()).unwrap()
+    }
+
+    /// The target folder, pinned as the engine pins it.
+    fn parent(&self) -> Arc<TargetFolder> {
+        Arc::new(TargetFolder {
+            handle: guarded_io::open(&self.target, false).unwrap(),
+            path: self.target.path.clone(),
+        })
+    }
+
+    fn copied(&self, leaf: &str) -> String {
+        text(&Path::new(&self.target.path).join(leaf))
+    }
+}
+
+fn leaf(source: &OperationSource) -> &str {
+    Path::new(&source.path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap()
+}
+
+/// `prepare_entry` as the scheduler calls it: the source opened with today's
+/// pin, then every pre-intent check.
+fn prepare(source: &OperationSource, parent: &Arc<TargetFolder>, plan: &EnginePlan) -> Prepared {
+    let input = guarded_io::open(source, false).unwrap();
+    match prepare_entry(source, input, parent, leaf(source), false, plan) {
+        Ok(Entry::Copy(prepared)) => prepared,
+        Ok(Entry::Skip(skipped)) => panic!("skipped {skipped:?}"),
+        Err(error) => panic!("prepare failed: {error:?}"),
+    }
+}
+
+/// Named streams of a file, by its path.
+fn inventory(path: &str) -> Vec<StreamDescription> {
+    let identity = capture_source(path).unwrap();
+    let primary = File::open(path).unwrap();
+    stream_inventory(&identity, &primary).unwrap()
+}
+
+#[test]
+fn copyfile2_keeps_bytes_streams_attributes_and_creation_time() {
+    let f = Fixture::new();
+    let bytes = pattern(3 * MIB);
+    let path = f.source.join("payload.bin");
+    fs::write(&path, &bytes).unwrap();
+    for (name, value) in STREAMS {
+        fs::write(format!("{}:{name}", path.display()), value).unwrap();
+    }
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .open(&path)
+        .unwrap();
+    let mut basic = read_basic(&file).unwrap();
+    basic.CreationTime = CREATED_2001;
+    basic.FileAttributes |= FILE_ATTRIBUTE_READONLY;
+    apply_basic(&file, &basic).unwrap();
+    drop(file);
+    let source = capture_source(path.to_str().unwrap()).unwrap();
+    let prepared = prepare(
+        &source,
+        &f.parent(),
+        &plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs),
+    );
+    assert!(prepared.uses_copyfile2());
+
+    let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
+
+    assert_eq!(
+        (applied.outcome.status, applied.outcome.hresult),
+        (ItemStatus::Changed, 0)
+    );
+    assert!(applied.error.is_none(), "{:?}", applied.error);
+    let target = f.copied("payload.bin");
+    assert_eq!(
+        applied.outcome.destination.as_deref(),
+        Some(target.as_str())
+    );
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert_eq!(inventory(&target), inventory(&source.path));
+    for (name, value) in STREAMS {
+        assert_eq!(fs::read(format!("{target}:{name}")).unwrap(), value);
+    }
+    let (copied, original) = (
+        fs::metadata(&target).unwrap(),
+        fs::metadata(&source.path).unwrap(),
+    );
+    // CopyFile2 stamps the copy time; only post-check 4 restores this.
+    assert_eq!(copied.creation_time(), CREATED_2001 as u64);
+    assert_eq!(original.creation_time(), CREATED_2001 as u64);
+    assert_eq!(copied.last_write_time(), original.last_write_time());
+    assert_eq!(copied.file_attributes(), original.file_attributes());
+    assert_ne!(copied.file_attributes() & FILE_ATTRIBUTE_READONLY, 0);
+    set_readonly(&source.path, false);
+    set_readonly(&target, false);
+}
+
+#[test]
+fn copyfile2_runs_while_deny_write_pins_are_held() {
+    let f = Fixture::new();
+    let bytes = pattern(3 * MIB);
+    let source = f.file("pinned.bin", &bytes, &STREAMS);
+    let parent = f.parent();
+    let prepared = prepare(
+        &source,
+        &parent,
+        &plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs),
+    );
+    // The pins deny writers to the primary stream and to each named stream.
+    assert!(OpenOptions::new().write(true).open(&source.path).is_err());
+    for (name, _) in STREAMS {
+        let stream = format!("{}:{name}", source.path);
+        assert!(OpenOptions::new().write(true).open(stream).is_err());
+    }
+
+    let result = copy_file2(
+        &prepared.source,
+        &prepared.target_path,
+        &AtomicBool::new(false),
+    );
+
+    assert_eq!(
+        result,
+        Copy2 {
+            hresult: 0,
+            checked: true,
+            changed: false,
+            cancelled: false,
+        },
+        "HRESULT {:#010x}",
+        result.hresult
+    );
+    assert_eq!(fs::read(&prepared.target_path).unwrap(), bytes);
+    drop(prepared);
+}
+
+#[test]
+fn sharing_violation_before_stream_start_falls_back_only_without_target() {
+    let violation = Copy2 {
+        hresult: HRESULT_SHARING_VIOLATION,
+        checked: false,
+        changed: false,
+        cancelled: false,
+    };
+    assert!(falls_back_to_byte_loop(&violation, false));
+    assert!(!falls_back_to_byte_loop(&violation, true));
+    assert_eq!(
+        copy2_outcome(&violation, false, true),
+        (ItemStatus::Unknown, HRESULT_SHARING_VIOLATION)
+    );
+    let checked = Copy2 {
+        checked: true,
+        ..violation
+    };
+    assert!(!falls_back_to_byte_loop(&checked, false));
+    let denied = Copy2 {
+        hresult: 0x8007_0005_u32 as i32,
+        ..violation
+    };
+    assert!(!falls_back_to_byte_loop(&denied, false));
+}
+
+#[test]
+fn wsl_destination_with_streams_takes_the_stream_path() {
+    let f = Fixture::new();
+    let parent = f.parent();
+    let to_wsl = plan(VolumeKind::LocalNtfs, VolumeKind::Wsl);
+    let streamy = f.file("streamy.txt", b"primary", &STREAMS[..1]);
+    let plain = f.file("plain.txt", b"primary", &[]);
+    assert!(!prepare(&streamy, &parent, &to_wsl).uses_copyfile2());
+    assert!(prepare(&plain, &parent, &to_wsl).uses_copyfile2());
+    // Without both profiles there is no CopyFile2, and a folder never uses it.
+    let unknown = EnginePlan {
+        source: None,
+        ..to_wsl
+    };
+    assert!(!prepare(&plain, &parent, &unknown).uses_copyfile2());
+    let folder = f.source.join("folder");
+    fs::create_dir(&folder).unwrap();
+    let folder = capture_source(folder.to_str().unwrap()).unwrap();
+    let local = plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs);
+    assert!(!prepare(&folder, &parent, &local).uses_copyfile2());
+}
+
+#[test]
+fn copy2_outcome_table() {
+    use ItemStatus::{Changed, Failed, Unknown};
+    let result = |hresult: i32, checked: bool, changed: bool, cancelled: bool| Copy2 {
+        hresult,
+        checked,
+        changed,
+        cancelled,
+    };
+    let disk_full = 0x8007_0070_u32 as i32;
+    for present in [false, true] {
+        for removed in [false, true] {
+            // Checked success: post-checks decide, from (Changed, 0).
+            assert_eq!(
+                copy2_outcome(&result(0, true, false, false), removed, present),
+                (Changed, 0)
+            );
+            // Someone else's item: never probed, never removed.
+            for exists in [HRESULT_FILE_EXISTS, HRESULT_ALREADY_EXISTS] {
+                assert_eq!(
+                    copy2_outcome(&result(exists, false, false, false), removed, present),
+                    (Failed, exists)
+                );
+            }
+        }
+        // Unchecked success: what removing this call's target achieved.
+        assert_eq!(
+            copy2_outcome(&result(0, false, false, false), true, present),
+            (Failed, E_CHANGED_STATE)
+        );
+        assert_eq!(
+            copy2_outcome(&result(0, false, false, false), false, present),
+            (Unknown, E_CHANGED_STATE)
+        );
+        let left = if present { Unknown } else { Failed };
+        assert_eq!(
+            copy2_outcome(
+                &result(HRESULT_REQUEST_ABORTED, false, true, false),
+                false,
+                present
+            ),
+            (left, E_CHANGED_STATE)
+        );
+        for checked in [false, true] {
+            assert_eq!(
+                copy2_outcome(
+                    &result(HRESULT_REQUEST_ABORTED, checked, false, true),
+                    false,
+                    present
+                ),
+                (left, E_ABORT)
+            );
+        }
+        let violation = result(HRESULT_SHARING_VIOLATION, false, false, false);
+        assert_eq!(falls_back_to_byte_loop(&violation, present), !present);
+        if present {
+            assert_eq!(
+                copy2_outcome(&violation, false, present),
+                (Unknown, HRESULT_SHARING_VIOLATION)
+            );
+        }
+        assert_eq!(
+            copy2_outcome(&result(disk_full, true, false, false), false, present),
+            (left, disk_full)
+        );
+    }
+}
+
+#[test]
+fn fault_of_maps_each_hresult() {
+    for (hresult, code) in [
+        (HRESULT_FILE_EXISTS, FaultCode::DestinationExists),
+        (HRESULT_ALREADY_EXISTS, FaultCode::DestinationExists),
+        (E_CHANGED_STATE, FaultCode::StaleRequest),
+        (E_ABORT, FaultCode::Cancelled),
+        (HRESULT_REQUEST_ABORTED, FaultCode::Cancelled),
+        (0x8007_0005_u32 as i32, FaultCode::AccessDenied),
+        (0x8007_0002_u32 as i32, FaultCode::NotFound),
+        (0x8007_0003_u32 as i32, FaultCode::NotFound),
+        (HRESULT_SHARING_VIOLATION, FaultCode::IoError),
+        (0x8007_0070_u32 as i32, FaultCode::IoError),
+    ] {
+        assert_eq!(fault_of(hresult), Fault::new(code), "{hresult:#010x}");
+    }
+}
+
+#[test]
+fn copyfile2_cancelled_at_stream_start_reports_failed_abort_without_target() {
+    let f = Fixture::new();
+    let source = f.file("cancelled.bin", &pattern(MIB), &[]);
+    let target = f.copied("cancelled.bin");
+
+    let result = copy_file2(&source, &target, &AtomicBool::new(true));
+
+    assert_eq!(result.hresult, HRESULT_REQUEST_ABORTED);
+    assert!(result.cancelled && !result.checked && !result.changed);
+    assert_absent(&target);
+    assert_eq!(
+        copy2_outcome(&result, false, false),
+        (ItemStatus::Failed, E_ABORT)
+    );
+}
+
+#[test]
+fn remove_target_deletes_a_read_only_copy_but_never_a_folder() {
+    let f = Fixture::new();
+    let copy = f.copied("copied.txt");
+    fs::write(&copy, b"copied").unwrap();
+    set_readonly(&copy, true);
+    let folder = f.copied("folder");
+    fs::create_dir(&folder).unwrap();
+    let wide = |path: &str| -> Vec<u16> { path.encode_utf16().chain([0]).collect() };
+
+    assert!(remove_target(&wide(&copy)));
+    assert!(!remove_target(&wide(&folder)));
+    assert!(!remove_target(&wide(&copy)));
+
+    assert_absent(&copy);
+    assert!(fs::metadata(&folder).unwrap().is_dir());
+}
+
+/// `open_named` takes one leaf. Each name below reaches an existing item when
+/// NtCreateFile resolves it: through a subfolder, or into a named stream. Its
+/// NTSTATUS would map to success, `NotFound` or `IoError`, never to
+/// `InvalidPath`, so `InvalidPath` shows the name was refused before the call.
+#[test]
+fn open_named_rejects_a_name_that_is_not_one_leaf() {
+    let f = Fixture::new();
+    let folder = Path::new(&f.target.path);
+    fs::create_dir(folder.join("sub")).unwrap();
+    fs::write(folder.join("sub").join("x"), b"x").unwrap();
+    fs::write(folder.join("f"), b"f").unwrap();
+    fs::write(format!("{}:s", folder.join("f").display()), b"s").unwrap();
+    let parent = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)
+        .unwrap();
+    let open = |name: &str| {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        guarded_io::open_named(&parent, &name, FILE_READ_ATTRIBUTES, 7)
+    };
+    for name in ["sub\\x", "sub/x", "f:s", "f:s:$DATA", "f::$DATA", ""] {
+        assert_eq!(
+            open(name).unwrap_err().code,
+            FaultCode::InvalidPath,
+            "{name:?}"
+        );
+    }
+    assert!(open("f").is_ok());
+    assert_eq!(open("missing").unwrap_err().code, FaultCode::NotFound);
+}
+
+/// Removes a WSL fixture child when dropped, so a failing assertion still
+/// leaves nothing behind under the WSL home.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        match fs::remove_dir_all(&self.0) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                eprintln!("could not remove {}: {error}", self.0.display())
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs PROJECTPANE_WSL_FIXTURE_PARENT"]
+fn wsl_target_rejects_stream_sources_before_intent_and_copies_plain_files() {
+    let parent = env::var("PROJECTPANE_WSL_FIXTURE_PARENT")
+        .expect("set PROJECTPANE_WSL_FIXTURE_PARENT to a folder under \\\\wsl.localhost");
+    // A fresh child: creating it fails if the name is taken.
+    let child = Path::new(&parent).join(format!(
+        "projectpane-copyfile2-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&child).unwrap();
+    let guard = RemoveOnDrop(child);
+    let local = tempfile::tempdir().unwrap();
+    let plain = local.path().join("plain.txt");
+    let streamy = local.path().join("streamy.txt");
+    let bytes = pattern(MIB + 17);
+    fs::write(&plain, &bytes).unwrap();
+    fs::write(&streamy, b"streamy").unwrap();
+    fs::write(
+        format!("{}:Zone.Identifier", streamy.display()),
+        STREAMS[0].1,
+    )
+    .unwrap();
+    let destination = capture_source(guard.0.to_str().unwrap()).unwrap();
+    // Each root is its own copy: a root whose checks fail discards the batch
+    // it shares with earlier roots.
+    let copy = |root: &Path| {
+        let source = capture_source(root.to_str().unwrap()).unwrap();
+        let sink = RecordingSink::default();
+        let result = copy_roots(
+            &mut std::iter::once(Ok::<_, Fault>(source.clone())),
+            &destination,
+            None,
+            false,
+            &AtomicBool::new(false),
+            &sink,
+        );
+        (source, result, sink.records())
+    };
+    let outcomes = |records: &[Recorded]| -> Vec<(String, Option<String>, ItemStatus)> {
+        records
+            .iter()
+            .filter_map(|record| match record {
+                Recorded::Outcome(item) => {
+                    Some((item.source.clone(), item.destination.clone(), item.status))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let plain_target = text(&Path::new(&destination.path).join("plain.txt"));
+    let (plain, result, records) = copy(&plain);
+    result.unwrap();
+    assert!(replay(&records, std::slice::from_ref(&plain_target)).is_empty());
+    assert_eq!(
+        outcomes(&records),
+        [(plain.path, Some(plain_target.clone()), ItemStatus::Changed)]
+    );
+    assert_eq!(fs::read(&plain_target).unwrap(), bytes);
+
+    let streamy_target = text(&Path::new(&destination.path).join("streamy.txt"));
+    let (streamy, result, records) = copy(&streamy);
+    assert_eq!(
+        result.unwrap_err().code,
+        FaultCode::DestinationStreamsUnsupported
+    );
+    assert!(replay(&records, std::slice::from_ref(&streamy_target)).is_empty());
+    assert!(
+        records.iter().all(|record| match record {
+            Recorded::Intents(pairs) => pairs.iter().all(|(source, _)| *source != streamy.path),
+            _ => true,
+        }),
+        "{records:?}"
+    );
+    assert_eq!(
+        outcomes(&records),
+        [(
+            streamy.path.clone(),
+            Some(streamy_target.clone()),
+            ItemStatus::Failed
+        )]
+    );
+    assert_absent(&streamy_target);
+    let names: Vec<String> = fs::read_dir(&guard.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["plain.txt"]);
+    assert!(names.iter().all(|name| !name.contains('\u{F03A}')));
+    fs::remove_dir_all(&guard.0).unwrap();
+    assert_absent(guard.0.to_str().unwrap());
+}
