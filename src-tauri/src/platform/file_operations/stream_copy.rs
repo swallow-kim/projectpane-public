@@ -1,7 +1,7 @@
 //! Incremental, fail-closed copy-to-new-name. Never collects a tree or deletes a
 //! partial artifact. Callers must durably append intent/outcome records and treat
 //! any returned error (including callback failure) as an incomplete operation.
-use super::{capture_source, guarded_io};
+use super::{capture_source, guarded_io, phase_probe::timed};
 use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
 use std::{
     cell::Cell,
@@ -152,16 +152,19 @@ fn copy_root_inner(
     let target_parent = guarded_io::open(destination, false)?;
     let mut buffer = vec![0; BUFFER_SIZE];
     let mut stack = Vec::new();
-    if let Some(frame) = copy_entry(
-        source,
-        &target_parent,
-        &destination.path,
-        leaf,
-        skip_existing,
-        cancel,
-        &mut buffer,
-        &mut on_intent,
-        &mut on_outcome,
+    if let Some(frame) = timed!(
+        EntryTotal,
+        copy_entry(
+            source,
+            &target_parent,
+            &destination.path,
+            leaf,
+            skip_existing,
+            cancel,
+            &mut buffer,
+            &mut on_intent,
+            &mut on_outcome,
+        )
     )? {
         stack.push(frame);
     }
@@ -169,10 +172,12 @@ fn copy_root_inner(
         while !stack.is_empty() {
             cancelled(cancel)?;
             let frame = stack.last_mut().expect("nonempty DFS stack");
-            let Some(entry) = frame.entries.next() else {
+            let Some(entry) = timed!(Enumerate, frame.entries.next()) else {
                 let completed = stack.last().expect("nonempty DFS stack");
                 on_intent(&completed.source_identity.path, &completed.target_path)?;
-                if let Err(error) = apply_basic(&completed.target, &completed.basic) {
+                if let Err(error) =
+                    timed!(ApplyBasic, apply_basic(&completed.target, &completed.basic))
+                {
                     on_outcome(outcome(
                         &completed.source_identity,
                         &completed.target_path,
@@ -192,7 +197,8 @@ fn copy_root_inner(
             };
             let entry = entry.map_err(Fault::from)?;
             let path = entry.path();
-            let child = match capture_source(path_text(&path)?) {
+            let child_path = path_text(&path)?;
+            let child = match timed!(CaptureChild, capture_source(child_path)) {
                 Ok(child) => child,
                 Err(error) => {
                     let target = Path::new(&frame.target_path).join(entry.file_name());
@@ -213,16 +219,19 @@ fn copy_root_inner(
                 .to_str()
                 .ok_or_else(|| Fault::new(FaultCode::InvalidPath))?;
             let frame = stack.last().expect("nonempty DFS stack");
-            if let Some(child_frame) = copy_entry(
-                &child,
-                &frame.target,
-                &frame.target_path,
-                leaf,
-                skip_existing,
-                cancel,
-                &mut buffer,
-                &mut on_intent,
-                &mut on_outcome,
+            if let Some(child_frame) = timed!(
+                EntryTotal,
+                copy_entry(
+                    &child,
+                    &frame.target,
+                    &frame.target_path,
+                    leaf,
+                    skip_existing,
+                    cancel,
+                    &mut buffer,
+                    &mut on_intent,
+                    &mut on_outcome,
+                )
             )? {
                 stack.push(child_frame);
             }
@@ -299,10 +308,10 @@ fn copy_entry_inner(
     validate_leaf_name(name)?;
     let target_path = Path::new(parent_path).join(name);
     let target = path_text(&target_path)?;
-    let mut input = guarded_io::open(source, false)?;
+    let mut input = timed!(OpenSource, guarded_io::open(source, false))?;
     // Check occupied targets before journal intent, and bind an existing item to
     // native identity so aliases/reparse points cannot become a silent skip.
-    match fs::symlink_metadata(&target_path) {
+    match timed!(TargetProbe, fs::symlink_metadata(&target_path)) {
         Ok(_) => {
             let existing = capture_source(target)?;
             let _existing_pin = guarded_io::open(&existing, false)?;
@@ -318,8 +327,8 @@ fn copy_entry_inner(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let basic = inspect_basic(&input, &source.path)?;
-    let mut streams = capture_streams(source, &input, &basic)?;
+    let basic = timed!(InspectBasic, inspect_basic(&input, &source.path))?;
+    let mut streams = timed!(StreamCapture, capture_streams(source, &input, &basic))?;
     if !streams.is_empty() && !has_named_streams(parent)? {
         return Err(Fault::new(FaultCode::DestinationStreamsUnsupported));
     }
@@ -329,7 +338,7 @@ fn copy_entry_inner(
         return Err(error);
     }
     let folder = source.kind == EntryKind::Folder;
-    let mut output = match guarded_io::create(parent, name, folder) {
+    let mut output = match timed!(CreateTarget, guarded_io::create(parent, name, folder)) {
         Ok(file) => file,
         Err(error) => {
             // A racing collision is not a proven skip. No mutation was made.
@@ -339,7 +348,7 @@ fn copy_entry_inner(
     };
     let mut copied_streams = Vec::new();
     let result = (|| {
-        let info = guarded_io::info(&output)?;
+        let info = timed!(CreateTarget, guarded_io::info(&output))?;
         if info.dwVolumeSerialNumber == source.volume
             && ((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
                 == source.file_index
@@ -347,20 +356,32 @@ fn copy_entry_inner(
             return Err(Fault::new(FaultCode::StaleRequest));
         }
         if !folder {
-            copy_bytes(&mut input, &mut output, buffer, cancel)?;
+            timed!(
+                DataCopy,
+                copy_bytes(&mut input, &mut output, buffer, cancel)
+            )?;
         }
-        copied_streams = copy_named_streams(&mut streams, parent, &output, name, buffer, cancel)?;
-        verify_source_streams(source, &input, &basic, &streams)?;
+        copied_streams = timed!(
+            NamedStreamCopy,
+            copy_named_streams(&mut streams, parent, &output, name, buffer, cancel)
+        )?;
+        timed!(
+            StreamVerify,
+            verify_source_streams(source, &input, &basic, &streams)
+        )?;
         let target_identity = OperationSource {
             path: target.to_owned(),
             kind: source.kind,
             volume: info.dwVolumeSerialNumber,
             file_index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
         };
-        verify_stream_inventory(&target_identity, &output, &streams)?;
+        timed!(
+            StreamVerify,
+            verify_stream_inventory(&target_identity, &output, &streams)
+        )?;
         if !folder {
-            apply_basic(&output, &basic)?;
-            output.sync_all().map_err(Fault::from)?;
+            timed!(ApplyBasic, apply_basic(&output, &basic))?;
+            timed!(TargetFlush, output.sync_all()).map_err(Fault::from)?;
         }
         Ok(())
     })();
@@ -379,7 +400,7 @@ fn copy_entry_inner(
     }
     let _stream_guards = copied_streams;
     if folder {
-        let entries = match fs::read_dir(&source.path) {
+        let entries = match timed!(Enumerate, fs::read_dir(&source.path)) {
             Ok(entries) => entries,
             Err(error) => {
                 on_outcome(outcome(source, target, ItemStatus::Unknown, E_FAIL))?;

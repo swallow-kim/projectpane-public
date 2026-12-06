@@ -10,7 +10,7 @@ use crate::{
         EntryKind, Fault, FaultCode,
         operations::{ItemOutcome, ItemStatus, OperationSource, valid_token, validate_leaf_name},
     },
-    platform::file_operations::{capture_source, copy_root},
+    platform::file_operations::{capture_source, copy_root, phase_probe::timed},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -123,6 +123,9 @@ pub struct CopyJobs {
     legacy_sync: AtomicBool,
     #[cfg(test)]
     journal_syncs: std::sync::atomic::AtomicU64,
+    /// Test-only upper-bound experiment (P0): see `JobLog::batch_intents`.
+    #[cfg(test)]
+    intent_batch: Mutex<Option<(usize, std::time::Duration)>>,
     directory: PathBuf,
     _lease: File,
     _pins: Vec<File>,
@@ -185,6 +188,8 @@ impl CopyJobs {
             legacy_sync: AtomicBool::new(false),
             #[cfg(test)]
             journal_syncs: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            intent_batch: Mutex::new(None),
             directory,
             _lease: lease,
             _pins: pins,
@@ -541,6 +546,8 @@ impl CopyJobs {
                 return;
             }
         };
+        #[cfg(test)]
+        log.batch_intents(*self.intent_batch.lock().unwrap_or_else(|p| p.into_inner()));
         let mut snapshot = initial(&header);
         let result = (|| {
             let mut reader = BufReader::new(read_file(
@@ -566,7 +573,10 @@ impl CopyJobs {
                         |source, destination| {
                             writer.borrow_mut().intent(source, destination)?;
                             // This barrier covers the previous results and the next intent.
-                            self.publish(&progress.borrow(), writer.borrow().durable_end());
+                            timed!(
+                                Publish,
+                                self.publish(&progress.borrow(), writer.borrow().durable_end())
+                            );
                             Ok(())
                         },
                         |item| {
@@ -577,7 +587,10 @@ impl CopyJobs {
                             value.counts.add(item.status);
                             value.outcome_count += 1;
                             if committed {
-                                self.publish(&value, writer.borrow().durable_end());
+                                timed!(
+                                    Publish,
+                                    self.publish(&value, writer.borrow().durable_end())
+                                );
                             }
                             Ok(())
                         },

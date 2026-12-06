@@ -1,6 +1,7 @@
 //! One durable intent at a time. Results share the next intent's barrier.
 use super::{Event, Snapshot, storage::record_bytes};
 use crate::domain::{Fault, FaultCode};
+use crate::platform::file_operations::phase_probe::timed;
 use std::{
     fs::File,
     io::{self, Seek, Write},
@@ -23,6 +24,12 @@ pub(super) struct JobLog<W: JournalIo> {
     poisoned: bool,
     legacy: bool,
     syncs: u64,
+    /// Test-only upper-bound experiment (P0): intents share a barrier until
+    /// this many are pending or the interval has passed. Never in a product build.
+    #[cfg(test)]
+    intent_batch: Option<(usize, Duration)>,
+    #[cfg(test)]
+    pending_intents: usize,
 }
 impl<W: JournalIo> JobLog<W> {
     pub fn new(mut io: W, legacy: bool) -> Result<Self, Fault> {
@@ -35,7 +42,16 @@ impl<W: JournalIo> JobLog<W> {
             poisoned: false,
             legacy,
             syncs: 0,
+            #[cfg(test)]
+            intent_batch: None,
+            #[cfg(test)]
+            pending_intents: 0,
         })
+    }
+    /// Test-only: lets intents skip their own barrier (see `intent_batch`).
+    #[cfg(test)]
+    pub fn batch_intents(&mut self, batch: Option<(usize, Duration)>) {
+        self.intent_batch = batch;
     }
     pub fn durable_end(&self) -> u64 {
         self.durable_end
@@ -51,12 +67,15 @@ impl<W: JournalIo> JobLog<W> {
         if self.poisoned {
             return Err(Fault::new(FaultCode::IoError));
         }
-        let result = (|| {
-            let bytes = record_bytes(event)?;
-            self.io.write_all(&bytes).map_err(Fault::from)?;
-            self.records += 1;
-            Ok(())
-        })();
+        let result = timed!(
+            JournalAppend,
+            (|| {
+                let bytes = record_bytes(event)?;
+                self.io.write_all(&bytes).map_err(Fault::from)?;
+                self.records += 1;
+                Ok(())
+            })()
+        );
         if result.is_err() {
             self.poisoned = true;
         }
@@ -73,6 +92,10 @@ impl<W: JournalIo> JobLog<W> {
             self.durable_end = end;
             self.records = 0;
             self.last_sync = Instant::now();
+            #[cfg(test)]
+            {
+                self.pending_intents = 0;
+            }
             Ok(())
         })();
         if result.is_err() {
@@ -85,7 +108,14 @@ impl<W: JournalIo> JobLog<W> {
             source: source.into(),
             destination: destination.into(),
         })?;
-        self.checkpoint()
+        #[cfg(test)]
+        if let Some((intents, interval)) = self.intent_batch {
+            self.pending_intents += 1;
+            if self.pending_intents < intents && self.last_sync.elapsed() < interval {
+                return Ok(());
+            }
+        }
+        timed!(IntentSync, self.checkpoint())
     }
     /// Returns true only when this result is covered by a successful barrier.
     pub fn result(&mut self, event: &Event) -> Result<bool, Fault> {
@@ -97,12 +127,20 @@ impl<W: JournalIo> JobLog<W> {
                 return Err(error.into());
             }
         };
+        // Test-only experiment: batched intents also hold results until the interval.
+        #[cfg(test)]
+        if self
+            .intent_batch
+            .is_some_and(|(_, interval)| self.last_sync.elapsed() < interval)
+        {
+            return Ok(false);
+        }
         if self.legacy
             || self.records >= 64
             || position.saturating_sub(self.durable_end) >= 65536
             || self.last_sync.elapsed() >= Duration::from_millis(250)
         {
-            self.checkpoint()?;
+            timed!(ResultSync, self.checkpoint())?;
             Ok(true)
         } else {
             Ok(false)
@@ -112,7 +150,7 @@ impl<W: JournalIo> JobLog<W> {
         self.append(&Event::Finished {
             snapshot: snapshot.clone(),
         })?;
-        self.checkpoint()
+        timed!(FinishSync, self.checkpoint())
     }
 }
 

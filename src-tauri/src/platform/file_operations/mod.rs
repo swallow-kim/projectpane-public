@@ -18,6 +18,7 @@ mod lane;
 mod message_pump;
 mod move_tree;
 mod move_tree_sink;
+pub(crate) mod phase_probe;
 mod preflight;
 mod prepare;
 mod progress;
@@ -65,3 +66,8 @@ mod wsl_tests;
 
 mod stream_copy;
 pub use stream_copy::copy_root;
+
+#[cfg(test)]
+pub(crate) mod bench_fixture;
+#[cfg(test)]
+mod fast_copy_bench;

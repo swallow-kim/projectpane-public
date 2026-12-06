@@ -1,5 +1,9 @@
 //! Explicit synthetic benchmark, never runs in the ordinary test suite.
 use super::*;
+use crate::platform::file_operations::{
+    bench_fixture::{self as fixture_kit, Shape, SourceSet},
+    phase_probe::{self, Phase},
+};
 use std::time::{Duration, Instant};
 
 #[derive(Serialize)]
@@ -263,6 +267,281 @@ fn journal_phase_fusion_benchmark() {
             let preserved_source = source_fixture.keep();
             panic!(
                 "benchmark failed: {error}; preserved source fixture: {preserved_source:?}; preserved target/journal fixture: {preserved_target:?}"
+            );
+        }
+    }
+}
+
+/// One measured P0 copy job.
+#[derive(Serialize)]
+struct P0Run {
+    run: usize,
+    elapsed_ms: f64,
+    journal_syncs: u64,
+    files_verified: usize,
+    sha256: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phases: Option<serde_json::Value>,
+}
+
+const P0_SEED: u64 = 0x5030_2026_1206_0600;
+
+/// Groups the recorder's phases into the brief's (a)-(e) and keeps each
+/// phase's own count and time.
+fn p0_phases(totals: &[phase_probe::Total], elapsed_ms: f64) -> serde_json::Value {
+    let ms = |phase: Phase| {
+        totals
+            .iter()
+            .find(|total| total.phase == phase)
+            .map_or(0.0, |total| total.nanos as f64 / 1e6)
+    };
+    let per_item = [
+        Phase::Enumerate,
+        Phase::CaptureChild,
+        Phase::OpenSource,
+        Phase::TargetProbe,
+        Phase::InspectBasic,
+        Phase::StreamCapture,
+        Phase::CreateTarget,
+        Phase::NamedStreamCopy,
+        Phase::StreamVerify,
+        Phase::ApplyBasic,
+    ];
+    let a = ms(Phase::IntentSync);
+    let b = ms(Phase::ResultSync) + ms(Phase::FinishSync);
+    let c = ms(Phase::DataCopy) + ms(Phase::TargetFlush);
+    let d: f64 = per_item.iter().map(|&phase| ms(phase)).sum();
+    let e = elapsed_ms - a - b - c - d;
+    let percent = |value: f64| 100.0 * value / elapsed_ms.max(f64::MIN_POSITIVE);
+    serde_json::json!({
+        "groups_ms": {
+            "a_intent_sync": a,
+            "b_result_and_finish_sync": b,
+            "c_data_copy_and_target_flush": c,
+            "d_per_item_metadata": d,
+            "e_rest": e,
+        },
+        "groups_percent": {
+            "a_intent_sync": percent(a),
+            "b_result_and_finish_sync": percent(b),
+            "c_data_copy_and_target_flush": percent(c),
+            "d_per_item_metadata": percent(d),
+            "e_rest": percent(e),
+        },
+        "e_known_ms": {
+            "journal_append": ms(Phase::JournalAppend),
+            "publish": ms(Phase::Publish),
+            "unattributed": e - ms(Phase::JournalAppend) - ms(Phase::Publish),
+        },
+        "phases": totals
+            .iter()
+            .map(|total| serde_json::json!({
+                "phase": format!("{:?}", total.phase),
+                "calls": total.calls,
+                "ms": total.nanos as f64 / 1e6,
+                "percent": percent(total.nanos as f64 / 1e6),
+                "container": total.phase == Phase::EntryTotal,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn p0_settled(jobs: &CopyJobs, id: &str) -> Result<Snapshot, String> {
+    let started = Instant::now();
+    loop {
+        let snapshot = jobs.snapshot(id).map_err(failure)?;
+        if !snapshot.status.active() {
+            return Ok(snapshot);
+        }
+        if started.elapsed() > Duration::from_secs(1800) {
+            let _ = jobs.cancel(id);
+            return Err(format!(
+                "benchmark timed out; cancellation requested for {id}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn p0_run(
+    set: &SourceSet,
+    target_base: &Path,
+    journal_base: &Path,
+    run: usize,
+    phases: bool,
+    batch: Option<(usize, Duration)>,
+) -> Result<P0Run, String> {
+    let target = target_base.join(format!("target-{run:02}"));
+    let data = journal_base.join(format!("journal-{run:02}"));
+    fs::create_dir(&target).map_err(failure)?;
+    let jobs = CopyJobs::open(&data, None).map_err(failure)?;
+    *jobs.intent_batch.lock().map_err(failure)? = batch;
+    let capture = jobs.begin_capture().map_err(failure)?;
+    jobs.append(
+        &capture.id,
+        vec![set.root.to_str().ok_or("source path is not UTF-8")?.into()],
+    )
+    .map_err(failure)?;
+    jobs.seal(&capture.id).map_err(failure)?;
+    let destination = target
+        .to_str()
+        .ok_or("target path is not UTF-8")?
+        .to_owned();
+    fixture_kit::settle();
+    let session = phases.then(phase_probe::Session::start);
+    let timer = Instant::now();
+    let started = jobs
+        .begin(BeginJob {
+            capture_id: capture.id,
+            destination,
+            project_id: None,
+            conflict_policy: ConflictPolicy::Fail,
+            name: None,
+        })
+        .map_err(failure)?;
+    let terminal = p0_settled(&jobs, &started.id)?;
+    let elapsed_ms = timer.elapsed().as_secs_f64() * 1000.0;
+    let totals = session.map(phase_probe::Session::finish);
+    let folders = set.folders.len() as u64 + 1;
+    if terminal.status != CopyStatus::Succeeded
+        || !terminal.journal_saved
+        || terminal.failure.is_some()
+        || terminal.counts.changed != set.files.len() as u64 + 2 * folders
+        || terminal.counts.failed != 0
+        || terminal.counts.unknown != 0
+        || terminal.counts.skipped != 0
+    {
+        return Err(format!("invalid terminal snapshot {terminal:?}"));
+    }
+    // Verify outside the timer: every target file against its source SHA-256.
+    let files_verified = fixture_kit::verify_tree(set, &target.join("source"))?;
+    let release = Instant::now();
+    while Arc::strong_count(&jobs) != 1 {
+        if release.elapsed() > Duration::from_secs(5) {
+            return Err("terminal worker did not release its lease".into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let journal_syncs = jobs.journal_syncs.load(Ordering::Acquire);
+    drop(jobs);
+    let reopened = CopyJobs::open(&data, None).map_err(failure)?;
+    let persisted = reopened.snapshot(&started.id).map_err(failure)?;
+    if persisted.status != terminal.status
+        || persisted.counts != terminal.counts
+        || persisted.outcome_count != terminal.outcome_count
+        || !persisted.journal_saved
+    {
+        return Err(format!("reopened snapshot differs: {persisted:?}"));
+    }
+    Ok(P0Run {
+        run,
+        elapsed_ms,
+        journal_syncs,
+        files_verified,
+        sha256: "PASS",
+        phases: totals.map(|totals| p0_phases(&totals, elapsed_ms)),
+    })
+}
+
+/// P0 baseline, phase split and batched-intent experiment for one set. Run by
+/// hand, one invocation per set:
+/// - `PROJECTPANE_COPY_BENCH_ROOT`: existing target base (fresh child per run)
+/// - `PROJECTPANE_COPY_BENCH_SOURCE_ROOT`: existing source base (default: target base)
+/// - `PROJECTPANE_COPY_BENCH_JOURNAL_ROOT`: local journal base (default: target base)
+/// - `PROJECTPANE_COPY_BENCH_COUNT` (600), `_SIZE` bytes (4096), `_SHAPE` (`flat`/`tree`), `_RUNS` (3)
+/// - `PROJECTPANE_COPY_BENCH_PHASES=1`: record the test-only phase split
+/// - `PROJECTPANE_COPY_BENCH_INTENT_BATCH=<intents>:<ms>`: test-only batched intents
+#[test]
+#[ignore = "requires explicit PROJECTPANE_COPY_BENCH_ROOT synthetic storage base"]
+fn copy_job_p0_benchmark() {
+    let base = fixture_kit::env_base("PROJECTPANE_COPY_BENCH_ROOT")
+        .expect("set PROJECTPANE_COPY_BENCH_ROOT to an existing absolute target base");
+    let source_base =
+        fixture_kit::env_base("PROJECTPANE_COPY_BENCH_SOURCE_ROOT").unwrap_or_else(|| base.clone());
+    let journal_base = fixture_kit::env_base("PROJECTPANE_COPY_BENCH_JOURNAL_ROOT")
+        .unwrap_or_else(|| base.clone());
+    let count =
+        fixture_kit::env_number("PROJECTPANE_COPY_BENCH_COUNT", 600).clamp(1, 4096) as usize;
+    let size = fixture_kit::env_number("PROJECTPANE_COPY_BENCH_SIZE", 4096);
+    let runs = fixture_kit::env_number("PROJECTPANE_COPY_BENCH_RUNS", 3).clamp(1, 9) as usize;
+    let shape = Shape::from_env(
+        std::env::var("PROJECTPANE_COPY_BENCH_SHAPE")
+            .ok()
+            .as_deref(),
+    );
+    let phases = std::env::var("PROJECTPANE_COPY_BENCH_PHASES").is_ok_and(|value| value == "1");
+    let batch = std::env::var("PROJECTPANE_COPY_BENCH_INTENT_BATCH")
+        .ok()
+        .map(|value| {
+            let (intents, ms) = value
+                .split_once(':')
+                .expect("PROJECTPANE_COPY_BENCH_INTENT_BATCH is <intents>:<ms>");
+            (
+                intents.parse::<usize>().expect("batch intents").max(1),
+                Duration::from_millis(ms.parse().expect("batch milliseconds")),
+            )
+        });
+    let target_fixture = tempfile::Builder::new()
+        .prefix("pp-p0-target-")
+        .tempdir_in(&base)
+        .expect("create target fixture");
+    let journal_fixture = tempfile::Builder::new()
+        .prefix("pp-p0-journal-")
+        .tempdir_in(&journal_base)
+        .expect("create journal fixture");
+    let source_fixture = tempfile::Builder::new()
+        .prefix("pp-p0-source-")
+        .tempdir_in(&source_base)
+        .expect("create source fixture");
+    let result = (|| -> Result<serde_json::Value, String> {
+        let set = fixture_kit::create_source(source_fixture.path(), shape, count, size, P0_SEED)
+            .map_err(failure)?;
+        let mut measured = Vec::with_capacity(runs);
+        for run in 1..=runs {
+            measured.push(p0_run(
+                &set,
+                target_fixture.path(),
+                journal_fixture.path(),
+                run,
+                phases,
+                batch,
+            )?);
+        }
+        let elapsed: Vec<f64> = measured.iter().map(|m| m.elapsed_ms).collect();
+        let median_ms = fixture_kit::median(&elapsed);
+        Ok(serde_json::json!({
+            "schema": 1,
+            "benchmark": "copy_job_p0",
+            "shape": shape.name(),
+            "files": count,
+            "folders_below_root": set.folders.len(),
+            "file_bytes": size,
+            "total_bytes": set.bytes,
+            "source_base": fixture_kit::redact(&source_base),
+            "target_base": fixture_kit::redact(&base),
+            "journal_base": fixture_kit::redact(&journal_base),
+            "phases_recorded": phases,
+            "settle_ms_before_each_run": fixture_kit::env_number("PROJECTPANE_COPY_BENCH_SETTLE_MS", 0),
+            "intent_batch": batch.map(|(intents, interval)| serde_json::json!({
+                "intents": intents,
+                "interval_ms": interval.as_millis() as u64,
+            })),
+            "timing_scope": "begin through durable terminal snapshot; fixture creation, SHA-256 verification and journal reopen excluded",
+            "cache_caveat": "source written and hashed just before the runs, so it is in the OS cache; target and journal are fresh per run",
+            "runs": measured,
+            "median_elapsed_ms": median_ms,
+            "median_ms_per_file": median_ms / count as f64,
+            "all_sha256_pass": true,
+        }))
+    })();
+    match result {
+        Ok(report) => println!("P0-JSON {report}"),
+        Err(error) => {
+            let target = target_fixture.keep();
+            let journal = journal_fixture.keep();
+            let source = source_fixture.keep();
+            panic!(
+                "P0 benchmark failed: {error}; preserved fixtures: {source:?}, {target:?}, {journal:?}"
             );
         }
     }
