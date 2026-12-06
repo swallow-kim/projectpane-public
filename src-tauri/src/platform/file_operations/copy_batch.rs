@@ -2,7 +2,9 @@
 //! nothing. `apply_entry` and `finalize_folder` run only after the batch's
 //! intents are durable.
 use super::{
-    capture_source, guarded_io,
+    capture_source,
+    child_listing::Listing,
+    guarded_io,
     phase_probe::timed,
     stream_copy::{
         E_ABORT, E_FAIL, NamedStream, apply_basic, cancelled, capture_streams, copy_bytes,
@@ -12,7 +14,7 @@ use super::{
 };
 use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
 use std::{
-    fs::{self, File, ReadDir},
+    fs::{self, File},
     path::Path,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -115,11 +117,11 @@ pub(super) fn prepare_entry(
 pub(super) struct CreatedFolder {
     pub source: OperationSource,
     pub basic: FILE_BASIC_INFO,
-    /// Pins the source folder until its children finish.
-    #[allow(dead_code)] // read from Task 4 (listing by handle)
+    /// Pins the source folder until its children finish. The folder is listed
+    /// through it and its children are opened relative to it.
     pub pin: File,
     pub target: Arc<TargetFolder>,
-    pub listing: ReadDir,
+    pub listing: Listing,
 }
 
 /// One applied entry: its outcome, the folder to descend into, and the error
@@ -221,18 +223,9 @@ pub(super) fn apply_entry(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8
             error: None,
         };
     }
-    let listing = match timed!(Enumerate, fs::read_dir(&source.path)) {
-        Ok(listing) => listing,
-        Err(error) => {
-            return stopped(
-                &source,
-                &target_path,
-                ItemStatus::Unknown,
-                E_FAIL,
-                error.into(),
-            );
-        }
-    };
+    // Queries nothing: a listing error surfaces from the first `Listing::next`,
+    // where the traversal reports this folder as today's `read_dir` failure did.
+    let listing = Listing::new(&source.path);
     Applied {
         outcome: outcome(&source, &target_path, ItemStatus::Changed, 0),
         folder: Some(CreatedFolder {

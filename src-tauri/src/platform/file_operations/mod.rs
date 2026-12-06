@@ -64,6 +64,9 @@ mod tree_boundary_tests;
 #[cfg(test)]
 mod wsl_tests;
 
+mod child_listing;
+#[cfg(test)]
+mod child_listing_tests;
 mod copy_batch;
 #[cfg(test)]
 mod copy_batch_tests;

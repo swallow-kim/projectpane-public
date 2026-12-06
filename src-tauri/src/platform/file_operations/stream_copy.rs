@@ -4,7 +4,7 @@
 //! records, and treat any returned error (including callback failure) as an
 //! incomplete operation.
 use super::{
-    capture_source,
+    child_listing::{ListedChild, open_child},
     copy_batch::{
         BATCH_HANDLE_LIMIT, CreatedFolder, Entry, INTENT_BATCH_LIMIT, INTENT_BATCH_WINDOW,
         Prepared, TargetFolder, aborted, apply_entry, finalize_folder, prepare_entry,
@@ -16,7 +16,7 @@ use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
 use std::{
     cell::Cell,
     collections::HashSet,
-    fs::{DirEntry, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{Read, Write},
     mem::size_of,
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
@@ -266,12 +266,12 @@ fn copy_root_inner(
         let frame = stack
             .last_mut()
             .expect("an unexhausted traversal has a frame");
-        let Some(listed) = timed!(Enumerate, frame.listing.next()) else {
+        let Some(listed) = timed!(Enumerate, frame.listing.next(&frame.pin)) else {
             let finished = stack.pop().expect("nonempty DFS stack");
             batch.push(Item::Finalize(Box::new(finished)));
             continue;
         };
-        match prepare_child(listed, &frame.target, depth, skip_existing) {
+        match prepare_child(listed, frame, depth, skip_existing) {
             Ok(entry) => batch.push(entry.into()),
             Err((error, failed)) => {
                 // Release every pin of the discarded batch before reporting.
@@ -303,41 +303,44 @@ fn open_and_prepare(
         })
 }
 
-/// Captures and prepares one listed child. Task 4 replaces this with
-/// handle-relative listing and opening.
+/// Opens one listed child relative to its pinned parent and prepares it.
 fn prepare_child(
-    listed: std::io::Result<DirEntry>,
-    parent: &Arc<TargetFolder>,
+    listed: Result<ListedChild, Fault>,
+    folder: &CreatedFolder,
     depth: usize,
     skip_existing: bool,
 ) -> Result<Entry, PrepareFailure> {
-    let listed = listed.map_err(|error| (Fault::from(error), None))?;
-    let path = listed.path();
-    let name = listed.file_name();
-    let child_path = path_text(&path).map_err(|error| (error, None))?;
-    let child = match timed!(CaptureChild, capture_source(child_path)) {
-        Ok(child) => child,
-        Err(error) => {
-            let target = Path::new(&parent.path).join(&name);
-            let target = path_text(&target).map_err(|error| (error, None))?;
-            return Err((
-                error,
-                Some(ItemOutcome {
-                    source: child_path.to_owned(),
-                    destination: Some(target.to_owned()),
-                    status: ItemStatus::Failed,
-                    hresult: E_FAIL,
-                }),
-            ));
-        }
-    };
+    // A listing error reports the folder as today's failed `read_dir` did: its
+    // children may be partial. No intent is pending at this point, so this
+    // intent-less outcome is valid in the journal.
+    let listed = listed.map_err(|error| {
+        let failed = outcome(
+            &folder.source,
+            &folder.target.path,
+            ItemStatus::Unknown,
+            E_FAIL,
+        );
+        (error, Some(failed))
+    })?;
+    let target = Path::new(&folder.target.path).join(&listed.name);
+    let target = path_text(&target).map_err(|error| (error, None))?;
+    let (child, input) = open_child(&folder.pin, &folder.source, &listed).map_err(|error| {
+        let source = Path::new(&folder.source.path).join(&listed.name);
+        let failed = path_text(&source).ok().map(|source| ItemOutcome {
+            source: source.to_owned(),
+            destination: Some(target.to_owned()),
+            status: ItemStatus::Failed,
+            hresult: E_FAIL,
+        });
+        (error, failed)
+    })?;
     if child.kind == EntryKind::Folder && depth >= MAX_DEPTH {
         return Err((Fault::new(FaultCode::ResourceLimit), None));
     }
-    let leaf = name
-        .to_str()
-        .ok_or((Fault::new(FaultCode::InvalidPath), None))?;
-    open_and_prepare(&child, parent, leaf, skip_existing)
+    prepare_entry(&child, input, &folder.target, &listed.name, skip_existing).map_err(|error| {
+        let failed = outcome(&child, target, ItemStatus::Failed, E_FAIL);
+        (error, Some(failed))
+    })
 }
 
 /// Makes the batch's intents durable through `on_intents`, then applies its
@@ -570,7 +573,8 @@ pub(super) fn capture_streams(
             handle,
         });
     }
-    // All captured ADS remain deny-write/delete until the file outcome callback.
+    // All captured ADS remain deny-write/delete until the entry is applied and
+    // verified.
     verify_source_streams(source, primary, basic, &streams)?;
     Ok(streams)
 }
@@ -666,6 +670,7 @@ pub(super) fn copy_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::file_operations::capture_source;
     use std::fs;
     #[test]
     fn stream_queries_preserve_local_and_unc_names_in_extended_namespace() {

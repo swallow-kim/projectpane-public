@@ -121,6 +121,66 @@ pub(super) fn create_stream(
 }
 
 fn create_named(parent: &File, name: &[u16], folder: bool) -> Result<File, Fault> {
+    // FILE_CREATE atomically refuses existing entries.
+    relative(
+        parent,
+        name,
+        FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES | if folder { 0 } else { FILE_GENERIC_WRITE },
+        FILE_SHARE_READ,
+        FILE_CREATE,
+        if folder {
+            FILE_DIRECTORY_FILE
+        } else {
+            FILE_NON_DIRECTORY_FILE
+        },
+        status_fault,
+    )
+}
+
+/// Opens the existing entry `name` directly under `parent`, never following a
+/// reparse point. `SYNCHRONIZE` is always added: NtCreateFile refuses
+/// synchronous I/O without it.
+pub(super) fn open_named(
+    parent: &File,
+    name: &[u16],
+    access: u32,
+    share: u32,
+) -> Result<File, Fault> {
+    relative(
+        parent,
+        name,
+        access | SYNCHRONIZE,
+        share,
+        FILE_OPEN,
+        FILE_OPEN_FOR_BACKUP_INTENT,
+        |status| match status {
+            // STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND
+            0xc0000034 | 0xc000003a => Fault::new(FaultCode::NotFound),
+            status => status_fault(status),
+        },
+    )
+}
+
+fn status_fault(status: u32) -> Fault {
+    Fault::new(match status {
+        0xc0000035 => FaultCode::DestinationExists,
+        0xc00000bb | 0xc0000010 | 0xc0000002 => FaultCode::UnsupportedProvider,
+        0xc0000022 => FaultCode::AccessDenied,
+        _ => FaultCode::IoError,
+    })
+}
+
+/// One synchronous NtCreateFile of `name` relative to `parent` that never
+/// follows a reparse point. `fault` maps a failing NTSTATUS.
+fn relative(
+    parent: &File,
+    name: &[u16],
+    access: u32,
+    share: u32,
+    disposition: u32,
+    options: u32,
+    fault: impl FnOnce(u32) -> Fault,
+) -> Result<File, Fault> {
     if name.len() > 32767 {
         return Err(Fault::new(FaultCode::ResourceLimit));
     }
@@ -139,36 +199,27 @@ fn create_named(parent: &File, name: &[u16], folder: bool) -> Result<File, Fault
     };
     let mut io = IO_STATUS_BLOCK::default();
     let mut handle = std::ptr::null_mut();
-    // SAFETY: synchronous call; parent and UTF-16 single leaf stay live. FILE_CREATE
-    // atomically refuses existing entries. No path resolution below the parent.
+    // SAFETY: synchronous call; the borrowed parent handle, the owned UTF-16
+    // name buffer (at most 32767 units, so its byte length fits u16), `text` and
+    // `attributes` all outlive it and nothing retains them. Resolution starts at
+    // the parent, and FILE_OPEN_REPARSE_POINT never follows a reparse point.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
-            FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES | if folder { 0 } else { FILE_GENERIC_WRITE },
+            access,
             &attributes,
             &mut io,
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ,
-            FILE_CREATE,
-            FILE_SYNCHRONOUS_IO_NONALERT
-                | FILE_OPEN_REPARSE_POINT
-                | if folder {
-                    FILE_DIRECTORY_FILE
-                } else {
-                    FILE_NON_DIRECTORY_FILE
-                },
+            share,
+            disposition,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | options,
             std::ptr::null(),
             0,
         )
     };
     if status < 0 {
-        return Err(Fault::new(match status as u32 {
-            0xc0000035 => FaultCode::DestinationExists,
-            0xc00000bb | 0xc0000010 | 0xc0000002 => FaultCode::UnsupportedProvider,
-            0xc0000022 => FaultCode::AccessDenied,
-            _ => FaultCode::IoError,
-        }));
+        return Err(fault(status as u32));
     }
     // SAFETY: successful NtCreateFile transfers one unique owned handle.
     Ok(unsafe { File::from_raw_handle(handle) })
