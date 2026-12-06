@@ -9,6 +9,12 @@
 use super::{
     bench_fixture::{self as kit, Shape, SourceSet},
     capture_source, copy_root,
+    copy_scheduler::{CopySink, EnginePlan, copy_roots_with, detect_plan},
+    volume_profile::VolumeKey,
+};
+use crate::domain::{
+    Fault,
+    operations::{ItemOutcome, OperationSource},
 };
 use serde_json::{Value, json};
 use std::{
@@ -392,10 +398,8 @@ fn plan(source: &Path, target: &Path) -> Result<(Vec<Job>, &'static str), String
     Ok((jobs, how))
 }
 
-/// Copies `jobs` with `CopyFile2` on `workers` threads. `flush` also opens
-/// each finished target and flushes it before the next job (the durability
-/// the product's `stream_copy` gives every file).
-fn run_jobs(jobs: &[Job], workers: usize, flush: bool) -> Result<(), String> {
+/// Copies `jobs` with `CopyFile2` on `workers` threads.
+fn run_jobs(jobs: &[Job], workers: usize) -> Result<(), String> {
     let next = AtomicUsize::new(0);
     let failure = Mutex::new(None::<String>);
     let stop = AtomicBool::new(false);
@@ -407,22 +411,11 @@ fn run_jobs(jobs: &[Job], workers: usize, flush: bool) -> Result<(), String> {
                         return;
                     };
                     let copied = copy_file2(&job.source, &job.target, job.expected);
-                    let flushed = || -> io::Result<()> {
-                        OpenOptions::new()
-                            .write(true)
-                            .share_mode(7)
-                            .open(&job.target)?
-                            .sync_all()
-                    };
                     let error = if !copied.kept() {
                         Some(format!(
                             "{}: hresult {:#010x}, checked {}, changed {}",
                             job.source, copied.hresult, copied.checked, copied.changed
                         ))
-                    } else if flush {
-                        flushed()
-                            .err()
-                            .map(|e| format!("{}: flush {e}", job.target))
                     } else {
                         None
                     };
@@ -442,15 +435,31 @@ fn run_jobs(jobs: &[Job], workers: usize, flush: bool) -> Result<(), String> {
     }
 }
 
-/// One journal-less engine.
+/// A `CopySink` that records nothing.
+struct NoopSink;
+
+impl CopySink for NoopSink {
+    fn intents(&self, _: &[(&str, &str)]) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn outcome(&self, _: ItemOutcome) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn root_done(&self, _: u64) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// One journal-less engine, or the product engine with a no-op sink.
 #[derive(Clone, Copy)]
 enum Engine {
-    /// The product `copy_root` with no-op callbacks: no journal and no per-file flush.
+    /// The product `copy_root`: one worker, no journal, no per-file flush.
     Stream,
-    /// `CopyFile2` on N workers, no flush.
+    /// `CopyFile2` on N workers, no journal.
     CopyFile2(usize),
-    /// `CopyFile2` on N workers, each target flushed after its copy.
-    CopyFile2Flush(usize),
+    /// The product `copy_roots` on N workers with a no-op sink, and the
+    /// detected volume profiles.
+    Product(usize),
 }
 
 impl Engine {
@@ -460,7 +469,7 @@ impl Engine {
         match name {
             "stream" => Self::Stream,
             "cf2" => Self::CopyFile2(workers),
-            "cf2flush" => Self::CopyFile2Flush(workers),
+            "engine" => Self::Product(workers),
             other => panic!("unknown engine {other}"),
         }
     }
@@ -469,7 +478,7 @@ impl Engine {
         match self {
             Self::Stream => "stream_copy:1".into(),
             Self::CopyFile2(workers) => format!("copyfile2:{workers}"),
-            Self::CopyFile2Flush(workers) => format!("copyfile2+flush:{workers}"),
+            Self::Product(workers) => format!("engine:{workers}"),
         }
     }
 
@@ -493,10 +502,37 @@ impl Engine {
                 .map_err(|e| format!("{:?}", e.code))?;
                 Ok("read_dir")
             }
-            Self::CopyFile2(workers) | Self::CopyFile2Flush(workers) => {
+            Self::CopyFile2(workers) => {
                 let (jobs, how) = plan(&set.root, &target.join("source"))?;
-                run_jobs(&jobs, workers, matches!(self, Self::CopyFile2Flush(_)))?;
+                run_jobs(&jobs, workers)?;
                 Ok(how)
+            }
+            Self::Product(workers) => {
+                let source = capture_source(set.root.to_str().ok_or("utf-8")?)
+                    .map_err(|e| format!("{:?}", e.code))?;
+                let destination = capture_source(target.to_str().ok_or("utf-8")?)
+                    .map_err(|e| format!("{:?}", e.code))?;
+                let detected = detect_plan(&source, &destination);
+                let planner = |_: &OperationSource| {
+                    (
+                        Some(VolumeKey::new("bench", 0)),
+                        EnginePlan {
+                            workers,
+                            ..detected
+                        },
+                    )
+                };
+                let (result, _) = copy_roots_with(
+                    &mut std::iter::once(Ok::<_, Fault>(source)),
+                    &destination,
+                    None,
+                    false,
+                    &AtomicBool::new(false),
+                    &NoopSink,
+                    &planner,
+                );
+                result.map_err(|e| format!("{:?}", e.code))?;
+                Ok("handle_query")
             }
         }
     }
@@ -506,7 +542,7 @@ impl Engine {
 /// - `PROJECTPANE_COPY_BENCH_ROOT`: existing target base (fresh child per run)
 /// - `PROJECTPANE_COPY_BENCH_SOURCE_ROOT`: existing source base (default: target base)
 /// - `PROJECTPANE_COPY_BENCH_COUNT` (600), `_SIZE` (4096), `_SHAPE` (`flat`/`tree`), `_RUNS` (3)
-/// - `PROJECTPANE_COPY_BENCH_ENGINES`: comma list of `stream`, `cf2:<n>`, `cf2flush:<n>`
+/// - `PROJECTPANE_COPY_BENCH_ENGINES`: comma list of `stream`, `cf2:<n>`, `engine:<n>`
 ///
 /// Engines alternate within each run so cache and order effects spread evenly.
 #[test]

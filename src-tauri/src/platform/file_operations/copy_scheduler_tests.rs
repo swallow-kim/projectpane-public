@@ -3,9 +3,9 @@
 //! first failure stops new intents, and roots finish in capture order.
 use super::{
     capture_source,
-    copy_scheduler::{CopySink, EnginePlan, RunStats, copy_roots_with},
+    copy_scheduler::{CopySink, EnginePlan, RunStats, copy_roots_with, detect_plan},
     stream_copy::{E_ABORT, E_FAIL, apply_basic, read_basic},
-    volume_profile::VolumeKey,
+    volume_profile::{VolumeKey, VolumeKind},
 };
 use crate::domain::{
     Fault, FaultCode,
@@ -740,4 +740,15 @@ fn roots_on_different_volume_keys_run_as_separate_plans() {
         .map(|&(_, thread)| thread)
         .collect();
     assert_eq!(threads.len(), 1);
+}
+
+#[test]
+fn detect_plan_for_temp_to_temp_uses_local_ntfs_profiles() {
+    let source = Fixture::new();
+    let destination = Fixture::new();
+    source.write("a.txt", b"a");
+    let plan = detect_plan(&source.source("a.txt"), &destination.target);
+    assert_eq!(plan.destination.unwrap().kind, VolumeKind::LocalNtfs);
+    assert_eq!(plan.source.unwrap().kind, VolumeKind::LocalNtfs);
+    assert!([1, 8].contains(&plan.workers), "workers {}", plan.workers);
 }

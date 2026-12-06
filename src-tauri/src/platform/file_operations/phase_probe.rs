@@ -50,21 +50,27 @@ mod recorder {
         JournalAppend,
         /// Publishing a snapshot to the in-memory job table.
         Publish,
-        /// (c) The unnamed stream's 1 MiB Read/Write loop.
+        /// (c) The byte loop for the unnamed stream, or the whole `CopyFile2` call,
+        /// which also copies the named streams it copies.
         DataCopy,
-        /// (d) `ReadDir::next` in the traversal.
+        /// (d) `Listing::next`: the handle-based directory query or its `read_dir`
+        /// fallback.
         Enumerate,
-        /// (d) `capture_source` of each child the traversal found.
+        /// (d) Opening a child by path (`capture_source`), which only the `read_dir`
+        /// fallback does.
         CaptureChild,
-        /// (d) `guarded_io::open` of the source, including its identity recheck.
+        /// (d) Opening the source: `guarded_io::open_named` relative to its parent
+        /// (or `guarded_io::open` for a path-captured child), with its identity.
         OpenSource,
-        /// (d) The occupied-target check.
+        /// (d) The occupied-target check (`symlink_metadata`), and the probe after a
+        /// `CopyFile2` failure.
         TargetProbe,
         /// (d) `inspect_basic` of the opened source.
         InspectBasic,
         /// (d) ADS inventory and stream handles before the copy.
         StreamCapture,
-        /// (d) Creating the target relative to its parent, and its identity.
+        /// (d) Creating the target relative to its parent, and its identity; also
+        /// post-check 1's reopen of the `CopyFile2` target and the parent `info`.
         CreateTarget,
         /// (d) Copying named streams.
         NamedStreamCopy,
@@ -72,12 +78,9 @@ mod recorder {
         StreamVerify,
         /// (d) `apply_basic` on a file or a finished folder.
         ApplyBasic,
-        /// `copy_entry` as a whole, including callbacks and handle closes. A
-        /// container: never summed with the phases above.
-        EntryTotal,
     }
 
-    pub(crate) const PHASES: [Phase; 17] = [
+    pub(crate) const PHASES: [Phase; 16] = [
         Phase::IntentSync,
         Phase::ResultSync,
         Phase::FinishSync,
@@ -94,7 +97,6 @@ mod recorder {
         Phase::NamedStreamCopy,
         Phase::StreamVerify,
         Phase::ApplyBasic,
-        Phase::EntryTotal,
     ];
 
     static ENABLED: AtomicBool = AtomicBool::new(false);

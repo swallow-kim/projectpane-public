@@ -132,14 +132,49 @@ pub fn copy_roots(
                 .or_insert_with(|| source_profile(root)),
             None => source_profile(root),
         };
-        let plan = EnginePlan {
-            workers: workers(source.as_ref(), destination_profile.as_ref()),
-            source,
-            destination: destination_profile,
-        };
-        (key, plan)
+        (key, engine_plan(source, destination_profile))
     };
     copy_planned(roots, request, target, &planner).0
+}
+
+/// The plan for a source and destination profile; `copy_roots` and
+/// `detect_plan` both build theirs here.
+fn engine_plan(source: Option<VolumeProfile>, destination: Option<VolumeProfile>) -> EnginePlan {
+    EnginePlan {
+        workers: workers(source.as_ref(), destination.as_ref()),
+        source,
+        destination,
+    }
+}
+
+/// The plan `copy_roots` makes for a copy of `source` into `destination`.
+#[cfg(test)]
+pub(super) fn detect_plan(source: &OperationSource, destination: &OperationSource) -> EnginePlan {
+    let destination = open_destination(destination)
+        .ok()
+        .and_then(|target| profile(&target.path, &target.handle).ok());
+    engine_plan(source_profile(source), destination)
+}
+
+/// `detect_plan` as the benchmarks print it.
+#[cfg(test)]
+pub(crate) fn plan_summary(
+    source: &OperationSource,
+    destination: &OperationSource,
+) -> serde_json::Value {
+    let plan = detect_plan(source, destination);
+    let copyfile2 = match (&plan.source, &plan.destination) {
+        (Some(source), Some(destination)) => {
+            super::volume_profile::use_copyfile2(source, destination, false)
+        }
+        _ => false,
+    };
+    serde_json::json!({
+        "workers": plan.workers,
+        "source_kind": plan.source.map(|profile| format!("{:?}", profile.kind)),
+        "destination_kind": plan.destination.map(|profile| format!("{:?}", profile.kind)),
+        "copyfile2": copyfile2,
+    })
 }
 
 /// `copy_roots` with the caller's planner, returning the copy's peaks too.

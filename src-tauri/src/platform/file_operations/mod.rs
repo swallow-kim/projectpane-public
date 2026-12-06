@@ -80,6 +80,8 @@ mod copy_scheduler;
 #[cfg(test)]
 mod copy_scheduler_tests;
 mod stream_copy;
+#[cfg(test)]
+pub(crate) use copy_scheduler::plan_summary;
 pub use copy_scheduler::{CopySink, copy_roots};
 pub use stream_copy::copy_root;
 

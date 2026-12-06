@@ -2,7 +2,9 @@
 use super::*;
 use crate::platform::file_operations::{
     bench_fixture::{self as fixture_kit, Shape, SourceSet},
+    capture_source,
     phase_probe::{self, Phase},
+    plan_summary,
 };
 use std::time::{Duration, Instant};
 
@@ -340,7 +342,6 @@ fn p0_phases(totals: &[phase_probe::Total], elapsed_ms: f64) -> serde_json::Valu
                 "calls": total.calls,
                 "ms": total.nanos as f64 / 1e6,
                 "percent": percent(total.nanos as f64 / 1e6),
-                "container": total.phase == Phase::EntryTotal,
             }))
             .collect::<Vec<_>>(),
     })
@@ -482,6 +483,10 @@ fn copy_job_p0_benchmark() {
     let result = (|| -> Result<serde_json::Value, String> {
         let set = fixture_kit::create_source(source_fixture.path(), shape, count, size, P0_SEED)
             .map_err(failure)?;
+        let plan = plan_summary(
+            &capture_source(set.root.to_str().ok_or("utf-8")?).map_err(failure)?,
+            &capture_source(target_fixture.path().to_str().ok_or("utf-8")?).map_err(failure)?,
+        );
         let mut measured = Vec::with_capacity(runs);
         for run in 1..=runs {
             measured.push(p0_run(
@@ -505,6 +510,7 @@ fn copy_job_p0_benchmark() {
             "source_base": fixture_kit::redact(&source_base),
             "target_base": fixture_kit::redact(&base),
             "journal_base": fixture_kit::redact(&journal_base),
+            "plan": plan,
             "phases_recorded": phases,
             "settle_ms_before_each_run": fixture_kit::env_number("PROJECTPANE_COPY_BENCH_SETTLE_MS", 0),
             "timing_scope": "begin through durable terminal snapshot; fixture creation, SHA-256 verification and journal reopen excluded",
