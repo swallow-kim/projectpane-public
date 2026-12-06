@@ -1,5 +1,6 @@
 //! D2: one file's bytes copied with `CopyFile2`, only where the volume pair is
-//! proven safe (`volume_profile::use_copyfile2`). It never copies over an
+//! proven safe (`volume_profile::use_copyfile2`) and the file has at least
+//! `COPYFILE2_MIN_BYTES`. It never copies over an
 //! existing target (`COPY_FILE_FAIL_IF_EXISTS` is the only flag) and only from
 //! the captured source: the handle `CopyFile2` opened is checked against the
 //! captured identity at `STREAM_STARTED` of stream 1. A copy whose source was
@@ -42,6 +43,9 @@ use windows_sys::Win32::{
     System::Threading::GetCurrentProcess,
 };
 
+/// Smaller files take the byte loop: below this, CopyFile2's fixed per-file
+/// cost plus its checks exceeds the byte loop's (600 x 4 KiB: 646 vs 575 ms).
+pub(super) const COPYFILE2_MIN_BYTES: u64 = 64 * 1024;
 /// `E_CHANGED_STATE`: the copied source is not known to be the captured one.
 pub(super) const E_CHANGED_STATE: i32 = 0x8000_000C_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)`.

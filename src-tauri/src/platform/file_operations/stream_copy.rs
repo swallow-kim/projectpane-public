@@ -293,11 +293,13 @@ pub(super) fn stream_inventory(
     }
     result
 }
+/// Pins the source's named streams and verifies the source, returning the
+/// streams and the primary stream's size that the verification read.
 pub(super) fn capture_streams(
     source: &OperationSource,
     primary: &File,
     basic: &FILE_BASIC_INFO,
-) -> Result<Vec<NamedStream>, Fault> {
+) -> Result<(Vec<NamedStream>, u64), Fault> {
     let inventory = stream_inventory(source, primary)?;
     let mut streams = Vec::with_capacity(inventory.len());
     for description in inventory {
@@ -330,15 +332,18 @@ pub(super) fn capture_streams(
     }
     // All captured ADS remain deny-write/delete until the entry is applied and
     // verified.
-    verify_source_streams(source, primary, basic, &streams)?;
-    Ok(streams)
+    let size = verify_source_streams(source, primary, basic, &streams)?;
+    Ok((streams, size))
 }
+/// Checks that the pinned source and its named streams are unchanged since
+/// they were captured. Returns the primary stream's size, read with the
+/// identity.
 pub(super) fn verify_source_streams(
     source: &OperationSource,
     primary: &File,
     basic: &FILE_BASIC_INFO,
     streams: &[NamedStream],
-) -> Result<(), Fault> {
+) -> Result<u64, Fault> {
     let latest = read_basic(primary)?;
     let info = guarded_io::info(primary)?;
     if latest.LastWriteTime != basic.LastWriteTime
@@ -350,7 +355,8 @@ pub(super) fn verify_source_streams(
     {
         return Err(Fault::new(FaultCode::StaleRequest));
     }
-    verify_stream_inventory(source, primary, streams)
+    verify_stream_inventory(source, primary, streams)?;
+    Ok((u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow))
 }
 pub(super) fn verify_stream_inventory(
     source: &OperationSource,
@@ -965,7 +971,7 @@ mod tests {
         let source = capture_source(source_path.to_str().unwrap()).unwrap();
         let input = guarded_io::open(&source, false).unwrap();
         let basic = inspect_basic(&input, &source.path).unwrap();
-        let mut streams = capture_streams(&source, &input, &basic).unwrap();
+        let (mut streams, _) = capture_streams(&source, &input, &basic).unwrap();
         let parent = guarded_io::open(&destination, false).unwrap();
         let output = guarded_io::create(&parent, "file", false).unwrap();
         let target_stream = format!(
@@ -1040,7 +1046,7 @@ mod tests {
         let source = capture_source(path.to_str().unwrap()).unwrap();
         let input = guarded_io::open(&source, false).unwrap();
         let basic = inspect_basic(&input, &source.path).unwrap();
-        let mut streams = capture_streams(&source, &input, &basic).unwrap();
+        let (mut streams, _) = capture_streams(&source, &input, &basic).unwrap();
         let parent = guarded_io::open(&destination, false).unwrap();
         let output = guarded_io::create(&parent, "file", false).unwrap();
         let error = copy_named_streams(
@@ -1106,7 +1112,7 @@ mod tests {
         let source = capture_source(path.to_str().unwrap()).unwrap();
         let input = guarded_io::open(&source, false).unwrap();
         let basic = inspect_basic(&input, &source.path).unwrap();
-        let mut streams = capture_streams(&source, &input, &basic).unwrap();
+        let (mut streams, _) = capture_streams(&source, &input, &basic).unwrap();
         let parent = guarded_io::open(&destination, false).unwrap();
         let output = guarded_io::create(&parent, "file", false).unwrap();
         let mut ads =

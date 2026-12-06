@@ -5,8 +5,8 @@ use super::{
     capture_source,
     child_listing::Listing,
     copy_file2::{
-        HRESULT_ALREADY_EXISTS, HRESULT_FILE_EXISTS, copy_file2, copy2_outcome,
-        falls_back_to_byte_loop, fault_of, remove_target,
+        COPYFILE2_MIN_BYTES, HRESULT_ALREADY_EXISTS, HRESULT_FILE_EXISTS, copy_file2,
+        copy2_outcome, falls_back_to_byte_loop, fault_of, remove_target,
     },
     copy_scheduler::EnginePlan,
     guarded_io,
@@ -53,7 +53,8 @@ pub(super) struct Prepared {
     input: File,
     basic: FILE_BASIC_INFO,
     streams: Vec<NamedStream>,
-    /// A file whose bytes CopyFile2 copies: the run's volume pair allows it.
+    /// A file whose bytes CopyFile2 copies: the run's volume pair allows it
+    /// and the file has at least `COPYFILE2_MIN_BYTES`.
     copyfile2: bool,
     /// The run's destination is WSL (9P), which lists no named streams.
     destination_wsl: bool,
@@ -116,12 +117,13 @@ pub(super) fn prepare_entry(
         Err(error) => return Err(error.into()),
     }
     let basic = timed!(InspectBasic, inspect_basic(&input, &source.path))?;
-    let streams = timed!(StreamCapture, capture_streams(source, &input, &basic))?;
+    let (streams, size) = timed!(StreamCapture, capture_streams(source, &input, &basic))?;
     if !streams.is_empty() && !has_named_streams(&parent.handle)? {
         return Err(Fault::new(FaultCode::DestinationStreamsUnsupported));
     }
     let folder = source.kind == EntryKind::Folder;
     let copyfile2 = !folder
+        && size >= COPYFILE2_MIN_BYTES
         && matches!(
             (plan.source, plan.destination),
             (Some(s), Some(d)) if use_copyfile2(&s, &d, !streams.is_empty())

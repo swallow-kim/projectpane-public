@@ -5,7 +5,7 @@ use super::{
     capture_source,
     copy_batch::{Entry, Prepared, TargetFolder, apply_entry, prepare_entry},
     copy_file2::{
-        Copy2, E_CHANGED_STATE, HRESULT_ALREADY_EXISTS, HRESULT_FILE_EXISTS,
+        COPYFILE2_MIN_BYTES, Copy2, E_CHANGED_STATE, HRESULT_ALREADY_EXISTS, HRESULT_FILE_EXISTS,
         HRESULT_REQUEST_ABORTED, HRESULT_SHARING_VIOLATION, copy_file2, copy2_outcome,
         falls_back_to_byte_loop, fault_of, remove_target,
     },
@@ -216,6 +216,40 @@ fn copyfile2_keeps_bytes_streams_attributes_and_creation_time() {
     set_readonly(&target, false);
 }
 
+/// CopyFile2 copies files of at least 64 KiB; one byte less takes the byte
+/// loop. Both copy as (Changed, 0) with the same bytes.
+#[test]
+fn copyfile2_starts_at_64_kib() {
+    assert_eq!(COPYFILE2_MIN_BYTES, 64 * 1024);
+    let f = Fixture::new();
+    let parent = f.parent();
+    let local = plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs);
+    for (leaf, length, copyfile2) in [
+        ("below.bin", 64 * 1024 - 1, false),
+        ("at.bin", 64 * 1024, true),
+    ] {
+        let bytes = pattern(length);
+        let source = f.file(leaf, &bytes, &STREAMS);
+        let prepared = prepare(&source, &parent, &local);
+        assert_eq!(prepared.uses_copyfile2(), copyfile2, "{leaf}");
+
+        let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
+
+        assert_eq!(
+            (applied.outcome.status, applied.outcome.hresult),
+            (ItemStatus::Changed, 0),
+            "{leaf}"
+        );
+        assert!(applied.error.is_none(), "{leaf}: {:?}", applied.error);
+        assert_eq!(fs::read(f.copied(leaf)).unwrap(), bytes, "{leaf}");
+        assert_eq!(
+            inventory(&f.copied(leaf)),
+            inventory(&source.path),
+            "{leaf}"
+        );
+    }
+}
+
 /// A checked success hands back a duplicate of the handle CopyFile2 wrote the
 /// target through: the very file at the target path, with the access every
 /// post-check needs (the file information, a by-path stream listing and
@@ -305,8 +339,9 @@ fn apply_entry_holds_no_target_handle_once_it_returns() {
     );
     assert_unheld_and_delete(&f.copied("copied.bin"));
 
-    let planted = f.file("planted.bin", b"source", &[]);
+    let planted = f.file("planted.bin", &pattern(64 * 1024), &[]);
     let prepared = prepare(&planted, &parent, &local);
+    assert!(prepared.uses_copyfile2());
     fs::write(f.copied("planted.bin"), b"planted").unwrap();
     let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
     assert_eq!(
@@ -437,7 +472,7 @@ fn wsl_destination_with_streams_takes_the_stream_path() {
     let parent = f.parent();
     let to_wsl = plan(VolumeKind::LocalNtfs, VolumeKind::Wsl);
     let streamy = f.file("streamy.txt", b"primary", &STREAMS[..1]);
-    let plain = f.file("plain.txt", b"primary", &[]);
+    let plain = f.file("plain.txt", &pattern(64 * 1024), &[]);
     assert!(!prepare(&streamy, &parent, &to_wsl).uses_copyfile2());
     assert!(prepare(&plain, &parent, &to_wsl).uses_copyfile2());
     // Without both profiles there is no CopyFile2, and a folder never uses it.
