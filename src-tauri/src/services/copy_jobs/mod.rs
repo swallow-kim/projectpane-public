@@ -573,9 +573,11 @@ impl CopyJobs {
                         header.name.as_deref(),
                         matches!(header.conflict_policy, ConflictPolicy::Skip),
                         cancel,
-                        |source, destination| {
-                            writer.borrow_mut().intent(source, destination)?;
-                            // This barrier covers the previous results and the next intent.
+                        |batch| {
+                            let through = writer.borrow_mut().intents(batch)?;
+                            // This barrier covers the previous results and the batch's
+                            // intents; no target changes before it returns.
+                            writer.borrow_mut().barrier(through)?;
                             timed!(
                                 Publish,
                                 self.publish(&progress.borrow(), writer.borrow().durable_end())

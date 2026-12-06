@@ -445,7 +445,7 @@ fn run_jobs(jobs: &[Job], workers: usize, flush: bool) -> Result<(), String> {
 /// One journal-less engine.
 #[derive(Clone, Copy)]
 enum Engine {
-    /// The product `copy_root` with no-op callbacks: no journal, every file flushed.
+    /// The product `copy_root` with no-op callbacks: no journal and no per-file flush.
     Stream,
     /// `CopyFile2` on N workers, no flush.
     CopyFile2(usize),
@@ -487,7 +487,7 @@ impl Engine {
                     None,
                     false,
                     &AtomicBool::new(false),
-                    |_, _| Ok(()),
+                    |_: &[(&str, &str)]| Ok(()),
                     |_| Ok(()),
                 )
                 .map_err(|e| format!("{:?}", e.code))?;
@@ -811,7 +811,7 @@ fn probe_target(source_dir: &Path, base: &Path) -> Result<Value, String> {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |_| Ok(()),
         );
         let sc_target = sc_dir.join(name);

@@ -1,17 +1,31 @@
 //! Incremental, fail-closed copy-to-new-name. Never collects a tree or deletes a
-//! partial artifact. Callers must durably append intent/outcome records and treat
-//! any returned error (including callback failure) as an incomplete operation.
-use super::{capture_source, guarded_io, phase_probe::timed};
+//! partial artifact. Entries are prepared in batches; callers must make each
+//! batch's intents durable before `on_intents` returns, durably append outcome
+//! records, and treat any returned error (including callback failure) as an
+//! incomplete operation.
+use super::{
+    capture_source,
+    copy_batch::{
+        BATCH_HANDLE_LIMIT, CreatedFolder, Entry, INTENT_BATCH_LIMIT, INTENT_BATCH_WINDOW,
+        Prepared, TargetFolder, aborted, apply_entry, finalize_folder, prepare_entry,
+    },
+    guarded_io,
+    phase_probe::timed,
+};
 use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
 use std::{
     cell::Cell,
     collections::HashSet,
-    fs::{self, File, OpenOptions, ReadDir},
+    fs::{DirEntry, File, OpenOptions},
     io::{Read, Write},
     mem::size_of,
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
 use windows_sys::Win32::{
@@ -19,33 +33,23 @@ use windows_sys::Win32::{
     Storage::FileSystem::*,
 };
 
-const MAX_DEPTH: usize = 256;
-const BUFFER_SIZE: usize = 1024 * 1024;
-const E_ABORT: i32 = 0x80004004_u32 as i32;
-const E_FAIL: i32 = 0x80004005_u32 as i32;
+pub(super) const MAX_DEPTH: usize = 256;
+pub(super) const BUFFER_SIZE: usize = 1024 * 1024;
+pub(super) const E_ABORT: i32 = 0x80004004_u32 as i32;
+pub(super) const E_FAIL: i32 = 0x80004005_u32 as i32;
 
-struct Frame {
-    entries: ReadDir,
-    // Live handles pin both namespaces until all their children finish.
-    _source: File,
-    target: File,
-    target_path: String,
-    source_identity: OperationSource,
-    basic: FILE_BASIC_INFO,
-}
-
-fn cancelled(cancel: &AtomicBool) -> Result<(), Fault> {
+pub(super) fn cancelled(cancel: &AtomicBool) -> Result<(), Fault> {
     if cancel.load(Ordering::Acquire) {
         Err(Fault::new(FaultCode::Cancelled))
     } else {
         Ok(())
     }
 }
-fn path_text(path: &Path) -> Result<&str, Fault> {
+pub(super) fn path_text(path: &Path) -> Result<&str, Fault> {
     path.to_str()
         .ok_or_else(|| Fault::new(FaultCode::InvalidPath))
 }
-fn outcome(
+pub(super) fn outcome(
     source: &OperationSource,
     target: &str,
     status: ItemStatus,
@@ -63,28 +67,31 @@ fn outcome(
 /// Existing names are never overwritten. `skip_existing` skips an entire occupied
 /// entry, including a directory subtree; it does not merge existing directories.
 /// `Unknown` with a destination means a created artifact may be partial and must
-/// be retained. Callback errors stop immediately, leaving the durable intent for
-/// recovery. There is no tree-size limit; depth and live handles are bounded.
+/// be retained. `on_intents` is never called with an empty slice; when it
+/// returns, every listed intent must be durable, and only then does the target
+/// change. Callback errors stop immediately, leaving the durable intents for
+/// recovery. There is no tree-size limit; depth, batch size and live handles
+/// are bounded.
 pub fn copy_root(
     source: &OperationSource,
     destination: &OperationSource,
     name: Option<&str>,
     skip_existing: bool,
     cancel: &AtomicBool,
-    on_intent: impl FnMut(&str, &str) -> Result<(), Fault>,
+    on_intents: impl FnMut(&[(&str, &str)]) -> Result<(), Fault>,
     mut on_outcome: impl FnMut(ItemOutcome) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
     let reported = Cell::new(false);
     let callback_failed = Cell::new(false);
-    let mut on_intent = on_intent;
+    let mut on_intents = on_intents;
     let result = copy_root_inner(
         source,
         destination,
         name,
         skip_existing,
         cancel,
-        |source, target| {
-            let result = on_intent(source, target);
+        |batch| {
+            let result = on_intents(batch);
             if result.is_err() {
                 callback_failed.set(true);
             }
@@ -110,13 +117,84 @@ pub fn copy_root(
     result
 }
 
+/// One slot of a batch, applied in order once the batch's intents are durable.
+enum Item {
+    Copy(Prepared),
+    Skip(ItemOutcome),
+    /// A folder whose listing ended; its basic info is applied after its children.
+    Finalize(Box<CreatedFolder>),
+}
+impl Item {
+    fn intent(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Copy(entry) => Some(entry.intent()),
+            Self::Skip(_) => None,
+            Self::Finalize(folder) => Some((&folder.source.path, &folder.target.path)),
+        }
+    }
+}
+impl From<Entry> for Item {
+    fn from(entry: Entry) -> Self {
+        match entry {
+            Entry::Copy(prepared) => Self::Copy(prepared),
+            Entry::Skip(skipped) => Self::Skip(skipped),
+        }
+    }
+}
+
+/// The open batch. None of its items has an intent record yet, so dropping it
+/// releases their pins and leaves nothing to recover.
+#[derive(Default)]
+struct Batch {
+    items: Vec<Item>,
+    intents: usize,
+    handles: usize,
+    started: Option<Instant>,
+}
+impl Batch {
+    fn push(&mut self, item: Item) {
+        self.started.get_or_insert_with(Instant::now);
+        match &item {
+            Item::Copy(entry) => {
+                self.intents += 1;
+                self.handles += entry.handles();
+            }
+            Item::Finalize(_) => self.intents += 1,
+            Item::Skip(_) => {}
+        }
+        self.items.push(item);
+    }
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    /// The batch-close rule, checked before preparing the next entry.
+    fn should_close(&self, exhausted: bool) -> bool {
+        !self.is_empty()
+            && (exhausted
+                || self.intents >= INTENT_BATCH_LIMIT
+                || self.handles >= BATCH_HANDLE_LIMIT
+                // A folder's children need the created folder.
+                || matches!(self.items.last(), Some(Item::Copy(entry)) if entry.folder)
+                || self
+                    .started
+                    .is_some_and(|started| started.elapsed() >= INTENT_BATCH_WINDOW))
+    }
+    fn take(&mut self) -> Vec<Item> {
+        std::mem::take(self).items
+    }
+}
+
+/// A preparation failure, with the failed entry's outcome when today's engine
+/// reports one. The caller reports it only after dropping the open batch.
+type PrepareFailure = (Fault, Option<ItemOutcome>);
+
 fn copy_root_inner(
     source: &OperationSource,
     destination: &OperationSource,
     name: Option<&str>,
     skip_existing: bool,
     cancel: &AtomicBool,
-    mut on_intent: impl FnMut(&str, &str) -> Result<(), Fault>,
+    mut on_intents: impl FnMut(&[(&str, &str)]) -> Result<(), Fault>,
     mut on_outcome: impl FnMut(ItemOutcome) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
     cancelled(cancel)?;
@@ -149,292 +227,180 @@ fn copy_root_inner(
             return Err(Fault::new(FaultCode::InvalidPath));
         }
     }
-    let target_parent = guarded_io::open(destination, false)?;
+    let destination_folder = Arc::new(TargetFolder {
+        handle: guarded_io::open(destination, false)?,
+        path: destination.path.clone(),
+    });
     let mut buffer = vec![0; BUFFER_SIZE];
-    let mut stack = Vec::new();
-    if let Some(frame) = timed!(
-        EntryTotal,
-        copy_entry(
-            source,
-            &target_parent,
-            &destination.path,
-            leaf,
-            skip_existing,
-            cancel,
-            &mut buffer,
-            &mut on_intent,
-            &mut on_outcome,
-        )
-    )? {
-        stack.push(frame);
-    }
-    let traversal = (|| {
-        while !stack.is_empty() {
-            cancelled(cancel)?;
-            let frame = stack.last_mut().expect("nonempty DFS stack");
-            let Some(entry) = timed!(Enumerate, frame.entries.next()) else {
-                let completed = stack.last().expect("nonempty DFS stack");
-                on_intent(&completed.source_identity.path, &completed.target_path)?;
-                if let Err(error) =
-                    timed!(ApplyBasic, apply_basic(&completed.target, &completed.basic))
-                {
-                    on_outcome(outcome(
-                        &completed.source_identity,
-                        &completed.target_path,
-                        ItemStatus::Unknown,
-                        E_FAIL,
-                    ))?;
-                    return Err(error);
-                }
-                let completed = stack.pop().expect("nonempty DFS stack");
-                on_outcome(outcome(
-                    &completed.source_identity,
-                    &completed.target_path,
-                    ItemStatus::Changed,
-                    0,
-                ))?;
-                continue;
-            };
-            let entry = entry.map_err(Fault::from)?;
-            let path = entry.path();
-            let child_path = path_text(&path)?;
-            let child = match timed!(CaptureChild, capture_source(child_path)) {
-                Ok(child) => child,
-                Err(error) => {
-                    let target = Path::new(&frame.target_path).join(entry.file_name());
-                    on_outcome(ItemOutcome {
-                        source: path_text(&path)?.to_owned(),
-                        destination: Some(path_text(&target)?.to_owned()),
-                        status: ItemStatus::Failed,
-                        hresult: E_FAIL,
-                    })?;
-                    return Err(error);
-                }
-            };
-            if child.kind == EntryKind::Folder && stack.len() >= MAX_DEPTH {
-                return Err(Fault::new(FaultCode::ResourceLimit));
+    let mut stack: Vec<CreatedFolder> = Vec::new();
+    let mut batch = Batch::default();
+    match open_and_prepare(source, &destination_folder, leaf, skip_existing) {
+        Ok(entry) => batch.push(entry.into()),
+        Err((error, failed)) => {
+            if let Some(failed) = failed {
+                on_outcome(failed)?;
             }
-            let name = entry.file_name();
-            let leaf = name
-                .to_str()
-                .ok_or_else(|| Fault::new(FaultCode::InvalidPath))?;
-            let frame = stack.last().expect("nonempty DFS stack");
-            if let Some(child_frame) = timed!(
-                EntryTotal,
-                copy_entry(
-                    &child,
-                    &frame.target,
-                    &frame.target_path,
-                    leaf,
-                    skip_existing,
-                    cancel,
-                    &mut buffer,
-                    &mut on_intent,
-                    &mut on_outcome,
-                )
-            )? {
-                stack.push(child_frame);
-            }
-        }
-        Ok(())
-    })();
-    traversal?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn copy_entry(
-    source: &OperationSource,
-    parent: &File,
-    parent_path: &str,
-    name: &str,
-    skip_existing: bool,
-    cancel: &AtomicBool,
-    buffer: &mut [u8],
-    on_intent: &mut impl FnMut(&str, &str) -> Result<(), Fault>,
-    on_outcome: &mut impl FnMut(ItemOutcome) -> Result<(), Fault>,
-) -> Result<Option<Frame>, Fault> {
-    let reported = Cell::new(false);
-    let callback_failed = Cell::new(false);
-    let result = copy_entry_inner(
-        source,
-        parent,
-        parent_path,
-        name,
-        skip_existing,
-        cancel,
-        buffer,
-        &mut |source, target| {
-            let result = on_intent(source, target);
-            if result.is_err() {
-                callback_failed.set(true);
-            }
-            result
-        },
-        &mut |item| {
-            reported.set(true);
-            let result = on_outcome(item);
-            if result.is_err() {
-                callback_failed.set(true);
-            }
-            result
-        },
-    );
-    if result.is_err() && !reported.get() && !callback_failed.get() {
-        let target = Path::new(parent_path).join(name);
-        on_outcome(outcome(
-            source,
-            path_text(&target)?,
-            ItemStatus::Failed,
-            E_FAIL,
-        ))?;
-    }
-    result
-}
-
-#[allow(clippy::too_many_arguments)]
-fn copy_entry_inner(
-    source: &OperationSource,
-    parent: &File,
-    parent_path: &str,
-    name: &str,
-    skip_existing: bool,
-    cancel: &AtomicBool,
-    buffer: &mut [u8],
-    on_intent: &mut impl FnMut(&str, &str) -> Result<(), Fault>,
-    on_outcome: &mut impl FnMut(ItemOutcome) -> Result<(), Fault>,
-) -> Result<Option<Frame>, Fault> {
-    cancelled(cancel)?;
-    validate_leaf_name(name)?;
-    let target_path = Path::new(parent_path).join(name);
-    let target = path_text(&target_path)?;
-    let mut input = timed!(OpenSource, guarded_io::open(source, false))?;
-    // Check occupied targets before journal intent, and bind an existing item to
-    // native identity so aliases/reparse points cannot become a silent skip.
-    match timed!(TargetProbe, fs::symlink_metadata(&target_path)) {
-        Ok(_) => {
-            let existing = capture_source(target)?;
-            let _existing_pin = guarded_io::open(&existing, false)?;
-            if (existing.volume, existing.file_index) == (source.volume, source.file_index) {
-                return Err(Fault::new(FaultCode::InvalidPath));
-            }
-            if skip_existing {
-                on_outcome(outcome(source, target, ItemStatus::Skipped, 0))?;
-                return Ok(None);
-            }
-            return Err(Fault::new(FaultCode::DestinationExists));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    let basic = timed!(InspectBasic, inspect_basic(&input, &source.path))?;
-    let mut streams = timed!(StreamCapture, capture_streams(source, &input, &basic))?;
-    if !streams.is_empty() && !has_named_streams(parent)? {
-        return Err(Fault::new(FaultCode::DestinationStreamsUnsupported));
-    }
-    on_intent(&source.path, target)?;
-    if let Err(error) = cancelled(cancel) {
-        on_outcome(outcome(source, target, ItemStatus::Failed, E_ABORT))?;
-        return Err(error);
-    }
-    let folder = source.kind == EntryKind::Folder;
-    let mut output = match timed!(CreateTarget, guarded_io::create(parent, name, folder)) {
-        Ok(file) => file,
-        Err(error) => {
-            // A racing collision is not a proven skip. No mutation was made.
-            on_outcome(outcome(source, target, ItemStatus::Failed, E_FAIL))?;
             return Err(error);
         }
-    };
-    let mut copied_streams = Vec::new();
-    let result = (|| {
-        let info = timed!(CreateTarget, guarded_io::info(&output))?;
-        if info.dwVolumeSerialNumber == source.volume
-            && ((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
-                == source.file_index
-        {
-            return Err(Fault::new(FaultCode::StaleRequest));
+    }
+    loop {
+        let exhausted = stack.is_empty();
+        if exhausted && batch.is_empty() {
+            return Ok(());
         }
-        if !folder {
-            timed!(
-                DataCopy,
-                copy_bytes(&mut input, &mut output, buffer, cancel)
+        // Returning here drops the open batch: its pins are released and it
+        // leaves no records and no outcomes.
+        cancelled(cancel)?;
+        if batch.should_close(exhausted) {
+            flush(
+                batch.take(),
+                &mut stack,
+                cancel,
+                &mut buffer,
+                &mut on_intents,
+                &mut on_outcome,
             )?;
+            continue;
         }
-        copied_streams = timed!(
-            NamedStreamCopy,
-            copy_named_streams(&mut streams, parent, &output, name, buffer, cancel)
-        )?;
-        timed!(
-            StreamVerify,
-            verify_source_streams(source, &input, &basic, &streams)
-        )?;
-        let target_identity = OperationSource {
-            path: target.to_owned(),
-            kind: source.kind,
-            volume: info.dwVolumeSerialNumber,
-            file_index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        let depth = stack.len();
+        let frame = stack
+            .last_mut()
+            .expect("an unexhausted traversal has a frame");
+        let Some(listed) = timed!(Enumerate, frame.listing.next()) else {
+            let finished = stack.pop().expect("nonempty DFS stack");
+            batch.push(Item::Finalize(Box::new(finished)));
+            continue;
         };
-        timed!(
-            StreamVerify,
-            verify_stream_inventory(&target_identity, &output, &streams)
-        )?;
-        if !folder {
-            timed!(ApplyBasic, apply_basic(&output, &basic))?;
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        on_outcome(outcome(
-            source,
-            target,
-            ItemStatus::Unknown,
-            if error.code == FaultCode::Cancelled {
-                E_ABORT
-            } else {
-                E_FAIL
-            },
-        ))?;
-        return Err(error);
-    }
-    let _stream_guards = copied_streams;
-    if folder {
-        let entries = match timed!(Enumerate, fs::read_dir(&source.path)) {
-            Ok(entries) => entries,
-            Err(error) => {
-                on_outcome(outcome(source, target, ItemStatus::Unknown, E_FAIL))?;
-                return Err(error.into());
+        match prepare_child(listed, &frame.target, depth, skip_existing) {
+            Ok(entry) => batch.push(entry.into()),
+            Err((error, failed)) => {
+                // Release every pin of the discarded batch before reporting.
+                drop(batch);
+                if let Some(failed) = failed {
+                    on_outcome(failed)?;
+                }
+                return Err(error);
             }
-        };
-        on_outcome(outcome(source, target, ItemStatus::Changed, 0))?;
-        Ok(Some(Frame {
-            entries,
-            source_identity: source.clone(),
-            basic,
-            _source: input,
-            target: output,
-            target_path: target.to_owned(),
-        }))
-    } else {
-        on_outcome(outcome(source, target, ItemStatus::Changed, 0))?;
-        Ok(None)
+        }
     }
+}
+
+/// Opens a source (today's open, with its identity recheck) and prepares it.
+fn open_and_prepare(
+    source: &OperationSource,
+    parent: &Arc<TargetFolder>,
+    name: &str,
+    skip_existing: bool,
+) -> Result<Entry, PrepareFailure> {
+    timed!(OpenSource, guarded_io::open(source, false))
+        .and_then(|input| prepare_entry(source, input, parent, name, skip_existing))
+        .map_err(|error| {
+            let target = Path::new(&parent.path).join(name);
+            let failed = path_text(&target)
+                .ok()
+                .map(|target| outcome(source, target, ItemStatus::Failed, E_FAIL));
+            (error, failed)
+        })
+}
+
+/// Captures and prepares one listed child. Task 4 replaces this with
+/// handle-relative listing and opening.
+fn prepare_child(
+    listed: std::io::Result<DirEntry>,
+    parent: &Arc<TargetFolder>,
+    depth: usize,
+    skip_existing: bool,
+) -> Result<Entry, PrepareFailure> {
+    let listed = listed.map_err(|error| (Fault::from(error), None))?;
+    let path = listed.path();
+    let name = listed.file_name();
+    let child_path = path_text(&path).map_err(|error| (error, None))?;
+    let child = match timed!(CaptureChild, capture_source(child_path)) {
+        Ok(child) => child,
+        Err(error) => {
+            let target = Path::new(&parent.path).join(&name);
+            let target = path_text(&target).map_err(|error| (error, None))?;
+            return Err((
+                error,
+                Some(ItemOutcome {
+                    source: child_path.to_owned(),
+                    destination: Some(target.to_owned()),
+                    status: ItemStatus::Failed,
+                    hresult: E_FAIL,
+                }),
+            ));
+        }
+    };
+    if child.kind == EntryKind::Folder && depth >= MAX_DEPTH {
+        return Err((Fault::new(FaultCode::ResourceLimit), None));
+    }
+    let leaf = name
+        .to_str()
+        .ok_or((Fault::new(FaultCode::InvalidPath), None))?;
+    open_and_prepare(&child, parent, leaf, skip_existing)
+}
+
+/// Makes the batch's intents durable through `on_intents`, then applies its
+/// items in order. After the first failure, or once cancel is set, the items
+/// left get `Failed`/E_ABORT outcomes (skips keep theirs) and change nothing.
+fn flush(
+    items: Vec<Item>,
+    stack: &mut Vec<CreatedFolder>,
+    cancel: &AtomicBool,
+    buffer: &mut [u8],
+    on_intents: &mut impl FnMut(&[(&str, &str)]) -> Result<(), Fault>,
+    on_outcome: &mut impl FnMut(ItemOutcome) -> Result<(), Fault>,
+) -> Result<(), Fault> {
+    let pairs: Vec<_> = items.iter().filter_map(Item::intent).collect();
+    if !pairs.is_empty() {
+        on_intents(&pairs)?;
+    }
+    drop(pairs);
+    let mut failure = None;
+    for item in items {
+        if failure.is_none() && cancel.load(Ordering::Acquire) {
+            failure = Some(Fault::new(FaultCode::Cancelled));
+        }
+        // Each arm drops the item's handles before its outcome and the next item.
+        let (reported, error) = match item {
+            Item::Skip(skipped) => (skipped, None),
+            Item::Copy(entry) if failure.is_some() => {
+                (aborted(&entry.source, &entry.target_path), None)
+            }
+            Item::Finalize(folder) if failure.is_some() => {
+                (aborted(&folder.source, &folder.target.path), None)
+            }
+            Item::Copy(entry) => {
+                let applied = apply_entry(entry, cancel, buffer);
+                if let Some(folder) = applied.folder {
+                    stack.push(folder);
+                }
+                (applied.outcome, applied.error)
+            }
+            Item::Finalize(folder) => finalize_folder(&folder),
+        };
+        on_outcome(reported)?;
+        if failure.is_none() {
+            failure = error;
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 const MAX_NAMED_STREAMS: usize = 128;
 const MAX_STREAM_NAME_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct StreamDescription {
+pub(super) struct StreamDescription {
     name: Vec<u16>,
     size: u64,
 }
-struct NamedStream {
+pub(super) struct NamedStream {
     description: StreamDescription,
     handle: File,
 }
 
-fn read_basic(file: &File) -> Result<FILE_BASIC_INFO, Fault> {
+pub(super) fn read_basic(file: &File) -> Result<FILE_BASIC_INFO, Fault> {
     let mut basic = FILE_BASIC_INFO::default();
     // SAFETY: live pinned handle and exclusive initialized fixed-size output.
     if unsafe {
@@ -450,7 +416,7 @@ fn read_basic(file: &File) -> Result<FILE_BASIC_INFO, Fault> {
     }
     Ok(basic)
 }
-fn inspect_basic(file: &File, _path: &str) -> Result<FILE_BASIC_INFO, Fault> {
+pub(super) fn inspect_basic(file: &File, _path: &str) -> Result<FILE_BASIC_INFO, Fault> {
     let basic = read_basic(file)?;
     let ordinary = FILE_ATTRIBUTE_READONLY
         | FILE_ATTRIBUTE_HIDDEN
@@ -465,7 +431,7 @@ fn inspect_basic(file: &File, _path: &str) -> Result<FILE_BASIC_INFO, Fault> {
     }
     Ok(basic)
 }
-fn has_named_streams(file: &File) -> Result<bool, Fault> {
+pub(super) fn has_named_streams(file: &File) -> Result<bool, Fault> {
     let mut flags = 0;
     // SAFETY: live pinned handle, exclusive flags output; optional outputs null.
     if unsafe {
@@ -497,7 +463,7 @@ fn stream_query_path(path: &str) -> Vec<u16> {
     extended.encode_utf16().chain([0]).collect()
 }
 
-fn stream_inventory(
+pub(super) fn stream_inventory(
     source: &OperationSource,
     primary: &File,
 ) -> Result<Vec<StreamDescription>, Fault> {
@@ -569,7 +535,7 @@ fn stream_inventory(
     }
     result
 }
-fn capture_streams(
+pub(super) fn capture_streams(
     source: &OperationSource,
     primary: &File,
     basic: &FILE_BASIC_INFO,
@@ -608,7 +574,7 @@ fn capture_streams(
     verify_source_streams(source, primary, basic, &streams)?;
     Ok(streams)
 }
-fn verify_source_streams(
+pub(super) fn verify_source_streams(
     source: &OperationSource,
     primary: &File,
     basic: &FILE_BASIC_INFO,
@@ -627,7 +593,7 @@ fn verify_source_streams(
     }
     verify_stream_inventory(source, primary, streams)
 }
-fn verify_stream_inventory(
+pub(super) fn verify_stream_inventory(
     source: &OperationSource,
     primary: &File,
     streams: &[NamedStream],
@@ -639,7 +605,7 @@ fn verify_stream_inventory(
     }
     Ok(())
 }
-fn copy_named_streams(
+pub(super) fn copy_named_streams(
     streams: &mut [NamedStream],
     parent: &File,
     primary: &File,
@@ -661,7 +627,7 @@ fn copy_named_streams(
     Ok(handles)
 }
 
-fn apply_basic(file: &File, basic: &FILE_BASIC_INFO) -> Result<(), Fault> {
+pub(super) fn apply_basic(file: &File, basic: &FILE_BASIC_INFO) -> Result<(), Fault> {
     // SAFETY: live created handle and initialized fixed-size input; no retained pointer.
     if unsafe {
         SetFileInformationByHandle(
@@ -677,7 +643,7 @@ fn apply_basic(file: &File, basic: &FILE_BASIC_INFO) -> Result<(), Fault> {
     Ok(())
 }
 
-fn copy_bytes(
+pub(super) fn copy_bytes(
     input: &mut impl Read,
     output: &mut impl Write,
     buffer: &mut [u8],
@@ -700,6 +666,7 @@ fn copy_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[test]
     fn stream_queries_preserve_local_and_unc_names_in_extended_namespace() {
         for (path, expected) in [
@@ -740,7 +707,7 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |_| Ok(()),
         )
         .unwrap();
@@ -758,7 +725,7 @@ mod tests {
             Some("copy.txt"),
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |_| Ok(()),
         )
         .unwrap();
@@ -814,7 +781,7 @@ mod tests {
             None,
             true,
             &AtomicBool::new(false),
-            |_, _| panic!("alias"),
+            |_: &[(&str, &str)]| panic!("alias"),
             |item| {
                 assert_eq!(item.status, ItemStatus::Failed);
                 Ok(())
@@ -835,7 +802,7 @@ mod tests {
             Some("renamed"),
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |_| Ok(()),
         )
         .unwrap();
@@ -871,7 +838,7 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |_| Ok(()),
         )
         .unwrap();
@@ -911,7 +878,7 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |_| Ok(()),
         )
         .unwrap();
@@ -975,7 +942,7 @@ mod tests {
                 Some("copied"),
                 false,
                 &AtomicBool::new(false),
-                |_, _| Ok(()),
+                |_: &[(&str, &str)]| Ok(()),
                 |item| {
                     eprintln!("{:?}: {}", item.status, item.source);
                     Ok(())
@@ -1040,7 +1007,7 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |item| {
                 outcomes.push(item);
                 Ok(())
@@ -1103,8 +1070,8 @@ mod tests {
             Some("copied"),
             false,
             &AtomicBool::new(false),
-            |source, _| {
-                intents.push(source.to_owned());
+            |batch: &[(&str, &str)]| {
+                intents.extend(batch.iter().map(|&(source, _)| source.to_owned()));
                 Ok(())
             },
             |item| {
@@ -1158,7 +1125,7 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |item| {
                 outcomes.push(item);
                 Ok(())
@@ -1194,7 +1161,7 @@ mod tests {
                 None,
                 false,
                 &AtomicBool::new(false),
-                |_, _| Err(Fault::new(FaultCode::IoError)),
+                |_: &[(&str, &str)]| Err(Fault::new(FaultCode::IoError)),
                 |_| panic!("journal callback failed; no further append is safe")
             )
             .is_err()
@@ -1212,7 +1179,7 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |_| Ok(()),
         )
         .unwrap();
@@ -1276,7 +1243,7 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| {
+            |_: &[(&str, &str)]| {
                 assert!(
                     OpenOptions::new()
                         .write(true)
@@ -1428,7 +1395,7 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| panic!("budget must be checked before intent"),
+            |_: &[(&str, &str)]| panic!("budget must be checked before intent"),
             |item| {
                 assert_eq!(item.status, ItemStatus::Failed);
                 failures += 1;
@@ -1463,7 +1430,7 @@ mod tests {
             None,
             true,
             &AtomicBool::new(false),
-            |_, _| panic!("skip must not mutate"),
+            |_: &[(&str, &str)]| panic!("skip must not mutate"),
             |item| {
                 assert_eq!(item.status, ItemStatus::Skipped);
                 skipped += 1;
@@ -1519,8 +1486,8 @@ mod tests {
             None,
             false,
             &AtomicBool::new(false),
-            |_, _| {
-                intents += 1;
+            |batch: &[(&str, &str)]| {
+                intents += batch.len();
                 Ok(())
             },
             |item| {
@@ -1552,7 +1519,7 @@ mod tests {
             None,
             false,
             &cancel,
-            |_, _| {
+            |_: &[(&str, &str)]| {
                 cancel.store(true, Ordering::Release);
                 Ok(())
             },
@@ -1576,7 +1543,7 @@ mod tests {
             None,
             false,
             &cancel,
-            |_, _| Ok(()),
+            |_: &[(&str, &str)]| Ok(()),
             |item| {
                 statuses.push(item.status);
                 cancel.store(true, Ordering::Release);
@@ -1599,7 +1566,7 @@ mod tests {
                     Some(name),
                     false,
                     &AtomicBool::new(false),
-                    |_, _| panic!("invalid name"),
+                    |_: &[(&str, &str)]| panic!("invalid name"),
                     |_| Ok(())
                 )
                 .is_err()
@@ -1612,7 +1579,7 @@ mod tests {
                 None,
                 false,
                 &AtomicBool::new(false),
-                |_, _| panic!("self copy"),
+                |_: &[(&str, &str)]| panic!("self copy"),
                 |_| Ok(())
             )
             .is_err()
@@ -1627,7 +1594,7 @@ mod tests {
                 None,
                 false,
                 &AtomicBool::new(false),
-                |_, _| panic!("recursive copy"),
+                |_: &[(&str, &str)]| panic!("recursive copy"),
                 |_| Ok(())
             )
             .is_err()
@@ -1641,7 +1608,7 @@ mod tests {
                 None,
                 false,
                 &AtomicBool::new(false),
-                |_, _| panic!("stale identity"),
+                |_: &[(&str, &str)]| panic!("stale identity"),
                 |_| Ok(())
             )
             .is_err()
@@ -1660,7 +1627,7 @@ mod tests {
                 None,
                 false,
                 &AtomicBool::new(false),
-                |_, _| panic!("occupied"),
+                |_: &[(&str, &str)]| panic!("occupied"),
                 |_| Ok(())
             )
             .unwrap_err()
@@ -1674,7 +1641,7 @@ mod tests {
             None,
             true,
             &AtomicBool::new(false),
-            |_, _| panic!("skip has no mutation"),
+            |_: &[(&str, &str)]| panic!("skip has no mutation"),
             |item| {
                 assert_eq!(item.status, ItemStatus::Skipped);
                 skipped += 1;
@@ -1696,7 +1663,7 @@ mod tests {
                 None,
                 false,
                 &AtomicBool::new(false),
-                |_, _| Err(error()),
+                |_: &[(&str, &str)]| Err(error()),
                 |_| Ok(())
             )
             .is_err()
@@ -1709,7 +1676,7 @@ mod tests {
                 None,
                 false,
                 &AtomicBool::new(false),
-                |_, _| Ok(()),
+                |_: &[(&str, &str)]| Ok(()),
                 |_| Err(error())
             )
             .is_err()

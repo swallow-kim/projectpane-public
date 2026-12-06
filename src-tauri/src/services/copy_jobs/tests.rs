@@ -797,3 +797,76 @@ fn intents_beyond_the_pending_limit_are_corrupt() {
     assert_eq!(evidence.unresolved.len(), MAX_PENDING_INTENTS);
     assert!(evidence.unresolved.is_sorted());
 }
+#[test]
+fn no_target_changes_before_the_intent_batch_is_durable() {
+    let temp = tempfile::tempdir().unwrap();
+    let x = temp.path().join("X");
+    let target = temp.path().join("target");
+    fs::create_dir(&x).unwrap();
+    fs::create_dir(&target).unwrap();
+    let files = ["a.txt", "b.txt", "c.txt"];
+    for name in files {
+        fs::write(x.join(name), name).unwrap();
+    }
+    let x = capture_source(x.to_str().unwrap()).unwrap();
+    let destination = capture_source(target.to_str().unwrap()).unwrap();
+    // The first barrier (the root folder's intent) syncs; the second, which
+    // covers the three files, fails.
+    let log = Mutex::new(
+        writer::JobLog::new(
+            writer::fake::Fake {
+                fail_sync: Some(2),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap(),
+    );
+    let mut outcomes = Vec::new();
+    let result = copy_root(
+        &x,
+        &destination,
+        None,
+        false,
+        &AtomicBool::new(false),
+        |batch: &[(&str, &str)]| {
+            let mut log = log.lock().unwrap();
+            let through = log.intents(batch)?;
+            log.barrier(through)?;
+            Ok(())
+        },
+        |item| {
+            outcomes.push(item);
+            Ok(())
+        },
+    );
+    assert!(result.is_err());
+    let copied = Path::new(&destination.path).join("X");
+    assert_eq!(
+        statuses(&outcomes),
+        [(ItemStatus::Changed, copied.to_str())]
+    );
+    for name in files {
+        assert!(!copied.join(name).exists());
+    }
+    let log = log.into_inner().unwrap();
+    let synced: Vec<serde_json::Value> = log
+        .io()
+        .synced
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    for item in outcomes
+        .iter()
+        .filter(|item| item.status == ItemStatus::Changed)
+    {
+        let destination = item.destination.as_deref().unwrap();
+        assert!(
+            synced
+                .iter()
+                .any(|record| record["event"] == "intent" && record["destination"] == destination),
+            "{destination} has no durable intent"
+        );
+    }
+}

@@ -121,6 +121,7 @@ impl<W: JournalIo> JobLog<W> {
         timed!(IntentSync, self.checkpoint())?;
         Ok(true)
     }
+    #[cfg(test)]
     pub fn intent(&mut self, source: &str, destination: &str) -> Result<(), Fault> {
         let through = self.intents(&[(source, destination)])?;
         self.barrier(through).map(|_| ())

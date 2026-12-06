@@ -64,6 +64,9 @@ mod tree_boundary_tests;
 #[cfg(test)]
 mod wsl_tests;
 
+mod copy_batch;
+#[cfg(test)]
+mod copy_batch_tests;
 mod stream_copy;
 pub use stream_copy::copy_root;
 
