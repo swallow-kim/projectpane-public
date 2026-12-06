@@ -73,7 +73,11 @@ mod child_listing_tests;
 mod copy_batch;
 #[cfg(test)]
 mod copy_batch_tests;
+mod copy_scheduler;
+#[cfg(test)]
+mod copy_scheduler_tests;
 mod stream_copy;
+pub use copy_scheduler::{CopySink, copy_roots};
 pub use stream_copy::copy_root;
 
 #[cfg(test)]

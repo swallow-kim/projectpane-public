@@ -12,14 +12,13 @@ use crate::domain::{
     operations::{ItemOutcome, ItemStatus, OperationSource},
 };
 use std::{
-    cell::RefCell,
     collections::{HashMap, HashSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::AtomicBool,
+    sync::{Mutex, atomic::AtomicBool},
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
@@ -89,7 +88,7 @@ impl Fixture {
     fn copy(&self) -> Run {
         let target = tempfile::tempdir().unwrap();
         let destination = capture_source(target.path().to_str().unwrap()).unwrap();
-        let events = RefCell::new(Vec::new());
+        let events = Mutex::new(Vec::new());
         let result = copy_root(
             &self.parent,
             &destination,
@@ -101,11 +100,11 @@ impl Fixture {
                     .iter()
                     .map(|&(source, target)| (source.to_owned(), target.to_owned()))
                     .collect();
-                events.borrow_mut().push(Event::Intents(pairs));
+                events.lock().unwrap().push(Event::Intents(pairs));
                 Ok(())
             },
             |item: ItemOutcome| {
-                events.borrow_mut().push(Event::Outcome((
+                events.lock().unwrap().push(Event::Outcome((
                     item.source,
                     item.destination,
                     item.status,
@@ -116,7 +115,7 @@ impl Fixture {
         );
         Run {
             result,
-            events: events.into_inner(),
+            events: events.into_inner().unwrap(),
             copied: Path::new(&destination.path).join("parent"),
             _target: target,
         }

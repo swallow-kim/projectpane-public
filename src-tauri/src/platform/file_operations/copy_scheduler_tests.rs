@@ -1,0 +1,680 @@
+//! D3: the parallel scheduler. Workers share one durable intent barrier per
+//! batch, a folder's metadata is applied only after all of its children, the
+//! first failure stops new intents, and roots finish in capture order.
+use super::{
+    capture_source,
+    copy_scheduler::{CopySink, EnginePlan, RunStats, copy_roots_with},
+    stream_copy::{E_ABORT, E_FAIL, apply_basic, read_basic},
+    volume_profile::VolumeKey,
+};
+use crate::domain::{
+    Fault, FaultCode,
+    operations::{ItemOutcome, ItemStatus, OperationSource},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, OpenOptions},
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, ThreadId},
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+};
+
+/// One `CopySink` call, in the order the scheduler made it.
+#[derive(Clone, Debug)]
+pub(super) enum Recorded {
+    Intents(Vec<(String, String)>),
+    Outcome(ItemOutcome),
+    RootDone(u64),
+}
+
+/// A `CopySink` that records every call in one log. It can set a cancel flag
+/// right after it records a given number of outcomes.
+#[derive(Default)]
+pub(super) struct RecordingSink<'a> {
+    log: Mutex<Log>,
+    cancel: Option<(usize, &'a AtomicBool)>,
+}
+
+#[derive(Default)]
+struct Log {
+    records: Vec<Recorded>,
+    outcomes: usize,
+}
+
+impl<'a> RecordingSink<'a> {
+    /// Sets `cancel` once the `outcomes`-th outcome is recorded.
+    pub fn cancel_after(outcomes: usize, cancel: &'a AtomicBool) -> Self {
+        Self {
+            log: Mutex::default(),
+            cancel: Some((outcomes, cancel)),
+        }
+    }
+
+    /// Every call so far, in order.
+    pub fn records(&self) -> Vec<Recorded> {
+        self.log.lock().unwrap().records.clone()
+    }
+}
+
+impl CopySink for RecordingSink<'_> {
+    fn intents(&self, batch: &[(&str, &str)]) -> Result<(), Fault> {
+        let pairs = batch
+            .iter()
+            .map(|&(source, destination)| (source.to_owned(), destination.to_owned()))
+            .collect();
+        self.log
+            .lock()
+            .unwrap()
+            .records
+            .push(Recorded::Intents(pairs));
+        Ok(())
+    }
+
+    fn outcome(&self, item: ItemOutcome) -> Result<(), Fault> {
+        let mut log = self.log.lock().unwrap();
+        log.records.push(Recorded::Outcome(item));
+        log.outcomes += 1;
+        if let Some((after, cancel)) = self.cancel
+            && log.outcomes == after
+        {
+            cancel.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn root_done(&self, index: u64) -> Result<(), Fault> {
+        self.log
+            .lock()
+            .unwrap()
+            .records
+            .push(Recorded::RootDone(index));
+        Ok(())
+    }
+}
+
+/// Replays a sink log under the journal reader's rules and panics where the
+/// reader would reject a record:
+/// - an intent whose destination is already pending;
+/// - an outcome that matches no pending intent, unless it is `Skipped` or
+///   `Failed`, or nothing is pending (so no intent-less `Changed`/`Unknown`
+///   while other intents are pending);
+/// - a `RootDone` out of capture order, or while an intent at or inside that
+///   root's target (`roots[index]`) is pending.
+///
+/// Returns the intents still pending at the end, which recovery would report
+/// as unknown.
+fn replay(records: &[Recorded], roots: &[String]) -> Vec<(String, String)> {
+    // Pending intents by destination, as the reader keys them.
+    let mut pending: HashMap<String, String> = HashMap::new();
+    let mut next_root = 0u64;
+    for (at, record) in records.iter().enumerate() {
+        match record {
+            Recorded::Intents(pairs) => {
+                for (source, destination) in pairs {
+                    let earlier = pending.insert(destination.clone(), source.clone());
+                    assert!(
+                        earlier.is_none(),
+                        "record {at}: {destination} is already pending"
+                    );
+                }
+            }
+            Recorded::Outcome(item) => {
+                let paired = item
+                    .destination
+                    .as_ref()
+                    .filter(|destination| pending.get(*destination) == Some(&item.source))
+                    .cloned();
+                match paired {
+                    Some(destination) => {
+                        pending.remove(&destination);
+                    }
+                    None => assert!(
+                        matches!(item.status, ItemStatus::Skipped | ItemStatus::Failed)
+                            || pending.is_empty(),
+                        "record {at}: intent-less {:?} for {} while {} intents are pending",
+                        item.status,
+                        item.source,
+                        pending.len()
+                    ),
+                }
+            }
+            Recorded::RootDone(index) => {
+                assert_eq!(*index, next_root, "record {at}: RootDone out of order");
+                let root = &roots[*index as usize];
+                let inside = format!("{root}\\");
+                assert!(
+                    !pending
+                        .keys()
+                        .any(|destination| destination == root || destination.starts_with(&inside)),
+                    "record {at}: RootDone({index}) while an intent of {root} is pending"
+                );
+                next_root += 1;
+            }
+        }
+    }
+    pending
+        .into_iter()
+        .map(|(destination, source)| (source, destination))
+        .collect()
+}
+
+/// The default planner: every root on one volume key, `workers` workers.
+fn plan(workers: usize) -> impl Fn(&OperationSource) -> (Option<VolumeKey>, EnginePlan) + Sync {
+    move |_: &OperationSource| {
+        (
+            Some(VolumeKey::new("test", 0)),
+            EnginePlan {
+                workers,
+                source: None,
+                destination: None,
+            },
+        )
+    }
+}
+
+/// A %TEMP% folder with an empty `target` folder.
+struct Fixture {
+    temp: tempfile::TempDir,
+    target: OperationSource,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        Self {
+            target: capture_source(target.to_str().unwrap()).unwrap(),
+            temp,
+        }
+    }
+    fn path(&self, relative: &str) -> PathBuf {
+        self.temp.path().join(relative)
+    }
+    /// Writes a source file, creating its folders.
+    fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.path(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+    fn source(&self, relative: &str) -> OperationSource {
+        capture_source(self.path(relative).to_str().unwrap()).unwrap()
+    }
+    /// Where a source item lands in the target, spelled as the engine names it.
+    fn copied(&self, relative: &str) -> String {
+        text(&Path::new(&self.target.path).join(relative))
+    }
+    /// Copies `roots` in capture order with the default planner.
+    fn copy(
+        &self,
+        roots: &[OperationSource],
+        workers: usize,
+        cancel: &AtomicBool,
+        sink: &RecordingSink,
+    ) -> (Result<(), Fault>, RunStats) {
+        copy_roots_with(
+            &mut roots.iter().cloned().map(Ok::<_, Fault>),
+            &self.target,
+            None,
+            false,
+            cancel,
+            sink,
+            &plan(workers),
+        )
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
+}
+
+fn outcomes(records: &[Recorded]) -> Vec<(usize, &ItemOutcome)> {
+    records
+        .iter()
+        .enumerate()
+        .filter_map(|(at, record)| match record {
+            Recorded::Outcome(item) => Some((at, item)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn intents(records: &[Recorded]) -> Vec<(usize, &Vec<(String, String)>)> {
+    records
+        .iter()
+        .enumerate()
+        .filter_map(|(at, record)| match record {
+            Recorded::Intents(pairs) => Some((at, pairs)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn root_done(records: &[Recorded]) -> Vec<(usize, u64)> {
+    records
+        .iter()
+        .enumerate()
+        .filter_map(|(at, record)| match record {
+            Recorded::RootDone(index) => Some((at, *index)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn folder_attributes_are_applied_only_after_all_children() {
+    // 2001-01-01 00:00 UTC as a FILETIME.
+    const LAST_WRITE: i64 = 126_227_808_000_000_000;
+    let f = Fixture::new();
+    for n in 0..200 {
+        f.write(&format!("X\\{n:03}.txt"), b"child");
+    }
+    let folder = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(f.path("X"))
+        .unwrap();
+    let mut basic = read_basic(&folder).unwrap();
+    basic.LastWriteTime = LAST_WRITE;
+    apply_basic(&folder, &basic).unwrap();
+    drop(folder);
+    let x = f.source("X");
+    let sink = RecordingSink::default();
+    let (result, _) = f.copy(std::slice::from_ref(&x), 8, &AtomicBool::new(false), &sink);
+    result.unwrap();
+    let records = sink.records();
+    let copied = f.copied("X");
+    assert!(replay(&records, std::slice::from_ref(&copied)).is_empty());
+    // Creating a child after the finalize would move the target's time.
+    assert_eq!(
+        fs::metadata(&copied).unwrap().last_write_time(),
+        LAST_WRITE as u64
+    );
+    assert_eq!(
+        fs::metadata(f.path("X")).unwrap().last_write_time(),
+        LAST_WRITE as u64
+    );
+    let naming_x: Vec<usize> = intents(&records)
+        .into_iter()
+        .filter(|(_, pairs)| pairs.iter().any(|(_, destination)| *destination == copied))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(naming_x.len(), 2, "X's create and finalize intents");
+    let inside = format!("{}\\", x.path);
+    let children: Vec<usize> = outcomes(&records)
+        .into_iter()
+        .filter(|(_, item)| item.source.starts_with(&inside))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(children.len(), 200);
+    assert!(
+        children.iter().all(|&at| at < naming_x[1]),
+        "X's finalize intent precedes a child's outcome"
+    );
+}
+
+#[test]
+fn first_failure_stops_new_intents_across_workers() {
+    let f = Fixture::new();
+    for folder in 0..4 {
+        for n in 0..50 {
+            f.write(&format!("X\\s{folder}\\{n:02}.txt"), b"bytes");
+        }
+    }
+    let locked = f.path("X\\s2\\25.txt");
+    let _lock = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
+    let sink = RecordingSink::default();
+    let (result, _) = f.copy(&[f.source("X")], 4, &AtomicBool::new(false), &sink);
+    assert!(result.is_err());
+    let records = sink.records();
+    // Every intent pair has exactly one later outcome.
+    assert!(replay(&records, &[f.copied("X")]).is_empty());
+    let (k, failed) = outcomes(&records)
+        .into_iter()
+        .find(|(_, item)| {
+            matches!(item.status, ItemStatus::Failed | ItemStatus::Unknown)
+                && item.hresult != E_ABORT
+        })
+        .expect("a failing outcome");
+    assert_eq!(failed.source, text(&locked));
+    assert_eq!(failed.status, ItemStatus::Failed);
+    assert_eq!(failed.hresult, E_FAIL);
+    assert!(
+        records[k + 1..]
+            .iter()
+            .all(|record| !matches!(record, Recorded::Intents(_))),
+        "an intent was written after the first failure"
+    );
+    for (_, item) in outcomes(&records[k + 1..]) {
+        assert!(
+            item.status == ItemStatus::Changed
+                || (item.status == ItemStatus::Failed && item.hresult == E_ABORT),
+            "{item:?}"
+        );
+    }
+    // A stopped job never finalizes: a folder's finalize is its second
+    // `Changed` outcome for the same pair, and none follows the stop.
+    let mut changed = HashSet::new();
+    for (at, item) in outcomes(&records) {
+        if item.status == ItemStatus::Changed {
+            let first = changed.insert((item.source.clone(), item.destination.clone()));
+            assert!(first || at < k, "{} finalized after the stop", item.source);
+        }
+    }
+    assert!(root_done(&records).is_empty());
+    assert!(!Path::new(&f.copied("X\\s2\\25.txt")).exists());
+}
+
+#[test]
+fn cancellation_with_workers_records_every_intent_and_changes_nothing_unrecorded() {
+    let f = Fixture::new();
+    for n in 0..300u32 {
+        let mut bytes = vec![(n % 251) as u8; 256 * 1024];
+        bytes[..4].copy_from_slice(&n.to_le_bytes());
+        f.write(&format!("X\\{n:03}.bin"), &bytes);
+    }
+    let cancel = AtomicBool::new(false);
+    let sink = RecordingSink::cancel_after(30, &cancel);
+    let (result, _) = f.copy(&[f.source("X")], 8, &cancel, &sink);
+    assert_eq!(result.unwrap_err().code, FaultCode::Cancelled);
+    let records = sink.records();
+    // Every intent has exactly one outcome.
+    assert!(replay(&records, &[f.copied("X")]).is_empty());
+    let inside = format!("{}\\", f.copied("X"));
+    let files: HashMap<String, &ItemOutcome> = outcomes(&records)
+        .into_iter()
+        .filter_map(|(_, item)| {
+            let destination = item.destination.clone()?;
+            destination
+                .starts_with(&inside)
+                .then_some((destination, item))
+        })
+        .collect();
+    for entry in fs::read_dir(f.copied("X")).unwrap() {
+        let path = text(&entry.unwrap().path());
+        let item = files
+            .get(&path)
+            .unwrap_or_else(|| panic!("{path} has no outcome"));
+        assert!(
+            matches!(item.status, ItemStatus::Changed | ItemStatus::Unknown),
+            "{item:?}"
+        );
+    }
+    let mut changed = 0;
+    for (destination, item) in &files {
+        match item.status {
+            ItemStatus::Changed => {
+                changed += 1;
+                assert_eq!(
+                    fs::read(destination).unwrap(),
+                    fs::read(&item.source).unwrap()
+                );
+            }
+            ItemStatus::Failed => {
+                assert_eq!(item.hresult, E_ABORT, "{item:?}");
+                assert!(!Path::new(destination).exists(), "{destination}");
+            }
+            ItemStatus::Unknown => assert_eq!(item.hresult, E_ABORT, "{item:?}"),
+            ItemStatus::Skipped => panic!("{item:?}"),
+        }
+    }
+    assert!(changed < 300, "the cancel stopped nothing");
+}
+
+#[test]
+fn open_folders_stay_bounded_with_workers() {
+    fn tree(folder: &Path, level: usize) -> usize {
+        fs::create_dir(folder).unwrap();
+        for n in 0..2 {
+            fs::write(folder.join(format!("f{n}.txt")), b"leaf").unwrap();
+        }
+        let mut folders = 1;
+        if level < 4 {
+            for n in 0..4 {
+                folders += tree(&folder.join(format!("d{n}")), level + 1);
+            }
+        }
+        folders
+    }
+    let f = Fixture::new();
+    assert_eq!(tree(&f.path("X"), 0), 341);
+    let sink = RecordingSink::default();
+    let (result, stats) = f.copy(&[f.source("X")], 4, &AtomicBool::new(false), &sink);
+    result.unwrap();
+    let records = sink.records();
+    assert!(replay(&records, &[f.copied("X")]).is_empty());
+    assert!(stats.max_live_folders <= 4 * (4 + 2), "{stats:?}");
+    let changed = outcomes(&records)
+        .iter()
+        .filter(|(_, item)| item.status == ItemStatus::Changed)
+        .count();
+    // Each folder's create and finalize, and 682 files.
+    assert_eq!(changed, 2 * 341 + 682);
+    assert_eq!(
+        fs::read(f.copied("X\\d3\\d3\\d3\\d3\\f1.txt")).unwrap(),
+        b"leaf"
+    );
+}
+
+#[test]
+fn unconfirmed_window_is_bounded_by_64_per_worker() {
+    let f = Fixture::new();
+    for n in 0..1000 {
+        f.write(&format!("X\\{n:04}.txt"), b"flat");
+    }
+    let sink = RecordingSink::default();
+    let (result, stats) = f.copy(&[f.source("X")], 2, &AtomicBool::new(false), &sink);
+    result.unwrap();
+    assert!(replay(&sink.records(), &[f.copied("X")]).is_empty());
+    assert!(stats.max_unconfirmed > 0);
+    assert!(stats.max_unconfirmed <= 128, "{stats:?}");
+}
+
+#[test]
+fn root_done_follows_capture_order() {
+    let f = Fixture::new();
+    let roots: Vec<OperationSource> = (0..10)
+        .map(|n| {
+            let size = if n == 0 { 16 * 1024 * 1024 } else { 1024 };
+            f.write(&format!("src\\r{n}.bin"), &vec![n as u8; size]);
+            f.source(&format!("src\\r{n}.bin"))
+        })
+        .collect();
+    let targets: Vec<String> = (0..10).map(|n| f.copied(&format!("r{n}.bin"))).collect();
+    let sink = RecordingSink::default();
+    let (result, _) = f.copy(&roots, 8, &AtomicBool::new(false), &sink);
+    result.unwrap();
+    let records = sink.records();
+    assert!(replay(&records, &targets).is_empty());
+    let done = root_done(&records);
+    assert_eq!(
+        done.iter().map(|&(_, index)| index).collect::<Vec<_>>(),
+        (0..10).collect::<Vec<_>>()
+    );
+    for (at, index) in done {
+        let copied = outcomes(&records)
+            .into_iter()
+            .find(|(_, item)| item.destination.as_ref() == Some(&targets[index as usize]))
+            .map(|(copied, _)| copied)
+            .unwrap();
+        assert!(copied < at, "RootDone({index}) precedes its outcome");
+    }
+}
+
+#[test]
+fn same_leaf_roots_never_share_a_pending_destination() {
+    let f = Fixture::new();
+    f.write("src1\\dup.txt", b"one");
+    f.write("src2\\dup.txt", b"two");
+    let roots = [f.source("src1\\dup.txt"), f.source("src2\\dup.txt")];
+    let target = f.copied("dup.txt");
+    let sink = RecordingSink::default();
+    let (result, _) = f.copy(&roots, 8, &AtomicBool::new(false), &sink);
+    assert_eq!(result.unwrap_err().code, FaultCode::DestinationExists);
+    let records = sink.records();
+    // `replay` fails on two pending intents with the same destination.
+    assert!(replay(&records, &[target.clone(), target.clone()]).is_empty());
+    let reported: Vec<(String, ItemStatus, i32)> = outcomes(&records)
+        .into_iter()
+        .map(|(_, item)| (item.source.clone(), item.status, item.hresult))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (roots[0].path.clone(), ItemStatus::Changed, 0),
+            (roots[1].path.clone(), ItemStatus::Failed, E_FAIL),
+        ]
+    );
+    // The failure is intent-less.
+    assert!(
+        intents(&records)
+            .iter()
+            .all(|(_, pairs)| pairs.iter().all(|(source, _)| *source != roots[1].path))
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"one");
+}
+
+#[test]
+fn many_file_roots_share_intent_batches() {
+    let f = Fixture::new();
+    let roots: Vec<OperationSource> = (0..200)
+        .map(|n| {
+            f.write(&format!("src\\{n:03}.txt"), b"root");
+            f.source(&format!("src\\{n:03}.txt"))
+        })
+        .collect();
+    let targets: Vec<String> = (0..200).map(|n| f.copied(&format!("{n:03}.txt"))).collect();
+    let sink = RecordingSink::default();
+    let (result, _) = f.copy(&roots, 1, &AtomicBool::new(false), &sink);
+    result.unwrap();
+    let records = sink.records();
+    assert!(replay(&records, &targets).is_empty());
+    let batches = intents(&records);
+    assert!(
+        batches.len() <= 8,
+        "{:?}",
+        batches
+            .iter()
+            .map(|(_, pairs)| pairs.len())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        root_done(&records)
+            .iter()
+            .map(|&(_, index)| index)
+            .collect::<Vec<_>>(),
+        (0..200).collect::<Vec<_>>()
+    );
+    for target in &targets {
+        assert_eq!(fs::read(target).unwrap(), b"root");
+    }
+}
+
+/// Records which thread reported each outcome, then forwards every call.
+struct Threads<'s> {
+    inner: &'s RecordingSink<'s>,
+    outcomes: Mutex<Vec<(String, ThreadId)>>,
+}
+
+impl CopySink for Threads<'_> {
+    fn intents(&self, batch: &[(&str, &str)]) -> Result<(), Fault> {
+        self.inner.intents(batch)
+    }
+    fn outcome(&self, item: ItemOutcome) -> Result<(), Fault> {
+        self.outcomes
+            .lock()
+            .unwrap()
+            .push((item.source.clone(), thread::current().id()));
+        self.inner.outcome(item)
+    }
+    fn root_done(&self, index: u64) -> Result<(), Fault> {
+        self.inner.root_done(index)
+    }
+}
+
+#[test]
+fn roots_on_different_volume_keys_run_as_separate_plans() {
+    const KEYS: [(&str, usize); 6] = [("a", 8), ("a", 8), ("b", 1), ("b", 1), ("a", 8), ("a", 8)];
+    let f = Fixture::new();
+    let roots: Vec<OperationSource> = (0..6)
+        .map(|n| {
+            f.write(&format!("src\\r{n}.txt"), format!("root {n}").as_bytes());
+            f.source(&format!("src\\r{n}.txt"))
+        })
+        .collect();
+    let targets: Vec<String> = (0..6).map(|n| f.copied(&format!("r{n}.txt"))).collect();
+    let position = |source: &str| roots.iter().position(|root| root.path == source).unwrap();
+    let calls = Mutex::new(Vec::new());
+    let planner = |root: &OperationSource| {
+        let n = position(&root.path);
+        calls.lock().unwrap().push(n);
+        let (key, workers) = KEYS[n];
+        (
+            Some(VolumeKey::new(key, 0)),
+            EnginePlan {
+                workers,
+                source: None,
+                destination: None,
+            },
+        )
+    };
+    let recording = RecordingSink::default();
+    let sink = Threads {
+        inner: &recording,
+        outcomes: Mutex::new(Vec::new()),
+    };
+    let (result, _) = copy_roots_with(
+        &mut roots.iter().cloned().map(Ok::<_, Fault>),
+        &f.target,
+        None,
+        false,
+        &AtomicBool::new(false),
+        &sink,
+        &planner,
+    );
+    result.unwrap();
+    let records = recording.records();
+    assert!(replay(&records, &targets).is_empty());
+    // Each root is planned once, in capture order.
+    assert_eq!(*calls.lock().unwrap(), (0..6).collect::<Vec<_>>());
+    for (n, target) in targets.iter().enumerate() {
+        assert_eq!(fs::read(target).unwrap(), format!("root {n}").as_bytes());
+    }
+    assert_eq!(
+        root_done(&records)
+            .iter()
+            .map(|&(_, index)| index)
+            .collect::<Vec<_>>(),
+        (0..6).collect::<Vec<_>>()
+    );
+    for (_, pairs) in intents(&records) {
+        let keys: HashSet<&str> = pairs
+            .iter()
+            .map(|(source, _)| KEYS[position(source)].0)
+            .collect();
+        assert_eq!(keys.len(), 1, "a batch mixes volume keys: {pairs:?}");
+    }
+    // The one-worker run copies on a single thread.
+    let threads: HashSet<ThreadId> = sink
+        .outcomes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(source, _)| KEYS[position(source)].0 == "b")
+        .map(|&(_, thread)| thread)
+        .collect();
+    assert_eq!(threads.len(), 1);
+}

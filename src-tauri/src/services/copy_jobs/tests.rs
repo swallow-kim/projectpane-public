@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::file_operations::copy_root;
 use std::{
     io::Write,
     time::{Duration, Instant},
@@ -75,6 +76,62 @@ fn copy_1025_roots_with_bounded_capture_pages_and_reopen() {
     drop(jobs);
     let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
     assert_eq!(reopened.snapshot(&started.id).unwrap().counts.changed, 1025);
+}
+/// A folder job's records from several workers interleave; the reader accepts
+/// them on reopen and agrees with the live snapshot.
+#[test]
+fn folder_job_with_workers_reopens_with_the_same_counts() {
+    let (temp, jobs, source, target) = fixture();
+    let tree = source.join("tree");
+    for folder in 0..3 {
+        let folder = tree.join(format!("sub-{folder}"));
+        fs::create_dir_all(&folder).unwrap();
+        for n in 0..40 {
+            fs::write(folder.join(format!("{n}.txt")), b"owned synthetic bytes").unwrap();
+        }
+    }
+    fs::write(source.join("loose.txt"), b"loose").unwrap();
+    let capture = jobs.begin_capture().unwrap();
+    let roots = [tree.clone(), source.join("loose.txt")];
+    jobs.append(
+        &capture.id,
+        roots
+            .iter()
+            .map(|root| root.to_str().unwrap().to_owned())
+            .collect(),
+    )
+    .unwrap();
+    jobs.seal(&capture.id).unwrap();
+    let started = jobs
+        .begin(BeginJob {
+            capture_id: capture.id.clone(),
+            destination: target.to_str().unwrap().into(),
+            project_id: None,
+            conflict_policy: ConflictPolicy::Fail,
+            name: None,
+        })
+        .unwrap();
+    jobs.discard_capture(&capture.id).unwrap();
+    let complete = wait(&jobs, &started.id);
+    assert_eq!(
+        complete.status,
+        CopyStatus::Succeeded,
+        "{:?}",
+        complete.failure
+    );
+    // Four folders, each created and finalized, 120 files and one root file.
+    assert_eq!(complete.counts.changed, 4 * 2 + 120 + 1);
+    assert_eq!(complete.roots_completed, 2);
+    assert_eq!(
+        fs::read(target.join("tree").join("sub-2").join("39.txt")).unwrap(),
+        b"owned synthetic bytes"
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let replayed = reopened.snapshot(&started.id).unwrap();
+    assert_eq!(replayed.status, CopyStatus::Succeeded);
+    assert_eq!(replayed.counts.changed, complete.counts.changed);
+    assert_eq!(replayed.roots_completed, 2);
 }
 #[test]
 fn capture_lifecycle_releases_more_than_32_tokens() {

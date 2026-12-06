@@ -4,28 +4,20 @@
 //! records, and treat any returned error (including callback failure) as an
 //! incomplete operation.
 use super::{
-    child_listing::{ListedChild, open_child},
-    copy_batch::{
-        BATCH_HANDLE_LIMIT, CreatedFolder, Entry, INTENT_BATCH_LIMIT, INTENT_BATCH_WINDOW,
-        Prepared, TargetFolder, aborted, apply_entry, finalize_folder, prepare_entry,
-    },
+    copy_scheduler::{CopySink, Request, copy_with_planner, one_worker},
     guarded_io,
-    phase_probe::timed,
 };
-use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
+use crate::domain::{Fault, FaultCode, operations::*};
 use std::{
-    cell::Cell,
-    collections::HashSet,
     fs::{File, OpenOptions},
     io::{Read, Write},
     mem::size_of,
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
     sync::{
-        Arc,
+        Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
 };
 
 use windows_sys::Win32::{
@@ -71,42 +63,41 @@ pub(super) fn outcome(
 /// returns, every listed intent must be durable, and only then does the target
 /// change. Callback errors stop immediately, leaving the durable intents for
 /// recovery. There is no tree-size limit; depth, batch size and live handles
-/// are bounded.
+/// are bounded. It is `copy_roots` with one root and one worker.
 pub fn copy_root(
     source: &OperationSource,
     destination: &OperationSource,
     name: Option<&str>,
     skip_existing: bool,
     cancel: &AtomicBool,
-    on_intents: impl FnMut(&[(&str, &str)]) -> Result<(), Fault>,
-    mut on_outcome: impl FnMut(ItemOutcome) -> Result<(), Fault>,
+    on_intents: impl FnMut(&[(&str, &str)]) -> Result<(), Fault> + Send,
+    on_outcome: impl FnMut(ItemOutcome) -> Result<(), Fault> + Send,
 ) -> Result<(), Fault> {
-    let reported = Cell::new(false);
-    let callback_failed = Cell::new(false);
-    let mut on_intents = on_intents;
-    let result = copy_root_inner(
-        source,
+    let sink = Callbacks {
+        calls: Mutex::new((on_intents, on_outcome)),
+        reported: AtomicBool::new(false),
+        failed: AtomicBool::new(false),
+    };
+    let request = Request {
         destination,
         name,
         skip_existing,
         cancel,
-        |batch| {
-            let result = on_intents(batch);
-            if result.is_err() {
-                callback_failed.set(true);
-            }
-            result
-        },
-        |item| {
-            reported.set(true);
-            let result = on_outcome(item);
-            if result.is_err() {
-                callback_failed.set(true);
-            }
-            result
-        },
+        sink: &sink,
+    };
+    let (result, _) = copy_with_planner(
+        &mut std::iter::once(Ok(source.clone())),
+        request,
+        &one_worker,
     );
-    if result.is_err() && !reported.get() && !callback_failed.get() {
+    if result.is_err()
+        && !sink.reported.load(Ordering::Acquire)
+        && !sink.failed.load(Ordering::Acquire)
+    {
+        let (_, mut on_outcome) = sink
+            .calls
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         on_outcome(ItemOutcome {
             source: source.path.clone(),
             destination: None,
@@ -117,268 +108,38 @@ pub fn copy_root(
     result
 }
 
-/// One slot of a batch, applied in order once the batch's intents are durable.
-enum Item {
-    Copy(Prepared),
-    Skip(ItemOutcome),
-    /// A folder whose listing ended; its basic info is applied after its children.
-    Finalize(Box<CreatedFolder>),
+/// `copy_root`'s two callbacks behind one lock, as a `CopySink`. It ignores
+/// `root_done`.
+struct Callbacks<I, O> {
+    calls: Mutex<(I, O)>,
+    /// An outcome was reported.
+    reported: AtomicBool,
+    /// A callback failed.
+    failed: AtomicBool,
 }
-impl Item {
-    fn intent(&self) -> Option<(&str, &str)> {
-        match self {
-            Self::Copy(entry) => Some(entry.intent()),
-            Self::Skip(_) => None,
-            Self::Finalize(folder) => Some((&folder.source.path, &folder.target.path)),
+impl<I, O> CopySink for Callbacks<I, O>
+where
+    I: FnMut(&[(&str, &str)]) -> Result<(), Fault> + Send,
+    O: FnMut(ItemOutcome) -> Result<(), Fault> + Send,
+{
+    fn intents(&self, batch: &[(&str, &str)]) -> Result<(), Fault> {
+        let result = (self.calls.lock().unwrap_or_else(PoisonError::into_inner).0)(batch);
+        if result.is_err() {
+            self.failed.store(true, Ordering::Release);
         }
+        result
     }
-}
-impl From<Entry> for Item {
-    fn from(entry: Entry) -> Self {
-        match entry {
-            Entry::Copy(prepared) => Self::Copy(prepared),
-            Entry::Skip(skipped) => Self::Skip(skipped),
+    fn outcome(&self, item: ItemOutcome) -> Result<(), Fault> {
+        self.reported.store(true, Ordering::Release);
+        let result = (self.calls.lock().unwrap_or_else(PoisonError::into_inner).1)(item);
+        if result.is_err() {
+            self.failed.store(true, Ordering::Release);
         }
+        result
     }
-}
-
-/// The open batch. None of its items has an intent record yet, so dropping it
-/// releases their pins and leaves nothing to recover.
-#[derive(Default)]
-struct Batch {
-    items: Vec<Item>,
-    intents: usize,
-    handles: usize,
-    started: Option<Instant>,
-}
-impl Batch {
-    fn push(&mut self, item: Item) {
-        self.started.get_or_insert_with(Instant::now);
-        match &item {
-            Item::Copy(entry) => {
-                self.intents += 1;
-                self.handles += entry.handles();
-            }
-            Item::Finalize(_) => self.intents += 1,
-            Item::Skip(_) => {}
-        }
-        self.items.push(item);
+    fn root_done(&self, _: u64) -> Result<(), Fault> {
+        Ok(())
     }
-    fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-    /// The batch-close rule, checked before preparing the next entry.
-    fn should_close(&self, exhausted: bool) -> bool {
-        !self.is_empty()
-            && (exhausted
-                || self.intents >= INTENT_BATCH_LIMIT
-                || self.handles >= BATCH_HANDLE_LIMIT
-                // A folder's children need the created folder.
-                || matches!(self.items.last(), Some(Item::Copy(entry)) if entry.folder)
-                || self
-                    .started
-                    .is_some_and(|started| started.elapsed() >= INTENT_BATCH_WINDOW))
-    }
-    fn take(&mut self) -> Vec<Item> {
-        std::mem::take(self).items
-    }
-}
-
-/// A preparation failure, with the failed entry's outcome when today's engine
-/// reports one. The caller reports it only after dropping the open batch.
-type PrepareFailure = (Fault, Option<ItemOutcome>);
-
-fn copy_root_inner(
-    source: &OperationSource,
-    destination: &OperationSource,
-    name: Option<&str>,
-    skip_existing: bool,
-    cancel: &AtomicBool,
-    mut on_intents: impl FnMut(&[(&str, &str)]) -> Result<(), Fault>,
-    mut on_outcome: impl FnMut(ItemOutcome) -> Result<(), Fault>,
-) -> Result<(), Fault> {
-    cancelled(cancel)?;
-    super::identity::recheck(source)?;
-    super::identity::recheck(destination)?;
-    if destination.kind != EntryKind::Folder {
-        return Err(Fault::new(FaultCode::InvalidPath));
-    }
-    let leaf = match name {
-        Some(name) => name,
-        None => Path::new(&source.path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| Fault::new(FaultCode::InvalidPath))?,
-    };
-    validate_leaf_name(leaf)?;
-    let source_parent = Path::new(&source.path)
-        .parent()
-        .ok_or_else(|| Fault::new(FaultCode::InvalidPath))?;
-    let pins = guarded_io::ancestors(
-        &[source_parent, Path::new(&destination.path)],
-        &HashSet::new(),
-    )?;
-    // Native identities also reject case aliases and destination-inside-source,
-    // without trusting textual prefixes or mapped drive spellings.
-    for pin in &pins {
-        let info = guarded_io::info(pin)?;
-        let id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-        if info.dwVolumeSerialNumber == source.volume && id == source.file_index {
-            return Err(Fault::new(FaultCode::InvalidPath));
-        }
-    }
-    let destination_folder = Arc::new(TargetFolder {
-        handle: guarded_io::open(destination, false)?,
-        path: destination.path.clone(),
-    });
-    let mut buffer = vec![0; BUFFER_SIZE];
-    let mut stack: Vec<CreatedFolder> = Vec::new();
-    let mut batch = Batch::default();
-    match open_and_prepare(source, &destination_folder, leaf, skip_existing) {
-        Ok(entry) => batch.push(entry.into()),
-        Err((error, failed)) => {
-            if let Some(failed) = failed {
-                on_outcome(failed)?;
-            }
-            return Err(error);
-        }
-    }
-    loop {
-        let exhausted = stack.is_empty();
-        if exhausted && batch.is_empty() {
-            return Ok(());
-        }
-        // Returning here drops the open batch: its pins are released and it
-        // leaves no records and no outcomes.
-        cancelled(cancel)?;
-        if batch.should_close(exhausted) {
-            flush(
-                batch.take(),
-                &mut stack,
-                cancel,
-                &mut buffer,
-                &mut on_intents,
-                &mut on_outcome,
-            )?;
-            continue;
-        }
-        let depth = stack.len();
-        let frame = stack
-            .last_mut()
-            .expect("an unexhausted traversal has a frame");
-        let Some(listed) = timed!(Enumerate, frame.listing.next(&frame.pin)) else {
-            let finished = stack.pop().expect("nonempty DFS stack");
-            batch.push(Item::Finalize(Box::new(finished)));
-            continue;
-        };
-        match prepare_child(listed, frame, depth, skip_existing) {
-            Ok(entry) => batch.push(entry.into()),
-            Err((error, failed)) => {
-                // Release every pin of the discarded batch before reporting.
-                drop(batch);
-                if let Some(failed) = failed {
-                    on_outcome(failed)?;
-                }
-                return Err(error);
-            }
-        }
-    }
-}
-
-/// Opens a source (today's open, with its identity recheck) and prepares it.
-fn open_and_prepare(
-    source: &OperationSource,
-    parent: &Arc<TargetFolder>,
-    name: &str,
-    skip_existing: bool,
-) -> Result<Entry, PrepareFailure> {
-    timed!(OpenSource, guarded_io::open(source, false))
-        .and_then(|input| prepare_entry(source, input, parent, name, skip_existing))
-        .map_err(|error| {
-            let target = Path::new(&parent.path).join(name);
-            let failed = path_text(&target)
-                .ok()
-                .map(|target| outcome(source, target, ItemStatus::Failed, E_FAIL));
-            (error, failed)
-        })
-}
-
-/// Opens one listed child relative to its pinned parent and prepares it.
-fn prepare_child(
-    listed: Result<ListedChild, Fault>,
-    folder: &CreatedFolder,
-    depth: usize,
-    skip_existing: bool,
-) -> Result<Entry, PrepareFailure> {
-    // A later listing error stops the copy with no outcome, as `ReadDir::next`
-    // errors did. The first query already ran in `apply_entry`.
-    let listed = listed.map_err(|error| (error, None))?;
-    let target = Path::new(&folder.target.path).join(&listed.name);
-    let target = path_text(&target).map_err(|error| (error, None))?;
-    let (child, input) = open_child(&folder.pin, &folder.source, &listed).map_err(|error| {
-        let source = Path::new(&folder.source.path).join(&listed.name);
-        let failed = path_text(&source).ok().map(|source| ItemOutcome {
-            source: source.to_owned(),
-            destination: Some(target.to_owned()),
-            status: ItemStatus::Failed,
-            hresult: E_FAIL,
-        });
-        (error, failed)
-    })?;
-    if child.kind == EntryKind::Folder && depth >= MAX_DEPTH {
-        return Err((Fault::new(FaultCode::ResourceLimit), None));
-    }
-    prepare_entry(&child, input, &folder.target, &listed.name, skip_existing).map_err(|error| {
-        let failed = outcome(&child, target, ItemStatus::Failed, E_FAIL);
-        (error, Some(failed))
-    })
-}
-
-/// Makes the batch's intents durable through `on_intents`, then applies its
-/// items in order. After the first failure, or once cancel is set, the items
-/// left get `Failed`/E_ABORT outcomes (skips keep theirs) and change nothing.
-fn flush(
-    items: Vec<Item>,
-    stack: &mut Vec<CreatedFolder>,
-    cancel: &AtomicBool,
-    buffer: &mut [u8],
-    on_intents: &mut impl FnMut(&[(&str, &str)]) -> Result<(), Fault>,
-    on_outcome: &mut impl FnMut(ItemOutcome) -> Result<(), Fault>,
-) -> Result<(), Fault> {
-    let pairs: Vec<_> = items.iter().filter_map(Item::intent).collect();
-    if !pairs.is_empty() {
-        on_intents(&pairs)?;
-    }
-    drop(pairs);
-    let mut failure = None;
-    for item in items {
-        if failure.is_none() && cancel.load(Ordering::Acquire) {
-            failure = Some(Fault::new(FaultCode::Cancelled));
-        }
-        // Each arm drops the item's handles before its outcome and the next item.
-        let (reported, error) = match item {
-            Item::Skip(skipped) => (skipped, None),
-            Item::Copy(entry) if failure.is_some() => {
-                (aborted(&entry.source, &entry.target_path), None)
-            }
-            Item::Finalize(folder) if failure.is_some() => {
-                (aborted(&folder.source, &folder.target.path), None)
-            }
-            Item::Copy(entry) => {
-                let applied = apply_entry(entry, cancel, buffer);
-                if let Some(folder) = applied.folder {
-                    stack.push(folder);
-                }
-                (applied.outcome, applied.error)
-            }
-            Item::Finalize(folder) => finalize_folder(&folder),
-        };
-        on_outcome(reported)?;
-        if failure.is_none() {
-            failure = error;
-        }
-    }
-    failure.map_or(Ok(()), Err)
 }
 
 const MAX_NAMED_STREAMS: usize = 128;

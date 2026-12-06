@@ -34,9 +34,10 @@ mod recorder {
         time::Instant,
     };
 
-    /// Where a copy job spends its time. Every phase is timed at one call
-    /// site on the job thread, and no timed phase contains another, so their
-    /// sum never counts the same interval twice.
+    /// Where a copy job spends its time. Phases are timed on the job thread
+    /// and on every copy worker, and each phase's total is summed across those
+    /// threads, so with more than one worker the phases can add up to more
+    /// than the wall time. On any one thread no timed phase contains another.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Phase {
         /// (a) The barrier after each intent record.

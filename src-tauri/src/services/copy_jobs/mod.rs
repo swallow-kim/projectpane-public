@@ -10,7 +10,7 @@ use crate::{
         EntryKind, Fault, FaultCode,
         operations::{ItemOutcome, ItemStatus, OperationSource, valid_token, validate_leaf_name},
     },
-    platform::file_operations::{capture_source, copy_root, phase_probe::timed},
+    platform::file_operations::{CopySink, capture_source, copy_roots, phase_probe::timed},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,7 +20,7 @@ use std::{
     io::BufReader,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -544,71 +544,42 @@ impl CopyJobs {
         let legacy = self.legacy_sync.load(Ordering::Acquire);
         #[cfg(not(test))]
         let legacy = false;
-        let mut log = match writer::JobLog::new(journal, legacy) {
+        let log = match writer::JobLog::new(journal, legacy) {
             Ok(log) => log,
             Err(error) => {
                 self.publish(&damaged(&header.id, Some(&header), error), 0);
                 return;
             }
         };
-        let mut snapshot = initial(&header);
+        let sink = JobSink {
+            jobs: self,
+            log: Mutex::new(log),
+            snapshot: Mutex::new(initial(&header)),
+        };
         let result = (|| {
             let mut reader = BufReader::new(read_file(
                 &self
                     .directory
                     .join(format!("{}.sources", header.capture.id)),
             )?);
-            for _ in 0..header.capture.count {
-                if cancel.load(Ordering::Acquire) {
-                    return Err(Fault::new(FaultCode::Cancelled));
-                }
-                let source: OperationSource =
-                    read_record(&mut reader)?.ok_or_else(|| Fault::new(FaultCode::InvalidState))?;
-                {
-                    let writer = std::cell::RefCell::new(&mut log);
-                    let progress = std::cell::RefCell::new(&mut snapshot);
-                    copy_root(
-                        &source,
-                        &header.destination,
-                        header.name.as_deref(),
-                        matches!(header.conflict_policy, ConflictPolicy::Skip),
-                        cancel,
-                        |batch| {
-                            let through = writer.borrow_mut().intents(batch)?;
-                            // This barrier covers the previous results and the batch's
-                            // intents; no target changes before it returns.
-                            writer.borrow_mut().barrier(through)?;
-                            timed!(
-                                Publish,
-                                self.publish(&progress.borrow(), writer.borrow().durable_end())
-                            );
-                            Ok(())
-                        },
-                        |item| {
-                            let committed = writer
-                                .borrow_mut()
-                                .result(&Event::Outcome { item: item.clone() })?;
-                            let mut value = progress.borrow_mut();
-                            value.counts.add(item.status);
-                            value.outcome_count += 1;
-                            if committed {
-                                timed!(
-                                    Publish,
-                                    self.publish(&value, writer.borrow().durable_end())
-                                );
-                            }
-                            Ok(())
-                        },
-                    )?;
-                }
-                let committed = log.result(&Event::RootDone)?;
-                snapshot.roots_completed += 1;
-                if committed {
-                    self.publish(&snapshot, log.durable_end());
-                }
-            }
-            Ok(())
+            let mut sources = (0..header.capture.count).map(|_| {
+                read_record::<OperationSource>(&mut reader)?
+                    .ok_or_else(|| Fault::new(FaultCode::InvalidState))
+            });
+            copy_roots(
+                &mut sources,
+                &header.destination,
+                header.name.as_deref(),
+                matches!(header.conflict_policy, ConflictPolicy::Skip),
+                cancel,
+                &sink,
+            )
         })();
+        let JobSink { log, snapshot, .. } = sink;
+        let mut log = log.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let mut snapshot = snapshot
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         snapshot.status = match &result {
             Ok(()) if snapshot.counts.unknown > 0 => CopyStatus::InterruptedUnknown,
             Ok(()) if snapshot.counts.failed > 0 => CopyStatus::Failed,
@@ -699,6 +670,61 @@ impl CopyJobs {
             }
             _ => journal_evidence(&self.directory, id, durable_end),
         }
+    }
+}
+/// `run()`'s journal and progress, shared by the copy workers. Locks nest as
+/// `log`, then `snapshot`, then the job table in `publish`, and never wait on
+/// the copy engine.
+struct JobSink<'a> {
+    jobs: &'a CopyJobs,
+    log: Mutex<writer::JobLog<&'a mut File>>,
+    snapshot: Mutex<Snapshot>,
+}
+impl<'a> JobSink<'a> {
+    fn log(&self) -> Result<MutexGuard<'_, writer::JobLog<&'a mut File>>, Fault> {
+        self.log
+            .lock()
+            .map_err(|_| Fault::new(FaultCode::InvalidState))
+    }
+    fn snapshot(&self) -> Result<MutexGuard<'_, Snapshot>, Fault> {
+        self.snapshot
+            .lock()
+            .map_err(|_| Fault::new(FaultCode::InvalidState))
+    }
+}
+impl CopySink for JobSink<'_> {
+    fn intents(&self, batch: &[(&str, &str)]) -> Result<(), Fault> {
+        let through = self.log()?.intents(batch)?;
+        // The log is released between the append and the barrier, so one
+        // barrier can cover other workers' intents too. No target changes
+        // before it returns.
+        let mut log = self.log()?;
+        log.barrier(through)?;
+        let snapshot = self.snapshot()?;
+        timed!(Publish, self.jobs.publish(&snapshot, log.durable_end()));
+        Ok(())
+    }
+    fn outcome(&self, item: ItemOutcome) -> Result<(), Fault> {
+        let mut log = self.log()?;
+        let status = item.status;
+        let committed = log.result(&Event::Outcome { item })?;
+        let mut snapshot = self.snapshot()?;
+        snapshot.counts.add(status);
+        snapshot.outcome_count += 1;
+        if committed {
+            timed!(Publish, self.jobs.publish(&snapshot, log.durable_end()));
+        }
+        Ok(())
+    }
+    fn root_done(&self, _: u64) -> Result<(), Fault> {
+        let mut log = self.log()?;
+        let committed = log.result(&Event::RootDone)?;
+        let mut snapshot = self.snapshot()?;
+        snapshot.roots_completed += 1;
+        if committed {
+            self.jobs.publish(&snapshot, log.durable_end());
+        }
+        Ok(())
     }
 }
 fn initial(header: &Header) -> Snapshot {
