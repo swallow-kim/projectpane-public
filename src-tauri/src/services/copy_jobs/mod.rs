@@ -26,6 +26,8 @@ use std::{
 };
 use storage::*;
 pub const CHUNK_ITEMS: usize = 128;
+/// Header schema of new jobs. Schema 2 journals may hold several pending intents.
+const JOURNAL_SCHEMA: u32 = 2;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Capture {
@@ -109,6 +111,8 @@ struct Header {
 struct Job {
     snapshot: Snapshot,
     durable_end: Option<u64>,
+    /// The journal's evidence once the job is terminal; computed at most once.
+    evidence: Option<Arc<Evidence>>,
     cancel: Arc<AtomicBool>,
 }
 struct State {
@@ -168,17 +172,22 @@ impl CopyJobs {
             }
             // A damaged historical record must not disable unrelated future copies.
             // Keep all evidence, expose an unknown diagnostic, and never replay it.
-            let snapshot = match read_one::<Header>(&entry.path()) {
-                Ok(header) if valid_header(&header, id) => recover(&directory, &header)
-                    .unwrap_or_else(|error| damaged(id, Some(&header), error)),
-                Ok(_) => damaged(id, None, Fault::new(FaultCode::InvalidState)),
-                Err(error) => damaged(id, None, error),
+            let (snapshot, evidence) = match read_one::<Header>(&entry.path()) {
+                Ok(header) if valid_header(&header, id) => {
+                    match replay(&directory, &header, None) {
+                        Ok((snapshot, evidence)) => (snapshot, Some(Arc::new(evidence))),
+                        Err(error) => (damaged(id, Some(&header), error), None),
+                    }
+                }
+                Ok(_) => (damaged(id, None, Fault::new(FaultCode::InvalidState)), None),
+                Err(error) => (damaged(id, None, error), None),
             };
             jobs.insert(
                 id.to_owned(),
                 Job {
                     snapshot,
                     durable_end: None,
+                    evidence,
                     cancel: Arc::new(AtomicBool::new(false)),
                 },
             );
@@ -483,7 +492,7 @@ impl CopyJobs {
         }
         let id = crate::services::id::new_id().map_err(Fault::from)?;
         let header = Header {
-            schema: 1,
+            schema: JOURNAL_SCHEMA,
             id: id.clone(),
             capture,
             destination,
@@ -502,6 +511,7 @@ impl CopyJobs {
             Job {
                 snapshot: snapshot.clone(),
                 durable_end: Some(0),
+                evidence: None,
                 cancel: cancel.clone(),
             },
         );
@@ -651,23 +661,49 @@ impl CopyJobs {
         if !valid_token(id) || limit == 0 || limit > 128 {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
-        let current = self
-            .lock()?
-            .jobs
-            .get(id)
-            .map(|job| (job.snapshot.clone(), job.durable_end));
-        let (snapshot, durable_end) = match current {
+        let current = self.lock()?.jobs.get(id).map(|job| {
+            (
+                job.snapshot.status.active(),
+                job.durable_end,
+                job.evidence.clone(),
+            )
+        });
+        let (active, durable_end, evidence) = match current {
             Some(value) => value,
-            None => (self.snapshot(id)?, None),
+            None => (self.snapshot(id)?.status.active(), None, None),
+        };
+        if active {
+            return read_page_until(&self.directory, id, offset, limit, None, durable_end);
+        }
+        let evidence = match evidence {
+            Some(evidence) => evidence,
+            None => {
+                // Read outside the state lock; a terminal job's journal no longer changes.
+                let evidence = Arc::new(self.evidence(id, durable_end)?);
+                if let Some(job) = self.lock()?.jobs.get_mut(id) {
+                    job.evidence = Some(evidence.clone());
+                }
+                evidence
+            }
         };
         read_page_until(
             &self.directory,
             id,
             offset,
             limit,
-            !snapshot.status.active(),
+            Some(&evidence),
             durable_end,
         )
+    }
+    /// Pairing evidence below `durable_end`, with the header's root and
+    /// Finished checks when the header reads and validates.
+    fn evidence(&self, id: &str, durable_end: Option<u64>) -> Result<Evidence, Fault> {
+        match read_one::<Header>(&self.directory.join(format!("{id}.header"))) {
+            Ok(header) if valid_header(&header, id) => {
+                Ok(replay(&self.directory, &header, durable_end)?.1)
+            }
+            _ => journal_evidence(&self.directory, id, durable_end),
+        }
     }
 }
 fn initial(header: &Header) -> Snapshot {
@@ -685,7 +721,7 @@ fn initial(header: &Header) -> Snapshot {
 }
 
 fn valid_header(header: &Header, id: &str) -> bool {
-    header.schema == 1
+    (header.schema == 1 || header.schema == 2)
         && header.id == id
         && valid_token(&header.capture.id)
         && header.capture.count > 0

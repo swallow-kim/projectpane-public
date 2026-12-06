@@ -309,9 +309,9 @@ fn active_pages_exclude_staged_outcomes_and_failure_prefix_keeps_unknown() {
         },
     })
     .unwrap();
-    let page = read_page_until(&jobs.directory, id, 0, 128, false, Some(first)).unwrap();
+    let page = read_page_until(&jobs.directory, id, 0, 128, None, Some(first)).unwrap();
     assert!(page.items.is_empty() && !page.done);
-    assert_eq!(page.next_offset, 0);
+    assert_eq!(page.next_offset, first);
     log.intent("source-b", "target-b").unwrap();
     let committed = log.durable_end();
     log.result(&Event::Outcome {
@@ -323,10 +323,19 @@ fn active_pages_exclude_staged_outcomes_and_failure_prefix_keeps_unknown() {
         },
     })
     .unwrap();
-    let active = read_page_until(&jobs.directory, id, 0, 128, false, Some(committed)).unwrap();
+    let active = read_page_until(&jobs.directory, id, 0, 128, None, Some(committed)).unwrap();
     assert_eq!(active.items.len(), 1);
     assert_eq!(active.items[0].source, "source-a");
-    let terminal = read_page_until(&jobs.directory, id, 0, 128, true, Some(committed)).unwrap();
+    let evidence = replay(&jobs.directory, &header, Some(committed)).unwrap().1;
+    let terminal = read_page_until(
+        &jobs.directory,
+        id,
+        0,
+        128,
+        Some(&evidence),
+        Some(committed),
+    )
+    .unwrap();
     assert!(terminal.done);
     assert_eq!(terminal.items.len(), 2);
     assert_eq!(terminal.items[1].status, ItemStatus::Unknown);
@@ -402,4 +411,382 @@ fn unsafe_numeric_header_is_isolated_before_listing() {
     assert_eq!(value.status, CopyStatus::InterruptedUnknown);
     assert!(!value.journal_saved);
     assert!(reopened.begin_capture().is_ok());
+}
+fn schema_2_header(id: &str, capture: &str, count: u64, target: &Path) -> Header {
+    Header {
+        schema: 2,
+        id: id.into(),
+        capture: Capture {
+            id: capture.into(),
+            count,
+            sealed: true,
+        },
+        destination: capture_source(target.to_str().unwrap()).unwrap(),
+        project_id: None,
+        conflict_policy: ConflictPolicy::Fail,
+        name: None,
+    }
+}
+/// An intent destination built exactly as `copy_root` builds a root target.
+fn destination(header: &Header, leaf: &str) -> String {
+    Path::new(&header.destination.path)
+        .join(leaf)
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+fn write_job(directory: &Path, header: &Header, events: &[Event]) {
+    let mut head = open_file(&directory.join(format!("{}.header", header.id)), true).unwrap();
+    write_record(&mut head, header).unwrap();
+    let mut journal = open_file(&directory.join(format!("{}.journal", header.id)), true).unwrap();
+    for event in events {
+        write_record(&mut journal, event).unwrap();
+    }
+}
+fn intent(source: &str, destination: &str) -> Event {
+    Event::Intent {
+        source: source.into(),
+        destination: destination.into(),
+    }
+}
+fn outcome(source: &str, destination: Option<&str>, status: ItemStatus) -> Event {
+    Event::Outcome {
+        item: ItemOutcome {
+            source: source.into(),
+            destination: destination.map(Into::into),
+            status,
+            hresult: 0,
+        },
+    }
+}
+fn statuses(items: &[ItemOutcome]) -> Vec<(ItemStatus, Option<&str>)> {
+    items
+        .iter()
+        .map(|item| (item.status, item.destination.as_deref()))
+        .collect()
+}
+#[test]
+fn several_pending_intents_recover_as_unknown_in_intent_order() {
+    let (temp, jobs, source, target) = fixture();
+    let header = schema_2_header("several", "capture", 1, &target);
+    let [a, b, c] = ["a", "b", "c"].map(|leaf| destination(&header, leaf));
+    let [sa, sb, sc] = ["a", "b", "c"].map(|leaf| source.join(leaf).to_str().unwrap().to_owned());
+    write_job(
+        &jobs.directory,
+        &header,
+        &[
+            intent(&sa, &a),
+            intent(&sb, &b),
+            intent(&sc, &c),
+            outcome(&sb, Some(&b), ItemStatus::Changed),
+        ],
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let snapshot = reopened.snapshot("several").unwrap();
+    assert_eq!(snapshot.status, CopyStatus::InterruptedUnknown);
+    assert_eq!(
+        snapshot.counts,
+        Counts {
+            changed: 1,
+            unknown: 2,
+            ..Counts::default()
+        }
+    );
+    assert_eq!(snapshot.outcome_count, 3);
+    assert!(snapshot.journal_saved);
+    let page = reopened.outcomes("several", 0, 128).unwrap();
+    assert_eq!(
+        statuses(&page.items),
+        [
+            (ItemStatus::Unknown, Some(a.as_str())),
+            (ItemStatus::Unknown, Some(c.as_str())),
+            (ItemStatus::Changed, Some(b.as_str())),
+        ]
+    );
+    assert!(page.done && page.failure.is_none());
+    for path in [&a, &b, &c] {
+        assert!(!Path::new(path).exists());
+    }
+}
+#[test]
+fn outcome_for_an_unknown_pair_is_rejected() {
+    let (temp, jobs, source, target) = fixture();
+    let header = schema_2_header("unpaired", "capture", 1, &target);
+    let a = destination(&header, "a");
+    let x = destination(&header, "x");
+    let sa = source.join("a").to_str().unwrap().to_owned();
+    let sx = source.join("x").to_str().unwrap().to_owned();
+    write_job(
+        &jobs.directory,
+        &header,
+        &[intent(&sa, &a), outcome(&sx, Some(&x), ItemStatus::Changed)],
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let snapshot = reopened.snapshot("unpaired").unwrap();
+    assert!(!snapshot.journal_saved);
+    assert_eq!(snapshot.counts.unknown, 1);
+    let page = reopened.outcomes("unpaired", 0, 128).unwrap();
+    assert_eq!(
+        statuses(&page.items),
+        [(ItemStatus::Unknown, Some(a.as_str()))]
+    );
+    assert!(page.done && page.failure.is_some());
+}
+#[test]
+fn intent_less_skip_and_failure_are_accepted_while_others_are_pending() {
+    let (temp, jobs, source, target) = fixture();
+    let header = schema_2_header("intent-less", "capture", 1, &target);
+    let a = destination(&header, "a");
+    let x = destination(&header, "x");
+    let [sa, sx, sy] = ["a", "x", "y"].map(|leaf| source.join(leaf).to_str().unwrap().to_owned());
+    write_job(
+        &jobs.directory,
+        &header,
+        &[
+            intent(&sa, &a),
+            outcome(&sx, Some(&x), ItemStatus::Skipped),
+            outcome(&sy, None, ItemStatus::Failed),
+            outcome(&sa, Some(&a), ItemStatus::Changed),
+        ],
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let snapshot = reopened.snapshot("intent-less").unwrap();
+    assert!(snapshot.journal_saved);
+    assert_eq!(
+        snapshot.counts,
+        Counts {
+            changed: 1,
+            skipped: 1,
+            failed: 1,
+            unknown: 0,
+        }
+    );
+}
+#[test]
+fn duplicate_pending_destination_is_corrupt() {
+    let (temp, jobs, source, target) = fixture();
+    let header = schema_2_header("duplicate", "capture", 1, &target);
+    let shared = destination(&header, "T");
+    let [s1, s2] = ["s1", "s2"].map(|leaf| source.join(leaf).to_str().unwrap().to_owned());
+    write_job(
+        &jobs.directory,
+        &header,
+        &[intent(&s1, &shared), intent(&s2, &shared)],
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let snapshot = reopened.snapshot("duplicate").unwrap();
+    assert!(!snapshot.journal_saved);
+    assert_eq!(snapshot.counts.unknown, 1);
+}
+#[test]
+fn root_done_with_a_pending_intent_of_that_root_is_corrupt() {
+    let (temp, jobs, source, target) = fixture();
+    let roots = ["r0", "r1"].map(|leaf| {
+        let path = source.join(leaf);
+        fs::write(&path, b"root").unwrap();
+        path.to_str().unwrap().to_owned()
+    });
+    let capture = jobs.begin_capture().unwrap();
+    jobs.append(&capture.id, roots.to_vec()).unwrap();
+    assert_eq!(jobs.seal(&capture.id).unwrap().count, 2);
+    let other_root = schema_2_header("other-root", &capture.id, 2, &target);
+    let [t0, t1] = ["r0", "r1"].map(|leaf| destination(&other_root, leaf));
+    write_job(
+        &jobs.directory,
+        &other_root,
+        &[
+            intent(&roots[1], &t1),
+            intent(&roots[0], &t0),
+            outcome(&roots[0], Some(&t0), ItemStatus::Changed),
+            Event::RootDone,
+        ],
+    );
+    let same_root = schema_2_header("same-root", &capture.id, 2, &target);
+    write_job(
+        &jobs.directory,
+        &same_root,
+        &[intent(&roots[0], &t0), Event::RootDone],
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let accepted = reopened.snapshot("other-root").unwrap();
+    assert!(accepted.journal_saved);
+    assert_eq!(accepted.roots_completed, 1);
+    assert_eq!(accepted.counts.unknown, 1);
+    assert!(!reopened.snapshot("same-root").unwrap().journal_saved);
+}
+#[test]
+fn schema_1_journals_still_read() {
+    let (temp, jobs, source, target) = fixture();
+    let mut header = schema_2_header("legacy", "capture", 1, &target);
+    header.schema = 1;
+    let a = destination(&header, "a");
+    let sa = source.join("a").to_str().unwrap().to_owned();
+    let mut head = open_file(&jobs.directory.join("legacy.header"), true).unwrap();
+    write_record(&mut head, &header).unwrap();
+    drop(head);
+    let mut file = open_file(&jobs.directory.join("legacy.journal"), true).unwrap();
+    let mut log = writer::JobLog::new(&mut file, false).unwrap();
+    log.intent(&sa, &a).unwrap();
+    log.result(&outcome(&sa, Some(&a), ItemStatus::Changed))
+        .unwrap();
+    log.result(&Event::RootDone).unwrap();
+    let mut finished = initial(&header);
+    finished.status = CopyStatus::Succeeded;
+    finished.counts.changed = 1;
+    finished.outcome_count = 1;
+    finished.roots_completed = 1;
+    log.finish(&finished).unwrap();
+    drop(file);
+    let mut future = header.clone();
+    future.schema = 3;
+    future.id = "future".into();
+    let mut head = open_file(&jobs.directory.join("future.header"), true).unwrap();
+    write_record(&mut head, &future).unwrap();
+    drop(head);
+    fs::copy(
+        jobs.directory.join("legacy.journal"),
+        jobs.directory.join("future.journal"),
+    )
+    .unwrap();
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let snapshot = reopened.snapshot("legacy").unwrap();
+    assert_eq!(snapshot.status, CopyStatus::Succeeded);
+    assert!(snapshot.journal_saved);
+    let page = reopened.outcomes("legacy", 0, 128).unwrap();
+    assert_eq!(
+        statuses(&page.items),
+        [(ItemStatus::Changed, Some(a.as_str()))]
+    );
+    assert!(page.done);
+    let damaged = reopened.snapshot("future").unwrap();
+    assert!(!damaged.journal_saved);
+    assert!(damaged.failure.is_some());
+    let page = reopened.outcomes("future", 0, 128).unwrap();
+    assert_eq!(
+        statuses(&page.items),
+        [(ItemStatus::Changed, Some(a.as_str()))]
+    );
+    assert!(page.done && page.failure.is_none());
+}
+#[test]
+fn new_jobs_write_header_schema_2() {
+    let (_temp, jobs, source, target) = fixture();
+    let path = source.join("one");
+    fs::write(&path, b"one file").unwrap();
+    let capture = jobs.begin_capture().unwrap();
+    jobs.append(&capture.id, vec![path.to_str().unwrap().into()])
+        .unwrap();
+    jobs.seal(&capture.id).unwrap();
+    let started = jobs
+        .begin(BeginJob {
+            capture_id: capture.id.clone(),
+            destination: target.to_str().unwrap().into(),
+            project_id: None,
+            conflict_policy: ConflictPolicy::Fail,
+            name: None,
+        })
+        .unwrap();
+    wait(&jobs, &started.id);
+    let header: Header = read_one(&jobs.directory.join(format!("{}.header", started.id))).unwrap();
+    assert_eq!(header.schema, 2);
+}
+#[test]
+fn active_pages_never_move_back_with_several_pending() {
+    let (_temp, jobs, _source, _target) = fixture();
+    let id = "never-back";
+    let mut file = open_file(&jobs.directory.join(format!("{id}.journal")), true).unwrap();
+    let mut log = writer::JobLog::new(&mut file, true).unwrap();
+    log.intent("source-a", "target-a").unwrap();
+    log.intent("source-b", "target-b").unwrap();
+    log.result(&outcome("source-b", Some("target-b"), ItemStatus::Changed))
+        .unwrap();
+    log.intent("source-c", "target-c").unwrap();
+    let durable = log.durable_end();
+    let page = read_page_until(&jobs.directory, id, 0, 128, None, Some(durable)).unwrap();
+    assert_eq!(
+        statuses(&page.items),
+        [(ItemStatus::Changed, Some("target-b"))]
+    );
+    assert_eq!(page.next_offset, durable);
+    assert!(!page.done);
+    log.result(&outcome("source-a", Some("target-a"), ItemStatus::Changed))
+        .unwrap();
+    let later = read_page_until(
+        &jobs.directory,
+        id,
+        page.next_offset,
+        128,
+        None,
+        Some(log.durable_end()),
+    )
+    .unwrap();
+    assert_eq!(
+        statuses(&later.items),
+        [(ItemStatus::Changed, Some("target-a"))]
+    );
+    assert!(later.next_offset > page.next_offset);
+}
+#[test]
+fn terminal_pages_show_each_unknown_once_across_page_boundaries() {
+    let (temp, jobs, source, target) = fixture();
+    let header = schema_2_header("boundaries", "capture", 1, &target);
+    let [a, b, c] = ["a", "b", "c"].map(|leaf| destination(&header, leaf));
+    let [sa, sb, sc] = ["a", "b", "c"].map(|leaf| source.join(leaf).to_str().unwrap().to_owned());
+    write_job(
+        &jobs.directory,
+        &header,
+        &[
+            intent(&sa, &a),
+            intent(&sb, &b),
+            outcome(&sb, Some(&b), ItemStatus::Changed),
+            intent(&sc, &c),
+        ],
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let mut offset = 0;
+    let mut seen = Vec::new();
+    loop {
+        let page = reopened.outcomes("boundaries", offset, 1).unwrap();
+        assert!(page.next_offset > offset);
+        offset = page.next_offset;
+        seen.extend(
+            page.items
+                .iter()
+                .map(|item| (item.status, item.destination.clone())),
+        );
+        if page.done {
+            break;
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            (ItemStatus::Unknown, Some(a)),
+            (ItemStatus::Changed, Some(b)),
+            (ItemStatus::Unknown, Some(c)),
+        ]
+    );
+}
+#[test]
+fn intents_beyond_the_pending_limit_are_corrupt() {
+    let (_temp, jobs, _source, _target) = fixture();
+    let mut bytes = Vec::new();
+    let mut last = 0;
+    for n in 0..=MAX_PENDING_INTENTS {
+        last = bytes.len() as u64;
+        bytes
+            .extend(record_bytes(&intent(&format!("source-{n}"), &format!("target-{n}"))).unwrap());
+    }
+    fs::write(jobs.directory.join("crowded.journal"), &bytes).unwrap();
+    let evidence = journal_evidence(&jobs.directory, "crowded", None).unwrap();
+    assert_eq!(evidence.corrupt_at, Some(last));
+    assert_eq!(evidence.unresolved.len(), MAX_PENDING_INTENTS);
+    assert!(evidence.unresolved.is_sorted());
 }

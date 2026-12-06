@@ -150,6 +150,17 @@ pub(super) fn read_one<T: DeserializeOwned>(path: &Path) -> Result<T, Fault> {
     }
     Ok(value)
 }
+/// The most intents a journal may hold without an outcome at one time.
+pub(super) const MAX_PENDING_INTENTS: usize = 4096;
+/// What reading a journal proved, beyond its counts. Outcome pages use it to
+/// place each recovered unknown at its intent and to stop at the first rejection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Evidence {
+    /// Sorted start offsets of intents that never got an outcome.
+    pub unresolved: Vec<u64>,
+    /// Offset of the first record the reader rejected.
+    pub corrupt_at: Option<u64>,
+}
 fn unknown(source: String, destination: String) -> ItemOutcome {
     ItemOutcome {
         source,
@@ -158,63 +169,193 @@ fn unknown(source: String, destination: String) -> ItemOutcome {
         hresult: i32::MIN,
     }
 }
-pub(super) fn recover(directory: &Path, header: &Header) -> Result<Snapshot, Fault> {
-    recover_until(directory, header, None)
+/// A record that pairing leaves to the caller.
+enum Paired {
+    /// An outcome that pairing accepted.
+    Outcome(ItemStatus),
+    RootDone(u64),
+    Finished(u64, Snapshot),
 }
-pub(super) fn recover_until(
+/// Reads a journal below its durable end and pairs every intent with its outcome
+/// by exact (source, destination). Several intents may be pending at once.
+/// Shared by `replay` and `journal_evidence`; nothing is ever replayed.
+struct Pairing {
+    reader: BufReader<std::io::Take<File>>,
+    limit: u64,
+    pending: BTreeMap<String, (String, u64)>,
+    evidence: Evidence,
+}
+impl Pairing {
+    fn open(directory: &Path, id: &str, durable_end: Option<u64>) -> Result<Self, Fault> {
+        let limit = durable_end.unwrap_or(u64::MAX);
+        let file = read_file(&directory.join(format!("{id}.journal")))?;
+        Ok(Self {
+            reader: BufReader::new(file.take(limit)),
+            limit,
+            pending: BTreeMap::new(),
+            evidence: Evidence::default(),
+        })
+    }
+    /// The offset of the next unread byte.
+    fn position(&self) -> u64 {
+        self.limit - self.reader.get_ref().limit() - self.reader.buffer().len() as u64
+    }
+    /// Pairs intents and outcomes until a record needs the caller. `None` at the
+    /// end of the readable journal or after a rejected record.
+    fn next(&mut self) -> Option<Paired> {
+        if self.evidence.corrupt_at.is_some() {
+            return None;
+        }
+        loop {
+            let at = self.position();
+            let accepted = match read_record::<Event>(&mut self.reader) {
+                Ok(None) => return None,
+                Err(_) => false,
+                Ok(Some(Event::Intent {
+                    source,
+                    destination,
+                })) => {
+                    let room = self.pending.len() < MAX_PENDING_INTENTS
+                        && !self.pending.contains_key(&destination);
+                    if room {
+                        self.pending.insert(destination, (source, at));
+                    }
+                    room
+                }
+                Ok(Some(Event::Outcome { item })) => {
+                    if let Some(destination) = &item.destination
+                        && self
+                            .pending
+                            .get(destination)
+                            .is_some_and(|(source, _)| source == &item.source)
+                    {
+                        self.pending.remove(destination);
+                        return Some(Paired::Outcome(item.status));
+                    }
+                    // Intent-less outcomes stay valid as they are today.
+                    if matches!(item.status, ItemStatus::Skipped | ItemStatus::Failed)
+                        || self.pending.is_empty()
+                    {
+                        return Some(Paired::Outcome(item.status));
+                    }
+                    false
+                }
+                Ok(Some(Event::RootDone)) => return Some(Paired::RootDone(at)),
+                Ok(Some(Event::Finished { snapshot })) => {
+                    return Some(Paired::Finished(at, snapshot));
+                }
+            };
+            if !accepted {
+                self.reject(at);
+                return None;
+            }
+        }
+    }
+    fn reject(&mut self, at: u64) {
+        self.evidence.corrupt_at = Some(at);
+    }
+    /// Whether a pending intent targets `root` or lies inside it.
+    fn pending_within(&self, root: &str) -> bool {
+        self.pending
+            .range::<str, _>((std::ops::Bound::Included(root), std::ops::Bound::Unbounded))
+            .take_while(|(destination, _)| destination.starts_with(root))
+            .any(|(destination, _)| {
+                let rest = &destination[root.len()..];
+                rest.is_empty() || rest.starts_with('\\')
+            })
+    }
+    /// Every pending intent becomes unknown. Returns how many.
+    fn resolve(&mut self) -> u64 {
+        let pending = std::mem::take(&mut self.pending);
+        let count = pending.len() as u64;
+        self.evidence
+            .unresolved
+            .extend(pending.into_values().map(|(_, at)| at));
+        count
+    }
+    fn at_end(&mut self) -> Result<bool, Fault> {
+        Ok(self.reader.fill_buf().map_err(Fault::from)?.is_empty())
+    }
+    /// Ends the read: returns how many intents became unknown, and the evidence.
+    fn end(mut self) -> (u64, Evidence) {
+        let unknown = self.resolve();
+        self.evidence.unresolved.sort_unstable();
+        (unknown, self.evidence)
+    }
+}
+/// Names each root's target from `<capture>.sources`, read lazily and in order.
+struct RootTargets<'a> {
+    directory: &'a Path,
+    header: &'a Header,
+    reader: Option<BufReader<File>>,
+    read: u64,
+}
+impl RootTargets<'_> {
+    /// The target path of root `index`. `None` when the manifest is missing or
+    /// unreadable there.
+    fn target(&mut self, index: u64) -> Option<String> {
+        if self.reader.is_none() {
+            let path = self
+                .directory
+                .join(format!("{}.sources", self.header.capture.id));
+            self.reader = Some(BufReader::new(read_file(&path).ok()?));
+        }
+        let reader = self.reader.as_mut()?;
+        let mut source = None;
+        while self.read <= index {
+            source = Some(read_record::<OperationSource>(reader).ok()??);
+            self.read += 1;
+        }
+        let source = source?;
+        let leaf = match self.header.name.as_deref() {
+            Some(name) => name,
+            None => Path::new(&source.path).file_name()?.to_str()?,
+        };
+        Some(
+            Path::new(&self.header.destination.path)
+                .join(leaf)
+                .to_str()?
+                .to_owned(),
+        )
+    }
+}
+/// Rebuilds a job's snapshot and its evidence from the journal below `durable_end`.
+pub(super) fn replay(
     directory: &Path,
     header: &Header,
     durable_end: Option<u64>,
-) -> Result<Snapshot, Fault> {
+) -> Result<(Snapshot, Evidence), Fault> {
     let mut snapshot = initial(header);
     snapshot.status = CopyStatus::InterruptedUnknown;
-    let file = read_file(&directory.join(format!("{}.journal", header.id)))?;
-    let mut reader = BufReader::new(file.take(durable_end.unwrap_or(u64::MAX)));
-    let mut pending = None;
-    loop {
-        let event = match read_record::<Event>(&mut reader) {
-            Ok(Some(event)) => event,
-            Ok(None) => break,
-            Err(_) => {
-                snapshot.journal_saved = false;
-                break;
-            }
-        };
-        match event {
-            Event::Intent {
-                source,
-                destination,
-            } => {
-                if pending.is_some() {
-                    snapshot.journal_saved = false;
-                    break;
-                }
-                pending = Some((source, destination));
-            }
-            Event::Outcome { item } => {
-                if let Some((source, destination)) = &pending
-                    && (source != &item.source || item.destination.as_ref() != Some(destination))
-                {
-                    snapshot.journal_saved = false;
-                    break;
-                }
-                pending = None;
-                snapshot.counts.add(item.status);
+    let mut pairing = Pairing::open(directory, &header.id, durable_end)?;
+    let mut roots = RootTargets {
+        directory,
+        header,
+        reader: None,
+        read: 0,
+    };
+    while let Some(paired) = pairing.next() {
+        match paired {
+            Paired::Outcome(status) => {
+                snapshot.counts.add(status);
                 snapshot.outcome_count += 1;
             }
-            Event::RootDone => {
-                if pending.is_some() || snapshot.roots_completed >= snapshot.roots_total {
-                    snapshot.journal_saved = false;
+            Paired::RootDone(at) => {
+                if snapshot.roots_completed >= snapshot.roots_total
+                    || (!pairing.pending.is_empty()
+                        && roots
+                            .target(snapshot.roots_completed)
+                            .is_none_or(|root| pairing.pending_within(&root)))
+                {
+                    pairing.reject(at);
                     break;
                 }
                 snapshot.roots_completed += 1;
             }
-            Event::Finished { snapshot: finished } => {
-                if pending.is_some() {
-                    snapshot.counts.unknown += 1;
-                    snapshot.outcome_count += 1;
-                    pending = None;
-                }
+            Paired::Finished(at, finished) => {
+                let unknown = pairing.resolve();
+                snapshot.counts.unknown += unknown;
+                snapshot.outcome_count += unknown;
                 if finished.id == header.id
                     && finished.project_id == header.project_id
                     && finished.roots_total == header.capture.count
@@ -229,20 +370,43 @@ pub(super) fn recover_until(
                             && finished.counts.unknown == 0
                             && finished.failure.is_none()
                             && finished.journal_saved))
-                    && reader.fill_buf().map_err(Fault::from)?.is_empty()
+                    && pairing.at_end()?
                 {
-                    return Ok(finished);
+                    return Ok((finished, pairing.end().1));
                 }
-                snapshot.journal_saved = false;
+                pairing.reject(at);
                 break;
             }
         }
     }
-    if pending.is_some() {
-        snapshot.counts.unknown += 1;
-        snapshot.outcome_count += 1;
+    let (unknown, evidence) = pairing.end();
+    snapshot.counts.unknown += unknown;
+    snapshot.outcome_count += unknown;
+    if evidence.corrupt_at.is_some() {
+        snapshot.journal_saved = false;
     }
-    Ok(snapshot)
+    Ok((snapshot, evidence))
+}
+/// The pairing evidence of a journal whose header is unusable: no root or
+/// Finished checks.
+pub(super) fn journal_evidence(
+    directory: &Path,
+    id: &str,
+    durable_end: Option<u64>,
+) -> Result<Evidence, Fault> {
+    let mut pairing = Pairing::open(directory, id, durable_end)?;
+    while pairing.next().is_some() {}
+    Ok(pairing.end().1)
+}
+pub(super) fn recover(directory: &Path, header: &Header) -> Result<Snapshot, Fault> {
+    recover_until(directory, header, None)
+}
+pub(super) fn recover_until(
+    directory: &Path,
+    header: &Header,
+    durable_end: Option<u64>,
+) -> Result<Snapshot, Fault> {
+    Ok(replay(directory, header, durable_end)?.0)
 }
 #[cfg(test)]
 pub(super) fn read_page(
@@ -252,19 +416,27 @@ pub(super) fn read_page(
     limit: usize,
     terminal: bool,
 ) -> Result<OutcomePage, Fault> {
-    read_page_until(directory, id, offset, limit, terminal, None)
+    let evidence = if terminal {
+        Some(journal_evidence(directory, id, None)?)
+    } else {
+        None
+    };
+    read_page_until(directory, id, offset, limit, evidence.as_ref(), None)
 }
+/// One page of outcomes. `terminal` is `None` while the job is active; for a
+/// finished job it is the journal's evidence, so each recovered unknown appears
+/// once, at its intent, and the page stops at the first rejected record.
 pub(super) fn read_page_until(
     directory: &Path,
     id: &str,
     offset: u64,
     limit: usize,
-    terminal: bool,
+    terminal: Option<&Evidence>,
     durable_end: Option<u64>,
 ) -> Result<OutcomePage, Fault> {
     let mut file = read_file(&directory.join(format!("{id}.journal")))?;
     let physical_end = file.metadata().map_err(Fault::from)?.len();
-    let end = durable_end.unwrap_or(physical_end).min(physical_end);
+    let mut end = durable_end.unwrap_or(physical_end).min(physical_end);
     if offset > end {
         return Err(Fault::new(FaultCode::InvalidRequest));
     }
@@ -277,114 +449,71 @@ pub(super) fn read_page_until(
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
     }
+    let corrupt_at = terminal.and_then(|evidence| evidence.corrupt_at);
+    if let Some(corrupt_at) = corrupt_at {
+        if offset >= corrupt_at {
+            return Ok(OutcomePage {
+                items: Vec::new(),
+                next_offset: offset,
+                done: true,
+                failure: Some(Fault::new(FaultCode::InvalidState)),
+            });
+        }
+        end = end.min(corrupt_at);
+    }
     file.seek(SeekFrom::Start(offset)).map_err(Fault::from)?;
     let mut reader = BufReader::new(file);
     let mut items = Vec::new();
     let mut bytes = 128usize;
     let mut next_offset = offset;
-    let mut pending = None;
     let mut failure = None;
     while items.len() < limit {
         let before = reader.stream_position().map_err(Fault::from)?;
-        let record = if before >= end {
-            Ok(None)
-        } else {
-            read_record::<Event>(&mut reader)
-        };
-        match record {
+        if before >= end {
+            if corrupt_at.is_some_and(|corrupt_at| before >= corrupt_at) {
+                failure = Some(Fault::new(FaultCode::InvalidState));
+                next_offset = end;
+            }
+            break;
+        }
+        let item = match read_record::<Event>(&mut reader) {
             Ok(Some(Event::Intent {
                 source,
                 destination,
-            })) => {
-                pending = Some((before, source, destination));
-            }
-            Ok(Some(Event::Outcome { item })) => {
-                let size = serde_json::to_vec(&item)
-                    .map_err(|_| Fault::new(FaultCode::InvalidState))?
-                    .len()
-                    + 1;
-                if bytes + size >= RECORD_LIMIT as usize {
-                    if items.is_empty() {
-                        return Err(Fault::new(FaultCode::PayloadLimit));
-                    }
-                    break;
-                }
-                pending = None;
-                bytes += size;
-                items.push(item);
-                next_offset = reader.stream_position().map_err(Fault::from)?;
-            }
-            Ok(Some(Event::Finished { .. })) => {
-                if let Some((_, source, destination)) = pending.take() {
-                    let item = unknown(source, destination);
-                    let size = serde_json::to_vec(&item)
-                        .map_err(|_| Fault::new(FaultCode::InvalidState))?
-                        .len()
-                        + 1;
-                    if bytes + size >= RECORD_LIMIT as usize {
-                        if items.is_empty() {
-                            return Err(Fault::new(FaultCode::PayloadLimit));
-                        }
-                        break;
-                    }
-                    items.push(item);
-                }
-                next_offset = reader.stream_position().map_err(Fault::from)?;
-            }
-            Ok(Some(Event::RootDone)) => {
-                if pending.is_none() {
-                    next_offset = reader.stream_position().map_err(Fault::from)?;
-                }
-            }
-            Ok(None) => {
-                if let Some((start, source, destination)) = pending {
-                    if terminal {
-                        let item = unknown(source, destination);
-                        let size = serde_json::to_vec(&item)
-                            .map_err(|_| Fault::new(FaultCode::InvalidState))?
-                            .len()
-                            + 1;
-                        if bytes + size >= RECORD_LIMIT as usize {
-                            if items.is_empty() {
-                                return Err(Fault::new(FaultCode::PayloadLimit));
-                            }
-                            break;
-                        }
-                        items.push(item);
-                        next_offset = end;
-                    } else {
-                        next_offset = start;
-                    }
-                }
-                break;
-            }
+            })) => terminal
+                .filter(|evidence| evidence.unresolved.binary_search(&before).is_ok())
+                .map(|_| unknown(source, destination)),
+            Ok(Some(Event::Outcome { item })) => Some(item),
+            Ok(Some(Event::RootDone | Event::Finished { .. })) => None,
+            Ok(None) => break,
             Err(error) => {
-                if terminal {
-                    if let Some((_, source, destination)) = pending {
-                        let item = unknown(source, destination);
-                        let size = serde_json::to_vec(&item)
-                            .map_err(|_| Fault::new(FaultCode::InvalidState))?
-                            .len()
-                            + 1;
-                        if bytes + size >= RECORD_LIMIT as usize {
-                            if items.is_empty() {
-                                return Err(Fault::new(FaultCode::PayloadLimit));
-                            }
-                            break;
-                        }
-                        items.push(item);
-                    }
+                if terminal.is_some() {
                     failure = Some(error);
                     next_offset = end;
                 }
                 break;
             }
+        };
+        if let Some(item) = item {
+            let size = serde_json::to_vec(&item)
+                .map_err(|_| Fault::new(FaultCode::InvalidState))?
+                .len()
+                + 1;
+            if bytes + size >= RECORD_LIMIT as usize {
+                if items.is_empty() {
+                    return Err(Fault::new(FaultCode::PayloadLimit));
+                }
+                break;
+            }
+            bytes += size;
+            items.push(item);
         }
+        next_offset = reader.stream_position().map_err(Fault::from)?;
     }
     Ok(OutcomePage {
         items,
         next_offset,
-        done: terminal && next_offset >= end,
+        done: terminal.is_some() && next_offset >= end,
         failure,
     })
 }
