@@ -26,7 +26,7 @@ describe('strict copy preservation diagnostics', () => {
   });
 
   it.each(['destination_streams_unsupported', 'unsafe_reparse_point'])('retains exact failed paths and partial results for %s', async code => {
-    const job = { id: 'job', projectId: null, status: 'failed', counts: { changed: 1, skipped: 0, failed: 1, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 2, journalSaved: true, failure: { code } };
+    const job = { id: 'job', projectId: null, status: 'failed', counts: { changed: 1, skipped: 0, failed: 1, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 2, journalSaved: true, failure: { code }, bytesCopied: 10, bytesFound: 20, scanComplete: true };
     expect(copyJobSchema.parse(job)).toEqual(job);
     const page = { items: [
       { source: 'C:\\source', destination: '\\\\wsl.localhost\\Ubuntu\\tmp\\copied', status: 'changed', hresult: 0 },

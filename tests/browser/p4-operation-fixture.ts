@@ -69,7 +69,7 @@ export async function installOperations(page: Page, entryCount = 1) {
         if (!request.name && request.conflictPolicy !== 'skip' && Reflect.get(window, 'p4TransferError')) throw { code: Reflect.get(window, 'p4TransferError') };
         if (request.name === 'collision') throw { code: 'destination_exists' };
         if (Reflect.get(window, 'p4HoldCopyStart')) await new Promise<void>(resolve => { release = resolve; });
-        const job: CopyJob = { id: `copy-${++next}`, projectId: request.projectId, status: 'running', counts: counts(), rootsTotal: capture.count, rootsCompleted: 0, outcomeCount: 0, journalSaved: true };
+        const job: CopyJob = { id: `copy-${++next}`, projectId: request.projectId, status: 'running', counts: counts(), rootsTotal: capture.count, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: false };
         copyJobs.set(job.id, job);
         copyDestinations.set(job.id, request.name ? `${request.destination}\\${request.name}` : request.destination);
         if (Reflect.get(window, 'p4LoseReply')) { Reflect.set(window, 'p4LoseReply', false); throw new Error('copy reply lost after acceptance'); }

@@ -110,7 +110,7 @@ pub fn copy_root(
 }
 
 /// `copy_root`'s two callbacks behind one lock, as a `CopySink`. It ignores
-/// `root_done`.
+/// `root_done` and the copied bytes.
 struct Callbacks<I, O> {
     calls: Mutex<(I, O)>,
     /// An outcome was reported.
@@ -383,7 +383,8 @@ pub(super) fn copy_named_streams(
         cancelled(cancel)?;
         let mut target =
             guarded_io::create_stream(parent, primary, leaf, &stream.description.name)?;
-        let bytes = copy_bytes(&mut stream.handle, &mut target, buffer, cancel)?;
+        // Named-stream bytes are not counted as copied.
+        let bytes = copy_bytes(&mut stream.handle, &mut target, buffer, cancel, &|_| {})?;
         if bytes != stream.description.size {
             return Err(Fault::new(FaultCode::StaleRequest));
         }
@@ -408,22 +409,26 @@ pub(super) fn apply_basic(file: &File, basic: &FILE_BASIC_INFO) -> Result<(), Fa
     Ok(())
 }
 
+/// Copies `input` to `output` until end of input and returns the byte count.
+/// `copied` hears of each write's bytes once the write returns.
 pub(super) fn copy_bytes(
     input: &mut impl Read,
     output: &mut impl Write,
     buffer: &mut [u8],
     cancel: &AtomicBool,
+    copied: &dyn Fn(u64),
 ) -> Result<u64, Fault> {
-    let mut copied = 0u64;
+    let mut total = 0u64;
     loop {
         cancelled(cancel)?;
         let count = input.read(buffer).map_err(Fault::from)?;
         if count == 0 {
-            return Ok(copied);
+            return Ok(total);
         }
         cancelled(cancel)?;
         output.write_all(&buffer[..count]).map_err(Fault::from)?;
-        copied = copied
+        copied(count as u64);
+        total = total
             .checked_add(count as u64)
             .ok_or_else(|| Fault::new(FaultCode::ResourceLimit))?;
     }
@@ -530,7 +535,7 @@ mod tests {
             cancel: &cancel,
         };
         let mut input = std::io::Cursor::new(vec![7; 32]);
-        let result = copy_bytes(&mut input, &mut writer, &mut [0; 8], &cancel);
+        let result = copy_bytes(&mut input, &mut writer, &mut [0; 8], &cancel, &|_| {});
         assert_eq!(result.unwrap_err().code, FaultCode::Cancelled);
         assert_eq!(writer.bytes, vec![7; 8]);
     }
@@ -1127,6 +1132,7 @@ mod tests {
             },
             &mut [0; 8],
             &cancel,
+            &|_| {},
         )
         .unwrap_err();
         assert_eq!(error.code, FaultCode::Cancelled);

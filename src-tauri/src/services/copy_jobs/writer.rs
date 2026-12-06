@@ -228,6 +228,9 @@ mod tests {
             outcome_count: 1,
             journal_saved: true,
             failure: None,
+            bytes_copied: 0,
+            bytes_found: 0,
+            scan_complete: false,
         }
     }
     #[test]

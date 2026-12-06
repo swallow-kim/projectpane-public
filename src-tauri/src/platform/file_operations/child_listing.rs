@@ -30,7 +30,6 @@ pub(super) struct ListedChild {
     pub file_id: u64,
     pub attributes: u32,
     /// `EndOfFile` of the unnamed stream.
-    #[allow(dead_code)] // read from Task 9 (size scan)
     pub size: u64,
 }
 

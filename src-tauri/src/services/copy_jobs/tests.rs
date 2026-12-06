@@ -927,6 +927,203 @@ fn no_target_changes_before_the_intent_batch_is_durable() {
         );
     }
 }
+#[test]
+fn job_snapshots_report_copied_and_found_bytes() {
+    let (temp, jobs, source, target) = fixture();
+    let tree = source.join("tree");
+    fs::create_dir_all(tree.join("sub")).unwrap();
+    fs::write(tree.join("1000.bin"), vec![1; 1000]).unwrap();
+    fs::write(tree.join("sub").join("2000.bin"), vec![2; 2000]).unwrap();
+    let loose = source.join("3000.bin");
+    fs::write(&loose, vec![3; 3000]).unwrap();
+    let capture = jobs.begin_capture().unwrap();
+    jobs.append(
+        &capture.id,
+        [&tree, &loose]
+            .map(|root| root.to_str().unwrap().to_owned())
+            .to_vec(),
+    )
+    .unwrap();
+    jobs.seal(&capture.id).unwrap();
+    let started = jobs
+        .begin(BeginJob {
+            capture_id: capture.id.clone(),
+            destination: target.to_str().unwrap().into(),
+            project_id: None,
+            conflict_policy: ConflictPolicy::Fail,
+            name: None,
+        })
+        .unwrap();
+    assert_eq!(
+        (
+            started.bytes_copied,
+            started.bytes_found,
+            started.scan_complete
+        ),
+        (0, 0, false)
+    );
+    jobs.discard_capture(&capture.id).unwrap();
+    let complete = wait(&jobs, &started.id);
+    assert_eq!(
+        complete.status,
+        CopyStatus::Succeeded,
+        "{:?}",
+        complete.failure
+    );
+    assert_eq!(
+        (
+            complete.bytes_copied,
+            complete.bytes_found,
+            complete.scan_complete
+        ),
+        (6000, 6000, true)
+    );
+    // The Finished record carries them.
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let replayed = reopened.snapshot(&started.id).unwrap();
+    assert!(replayed.journal_saved);
+    assert_eq!(
+        (
+            replayed.bytes_copied,
+            replayed.bytes_found,
+            replayed.scan_complete
+        ),
+        (6000, 6000, true)
+    );
+}
+#[test]
+fn view_overlays_byte_progress_only_while_active() {
+    let (_temp, _jobs, _source, target) = fixture();
+    let header = schema_2_header("overlay", "capture", 1, &target);
+    let job = Job {
+        snapshot: initial(&header),
+        durable_end: None,
+        evidence: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        progress: Arc::new(ByteProgress {
+            copied: 5.into(),
+            found: 10.into(),
+            scan_complete: true.into(),
+        }),
+    };
+    let running = view(&job);
+    assert_eq!(
+        (
+            running.bytes_copied,
+            running.bytes_found,
+            running.scan_complete
+        ),
+        (5, 10, true)
+    );
+    let mut finished = job;
+    finished.snapshot.status = CopyStatus::Succeeded;
+    finished.snapshot.bytes_copied = 7;
+    let done = view(&finished);
+    assert_eq!(
+        (done.bytes_copied, done.bytes_found, done.scan_complete),
+        (7, 0, false)
+    );
+}
+#[test]
+fn finished_equality_ignores_byte_fields() {
+    let (temp, jobs, source, target) = fixture();
+    let header = schema_2_header("bytes", "capture", 1, &target);
+    let a = destination(&header, "a");
+    let sa = source.join("a").to_str().unwrap().to_owned();
+    let mut finished = initial(&header);
+    finished.status = CopyStatus::Succeeded;
+    finished.counts.changed = 1;
+    finished.outcome_count = 1;
+    finished.roots_completed = 1;
+    finished.bytes_copied = 123;
+    finished.bytes_found = 456;
+    finished.scan_complete = true;
+    write_job(
+        &jobs.directory,
+        &header,
+        &[
+            intent(&sa, &a),
+            outcome(&sa, Some(&a), ItemStatus::Changed),
+            Event::RootDone,
+            Event::Finished {
+                snapshot: finished.clone(),
+            },
+        ],
+    );
+    let recovered = recover(&jobs.directory, &header).unwrap();
+    assert_eq!(recovered.status, CopyStatus::Succeeded);
+    assert!(recovered.journal_saved);
+    assert_eq!(
+        (
+            recovered.bytes_copied,
+            recovered.bytes_found,
+            recovered.scan_complete
+        ),
+        (123, 456, true)
+    );
+    // A schema-1 Finished written before the byte fields existed.
+    let mut legacy = schema_2_header("legacy-bytes", "capture", 1, &target);
+    legacy.schema = 1;
+    let mut old = serde_json::to_value(Event::Finished {
+        snapshot: Snapshot {
+            id: legacy.id.clone(),
+            ..finished
+        },
+    })
+    .unwrap();
+    for key in ["bytesCopied", "bytesFound", "scanComplete"] {
+        assert!(
+            old["snapshot"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key)
+                .is_some()
+        );
+    }
+    let mut head = open_file(&jobs.directory.join("legacy-bytes.header"), true).unwrap();
+    write_record(&mut head, &legacy).unwrap();
+    let mut journal = open_file(&jobs.directory.join("legacy-bytes.journal"), true).unwrap();
+    for event in [
+        intent(&sa, &a),
+        outcome(&sa, Some(&a), ItemStatus::Changed),
+        Event::RootDone,
+    ] {
+        write_record(&mut journal, &event).unwrap();
+    }
+    write_record(&mut journal, &old).unwrap();
+    drop((head, journal));
+    let recovered = recover(&jobs.directory, &legacy).unwrap();
+    assert_eq!(recovered.status, CopyStatus::Succeeded);
+    assert!(recovered.journal_saved);
+    assert_eq!(
+        (
+            recovered.bytes_copied,
+            recovered.bytes_found,
+            recovered.scan_complete
+        ),
+        (0, 0, false)
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    assert_eq!(reopened.snapshot("bytes").unwrap().bytes_copied, 123);
+    assert_eq!(reopened.snapshot("legacy-bytes").unwrap().bytes_copied, 0);
+}
+#[test]
+fn snapshot_json_uses_camel_case_byte_fields() {
+    let (_temp, _jobs, _source, target) = fixture();
+    let mut snapshot = initial(&schema_2_header("json", "capture", 1, &target));
+    snapshot.bytes_copied = 1;
+    snapshot.bytes_found = 2;
+    snapshot.scan_complete = true;
+    let value = serde_json::to_value(&snapshot).unwrap();
+    assert_eq!(value["bytesCopied"], 1);
+    assert_eq!(value["bytesFound"], 2);
+    assert_eq!(value["scanComplete"], true);
+    for key in ["bytes_copied", "bytes_found", "scan_complete"] {
+        assert!(value.get(key).is_none(), "{key}");
+    }
+}
 /// W1 appends an intent batch and releases the log. W2's intents and barrier
 /// cover it, then W3 appends an outcome that no checkpoint covers yet. W1's
 /// barrier then finds its batch durable, so W1 must not publish W3's count.
@@ -958,7 +1155,11 @@ fn covered_intent_barrier_publishes_no_undurable_counts() {
             outcome_count: 0,
             journal_saved: true,
             failure: None,
+            bytes_copied: 0,
+            bytes_found: 0,
+            scan_complete: false,
         }),
+        progress: &ByteProgress::default(),
         between: Mutex::new(Some(other_workers as fn(&JobSink<'_>))),
     };
     sink.intents(&[("src/a", "dst/a")]).unwrap();

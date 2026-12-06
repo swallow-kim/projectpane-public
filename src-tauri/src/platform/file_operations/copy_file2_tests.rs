@@ -10,7 +10,7 @@ use super::{
         falls_back_to_byte_loop, fault_of, remove_target,
     },
     copy_roots,
-    copy_scheduler::EnginePlan,
+    copy_scheduler::{EnginePlan, copy_roots_with},
     copy_scheduler_tests::{Recorded, RecordingSink, replay},
     guarded_io,
     stream_copy::{E_ABORT, StreamDescription, apply_basic, read_basic, stream_inventory},
@@ -21,12 +21,14 @@ use crate::domain::{
     operations::{ItemStatus, OperationSource},
 };
 use std::{
+    cell::Cell,
     env,
     fs::{self, File, OpenOptions},
     io,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
@@ -185,7 +187,12 @@ fn copyfile2_keeps_bytes_streams_attributes_and_creation_time() {
     );
     assert!(prepared.uses_copyfile2());
 
-    let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
+    let applied = apply_entry(
+        prepared,
+        &AtomicBool::new(false),
+        &mut vec![0; MIB],
+        &|_| {},
+    );
 
     assert_eq!(
         (applied.outcome.status, applied.outcome.hresult),
@@ -217,7 +224,8 @@ fn copyfile2_keeps_bytes_streams_attributes_and_creation_time() {
 }
 
 /// CopyFile2 copies files of at least 64 KiB; one byte less takes the byte
-/// loop. Both copy as (Changed, 0) with the same bytes.
+/// loop. Both copy as (Changed, 0) with the same bytes, and both report the
+/// primary stream's bytes, never the named streams', as copied.
 #[test]
 fn copyfile2_starts_at_64_kib() {
     assert_eq!(COPYFILE2_MIN_BYTES, 64 * 1024);
@@ -232,9 +240,16 @@ fn copyfile2_starts_at_64_kib() {
         let source = f.file(leaf, &bytes, &STREAMS);
         let prepared = prepare(&source, &parent, &local);
         assert_eq!(prepared.uses_copyfile2(), copyfile2, "{leaf}");
+        let copied = Cell::new(0);
 
-        let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
+        let applied = apply_entry(
+            prepared,
+            &AtomicBool::new(false),
+            &mut vec![0; MIB],
+            &|bytes| copied.set(copied.get() + bytes),
+        );
 
+        assert_eq!(copied.get(), length as u64, "{leaf}");
         assert_eq!(
             (applied.outcome.status, applied.outcome.hresult),
             (ItemStatus::Changed, 0),
@@ -260,7 +275,7 @@ fn checked_copy_returns_a_handle_to_the_file_it_wrote() {
     let source = f.file("payload.bin", &pattern(MIB), &STREAMS);
     let target = f.copied("payload.bin");
 
-    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(false));
+    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(false), &|_| {});
 
     assert_eq!((result.hresult, result.checked), (0, true));
     let copied = copied.expect("a checked success returns the target handle");
@@ -332,6 +347,7 @@ fn apply_entry_holds_no_target_handle_once_it_returns() {
         prepare(&copied, &parent, &local),
         &AtomicBool::new(false),
         &mut vec![0; MIB],
+        &|_| {},
     );
     assert_eq!(
         (applied.outcome.status, applied.outcome.hresult),
@@ -343,7 +359,12 @@ fn apply_entry_holds_no_target_handle_once_it_returns() {
     let prepared = prepare(&planted, &parent, &local);
     assert!(prepared.uses_copyfile2());
     fs::write(f.copied("planted.bin"), b"planted").unwrap();
-    let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
+    let applied = apply_entry(
+        prepared,
+        &AtomicBool::new(false),
+        &mut vec![0; MIB],
+        &|_| {},
+    );
     assert_eq!(
         (applied.outcome.status, applied.outcome.hresult),
         (ItemStatus::Failed, HRESULT_FILE_EXISTS)
@@ -370,7 +391,7 @@ fn failure_after_stream_start_returns_no_handle_and_leaves_no_target() {
     let lock = File::open(&source.path).unwrap();
     lock.lock().unwrap();
 
-    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(false));
+    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(false), &|_| {});
 
     assert_eq!(
         (result.hresult, result.checked),
@@ -386,7 +407,12 @@ fn failure_after_stream_start_returns_no_handle_and_leaves_no_target() {
         &f.parent(),
         &plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs),
     );
-    let applied = apply_entry(prepared, &AtomicBool::new(false), &mut vec![0; MIB]);
+    let applied = apply_entry(
+        prepared,
+        &AtomicBool::new(false),
+        &mut vec![0; MIB],
+        &|_| {},
+    );
     assert_eq!(
         (applied.outcome.status, applied.outcome.hresult),
         (ItemStatus::Failed, HRESULT_LOCK_VIOLATION)
@@ -421,6 +447,7 @@ fn copyfile2_runs_while_deny_write_pins_are_held() {
         &prepared.source,
         &prepared.target_path,
         &AtomicBool::new(false),
+        &|_| {},
     );
 
     assert_eq!(
@@ -471,7 +498,8 @@ fn wsl_destination_with_streams_takes_the_stream_path() {
     let f = Fixture::new();
     let parent = f.parent();
     let to_wsl = plan(VolumeKind::LocalNtfs, VolumeKind::Wsl);
-    let streamy = f.file("streamy.txt", b"primary", &STREAMS[..1]);
+    // At least 64 KiB, so only the stream rule keeps it off CopyFile2.
+    let streamy = f.file("streamy.txt", &pattern(64 * 1024), &STREAMS[..1]);
     let plain = f.file("plain.txt", &pattern(64 * 1024), &[]);
     assert!(!prepare(&streamy, &parent, &to_wsl).uses_copyfile2());
     assert!(prepare(&plain, &parent, &to_wsl).uses_copyfile2());
@@ -580,7 +608,7 @@ fn copyfile2_cancelled_at_stream_start_reports_failed_abort_without_target() {
     let source = f.file("cancelled.bin", &pattern(MIB), &[]);
     let target = f.copied("cancelled.bin");
 
-    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(true));
+    let (result, copied) = copy_file2(&source, &target, &AtomicBool::new(true), &|_| {});
 
     assert_eq!(result.hresult, HRESULT_REQUEST_ABORTED);
     assert!(result.cancelled && !result.checked && !result.changed);
@@ -590,6 +618,62 @@ fn copyfile2_cancelled_at_stream_start_reports_failed_abort_without_target() {
         copy2_outcome(&result, false, false),
         (ItemStatus::Failed, E_ABORT)
     );
+}
+
+/// Review Focus 3: a cancel while CopyFile2 is in the middle of a large file
+/// stops the copy within one chunk. The item is (Failed, E_ABORT) with no
+/// target, or (Unknown, E_ABORT) with the partial target kept and named:
+/// never a file that no record names.
+#[test]
+fn copyfile2_cancel_mid_file_reports_abort_without_unrecorded_target() {
+    let f = Fixture::new();
+    let source = f.file("large.bin", &vec![0x5A; 64 * MIB], &[]);
+    let target = f.copied("large.bin");
+    let cancel = AtomicBool::new(false);
+    // The first bytes CopyFile2 reports set the cancel flag.
+    let sink = RecordingSink::cancel_on_copied(&cancel);
+    let local = |_: &OperationSource| (None, plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs));
+    let started = Instant::now();
+
+    let (result, _) = copy_roots_with(
+        &mut std::iter::once(Ok::<_, Fault>(source.clone())),
+        &f.target,
+        None,
+        false,
+        &cancel,
+        &sink,
+        &local,
+    );
+
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert_eq!(result.unwrap_err().code, FaultCode::Cancelled);
+    assert!(sink.bytes() > 0, "CopyFile2 reported no bytes");
+    let records = sink.records();
+    let outcomes: Vec<_> = records
+        .iter()
+        .filter_map(|record| match record {
+            Recorded::Outcome(item) => Some(item),
+            _ => None,
+        })
+        .collect();
+    let [outcome] = outcomes[..] else {
+        panic!("{records:?}");
+    };
+    assert_eq!(outcome.source, source.path);
+    assert_eq!(outcome.destination.as_deref(), Some(target.as_str()));
+    assert_eq!(outcome.hresult, E_ABORT);
+    let exists = fs::symlink_metadata(&target).is_ok();
+    assert!(
+        matches!(
+            (outcome.status, exists),
+            (ItemStatus::Failed, false) | (ItemStatus::Unknown, true)
+        ),
+        "{:?} with the target {}",
+        outcome.status,
+        if exists { "present" } else { "absent" }
+    );
+    assert!(replay(&records, std::slice::from_ref(&target)).is_empty());
 }
 
 #[test]

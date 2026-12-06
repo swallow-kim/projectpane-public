@@ -79,6 +79,10 @@ pub(super) struct Copy2 {
 struct Watch<'a> {
     expected: (u32, u64),
     cancel: &'a AtomicBool,
+    /// Hears of each increase of stream 1's transferred bytes.
+    copied: &'a dyn Fn(u64),
+    /// Stream 1's transferred bytes reported to `copied` so far.
+    reported: u64,
     checked: bool,
     changed: bool,
     cancelled: bool,
@@ -103,7 +107,14 @@ impl Watch<'_> {
         COPYFILE2_PROGRESS_CONTINUE
     }
 
-    fn chunk_finished(&mut self) -> COPYFILE2_MESSAGE_ACTION {
+    /// Reports how far stream 1's transferred bytes grew since the last chunk,
+    /// before the cancel flag is polled, so a cancel the report sets takes
+    /// effect at this chunk.
+    fn chunk_finished(&mut self, stream: u32, transferred: u64) -> COPYFILE2_MESSAGE_ACTION {
+        if stream == 1 && transferred > self.reported {
+            (self.copied)(transferred - self.reported);
+            self.reported = transferred;
+        }
         if self.cancel.load(Ordering::Acquire) {
             self.cancelled = true;
             return COPYFILE2_PROGRESS_CANCEL;
@@ -127,7 +138,12 @@ impl Watch<'_> {
                     COPYFILE2_PROGRESS_CONTINUE
                 }
             }
-            COPYFILE2_CALLBACK_CHUNK_FINISHED => self.chunk_finished(),
+            COPYFILE2_CALLBACK_CHUNK_FINISHED => {
+                // SAFETY: FFI category 8: `Type` says `ChunkFinished` is the
+                // union member CopyFile2 wrote; the read is a copy.
+                let chunk = unsafe { message.Info.ChunkFinished };
+                self.chunk_finished(chunk.dwStreamNumber, chunk.uliStreamBytesTransferred)
+            }
             _ => COPYFILE2_PROGRESS_CONTINUE,
         }
     }
@@ -136,7 +152,9 @@ impl Watch<'_> {
 /// Copies the captured `source` to `target_path`, which must not exist, with
 /// its named streams, attributes and times (CopyFile2 stamps the creation
 /// time; the caller re-applies it). `cancel` is polled when stream 1 starts
-/// and after each chunk. A cancelled or failed call normally leaves no target
+/// and after each chunk. After each chunk of stream 1 (the unnamed stream),
+/// `copied` hears of how many more bytes were transferred; named streams are
+/// not reported. A cancelled or failed call normally leaves no target
 /// (CopyFile2 deletes its partial one); a finished call whose source was never
 /// checked leaves one, which the caller removes with `remove_target`.
 ///
@@ -150,11 +168,14 @@ pub(super) fn copy_file2(
     source: &OperationSource,
     target_path: &str,
     cancel: &AtomicBool,
+    copied: &dyn Fn(u64),
 ) -> (Copy2, Option<File>) {
     let (source_path, target) = (long_path(&source.path), long_path(target_path));
     let mut watch = Watch {
         expected: (source.volume, source.file_index),
         cancel,
+        copied,
+        reported: 0,
         checked: false,
         changed: false,
         cancelled: false,
@@ -189,8 +210,9 @@ pub(super) fn copy_file2(
 }
 
 /// The `CopyFile2` progress routine: checks the opened source's identity when
-/// stream 1 starts and polls the cancel flag. A panic never unwinds into
-/// CopyFile2: it cancels the copy instead.
+/// stream 1 starts, reports stream 1's copied bytes and polls the cancel flag.
+/// A panic, including one in `copied`, never unwinds into CopyFile2: it
+/// cancels the copy instead.
 unsafe extern "system" fn progress(
     message: *const COPYFILE2_MESSAGE,
     context: *const c_void,

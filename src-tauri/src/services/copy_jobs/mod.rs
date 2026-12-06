@@ -10,7 +10,9 @@ use crate::{
         EntryKind, Fault, FaultCode,
         operations::{ItemOutcome, ItemStatus, OperationSource, valid_token, validate_leaf_name},
     },
-    platform::file_operations::{CopySink, capture_source, copy_roots, phase_probe::timed},
+    platform::file_operations::{
+        CopySink, capture_source, copy_roots, phase_probe::timed, scan_sizes,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use storage::*;
@@ -81,6 +83,15 @@ pub struct Snapshot {
     pub journal_saved: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Fault>,
+    /// Bytes of the files' unnamed streams copied so far.
+    #[serde(default)]
+    pub bytes_copied: u64,
+    /// Bytes the size scan found so far; a lower bound until `scan_complete`.
+    #[serde(default)]
+    pub bytes_found: u64,
+    /// The size scan saw every root.
+    #[serde(default)]
+    pub scan_complete: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +125,28 @@ struct Job {
     /// The journal's evidence once the job is terminal; computed at most once.
     evidence: Option<Arc<Evidence>>,
     cancel: Arc<AtomicBool>,
+    /// Live byte progress; `view` shows it while the job is active.
+    progress: Arc<ByteProgress>,
+}
+/// A running job's byte progress. The copy workers add to `copied`, the size
+/// scan to `found`; neither is journaled until the Finished snapshot.
+#[derive(Default)]
+struct ByteProgress {
+    copied: AtomicU64,
+    found: AtomicU64,
+    /// Set once the scan saw every root, after its last addition to `found`.
+    scan_complete: AtomicBool,
+}
+/// The job's snapshot, with the live byte progress while it is active.
+fn view(job: &Job) -> Snapshot {
+    let mut snapshot = job.snapshot.clone();
+    if snapshot.status.active() {
+        // Read first: once it is set, `found` is final.
+        snapshot.scan_complete = job.progress.scan_complete.load(Ordering::Acquire);
+        snapshot.bytes_found = job.progress.found.load(Ordering::Relaxed);
+        snapshot.bytes_copied = job.progress.copied.load(Ordering::Relaxed);
+    }
+    snapshot
 }
 struct State {
     busy_captures: BTreeSet<String>,
@@ -189,6 +222,7 @@ impl CopyJobs {
                     durable_end: None,
                     evidence,
                     cancel: Arc::new(AtomicBool::new(false)),
+                    progress: Arc::default(),
                 },
             );
         }
@@ -371,18 +405,13 @@ impl CopyJobs {
         Ok(paths)
     }
     pub fn list(&self) -> Result<Vec<Snapshot>, Fault> {
-        Ok(self
-            .lock()?
-            .jobs
-            .values()
-            .map(|j| j.snapshot.clone())
-            .collect())
+        Ok(self.lock()?.jobs.values().map(view).collect())
     }
     pub fn snapshot(&self, id: &str) -> Result<Snapshot, Fault> {
         if !valid_token(id) {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
-        if let Some(snapshot) = self.lock()?.jobs.get(id).map(|j| j.snapshot.clone()) {
+        if let Some(snapshot) = self.lock()?.jobs.get(id).map(view) {
             return Ok(snapshot);
         }
         let header: Header = read_one(&self.directory.join(format!("{id}.header")))?;
@@ -420,7 +449,7 @@ impl CopyJobs {
             job.cancel.store(true, Ordering::Release);
             job.snapshot.status = CopyStatus::CancelRequested;
         }
-        Ok(job.snapshot.clone())
+        Ok(view(job))
     }
     pub fn begin(self: &Arc<Self>, request: BeginJob) -> Result<Snapshot, Fault> {
         if request.project_id.as_ref().is_some_and(|s| !valid_token(s)) {
@@ -506,6 +535,7 @@ impl CopyJobs {
         publish_header(&self.directory, &header)?;
         state.referenced_captures.insert(header.capture.id.clone());
         let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(ByteProgress::default());
         state.jobs.insert(
             id.clone(),
             Job {
@@ -513,13 +543,14 @@ impl CopyJobs {
                 durable_end: Some(0),
                 evidence: None,
                 cancel: cancel.clone(),
+                progress: progress.clone(),
             },
         );
         drop(state);
         let service = self.clone();
         if std::thread::Builder::new()
             .name("projectpane-copy-job".into())
-            .spawn(move || service.run(header, &mut journal, &cancel))
+            .spawn(move || service.run(header, &mut journal, &cancel, &progress))
             .is_err()
         {
             let mut failed = snapshot.clone();
@@ -544,7 +575,13 @@ impl CopyJobs {
         }
         Ok(snapshot)
     }
-    fn run(&self, header: Header, journal: &mut File, cancel: &AtomicBool) {
+    fn run(
+        &self,
+        header: Header,
+        journal: &mut File,
+        cancel: &AtomicBool,
+        progress: &ByteProgress,
+    ) {
         #[cfg(test)]
         let legacy = self.legacy_sync.load(Ordering::Acquire);
         #[cfg(not(test))]
@@ -560,28 +597,33 @@ impl CopyJobs {
             jobs: self,
             log: Mutex::new(log),
             snapshot: Mutex::new(initial(&header)),
+            progress,
             #[cfg(test)]
             between: Mutex::new(None),
         };
-        let result = (|| {
-            let mut reader = BufReader::new(read_file(
-                &self
-                    .directory
-                    .join(format!("{}.sources", header.capture.id)),
-            )?);
-            let mut sources = (0..header.capture.count).map(|_| {
-                read_record::<OperationSource>(&mut reader)?
-                    .ok_or_else(|| Fault::new(FaultCode::InvalidState))
-            });
-            copy_roots(
-                &mut sources,
-                &header.destination,
-                header.name.as_deref(),
-                matches!(header.conflict_policy, ConflictPolicy::Skip),
-                cancel,
-                &sink,
-            )
-        })();
+        // The size scan runs beside the copy over its own reader of the
+        // sources. It never fails the copy. A copy that fails or is cancelled
+        // stops it; after a successful copy it runs to its end, which it
+        // normally reached first, as it only lists.
+        let stop = AtomicBool::new(false);
+        let result = std::thread::scope(|scope| {
+            let scan = std::thread::Builder::new()
+                .name("projectpane-copy-scan".into())
+                .spawn_scoped(scope, || {
+                    if self.scan(&header, &stop, &progress.found).is_ok() {
+                        progress.scan_complete.store(true, Ordering::Release);
+                    }
+                });
+            let result = self.copy(&header, cancel, &sink);
+            if result.is_err() {
+                stop.store(true, Ordering::Release);
+            }
+            // A scan that could not start leaves `scan_complete` false.
+            if let Ok(scan) = scan {
+                let _ = scan.join();
+            }
+            result
+        });
         let JobSink { log, snapshot, .. } = sink;
         let mut log = log.into_inner().unwrap_or_else(PoisonError::into_inner);
         let mut snapshot = snapshot
@@ -595,6 +637,9 @@ impl CopyJobs {
             Err(_) => CopyStatus::Failed,
         };
         snapshot.failure = result.err();
+        snapshot.bytes_copied = progress.copied.load(Ordering::Acquire);
+        snapshot.bytes_found = progress.found.load(Ordering::Acquire);
+        snapshot.scan_complete = progress.scan_complete.load(Ordering::Acquire);
         // Reading the OS cache cannot turn a failed barrier into durable evidence.
         // A poisoned writer never appends Finished onto a possibly torn tail.
         let completion = if log.poisoned() {
@@ -615,9 +660,45 @@ impl CopyJobs {
                 unknown.status = CopyStatus::InterruptedUnknown;
                 unknown.journal_saved = false;
                 unknown.failure = Some(error);
+                unknown.bytes_copied = snapshot.bytes_copied;
+                unknown.bytes_found = snapshot.bytes_found;
+                unknown.scan_complete = snapshot.scan_complete;
                 self.publish(&unknown, log.durable_end());
             }
         }
+    }
+    /// Copies the capture's roots into the destination, reading the sources
+    /// in capture order.
+    fn copy(&self, header: &Header, cancel: &AtomicBool, sink: &JobSink) -> Result<(), Fault> {
+        let mut sources = self.sources(header)?;
+        copy_roots(
+            &mut sources,
+            &header.destination,
+            header.name.as_deref(),
+            matches!(header.conflict_policy, ConflictPolicy::Skip),
+            cancel,
+            sink,
+        )
+    }
+    /// Sums the sizes under the capture's roots into `found` with a second
+    /// reader of the sources. Read only.
+    fn scan(&self, header: &Header, stop: &AtomicBool, found: &AtomicU64) -> Result<(), Fault> {
+        scan_sizes(&mut self.sources(header)?, stop, found)
+    }
+    /// A fresh reader of the capture's sources, in capture order.
+    fn sources(
+        &self,
+        header: &Header,
+    ) -> Result<impl Iterator<Item = Result<OperationSource, Fault>> + Send, Fault> {
+        let mut reader = BufReader::new(read_file(
+            &self
+                .directory
+                .join(format!("{}.sources", header.capture.id)),
+        )?);
+        Ok((0..header.capture.count).map(move |_| {
+            read_record::<OperationSource>(&mut reader)?
+                .ok_or_else(|| Fault::new(FaultCode::InvalidState))
+        }))
     }
     fn publish(&self, snapshot: &Snapshot, durable_end: u64) {
         #[cfg(test)]
@@ -691,6 +772,7 @@ struct JobSink<'a> {
     jobs: &'a CopyJobs,
     log: Mutex<writer::JobLog<&'a mut File>>,
     snapshot: Mutex<Snapshot>,
+    progress: &'a ByteProgress,
     /// Runs once between an intent batch's append and its barrier, so a test
     /// can put other workers' records there.
     #[cfg(test)]
@@ -757,6 +839,9 @@ impl CopySink for JobSink<'_> {
         }
         Ok(())
     }
+    fn copied(&self, bytes: u64) {
+        self.progress.copied.fetch_add(bytes, Ordering::Relaxed);
+    }
 }
 fn initial(header: &Header) -> Snapshot {
     Snapshot {
@@ -769,6 +854,9 @@ fn initial(header: &Header) -> Snapshot {
         outcome_count: 0,
         journal_saved: true,
         failure: None,
+        bytes_copied: 0,
+        bytes_found: 0,
+        scan_complete: false,
     }
 }
 
@@ -802,5 +890,8 @@ fn damaged(id: &str, header: Option<&Header>, error: Fault) -> Snapshot {
         outcome_count: 0,
         journal_saved: false,
         failure: Some(error),
+        bytes_copied: 0,
+        bytes_found: 0,
+        scan_complete: false,
     }
 }

@@ -81,8 +81,9 @@ pub(super) enum Entry {
 
 /// Today's pre-intent checks, without any record: the leaf name, the occupied
 /// target, basic info, stream capture and the destination ADS pre-check.
-/// `plan` is the run's: its volume pair decides whether CopyFile2 copies a
-/// file's bytes.
+/// `plan` is the run's: its volume pair decides whether CopyFile2 copies the
+/// bytes of a file of at least `COPYFILE2_MIN_BYTES` (64 KiB); a smaller file
+/// takes the byte loop.
 pub(super) fn prepare_entry(
     source: &OperationSource,
     input: File,
@@ -176,19 +177,30 @@ fn stopped(
 }
 
 /// The post-intent body. Call it only once `entry`'s intent is durable. A file
-/// whose volume pair allows it is copied with CopyFile2; everything else takes
-/// the byte loop.
-pub(super) fn apply_entry(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> Applied {
+/// of at least `COPYFILE2_MIN_BYTES` (64 KiB) whose volume pair allows it is
+/// copied with CopyFile2; everything else takes the byte loop. Either way
+/// `copied` hears of each increase of the unnamed stream's copied bytes.
+pub(super) fn apply_entry(
+    entry: Prepared,
+    cancel: &AtomicBool,
+    buffer: &mut [u8],
+    copied: &dyn Fn(u64),
+) -> Applied {
     if entry.uses_copyfile2() {
-        return apply_copyfile2(entry, cancel, buffer);
+        return apply_copyfile2(entry, cancel, buffer, copied);
     }
-    apply_bytes(entry, cancel, buffer)
+    apply_bytes(entry, cancel, buffer, copied)
 }
 
 /// Copies a file's bytes with CopyFile2 while `entry` keeps holding the source
 /// pin and the ADS guards (Ruling N9), then maps the result to one row of the
 /// outcome table. A failed or unknown outcome stops the copy.
-fn apply_copyfile2(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> Applied {
+fn apply_copyfile2(
+    entry: Prepared,
+    cancel: &AtomicBool,
+    buffer: &mut [u8],
+    copied: &dyn Fn(u64),
+) -> Applied {
     let Prepared {
         source,
         target_path,
@@ -197,9 +209,9 @@ fn apply_copyfile2(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> A
     if let Err(error) = cancelled(cancel) {
         return stopped(source, target_path, ItemStatus::Failed, E_ABORT, error);
     }
-    let (result, copied) = timed!(DataCopy, copy_file2(source, target_path, cancel));
+    let (result, target) = timed!(DataCopy, copy_file2(source, target_path, cancel, copied));
     if result.hresult >= 0 && result.checked {
-        return match post_checks(&entry, copied) {
+        return match post_checks(&entry, target) {
             Ok(()) => Applied {
                 outcome: outcome(source, target_path, ItemStatus::Changed, 0),
                 folder: None,
@@ -210,7 +222,7 @@ fn apply_copyfile2(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> A
     }
     // `copy_file2` returns a target handle only for a checked success, so no
     // handle is held while the target is probed or removed below.
-    drop(copied);
+    drop(target);
     let (status, hresult) = match result.hresult {
         // Finished from a source that was never checked. Under
         // COPY_FILE_FAIL_IF_EXISTS this call created the target, so it is
@@ -230,7 +242,7 @@ fn apply_copyfile2(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> A
                 // CopyFile2 could not open the source, and no target exists.
                 // The durable intent already names this exact pair, so the
                 // byte loop copies the file under the same pins.
-                return apply_bytes(entry, cancel, buffer);
+                return apply_bytes(entry, cancel, buffer, copied);
             }
             copy2_outcome(&result, false, present)
         }
@@ -294,7 +306,12 @@ fn post_checks(entry: &Prepared, target: Option<File>) -> Result<(), Fault> {
 
 /// Today's byte-loop body: create the target relative to `parent`, check its
 /// identity, copy the bytes and named streams, verify, and apply basic info.
-fn apply_bytes(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> Applied {
+fn apply_bytes(
+    entry: Prepared,
+    cancel: &AtomicBool,
+    buffer: &mut [u8],
+    copied: &dyn Fn(u64),
+) -> Applied {
     let Prepared {
         source,
         target_path,
@@ -329,7 +346,7 @@ fn apply_bytes(entry: Prepared, cancel: &AtomicBool, buffer: &mut [u8]) -> Appli
         if !folder {
             timed!(
                 DataCopy,
-                copy_bytes(&mut input, &mut output, buffer, cancel)
+                copy_bytes(&mut input, &mut output, buffer, cancel, copied)
             )?;
         }
         copied_streams = timed!(

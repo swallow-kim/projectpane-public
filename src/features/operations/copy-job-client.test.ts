@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { OperationSelection } from '../../shared/operations';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 afterEach(() => vi.resetAllMocks());
-import { copyChunks, stageCopy, readCopyOutcomes } from './copy-job-client';
+import { copyChunks, copyJobSchema, stageCopy, readCopyOutcomes } from './copy-job-client';
 import { nativeDrop } from './native-drop';
 describe('bounded large copy packets', () => {
   it.each([129, 1025, 10001])('retains all %i roots without imposing an operation cap', count => {
@@ -42,6 +42,15 @@ describe('copy capture lifecycle', () => {
     });
     await expect(stageCopy(selection(129))).rejects.toMatchObject({ code: 'protocol_error' });
     expect(vi.mocked(invoke).mock.calls.at(-1)).toEqual(['discard_copy_capture', { request: { id: 'capture' } }]);
+  });
+});
+
+describe('copy job snapshots', () => {
+  const base = { id: 'job', projectId: null, status: 'running', counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 0, journalSaved: true };
+  it('copy job schema requires byte progress fields', () => {
+    expect(copyJobSchema.safeParse({ ...base, bytesCopied: 5, bytesFound: 10, scanComplete: false }).success).toBe(true);
+    expect(copyJobSchema.safeParse({ ...base, bytesFound: 10, scanComplete: false }).success).toBe(false);
+    expect(copyJobSchema.safeParse({ ...base, bytesCopied: -1, bytesFound: 10, scanComplete: false }).success).toBe(false);
   });
 });
 

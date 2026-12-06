@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, ThreadId},
     time::Duration,
@@ -35,12 +35,23 @@ pub(super) enum Recorded {
     RootDone(u64),
 }
 
-/// A `CopySink` that records every call in one log. It can set a cancel flag
-/// right after it records a given number of outcomes.
+/// A `CopySink` that records every call in one log and sums the copied bytes.
+/// It can set a cancel flag right after it records a given number of
+/// outcomes, or on the first copied bytes.
 #[derive(Default)]
 pub(super) struct RecordingSink<'a> {
     log: Mutex<Log>,
-    cancel: Option<(usize, &'a AtomicBool)>,
+    cancel: Option<(CancelAt, &'a AtomicBool)>,
+    bytes: AtomicU64,
+}
+
+/// When a `RecordingSink` sets its cancel flag.
+#[derive(Clone, Copy)]
+enum CancelAt {
+    /// Once it records this many outcomes.
+    Outcomes(usize),
+    /// On the first `copied` call.
+    FirstCopied,
 }
 
 #[derive(Default)]
@@ -53,14 +64,27 @@ impl<'a> RecordingSink<'a> {
     /// Sets `cancel` once the `outcomes`-th outcome is recorded.
     pub fn cancel_after(outcomes: usize, cancel: &'a AtomicBool) -> Self {
         Self {
-            log: Mutex::default(),
-            cancel: Some((outcomes, cancel)),
+            cancel: Some((CancelAt::Outcomes(outcomes), cancel)),
+            ..Self::default()
+        }
+    }
+
+    /// Sets `cancel` on the first `copied` call.
+    pub fn cancel_on_copied(cancel: &'a AtomicBool) -> Self {
+        Self {
+            cancel: Some((CancelAt::FirstCopied, cancel)),
+            ..Self::default()
         }
     }
 
     /// Every call so far, in order.
     pub fn records(&self) -> Vec<Recorded> {
         self.log.lock().unwrap().records.clone()
+    }
+
+    /// The bytes `copied` reported so far.
+    pub fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Acquire)
     }
 }
 
@@ -82,7 +106,7 @@ impl CopySink for RecordingSink<'_> {
         let mut log = self.log.lock().unwrap();
         log.records.push(Recorded::Outcome(item));
         log.outcomes += 1;
-        if let Some((after, cancel)) = self.cancel
+        if let Some((CancelAt::Outcomes(after), cancel)) = self.cancel
             && log.outcomes == after
         {
             cancel.store(true, Ordering::Release);
@@ -97,6 +121,15 @@ impl CopySink for RecordingSink<'_> {
             .records
             .push(Recorded::RootDone(index));
         Ok(())
+    }
+
+    fn copied(&self, bytes: u64) {
+        let before = self.bytes.fetch_add(bytes, Ordering::AcqRel);
+        if let Some((CancelAt::FirstCopied, cancel)) = self.cancel
+            && before == 0
+        {
+            cancel.store(true, Ordering::Release);
+        }
     }
 }
 

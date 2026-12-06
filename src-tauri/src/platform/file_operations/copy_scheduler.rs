@@ -51,6 +51,10 @@ pub trait CopySink: Sync {
     /// Root `index` (capture order, counting from 0) has every outcome. Called
     /// in capture order.
     fn root_done(&self, index: u64) -> Result<(), Fault>;
+    /// `bytes` more of a file's unnamed stream were copied. Named streams are
+    /// not counted. Called often and from every worker, so it must be cheap
+    /// and must never wait on the engine.
+    fn copied(&self, _bytes: u64) {}
 }
 
 /// How a run of roots on one volume pair is copied.
@@ -156,7 +160,9 @@ pub(super) fn detect_plan(source: &OperationSource, destination: &OperationSourc
     engine_plan(source_profile(source), destination)
 }
 
-/// `detect_plan` as the benchmarks print it.
+/// `detect_plan` as the benchmarks print it. `copyfile2` is the volume pair's
+/// answer only, for a file without named streams: a file under
+/// `COPYFILE2_MIN_BYTES` still takes the byte loop.
 #[cfg(test)]
 pub(crate) fn plan_summary(
     source: &OperationSource,
@@ -897,7 +903,9 @@ impl<'r> Engine<'r> {
                     parent,
                     depth,
                 } => {
-                    let applied = apply_entry(entry, self.request.cancel, buffer);
+                    let applied = apply_entry(entry, self.request.cancel, buffer, &|bytes| {
+                        self.request.sink.copied(bytes)
+                    });
                     if let Some(error) = applied.error {
                         self.stop(error);
                     }

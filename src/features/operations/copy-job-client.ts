@@ -11,7 +11,7 @@ const token = z.string().regex(/^[A-Za-z0-9-]{1,80}$/);
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const captureSchema = z.strictObject({ id: token, count, sealed: z.boolean() });
 export type CopyCapture = z.infer<typeof captureSchema>;
-export const copyJobSchema = z.strictObject({ id: token, projectId: token.nullable(), status: z.enum(['running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'interrupted_unknown']), counts: operationCountsSchema, rootsTotal: count, rootsCompleted: count, outcomeCount: count, journalSaved: z.boolean(), failure: z.strictObject({ code: z.string() }).optional() }).refine(v => v.rootsCompleted <= v.rootsTotal);
+export const copyJobSchema = z.strictObject({ id: token, projectId: token.nullable(), status: z.enum(['running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'interrupted_unknown']), counts: operationCountsSchema, rootsTotal: count, rootsCompleted: count, outcomeCount: count, journalSaved: z.boolean(), failure: z.strictObject({ code: z.string() }).optional(), bytesCopied: count, bytesFound: count, scanComplete: z.boolean() }).refine(v => v.rootsCompleted <= v.rootsTotal);
 export type CopyJob = z.infer<typeof copyJobSchema>;
 const outcomeSchema = z.strictObject({ source: z.string().max(32768), destination: z.string().max(32768).nullable(), status: z.enum(['changed', 'skipped', 'failed', 'unknown']), hresult: z.number().int() });
 const pageSchema = z.strictObject({ items: z.array(outcomeSchema).max(128), nextOffset: count, done: z.boolean(), failure: z.strictObject({ code: z.string() }).optional() });
