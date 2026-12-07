@@ -12,8 +12,8 @@
 - A second launch requested while one is in progress waits up to 3 seconds (up to 4 waiting) instead of being refused at once.
 - Launch failures now show their own messages (no associated app, cancelled, not found, no permission, still in progress, still waiting) instead of a folder-reading error.
 - The window title shows the version and release date, for example `ProjectPane 1.6.1 · 2026-12-07`. The date is read at build time from this file's version heading.
-- While a folder is refreshed in the background, a double-click or Enter is kept and opens the item when the refresh finishes (the status bar shows "Opening: <name>"), a click selects the row, the context menu stays usable and its item runs after the refresh, and the sort and filter controls stay enabled and apply after the refresh.
-- Shift+right-click on a file, or Ctrl+Shift+F10, opens the Windows shell menu directly. A "Preparing the Windows menu…" notice appears at the pointer until the menu shows.
+- While a folder is refreshed in the background, a double-click or Enter is kept for up to 3 seconds and opens the item when the refresh finishes (the status bar shows "Opening: <name>"), a click selects the row, the context menu stays usable and its item is kept for up to 3 seconds and runs after the refresh on the items it was chosen for (the status bar shows "Waiting to run: <item>"), and the sort and filter controls stay enabled and a change to them is kept for up to 3 seconds and applied after the refresh. If the refresh does not finish within 3 seconds, the kept action is not run and a message says so; a menu item is also not run, with a message, when the list or the selection changed before the refresh finished.
+- Shift+right-click on a file, or Ctrl+Shift+F10, opens the Windows shell menu directly. Until the menu shows, a "Preparing the Windows menu…" notice appears at the pointer for Shift+right-click and at the focused row for Ctrl+Shift+F10.
 
 
 ## 1.6.0 — 2026-12-07
