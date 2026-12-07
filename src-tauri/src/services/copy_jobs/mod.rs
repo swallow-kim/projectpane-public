@@ -141,7 +141,7 @@ struct ByteProgress {
     /// Set once the scan saw every root, after its last addition to `found`.
     scan_complete: AtomicBool,
     /// Stops the size scan. The job's cancel sets it at any time, and `run()`
-    /// when the copy returns `Err` or panics.
+    /// once the copy returns, however it returns.
     scan_stop: AtomicBool,
 }
 impl Job {
@@ -154,23 +154,14 @@ impl Job {
         }
     }
 }
-/// Stops the size scan when dropped, unless the copy returned `Ok`: a copy
-/// that returns `Err` or unwinds stops it, so `thread::scope` never waits for
-/// a walk nobody needs.
-struct ScanStopper<'a>(Option<&'a AtomicBool>);
-impl ScanStopper<'_> {
-    /// The copy returned; after an `Ok` the scan runs on to its end.
-    fn copy_returned(mut self, ok: bool) {
-        if ok {
-            self.0 = None;
-        }
-    }
-}
+/// Stops the size scan when dropped, which `run()` does as soon as the copy
+/// returns `Ok` or `Err`, and unwinding does if the copy panics. Once the copy
+/// is over, the job waits for no walk: under Skip the copy never enters an
+/// occupied root, while the scan would walk all of it.
+struct ScanStopper<'a>(&'a AtomicBool);
 impl Drop for ScanStopper<'_> {
     fn drop(&mut self) {
-        if let Some(stop) = self.0 {
-            stop.store(true, Ordering::Release);
-        }
+        self.0.store(true, Ordering::Release);
     }
 }
 /// The job's snapshot, with the live byte progress while it is active.
@@ -664,9 +655,9 @@ impl CopyJobs {
         };
         // The size scan runs beside the copy over its own reader of the
         // sources, and never fails the copy. The job's cancel stops it at any
-        // time, even after the copy returned; so does a copy that returns
-        // `Err` or panics. After an uncancelled `Ok` it runs to its end: a
-        // skipped root's tree may still be walked then.
+        // time, and so does the copy's return, whether `Ok`, `Err`, cancelled
+        // or a panic. The Finished snapshot keeps whatever `found` and
+        // `scan_complete` the scan reached by then.
         let result = std::thread::scope(|scope| {
             let scan = std::thread::Builder::new()
                 .name("projectpane-copy-scan".into())
@@ -678,7 +669,7 @@ impl CopyJobs {
                         progress.scan_complete.store(true, Ordering::Release);
                     }
                 });
-            let stopper = ScanStopper(Some(&progress.scan_stop));
+            let stopper = ScanStopper(&progress.scan_stop);
             #[cfg(test)]
             {
                 if let Some(hook) = take_hook(&self.before_copy) {
@@ -692,7 +683,7 @@ impl CopyJobs {
                     hook(self, &header.id);
                 }
             }
-            stopper.copy_returned(result.is_ok());
+            drop(stopper);
             // A scan that could not start leaves `scan_complete` false.
             if let Ok(scan) = scan {
                 let _ = scan.join();

@@ -1057,7 +1057,19 @@ fn no_target_changes_before_the_intent_batch_is_durable() {
 }
 #[test]
 fn job_snapshots_report_copied_and_found_bytes() {
+    /// The copy's return stops the scan, so the test lets the scan finish
+    /// first to see a complete total.
+    fn await_scan(jobs: &CopyJobs, id: &str) {
+        let progress = jobs.lock().unwrap().jobs[id].progress.clone();
+        let start = Instant::now();
+        while !progress.scan_complete.load(Ordering::Acquire)
+            && start.elapsed() < Duration::from_secs(60)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     let (temp, jobs, source, target) = fixture();
+    *jobs.after_copy.lock().unwrap() = Some(await_scan);
     let tree = source.join("tree");
     fs::create_dir_all(tree.join("sub")).unwrap();
     fs::write(tree.join("1000.bin"), vec![1; 1000]).unwrap();
@@ -1422,6 +1434,48 @@ fn cancel_after_a_skipped_copy_stops_the_size_scan() {
             complete.scan_complete
         ),
         (0, 0, false)
+    );
+}
+/// Under Skip, an occupied folder root is skipped without being entered, so
+/// the copy returns Ok at once while the size scan would still walk the
+/// source. The copy's return stops the scan: the job finishes, and a new job
+/// can begin, without waiting for the walk. The Finished snapshot keeps what
+/// the scan found by then.
+#[test]
+fn a_skipped_copy_finishes_without_waiting_for_the_size_scan() {
+    fn gate(index: usize, stop: &AtomicBool) {
+        if index == 0 {
+            hold_scan(stop);
+        }
+    }
+    let (_temp, jobs, source, target) = fixture();
+    let tree = source.join("tree");
+    tree_of_files(&tree);
+    fs::create_dir(target.join("tree")).unwrap();
+    *jobs.scan_gate.lock().unwrap() = Some(gate);
+
+    let started = begin_job(&jobs, &[&tree], &target, true);
+
+    let complete = wait_within(&jobs, &started.id, Duration::from_secs(5));
+    assert_eq!(
+        complete.status,
+        CopyStatus::Succeeded,
+        "{:?}",
+        complete.failure
+    );
+    assert_eq!(complete.counts.skipped, 1);
+    assert_eq!(
+        (
+            complete.bytes_copied,
+            complete.bytes_found,
+            complete.scan_complete
+        ),
+        (0, 0, false)
+    );
+    let next = begin_job(&jobs, &[&tree], &target, true);
+    assert_eq!(
+        wait_within(&jobs, &next.id, Duration::from_secs(5)).status,
+        CopyStatus::Succeeded
     );
 }
 /// A cancelled job's Finished snapshot carries the byte progress, and the
