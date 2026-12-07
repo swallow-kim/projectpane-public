@@ -1,10 +1,24 @@
 # ProjectPane 1.6.0 validation
 
-This release replaces the copy-job engine for speed: batched journal syncs, no per-file flush, per-volume workers, CopyFile2 for larger files, and folder listing by handle. The behavior and safety contract are described in the [large-copy validation record](large-copy-validation-20261109.md) under "1.6.0 fast copy changes". The package, native acceptance and publication results will be recorded here once the signed package is built and published.
+This release replaces the copy-job engine for speed: batched journal syncs, no per-file flush, per-volume workers, CopyFile2 for larger files, and folder listing by handle. The behavior and safety contract are described in the [large-copy validation record](large-copy-validation-20261109.md) under "1.6.0 fast copy changes".
+
+Product build commit: `c24b32acc932308a29d5de8674b640879a391296`. Built from a fresh clone of clean committed source on 2026-12-07. Later documentation or test-only changes do not alter the package.
+
+## Exact package
+
+- Installer SHA256: `bb97da5fbe31c647a60cb9bca78da0e5e49a003581d1ee26f28fea761eeec478`.
+- Extracted app SHA256: `9af76ea14dbd2c8b0873741384f5ec6218ed860286870be9035f67a65b0ea8c0`.
+- Worker SHA256: `58969fb613d99f23c827e3cccd9896e2871b1e857e25d4c07bb3c6cb86209a44`.
+
+The build used a target folder outside the checkout and remapped the checkout, user profile and target paths, as 1.5.3 did. The extracted NSIS payload matched compiled binaries, allowing only Tauri's exact bundle marker. All 14 notice resources and relative links passed; no duplicate destinations or local build paths were found. The package is signed with the same updater key as 1.3.0 through 1.5.3. The actual updater accepted the final signed package and rejected tampering, a mismatched version and a missing signature, and did not offer an older version. Updater signatures are separate from Windows Authenticode signing.
+
+## Exact packaged native smoke
+
+The app extracted from the final installer ran with its own data folder and an isolated WebView2 profile. It opened its window and responded, created its data folders and log, and closed normally with exit code 0. No ProjectPane or WebView2 process remained 2.4 s after closing, and the log recorded no errors. The installed application and the user's data were not used. Copy behavior is covered by the automated checks and measurements below.
 
 ## Automated checks
 
-Run on the Windows build machine at source commit `c859923`, before the version bump. No CI workflow result is claimed.
+Run on the Windows build machine at source commit `c859923`, before the version bump; later commits up to the product build change only versions and documentation. No CI workflow result is claimed.
 
 - Rust formatting passed. Strict Clippy (`-D warnings`, desktop and default features, all targets) reported 0 warnings.
 - Rust library: 492 passed, 29 ignored (default and desktop features). Desktop binary: 29 passed, 4 ignored. All 15 integration test binaries passed.
@@ -41,3 +55,4 @@ A read-only probe compared each child's file ID from the folder listing with the
 - ReFS and Dev Drive could not be tested on Windows 10 Pro. Samba or NAS shares, removable drives and FAT volumes were not measured; they run one worker and skip the listing file-ID comparison.
 - A job of many separate file roots was not measured; the harness copies one root folder per job.
 - Windows 11, physical Explorer input and the existing file-operation limitations are unchanged.
+- The isolated synthetic updater handoff was not rerun. The installer and updater code are unchanged since 1.5.3 apart from the version and the bundled license file name. This is an exact-package smoke, not an installed-app upgrade test.
