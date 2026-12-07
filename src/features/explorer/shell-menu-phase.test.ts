@@ -13,7 +13,7 @@ function fakeListen() {
 }
 
 describe('bindShellMenuPhase', () => {
-  it('reports known phases from the native event', async () => {
+  it('reports known phases from the native event', () => {
     const { state, listen } = fakeListen();
     const changed = vi.fn();
     bindShellMenuPhase(listen, changed);
