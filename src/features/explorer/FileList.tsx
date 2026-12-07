@@ -1,6 +1,6 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ListingController } from './listing';
+import { SETTLE_WAIT_MS, type ListingController } from './listing';
 import type { ListPosition, PositionUpdate } from './navigation';
 import { syntheticRow } from './synthetic';
 import { formatModifiedAt, formatSize, typeLabel } from './metadata';
@@ -38,7 +38,7 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
   readonly composing: () => boolean;
   readonly position: ListPosition;
   readonly onPosition: (update: PositionUpdate) => void;
-  readonly onActivate: (entryId: string) => void;
+  readonly onActivate: (entryId: string, name?: string) => void;
 }) {
   useLanguage();
   const columns = useColumnWidths(pane);
@@ -46,8 +46,20 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => { setMenu(null); scroller.current?.focus({ preventScroll: true }); }, []);
   const menuReady = visible && !synthetic && !composing() && !listing.state.viewPending
-    && ['complete', 'capped'].includes(listing.state.status);
+    && (['complete', 'capped'].includes(listing.state.status) || listing.state.refreshing === true);
   useEffect(() => { if (!menuReady) setMenu(null); }, [menuReady]);
+  const latestMenuActions = useRef(menuActions);
+  latestMenuActions.current = menuActions;
+  // A menu item chosen over retained rows runs once the refresh swaps in, as
+  // the item of the same label in the menu rebuilt from the fresh snapshot.
+  const runMenuAction = useCallback((action: FileMenuAction) => {
+    if (!listing.state.refreshing) { action.run(); return; }
+    void listing.settled(SETTLE_WAIT_MS).then(ready => {
+      if (!ready) return;
+      const latest = latestMenuActions.current?.find(item => item.label === action.label);
+      if (latest && !latest.disabled) latest.run();
+    });
+  }, [listing]);
   const initialized = useRef(position.focusedId !== null);
   const count = synthetic ? 100_000 : listing.state.total;
   const virtual = useFixedList(count, scroller);
@@ -75,7 +87,11 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
     initialized.current = true;
     onPosition(current => ({ ...current, selected: new Set([firstEntry.id]), focusedId: firstEntry.id, anchorId: firstEntry.id }));
   }, [firstEntry, count, onPosition, position]);
-  const activate = (id: string) => { if (!synthetic && !composing() && !selection.pending && !listing.state.viewPending && !listing.state.refreshing) onActivate(id); };
+  const activate = (id: string, name?: string) => { if (!synthetic && !composing() && !selection.pending) onActivate(id, name); };
+  const focusedName = (id: string) => {
+    const entry = listing.cache.row(position.focusedIndex);
+    return entry?.id === id ? entry.name : undefined;
+  };
 
   return <><div className="listing-table" style={columns.style}>
     <ColumnHeading widths={columns.widths} change={columns.change} />
@@ -122,6 +138,11 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
           // browser's default End/Page scrolling as well as stale selection.
           if (['Home', 'End', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' '].includes(event.key)
             || ((event.ctrlKey || event.metaKey) && ['a', 'c', 'x', 'v'].includes(event.key.toLowerCase()))) event.preventDefault();
+          // Opening the focused row is kept and runs after the swap.
+          if (event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+            event.preventDefault();
+            if (!event.repeat && position.focusedId) activate(position.focusedId, focusedName(position.focusedId));
+          }
           return;
         }
         if (!synthetic && menuReady && !selection.pending && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
@@ -162,7 +183,7 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
         }
         if (!count) return;
         if (event.key === 'Enter') {
-          if (!event.repeat && position.focusedId) { event.preventDefault(); activate(position.focusedId); }
+          if (!event.repeat && position.focusedId) { event.preventDefault(); activate(position.focusedId, focusedName(position.focusedId)); }
           return;
         }
         let next: number;
@@ -212,8 +233,18 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
               if (!token) { event.preventDefault(); return; }
               event.dataTransfer.effectAllowed = 'copyMove'; event.dataTransfer.setData(INTERNAL_TRANSFER, token);
             }} onDragEnd={endDrag}
-            onClick={event => { if (!synthetic && (listing.state.viewPending || listing.state.refreshing)) return; scroller.current?.focus(); scroll.interrupt(); void selection.select(row.index, event); }}
-            onDoubleClick={() => { if (entry) activate(entry.id); }}
+            onClick={event => {
+              if (!synthetic && (listing.state.viewPending || listing.state.refreshing)) {
+                // A plain click over retained rows still selects that row;
+                // range and toggle clicks need the fresh snapshot.
+                if (entry && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                  onPosition(current => ({ ...current, selected: new Set([entry.id]), focusedId: entry.id, focusedIndex: row.index, anchorId: entry.id }));
+                }
+                return;
+              }
+              scroller.current?.focus(); scroll.interrupt(); void selection.select(row.index, event);
+            }}
+            onDoubleClick={() => { if (entry) activate(entry.id, entry.name); }}
             style={{ height: row.size, transform: `translateY(${row.start}px)` }}>
             <span className="file-name" title={entry?.name}>
               {entry && <EntryIcon kind={entry.kind} />}
@@ -227,6 +258,6 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
         {marquee.rectangle && <div className="file-marquee" aria-hidden="true" style={marquee.rectangle} />}
       </div>
     </div>
-  </div>{menu && menuReady && menuActions && <FileContextMenu x={menu.x} y={menu.y} actions={menuActions} close={closeMenu} />}
+  </div>{menu && menuReady && menuActions && <FileContextMenu x={menu.x} y={menu.y} actions={menuActions} close={closeMenu} run={runMenuAction} />}
     {(selection.error || selection.pending) && <div className="selection-feedback" role={selection.error ? 'alert' : 'status'}>{selection.error ?? t("선택 중…", "Selecting…")}</div>}</>;
 }

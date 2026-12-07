@@ -131,6 +131,66 @@ describe('bounded listing state', () => {
     listing.stop();
     expect(listing.cache.size).toBe(0);
   });
+  it('settled is true at once when the listing is complete', async () => {
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/one', 'tab-1'); await settle();
+    expect(listing.state.status).toBe('complete');
+    expect(await listing.settled(3000)).toBe(true);
+    listing.dispose();
+  });
+  it('settled resolves true after a retained refresh swaps', async () => {
+    let finish: ((value: Reply) => void) | undefined;
+    let held: Identity | undefined;
+    let hold = false;
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(),
+      start: vi.fn(identity => hold ? new Promise<Reply>(resolve => { held = identity; finish = resolve; }) : Promise.resolve(reply(identity))),
+      read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/one', 'tab-1'); await settle();
+    hold = true;
+    listing.refresh('/one', 'tab-1');
+    expect(listing.state.refreshing).toBe(true);
+    let verdict: boolean | undefined;
+    void listing.settled(3000).then(value => { verdict = value; });
+    await settle();
+    expect(verdict).toBeUndefined();
+    if (!finish || !held) throw new Error('Missing held refresh');
+    finish(reply(held, 'fresh')); await settle();
+    expect(listing.cache.row(0)?.name).toBe('fresh');
+    expect(verdict).toBe(true);
+    listing.dispose();
+  });
+  it('settled resolves false when the path changes', async () => {
+    let finish: ((value: Reply) => void) | undefined;
+    let held: Identity | undefined;
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(),
+      start: vi.fn((identity, path) => path === '/one' ? new Promise<Reply>(resolve => { held = identity; finish = resolve; }) : Promise.resolve(reply(identity, path))),
+      read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/one', 'tab-1');
+    const verdict = listing.settled(3000);
+    listing.navigate('/two', 'tab-1');
+    expect(await verdict).toBe(false);
+    if (finish && held) finish(reply(held));
+    await settle();
+    listing.dispose();
+  });
+  it('settled resolves false after the timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(() => new Promise<Reply>(() => {})), read: vi.fn(), cancel: vi.fn(async () => {}) };
+      const listing = new ListingController(0, api, () => {});
+      listing.navigate('/one', 'tab-1');
+      let verdict: boolean | undefined;
+      void listing.settled(3000).then(value => { verdict = value; });
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(verdict).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(verdict).toBe(false);
+      listing.dispose();
+    } finally { vi.useRealTimers(); }
+  });
   it('does not resurrect a stopped tab after pending start resolves', async () => {
     let finish!: (value: Reply) => void;
     let id!: Identity;

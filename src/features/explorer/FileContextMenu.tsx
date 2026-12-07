@@ -3,8 +3,9 @@ import { useLayoutEffect, useRef } from 'react';
 
 export type FileMenuAction = { readonly label: string; readonly description?: string; readonly disabled?: boolean; readonly shortcut?: 'F2' | 'Delete' | 'Alt+Enter'; readonly run: () => void };
 
-export function FileContextMenu({ x, y, actions, close }: {
+export function FileContextMenu({ x, y, actions, close, run }: {
   readonly x: number; readonly y: number; readonly actions: readonly FileMenuAction[]; readonly close: () => void;
+  readonly run?: (action: FileMenuAction) => void;
 }) {
   const language = useLanguage();
   const menu = useRef<HTMLDivElement>(null);
@@ -33,6 +34,6 @@ export function FileContextMenu({ x, y, actions, close }: {
       if (index !== null) { event.preventDefault(); buttons[index]?.focus(); }
     }}>
     {actions.map(action => <button role="menuitem" type="button" key={action.label} title={action.description} disabled={action.disabled} aria-keyshortcuts={action.shortcut}
-      onClick={() => { close(); action.run(); }}><span>{action.label}</span>{action.shortcut && <kbd aria-hidden="true">{action.shortcut}</kbd>}</button>)}
+      onClick={() => { close(); if (run) run(action); else action.run(); }}><span>{action.label}</span>{action.shortcut && <kbd aria-hidden="true">{action.shortcut}</kbd>}</button>)}
   </div>;
 }

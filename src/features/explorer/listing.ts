@@ -4,6 +4,12 @@ import { DEFAULT_VIEW, type ListingView } from '../../shared/listing-view';
 import { PageCache } from './page-cache';
 import { ListingQueue } from './listing-queue';
 
+// How long a queued open, menu action or view change waits for a background
+// refresh to swap in before it is dropped.
+export const SETTLE_WAIT_MS = 3000;
+
+type SettleWaiter = { readonly path: string; readonly tabId: string | undefined; readonly resolve: (ready: boolean) => void; timer?: ReturnType<typeof setTimeout> };
+
 export type ListingState = Readonly<{ total: number; revision: number; refreshing?: boolean; viewPending?: boolean; firstBatchMs?: number; elapsedMs?: number } & (
   { status: 'idle' | 'loading' | 'complete' | 'capped'; error?: never } | { status: 'error'; error: FaultCode }
 )>;
@@ -32,7 +38,48 @@ export class ListingController {
   private pendingCancellation?: Identity;
   private viewEpoch = 0;
   private readonly actions = new ListingQueue(() => this.current, () => { void this.run(); });
+  private readonly waiters = new Set<SettleWaiter>();
   constructor(private pane: number, private api: Transport, private changed: () => void) {}
+
+  // Resolves true once the current tab and path hold an actionable snapshot:
+  // no pending swap or view change, and a complete or capped listing. Resolves
+  // false on timeout, error, stop, or a different path or tab.
+  settled(timeoutMs: number): Promise<boolean> {
+    const path = this.currentPath, tabId = this.current?.tabId;
+    const verdict = this.settleVerdict(path, tabId);
+    if (verdict !== undefined) return Promise.resolve(verdict);
+    return new Promise(resolve => {
+      const waiter: SettleWaiter = { path, tabId, resolve };
+      waiter.timer = setTimeout(() => this.release(waiter, false), timeoutMs);
+      this.waiters.add(waiter);
+    });
+  }
+
+  private settleVerdict(path: string, tabId: string | undefined): boolean | undefined {
+    if (this.disposed || !this.current || this.currentPath !== path || this.current.tabId !== tabId) return false;
+    if (this.state.status === 'error') return false;
+    if (!this.replacement && !this.state.viewPending && ['complete', 'capped'].includes(this.state.status)) return true;
+    return undefined;
+  }
+
+  private release(waiter: SettleWaiter, ready: boolean) {
+    if (!this.waiters.delete(waiter)) return;
+    clearTimeout(waiter.timer);
+    waiter.resolve(ready);
+  }
+
+  private checkWaiters() {
+    for (const waiter of [...this.waiters]) {
+      const verdict = this.settleVerdict(waiter.path, waiter.tabId);
+      if (verdict !== undefined) this.release(waiter, verdict);
+    }
+  }
+
+  // Repaint first so a resumed waiter reads the rendered snapshot it waited for.
+  private notify() {
+    this.changed();
+    this.checkWaiters();
+  }
 
   navigate(path: string, tabId = `pane-${this.pane}-real`, view: ListingView = DEFAULT_VIEW) {
     this.begin(path, tabId, view, false);
@@ -59,7 +106,7 @@ export class ListingController {
     if (!retain) { this.cache.clear(); this.viewport = { first: 0, last: 0 }; }
     this.state = retain ? { ...this.state, error: undefined, status: 'loading', refreshing: true }
       : { total: 0, revision: 0, status: 'loading' };
-    this.changed();
+    this.notify();
     if (previous) this.cancelDetached(previous);
     void this.run();
   }
@@ -77,6 +124,7 @@ export class ListingController {
     this.state = { total: 0, revision: 0, status: 'idle' };
     if (previous) this.cancelDetached(previous);
     if (!this.disposed) this.changed();
+    this.checkWaiters();
   }
 
   dispose() { this.disposed = true; this.stop(); }
@@ -94,7 +142,7 @@ export class ListingController {
     if (this.replacement) throw new IpcFault('busy');
     const identity = this.identity(), epoch = ++this.viewEpoch;
     this.state = { ...this.state, viewPending: true };
-    this.changed();
+    this.notify();
     try {
       await this.actions.enqueue(identity, async () => {
         const reply = await this.api.setView(identity, view);
@@ -103,7 +151,7 @@ export class ListingController {
     } catch (error) {
       if (epoch === this.viewEpoch && this.current && sameRequest(this.current, identity)) {
         this.state = { ...this.state, viewPending: false };
-        this.changed();
+        this.notify();
       }
       throw error;
     }
@@ -179,7 +227,7 @@ export class ListingController {
           const code = toFaultCode(error);
           if (code === 'cancelled' || code === 'stale_request') continue;
           this.state = { total: 0, revision: 0, status: 'error', error: code };
-          this.changed();
+          this.notify();
         }
       }
     } finally { this.cancelling = false; }
@@ -220,7 +268,7 @@ export class ListingController {
       firstBatchMs: this.state.firstBatchMs ?? performance.now() - this.started,
       elapsedMs: performance.now() - this.started,
     };
-    this.changed();
+    this.notify();
     return true;
   }
 
@@ -275,7 +323,7 @@ export class ListingController {
             this.actions.clear();
             this.windows = [];
             this.state = { ...this.state, refreshing: false, status: 'error', error: toFaultCode(error) };
-            this.changed();
+            this.notify();
             break;
           }
         }

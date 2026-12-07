@@ -134,6 +134,10 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   const synthetic = tab.source === 'synthetic';
   const canNavigate = desktop && !synthetic;
   const filesReady = canNavigate && fileActionsAvailable && !composing && !selectionPending && !listing.state.viewPending && ['complete', 'capped'].includes(listing.state.status);
+  // Menu items stay enabled over retained rows; FileList runs the chosen item
+  // after the swap, and the actions themselves still check filesReady.
+  const filesSteady = canNavigate && fileActionsAvailable && !composing && !selectionPending && !listing.state.viewPending
+    && (['complete', 'capped'].includes(listing.state.status) || listing.state.refreshing === true);
   const focusedEntry = listing.cache.row(location.position.focusedIndex);
   const recycleEligible = !focusedEntry || !location.position.selected.has(focusedEntry.id) || ['file', 'folder'].includes(focusedEntry.kind);
   const captureSelection = (draggedId?: string) => {
@@ -202,7 +206,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       </form></div>
     <div ref={content} className="pane-content" id={`pane-content-${pane}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
       <div className="pane-tools">
-      <ViewToolbar ref={viewToolbar} key={`${nav.generation}/view/${tab.id}/${location.path}`} pane={pane} view={tab.view} disabled={!canNavigate || listing.state.refreshing === true} change={nav.changeView}
+      <ViewToolbar ref={viewToolbar} key={`${nav.generation}/view/${tab.id}/${location.path}`} pane={pane} view={tab.view} disabled={!canNavigate} change={nav.changeView}
         returnToList={() => content.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus({ preventScroll: true })} />
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} canPaste={Boolean(transfer?.clipboard)} transfer={transferAction} />}
@@ -217,22 +221,22 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)}
         menuActions={canNavigate ? [
-          { label: t("열기", "Open"), disabled: !filesReady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId); } },
-          { label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !filesReady || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('reveal') },
-          { label: t("Windows 메뉴", "Windows menu"), description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply."), disabled: !filesReady || transfer?.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('context_menu') },
-          { label: t("절대경로 복사", "Copy absolute path"), description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."), disabled: !filesReady || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('absolute_path') },
-          { label: projectRoot ? t("상대경로 복사 (프로젝트 루트 기준)", "Copy relative path (project root)") : t("상대경로 복사 (현재 폴더 기준)", "Copy relative path (current folder)"), description: t('{base} 기준: {path} · 여러 항목은 한 줄씩 복사합니다.', 'Relative to {base}: {path} · One item per line.', { base: projectRoot ? t('프로젝트 루트', 'project root') : t('현재 패널 폴더', 'current pane folder'), path: projectRoot ?? location.path }), disabled: !filesReady || !location.path || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('relative_path') },
-          { label: t("Windows에 복사", "Copy to Windows clipboard"), disabled: !filesReady || !location.position.selected.size, run: () => nativeAction('clipboard') },
-          { label: t("Windows에서 붙여넣기", "Paste from Windows clipboard"), disabled: !filesReady, run: () => nativeAction('system-paste') },
-          { label: t("복사 담기", "Copy"), disabled: !filesReady || !transfer || transfer.busy || !location.position.selected.size, run: () => transferAction('copy') },
-          { label: t("잘라내기", "Cut"), disabled: !filesReady || !transfer || transfer.busy || !location.position.selected.size, run: () => transferAction('move') },
-          { label: t("앱에 붙여넣기", "Paste in app"), disabled: !filesReady || !transfer?.clipboard || transfer.busy, run: () => transferAction('paste') },
-          { label: t("압축하기…", "Compress…"), disabled: !filesReady || !location.position.selected.size || location.position.selected.size > 1024, run: () => requestFileAction('compress') },
-          ...(/\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i.test(listing.cache.row(location.position.focusedIndex)?.name ?? '') && location.position.selected.size === 1 ? [{ label: t("압축 해제…", "Extract…"), disabled: !filesReady, run: () => requestFileAction('extract') }] : []),
-          { label: t("이름 변경", "Rename"), shortcut: 'F2', disabled: !filesReady || location.position.selected.size !== 1, run: () => requestFileAction('rename') },
-          { label: t("휴지통으로 이동", "Move to Recycle Bin"), shortcut: 'Delete', disabled: !filesReady || !recycleEligible || !location.position.selected.size, run: () => requestFileAction('recycle') },
-          { label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !filesReady || location.position.selected.size !== 1, run: () => nativeAction('properties') },
-          { label: t("새 폴더", "New folder"), disabled: !filesReady, run: () => requestFileAction('new_folder') },
+          { label: t("열기", "Open"), disabled: !filesSteady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId); } },
+          { label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !filesSteady || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('reveal') },
+          { label: t("Windows 메뉴", "Windows menu"), description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply."), disabled: !filesSteady || transfer?.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('context_menu') },
+          { label: t("절대경로 복사", "Copy absolute path"), description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('absolute_path') },
+          { label: projectRoot ? t("상대경로 복사 (프로젝트 루트 기준)", "Copy relative path (project root)") : t("상대경로 복사 (현재 폴더 기준)", "Copy relative path (current folder)"), description: t('{base} 기준: {path} · 여러 항목은 한 줄씩 복사합니다.', 'Relative to {base}: {path} · One item per line.', { base: projectRoot ? t('프로젝트 루트', 'project root') : t('현재 패널 폴더', 'current pane folder'), path: projectRoot ?? location.path }), disabled: !filesSteady || !location.path || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('relative_path') },
+          { label: t("Windows에 복사", "Copy to Windows clipboard"), disabled: !filesSteady || !location.position.selected.size, run: () => nativeAction('clipboard') },
+          { label: t("Windows에서 붙여넣기", "Paste from Windows clipboard"), disabled: !filesSteady, run: () => nativeAction('system-paste') },
+          { label: t("복사 담기", "Copy"), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size, run: () => transferAction('copy') },
+          { label: t("잘라내기", "Cut"), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size, run: () => transferAction('move') },
+          { label: t("앱에 붙여넣기", "Paste in app"), disabled: !filesSteady || !transfer?.clipboard || transfer.busy, run: () => transferAction('paste') },
+          { label: t("압축하기…", "Compress…"), disabled: !filesSteady || !location.position.selected.size || location.position.selected.size > 1024, run: () => requestFileAction('compress') },
+          ...(/\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i.test(listing.cache.row(location.position.focusedIndex)?.name ?? '') && location.position.selected.size === 1 ? [{ label: t("압축 해제…", "Extract…"), disabled: !filesSteady, run: () => requestFileAction('extract') }] : []),
+          { label: t("이름 변경", "Rename"), shortcut: 'F2', disabled: !filesSteady || location.position.selected.size !== 1, run: () => requestFileAction('rename') },
+          { label: t("휴지통으로 이동", "Move to Recycle Bin"), shortcut: 'Delete', disabled: !filesSteady || !recycleEligible || !location.position.selected.size, run: () => requestFileAction('recycle') },
+          { label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !filesSteady || location.position.selected.size !== 1, run: () => nativeAction('properties') },
+          { label: t("새 폴더", "New folder"), disabled: !filesSteady, run: () => requestFileAction('new_folder') },
           { label: t("새로 고침", "Refresh"), run: nav.reload },
         ] : undefined}
         onSelectionPending={changeSelectionPending}
@@ -252,6 +256,6 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
           return next === previous ? state : updateTab(state, rememberPosition(target, next));
         })} onActivate={nav.activate} />
     </div>
-    <footer><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span><span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span><span>{synthetic ? t("가상 목록", "Virtual list") : listing.state.firstBatchMs !== undefined ? t('첫 배치 {ms}ms', 'First batch {ms}ms', { ms: listing.state.firstBatchMs.toFixed(1) }) : t("읽기 전용", "Read only")}</span></footer>
+    <footer><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening && <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span><span>{synthetic ? t("가상 목록", "Virtual list") : listing.state.firstBatchMs !== undefined ? t('첫 배치 {ms}ms', 'First batch {ms}ms', { ms: listing.state.firstBatchMs.toFixed(1) }) : t("읽기 전용", "Read only")}</span></footer>
   </section>;
 }
