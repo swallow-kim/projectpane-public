@@ -139,6 +139,16 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
           && filterTypingKey(event) && typeFilter?.(event.key)) {
           event.preventDefault(); event.stopPropagation(); selection.cancel(); scroll.interrupt(); return;
         }
+        // Before the refresh guard: the browser would otherwise send its own
+        // contextmenu event, which opens the empty-area menu and clears the selection.
+        if (!event.altKey && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+          if (menuActions && menuReady && !selection.pending) {
+            event.preventDefault();
+            const at = focusedRowPoint();
+            if (at && !(event.ctrlKey && event.shiftKey && event.key === 'F10' && onNativeMenu?.(at))) setMenu(at);
+          }
+          return;
+        }
         if (!synthetic && (listing.state.viewPending || listing.state.refreshing)) {
           // The retained rows are not an actionable snapshot. Suppress the
           // browser's default End/Page scrolling as well as stale selection.
@@ -160,14 +170,6 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
         if (!synthetic && transfer && !selection.pending && event.ctrlKey && event.shiftKey && !event.metaKey && ['c', 'v'].includes(event.key.toLowerCase())) {
           event.preventDefault(); event.stopPropagation();
           if (!event.repeat) transfer(event.key.toLowerCase() === 'c' ? 'copy' : 'paste');
-          return;
-        }
-        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-          if (menuActions && menuReady && !selection.pending) {
-            event.preventDefault();
-            const at = focusedRowPoint();
-            if (at && !(event.ctrlKey && event.shiftKey && event.key === 'F10' && onNativeMenu?.(at))) setMenu(at);
-          }
           return;
         }
         if (event.key === 'Escape' && selection.pending) { event.preventDefault(); event.stopPropagation(); selection.cancel(); return; }

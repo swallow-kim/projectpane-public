@@ -210,3 +210,21 @@ test('a sort change during refresh is applied after the swap', async ({ page }) 
   await expect(list).toHaveAttribute('aria-busy', 'false');
   await expect(pane.getByRole('combobox', { name: '정렬 기준', exact: true })).toHaveValue('size');
 });
+
+for (const key of ['Shift+F10', 'ContextMenu']) test(`${key} during refresh keeps a multi-selection and opens the row menu`, async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await list.getByRole('option').nth(0).click();
+  await list.getByRole('option').nth(2).click({ modifiers: ['Control'] });
+  await expect(pane.locator('.selection-status')).toHaveText('2개 선택');
+  await startHeldRefresh(page, pane, list);
+  await list.focus();
+  await page.keyboard.press(key);
+  const menu = page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
+  await expect(menu).toBeVisible();
+  await expect(pane.locator('.selection-status')).toHaveText('2개 선택');
+  await expect(list.getByRole('option').nth(0)).toHaveAttribute('aria-selected', 'true');
+  await expect(list.getByRole('option').nth(2)).toHaveAttribute('aria-selected', 'true');
+  await expect(menu.getByRole('menuitem', { name: '복사 담기', exact: true })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await release(page);
+});
