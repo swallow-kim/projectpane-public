@@ -303,13 +303,15 @@ impl ListedIds {
 ///
 /// With `ListedIds::Enforced` the opened child must also have the listed ID,
 /// which catches a child swapped between the listing and the open. Only local
-/// NTFS and WSL sources get it: there the listing's FileId is the nFileIndex
-/// the open returns (the WSL source copy in the release gate checks WSL). On
-/// ReFS and Dev Drive (128-bit IDs), SMB, FAT/exFAT and undetected volumes
-/// that equality is unverified, and a provider that disagreed would fail
-/// every child, making the whole source uncopyable where 1.5.3 copied it.
-/// Those sources get `Unverified`, which keeps the volume, directory-bit and
-/// nonzero-index checks: at least the by-path guarantees 1.5.3 had.
+/// NTFS and WSL sources get it, because there the provider is expected to
+/// return the listed FileId as the opened nFileIndex; a mismatch fails closed
+/// with `StaleRequest` (the release gate measures this on WSL). On ReFS and
+/// Dev Drive (128-bit IDs), SMB, FAT/exFAT and undetected volumes the
+/// equality is unverified, and a provider that disagreed would fail every
+/// child, making the whole source uncopyable where 1.5.3 copied it. Those
+/// sources get `Unverified`, which skips the equality and keeps the volume,
+/// directory-bit and nonzero-index checks: at least the by-path guarantees
+/// 1.5.3 had.
 pub(super) fn open_child(
     parent: &File,
     parent_source: &OperationSource,
