@@ -203,8 +203,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     };
   }, [layout, projects.busy]);
 
+  // The mouse binding lives for the whole app; read the busy state through a ref.
+  const projectsBusy = useRef(projects.busy);
+  projectsBusy.current = projects.busy;
   useEffect(() => {
-    const binding = bindMouseNavigation(window, document, (pane, delta) => panes.current[pane ?? active.current ?? 0]?.shortcut(delta < 0 ? 'back' : 'forward'), () => !document.querySelector('dialog[open]'));
+    const binding = bindMouseNavigation(window, document, (pane, delta) => panes.current[pane ?? active.current ?? 0]?.shortcut(delta < 0 ? 'back' : 'forward'),
+      () => !projectsBusy.current && !document.querySelector('dialog[open]'));
     return () => binding.dispose();
   }, []);
 

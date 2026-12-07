@@ -95,6 +95,23 @@ test('mouse back is ignored while a dialog is open', async ({ page }) => {
   await expect(address(page)).toHaveValue('C:\\Alpha\\docs');
 });
 
+test('mouse back is ignored while a project is loading', async ({ page }) => {
+  await fixture(page);
+  await enter(page, 1, 'C:\\Alpha\\docs');
+  await page.evaluate(() => {
+    const api = Reflect.get(window, '__TAURI_INTERNALS__'), invoke = api.invoke;
+    api.invoke = async (command: string, args: unknown) => {
+      if (command === 'load_project') await new Promise(resolve => Reflect.set(window, 'releaseLoad', resolve));
+      return invoke(command, args);
+    };
+  });
+  await page.getByRole('tablist', { name: '프로젝트', exact: true }).getByRole('tab', { name: 'Beta', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'releaseLoad'))).toBe('function');
+  await mouse(page, 1, 3);
+  await expect(address(page)).toHaveValue('C:\\Alpha\\docs');
+  await page.evaluate(() => Reflect.get(window, 'releaseLoad')());
+});
+
 test('the history limit banner is gone', async ({ page }) => {
   await fixture(page);
   for (let index = 0; index < 33; index++) await enter(page, 1, `C:\\Alpha\\d${index}`);
