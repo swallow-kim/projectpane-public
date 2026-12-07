@@ -17,7 +17,7 @@ Run on the Windows development machine on the source of this change, after the v
 
 ## Window title
 
-The development build was started with an isolated data folder, its main window title was read, and the app was closed. The title was `ProjectPane 1.6.1 · 2026-12-07`, matching the version and the date in the 1.6.1 heading of the changelog. No app process was left running. The release date is read from that heading at build time, so if the release day differs, edit the heading before building the installer.
+The development build was started with an isolated data folder, its main window title was read, and the app was closed. The title was `ProjectPane 1.6.1 · 2026-12-07`, matching the version and the date then in the 1.6.1 heading of the changelog. No app process was left running. The release date is read from that heading at build time; the heading was changed to the release date, 2026-12-08, before the release build.
 
 ## Not done
 
