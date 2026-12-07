@@ -291,10 +291,12 @@ fn target_present(parent: &File, name: &str) -> bool {
 ///    stamped.
 ///
 /// `target` is `copy_file2`'s duplicate of the handle CopyFile2 wrote the
-/// file through, so the checks run on that very file, under CopyFile2's own
-/// access and sharing, without opening it again: a second open with data
-/// access made the antivirus filter scan every copy again. A checked success
-/// without it fails closed.
+/// file through, so checks 1 and 4 run on that very file, under CopyFile2's
+/// own access and sharing, without opening it again: a second open with data
+/// access made the antivirus filter scan every copy again. Check 3 lists the
+/// target's streams by path (`stream_inventory`, `FindFirstStreamW`): it reads
+/// no data, but it is not tied to the handle. A checked success without the
+/// handle fails closed.
 fn post_checks(entry: &Prepared, target: Option<File>) -> Result<(), Fault> {
     let target = target.ok_or_else(|| Fault::new(FaultCode::IoError))?;
     let info = timed!(CreateTarget, guarded_io::info(&target))?;

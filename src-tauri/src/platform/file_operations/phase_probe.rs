@@ -70,7 +70,8 @@ mod recorder {
         /// (d) ADS inventory and stream handles before the copy.
         StreamCapture,
         /// (d) Creating the target relative to its parent, and its identity; also
-        /// post-check 1's reopen of the `CopyFile2` target and the parent `info`.
+        /// post-check 1's `info` of the `CopyFile2` target, read through a duplicate
+        /// of `CopyFile2`'s own target handle, and of the parent.
         CreateTarget,
         /// (d) Copying named streams.
         NamedStreamCopy,

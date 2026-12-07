@@ -5,8 +5,10 @@
 //! the captured source: the handle `CopyFile2` opened is checked against the
 //! captured identity at `STREAM_STARTED` of stream 1. A copy whose source was
 //! never checked is not kept. A checked copy hands back its own duplicate of
-//! the target handle CopyFile2 wrote through, so the post-checks need no
-//! second open of the file.
+//! the target handle CopyFile2 wrote through. The identity post-check and
+//! `apply_basic` use that duplicate; the target's stream inventory is still
+//! listed by path (`FindFirstStreamW`), which reads no data but is not tied to
+//! the handle.
 //!
 //! Follows `fast_copy_bench::{copy_file2, progress, remove_target}` and the
 //! private reference engine's `direct/copy_file.rs`.
