@@ -1,7 +1,7 @@
 import { t, useLanguage } from '../../shared/i18n';
 import { useLayoutEffect, useRef } from 'react';
 
-export type FileMenuAction = { readonly label: string; readonly description?: string; readonly disabled?: boolean; readonly shortcut?: 'F2' | 'Delete' | 'Alt+Enter'; readonly run: (at?: { x: number; y: number }) => void };
+export type FileMenuAction = { readonly label: string; readonly opens?: boolean; readonly description?: string; readonly disabled?: boolean; readonly shortcut?: 'F2' | 'Delete' | 'Alt+Enter'; readonly run: (at?: { x: number; y: number }) => void };
 
 export function FileContextMenu({ x, y, actions, close, run }: {
   readonly x: number; readonly y: number; readonly actions: readonly FileMenuAction[]; readonly close: () => void;

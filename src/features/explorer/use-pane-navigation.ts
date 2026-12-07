@@ -10,6 +10,9 @@ import { reopenTab, protectTab, initializePaneRoot } from './navigation';
 // Keep "Opening" readable even when the launch reply comes back at once.
 const OPENING_MIN_MS = 1500;
 
+/** Why an action kept during a background refresh was not run. */
+export type KeptDropReason = 'changed' | 'unsettled';
+
 export function usePaneNavigation(pane: number, initialPath: string | undefined, visible: boolean, restored?: PaneState, projectRoot?: string) {
   const [state, setState] = useState(() => restored ?? createPane(initialPath));
   const [refresh, setRefresh] = useState(0);
@@ -17,6 +20,8 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   const epoch = generation.current;
   const [actionError, setActionError] = useState<FaultCode | null>(null);
   const [launchError, setLaunchError] = useState<FaultCode | null>(null);
+  // An open or menu item kept during a refresh that was not run, and why.
+  const [keptDropped, setKeptDropped] = useState<KeptDropReason | null>(null);
   const listing = useListing(pane);
   const tab = state.tabs.find(value => value.id === state.activeId) ?? state.tabs[0];
   if (!tab) throw new Error('Pane must contain a tab');
@@ -50,6 +55,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   useEffect(() => {
     setActionError(null);
     setLaunchError(null);
+    setKeptDropped(null);
     showOpening(null);
     if (visible && desktop && source === 'real' && path) listing.navigate(path, id, view.current);
     else listing.stop();
@@ -62,10 +68,12 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   });
   const navigate = (nextPath: string, focusId?: string) => {
     if (!desktop || source !== 'real' || !nextPath) return;
+    // Every outcome replaces older launch alerts so two alerts never stack.
+    setLaunchError(null);
+    setKeptDropped(null);
     try { nextPath = resolveNavigationPath(nextPath, projectRoot); }
     catch { setActionError('invalid_path'); return; }
     setActionError(null);
-    setLaunchError(null);
     if (nextPath === path) { listing.refresh(path, id, view.current); return; }
     listing.stop();
     update(value => navigateTab(value, nextPath, focusId));
@@ -95,6 +103,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     const request = ++activateRequest.current;
     setActionError(null);
     setLaunchError(null);
+    setKeptDropped(null);
     const token = showOpening(name ?? null);
     const shown = () => generation.current === epoch && current.current.tab.id === id && currentLocation(current.current.tab).path === path && current.current.visible;
     void (async () => {
@@ -102,7 +111,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
         // Keep the request while the retained rows are swapped for fresh ones.
         const ready = await listing.settled(SETTLE_WAIT_MS);
         if (!ready || request !== activateRequest.current) {
-          if (!ready && request === activateRequest.current && shown() && listing.state.status !== 'error') setLaunchError('busy');
+          if (!ready && request === activateRequest.current && shown() && listing.state.status !== 'error') setKeptDropped('unsettled');
           finishOpening(token, true);
           return;
         }
@@ -120,9 +129,10 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     })();
   };
   return {
-    state, setState, tab, location, listing, actionError, launchError, opening, update, navigate, changeView, activate,
+    state, setState, tab, location, listing, actionError, launchError, keptDropped, opening, update, navigate, changeView, activate,
+    dropKept: setKeptDropped,
     generation: epoch,
-    restore: (next: PaneState) => { generation.current += 1; listing.stop(); setActionError(null); setLaunchError(null); showOpening(null); setState(next); setRefresh(value => value + 1); },
+    restore: (next: PaneState) => { generation.current += 1; listing.stop(); setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setState(next); setRefresh(value => value + 1); },
     add: (path?: string) => setState(value => addTab(value, path ?? projectRoot)),
     initializeRoot: (root: string) => setState(value => initializePaneRoot(value, root)),
     close: (tabId: string) => setState(value => closeTab(value, tabId)),

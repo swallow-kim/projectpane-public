@@ -2,7 +2,7 @@ import { t, useLanguage, locale } from '../../shared/i18n';
 import { useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { desktop } from '../../shared/ipc';
 import { faultMessage, launchFaultMessage } from '../../shared/fault';
-import { FileList } from './FileList';
+import { FileList, type MenuWait } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { currentLocation, moveTab, parentPath, rememberPosition, updateTab, type PaneState } from './navigation';
 import type { PaneShortcut } from './shortcuts';
@@ -55,6 +55,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   const [composing, setComposing] = useState(false);
   const [selectionPending, setSelectionPending] = useState(false);
   const [tabNotice, setTabNotice] = useState<readonly [string, string] | null>(null);
+  const [menuWait, setMenuWait] = useState<MenuWait | null>(null);
   useEffect(() => { setTabNotice(null); }, [tab.id, nav.generation]);
   const selectionPendingRef = useRef(false);
   const pendingRefresh = useRef<string | null>(null);
@@ -139,7 +140,10 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   // after the swap, and the actions themselves still check filesReady.
   const filesSteady = canNavigate && fileActionsAvailable && !composing && !selectionPending && !listing.state.viewPending
     && (['complete', 'capped'].includes(listing.state.status) || listing.state.refreshing === true);
-  const focusedEntry = listing.cache.row(location.position.focusedIndex);
+  // Right after a refresh the focused index can still point at a neighbour;
+  // only the row that carries the focused id describes the focused entry.
+  const indexedEntry = listing.cache.row(location.position.focusedIndex);
+  const focusedEntry = indexedEntry && indexedEntry.id === location.position.focusedId ? indexedEntry : undefined;
   const recycleEligible = !focusedEntry || !location.position.selected.has(focusedEntry.id) || ['file', 'folder'].includes(focusedEntry.kind);
   const captureSelection = (draggedId?: string) => {
     const selected = draggedId && !location.position.selected.has(draggedId) ? [draggedId] : [...location.position.selected];
@@ -181,14 +185,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       const selection = kind === 'new_folder' ? null : captureSelection();
       if (kind !== 'new_folder' && !selection) return;
       if (kind === 'compress' || kind === 'extract') {
-        const entry = listing.cache.row(location.position.focusedIndex);
+        const entry = focusedEntry;
         if (!entry || (kind === 'extract' && (selection?.entryIds.length !== 1 || entry.kind !== 'file'))) return;
         onFileAction?.({ kind, root: location.path, selection,
           archiveName: kind === 'compress' ? `${selection?.entryIds.length === 1 ? entry.name : t("압축 파일", "Archive")}.zip` : entry.name.replace(/\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i, '') + t(" (압축 해제)", " (extracted)"),
           archiveFormat: entry.name.split('.').at(-1)?.toLowerCase() });
       } else if (kind === 'rename') {
         if (selection?.entryIds.length !== 1) return;
-        const entry = listing.cache.row(location.position.focusedIndex);
+        const entry = focusedEntry;
         if (!entry || entry.id !== selection.entryIds[0] || !['file', 'folder'].includes(entry.kind)) return;
         onFileAction?.({ kind, root: location.path, selection, renameEntry: { name: entry.name, kind: entry.kind as 'file' | 'folder' } });
       } else onFileAction?.({ kind, root: location.path, selection });
@@ -227,6 +231,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       </div>
       {nav.actionError && <div className="listing-feedback" role="alert">{faultMessage(nav.actionError)}</div>}
       {nav.launchError && <div className="listing-feedback" role="alert">{launchFaultMessage(nav.launchError)}</div>}
+      {nav.keptDropped && <div className="listing-feedback" role="alert">{nav.keptDropped === 'changed'
+        ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
+        : t("새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the requested action was not run. Try again shortly.")}</div>}
       {tabNotice && <div className="listing-feedback" role="status">{t(...tabNotice)}</div>}
       {nav.state.selectionLimited && <div className="listing-feedback" role="alert">{t("선택 상태 한도에 도달했습니다. 기존 선택을 해제하거나 탭을 닫은 뒤 다시 시도하세요.", "The selection state limit has been reached. Clear an existing selection or close a tab, then try again.")}</div>}
       {!synthetic && <ListingFeedback state={listing.state} retry={nav.reload} />}
@@ -235,7 +242,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? [
-          { label: t("열기", "Open"), disabled: !filesSteady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId); } },
+          { label: t("열기", "Open"), opens: true, disabled: !filesSteady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId, focusedEntry?.name); } },
           { label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !filesSteady || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('reveal') },
           { label: t("Windows 메뉴", "Windows menu"), description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly."), disabled: !filesSteady || transfer?.busy || !location.position.selected.size || location.position.selected.size > 128, run: at => { openNativeMenu(at ?? focusedRowPoint()); } },
           { label: t("절대경로 복사", "Copy absolute path"), description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('absolute_path') },
@@ -246,14 +253,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
           { label: t("잘라내기", "Cut"), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size, run: () => transferAction('move') },
           { label: t("앱에 붙여넣기", "Paste in app"), disabled: !filesSteady || !transfer?.clipboard || transfer.busy, run: () => transferAction('paste') },
           { label: t("압축하기…", "Compress…"), disabled: !filesSteady || !location.position.selected.size || location.position.selected.size > 1024, run: () => requestFileAction('compress') },
-          ...(/\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i.test(listing.cache.row(location.position.focusedIndex)?.name ?? '') && location.position.selected.size === 1 ? [{ label: t("압축 해제…", "Extract…"), disabled: !filesSteady, run: () => requestFileAction('extract') }] : []),
+          ...(/\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i.test(focusedEntry?.name ?? '') && location.position.selected.size === 1 ? [{ label: t("압축 해제…", "Extract…"), disabled: !filesSteady, run: () => requestFileAction('extract') }] : []),
           { label: t("이름 변경", "Rename"), shortcut: 'F2', disabled: !filesSteady || location.position.selected.size !== 1, run: () => requestFileAction('rename') },
           { label: t("휴지통으로 이동", "Move to Recycle Bin"), shortcut: 'Delete', disabled: !filesSteady || !recycleEligible || !location.position.selected.size, run: () => requestFileAction('recycle') },
           { label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !filesSteady || location.position.selected.size !== 1, run: () => nativeAction('properties') },
           { label: t("새 폴더", "New folder"), disabled: !filesSteady, run: () => requestFileAction('new_folder') },
           { label: t("새로 고침", "Refresh"), run: nav.reload },
         ] : undefined}
-        onSelectionPending={changeSelectionPending}
+        onSelectionPending={changeSelectionPending} onMenuWait={wait => { setMenuWait(wait); if (wait) nav.dropKept(null); }} onMenuDropped={nav.dropKept}
         cancelTransfer={transfer?.clear}
         transfer={filesReady ? transferAction : undefined}
         nativeTransfer={filesReady ? nativeAction : undefined}
@@ -270,6 +277,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
           return next === previous ? state : updateTab(state, rememberPosition(target, next));
         })} onActivate={nav.activate} />
     </div>
-    <footer><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening && <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span><span>{synthetic ? t("가상 목록", "Virtual list") : listing.state.firstBatchMs !== undefined ? t('첫 배치 {ms}ms', 'First batch {ms}ms', { ms: listing.state.firstBatchMs.toFixed(1) }) : t("읽기 전용", "Read only")}</span></footer>
+    <footer><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
+        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span><span>{synthetic ? t("가상 목록", "Virtual list") : listing.state.firstBatchMs !== undefined ? t('첫 배치 {ms}ms', 'First batch {ms}ms', { ms: listing.state.firstBatchMs.toFixed(1) }) : t("읽기 전용", "Read only")}</span></footer>
   </section>;
 }

@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { installProjects } from './p3-project-fixture';
 
 test('held refresh preserves rows, selection and geometry while stale actions are disabled', async ({ page }) => {
   await installOperations(page, 3); await page.goto('/');
@@ -65,7 +66,8 @@ test('End cannot scroll retained rows away from selection while refresh is pendi
 type HeldCall = { command: string; args: { entryId?: string } };
 // Records every IPC call, answers activate_entry, and holds start_listing while
 // `holdRefresh` is set. A focus refresh restarts both panes, so keep every hold.
-async function holdRefreshes(page: Page) {
+async function holdRefreshes(page: Page, options: { clock?: boolean } = {}) {
+  if (options.clock) await page.clock.install();
   await installOperations(page, 3); await page.goto('/');
   const pane = page.getByRole('region', { name: '패널 1', exact: true });
   const list = pane.getByRole('listbox');
@@ -88,7 +90,19 @@ async function holdRefreshes(page: Page) {
         if (fault) throw { code: fault };
         return { identity: args.identity, kind: 'file', path: null };
       }
-      return previous(command, args);
+      // `listingEntries`, once set, replaces the folder contents for every later reply.
+      const entries = Reflect.get(window, 'listingEntries') as { id: string; name: string }[] | undefined;
+      if (entries && command === 'locate_entry') {
+        const index = entries.findIndex(entry => entry.id === (args as { entryId?: string }).entryId);
+        return { identity: args.identity, revision: 0, index: index < 0 ? null : index };
+      }
+      const value = await previous(command, args);
+      if (entries && ['start_listing', 'read_listing', 'set_listing_view'].includes(command)) {
+        const offset = value.batch.offset as number;
+        value.batch.entries = entries.slice(offset, offset + 64).map(entry => ({ ...entry, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 }));
+        value.batch.total = entries.length;
+      }
+      return value;
     };
   });
   return { pane, list };
@@ -100,6 +114,15 @@ async function startHeldRefresh(page: Page, pane: Locator, list: Locator) {
   await expect(list).toHaveAttribute('aria-busy', 'true');
 }
 const release = (page: Page) => page.evaluate(() => Reflect.get(window, 'releaseRefresh')());
+// Releases the held refresh with these entries as the new folder contents.
+const releaseWith = (page: Page, entries: readonly (readonly [string, string])[]) => page.evaluate(list => {
+  Reflect.set(window, 'listingEntries', list.map(([id, name]) => ({ id, name })));
+  Reflect.get(window, 'releaseRefresh')();
+}, entries);
+// Operation calls other than the background state polls.
+const operationCalls = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p4Calls') as { command: string }[]).map(call => call.command)
+  .filter(command => command !== 'get_operation_state' && command !== 'list_copy_jobs'));
+const CHANGED = '목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.';
 
 test('double click during a background refresh opens the file after the swap', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
@@ -227,4 +250,115 @@ for (const key of ['Shift+F10', 'ContextMenu']) test(`${key} during refresh keep
   await expect(menu.getByRole('menuitem', { name: '복사 담기', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await release(page);
+});
+
+async function chooseDuringRefresh(page: Page, pane: Locator, list: Locator, row: number, item: string) {
+  await list.getByRole('option').nth(row).click();
+  await startHeldRefresh(page, pane, list);
+  await list.getByRole('option').nth(row).click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
+  await menu.getByRole('menuitem', { name: item, exact: true }).click();
+  await expect(menu).toHaveCount(0);
+}
+
+test('a menu item chosen during refresh acts on its entry after rows are inserted above it', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await chooseDuringRefresh(page, pane, list, 1, '이름 변경');
+  const waiting = pane.locator('footer').getByText('실행 대기 중: 이름 변경', { exact: true });
+  await expect(waiting).toBeVisible();
+  await releaseWith(page, [['entry-new', '새-파일.txt'], ['entry-0', '한글.txt'], ['entry-1', '파일-1.txt'], ['entry-2', '파일-2.txt']]);
+  const dialog = page.getByRole('dialog', { name: '이름 변경', exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: '이름', exact: true })).toHaveValue('파일-1');
+  await expect(waiting).toHaveCount(0);
+});
+
+test('a menu item whose entry vanished during refresh does not run and says so', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await chooseDuringRefresh(page, pane, list, 1, '복사 담기');
+  await releaseWith(page, [['entry-0', '한글.txt'], ['entry-2', '파일-2.txt']]);
+  await expect(pane.getByRole('alert').filter({ hasText: CHANGED })).toBeVisible();
+  await expect(pane.locator('footer').getByText('실행 대기 중', { exact: false })).toHaveCount(0);
+  expect(await operationCalls(page)).toEqual([]);
+});
+
+test('a menu item is dropped when the selection changes before the refresh finishes', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await chooseDuringRefresh(page, pane, list, 1, '복사 담기');
+  await list.getByRole('option').nth(2).click();
+  await release(page);
+  await expect(pane.getByRole('alert').filter({ hasText: CHANGED })).toBeVisible();
+  expect(await operationCalls(page)).toEqual([]);
+  await expect(list.getByRole('option').nth(2)).toHaveAttribute('aria-selected', 'true');
+});
+
+const UNSETTLED = '새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.';
+
+test('a kept open whose refresh outlasts the wait is not run and says why', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page, { clock: true });
+  await startHeldRefresh(page, pane, list);
+  await list.getByRole('option').nth(2).dblclick();
+  await expect(pane.locator('footer').getByText('여는 중: 파일-2.txt', { exact: true })).toBeVisible();
+  await page.clock.fastForward(3100);
+  await expect(pane.getByRole('alert').filter({ hasText: UNSETTLED })).toBeVisible();
+  await expect(pane.getByText('앞선 실행 요청을 처리하고 있습니다', { exact: false })).toHaveCount(0);
+  await release(page);
+  await expect(list).toHaveAttribute('aria-busy', 'false');
+  expect(await callsOf(page, 'activate_entry')).toEqual([]);
+});
+
+test('cancelling the refresh drops a kept open and says why', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await startHeldRefresh(page, pane, list);
+  await list.getByRole('option').nth(2).dblclick();
+  await pane.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(pane.getByRole('alert').filter({ hasText: UNSETTLED })).toBeVisible();
+  expect(await callsOf(page, 'activate_entry')).toEqual([]);
+});
+
+test('Enter on the focused row during refresh opens it after the swap', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await list.getByRole('option').nth(2).click();
+  await startHeldRefresh(page, pane, list);
+  await list.press('Enter');
+  await expect(pane.locator('footer').getByText('여는 중: 파일-2.txt', { exact: true })).toBeVisible();
+  expect(await callsOf(page, 'activate_entry')).toEqual([]);
+  await release(page);
+  await expect.poll(() => callsOf(page, 'activate_entry')).toEqual(['entry-2']);
+});
+
+test('an invalid address replaces an earlier launch alert', async ({ page }) => {
+  // A project root makes a root-relative address invalid; this fixture's
+  // activate_entry reply is not a known fault, so a launch alert appears.
+  await installProjects(page, false, false, true, 3); await page.goto('/');
+  const pane = page.getByRole('region', { name: '패널 1', exact: true });
+  const list = pane.getByRole('listbox');
+  const address = pane.getByRole('textbox', { name: '패널 1 주소', exact: true });
+  await address.fill('C:\\Alpha');
+  await address.press('Enter');
+  await expect(list.getByRole('option')).toHaveCount(3);
+  await list.getByRole('option').nth(1).dblclick();
+  await expect(pane.getByRole('alert').filter({ hasText: '앱과 연결하지 못했습니다' })).toBeVisible();
+  await address.fill('\\relative');
+  await address.press('Enter');
+  await expect(pane.getByRole('alert').filter({ hasText: '올바른 절대 경로를 입력하세요.' })).toBeVisible();
+  await expect(pane.getByRole('alert')).toHaveCount(1);
+});
+
+test('the menu Open item chosen during refresh shows the entry name and opens it after the swap', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await chooseDuringRefresh(page, pane, list, 1, '열기');
+  await expect(pane.locator('footer').getByText('여는 중: 파일-1.txt', { exact: true })).toBeVisible();
+  expect(await callsOf(page, 'activate_entry')).toEqual([]);
+  await release(page);
+  await expect.poll(() => callsOf(page, 'activate_entry')).toEqual(['entry-1']);
+});
+
+test('cancelling the refresh drops a waiting menu item and says why', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await chooseDuringRefresh(page, pane, list, 1, '복사 담기');
+  await pane.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(pane.getByRole('alert').filter({ hasText: UNSETTLED })).toBeVisible();
+  await expect(pane.locator('footer').getByText('실행 대기 중', { exact: false })).toHaveCount(0);
+  expect(await operationCalls(page)).toEqual([]);
 });

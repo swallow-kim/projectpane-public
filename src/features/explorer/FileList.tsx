@@ -16,8 +16,14 @@ import { useMarquee } from './use-marquee';
 import './marquee.css';
 import { filterTypingKey } from './filter-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
+import type { KeptDropReason } from './use-pane-navigation';
 
-export function FileList({ pane, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter }: {
+/** A menu item chosen during a refresh and waiting for the swap. `name` is set for "Open". */
+export type MenuWait = { readonly label: string; readonly name?: string };
+
+export function FileList({ pane, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped }: {
+  readonly onMenuWait?: (wait: MenuWait | null) => void;
+  readonly onMenuDropped?: (reason: KeptDropReason) => void;
   readonly typeFilter?: (key: string) => boolean;
   readonly onNativeMenu?: (at: { x: number; y: number }, entryId?: string) => boolean;
   readonly onBack?: () => void;
@@ -51,16 +57,64 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
   useEffect(() => { if (!menuReady) setMenu(null); }, [menuReady]);
   const latestMenuActions = useRef(menuActions);
   latestMenuActions.current = menuActions;
-  // A menu item chosen over retained rows runs once the refresh swaps in, as
-  // the item of the same label in the menu rebuilt from the fresh snapshot.
-  const runMenuAction = useCallback((action: FileMenuAction, at: { x: number; y: number }) => {
+  const latestPosition = useRef(position);
+  latestPosition.current = position;
+  // A menu item chosen over retained rows is bound to the selection and focused
+  // entry of that moment. After the swap it runs only if both are unchanged and
+  // still listed, as the item of the same label in the menu rebuilt from the
+  // fresh snapshot, once the focused index points at the focused entry again.
+  const menuRun = useRef(0);
+  const [queuedMenu, setQueuedMenu] = useState<{ readonly token: number; readonly label: string; readonly at: { x: number; y: number }; readonly focusedIndex: number; readonly unchanged: () => boolean } | null>(null);
+  const runMenuAction = (action: FileMenuAction, at: { x: number; y: number }) => {
     if (!listing.state.refreshing) { action.run(at); return; }
-    void listing.settled(SETTLE_WAIT_MS).then(ready => {
-      if (!ready) return;
-      const latest = latestMenuActions.current?.find(item => item.label === action.label);
-      if (latest && !latest.disabled) latest.run(at);
-    });
-  }, [listing]);
+    const token = ++menuRun.current;
+    const chosen = latestPosition.current;
+    const focusedId = chosen.focusedId;
+    const ids = [...new Set([...(focusedId ? [focusedId] : []), ...chosen.selected])];
+    const unchanged = () => {
+      const now = latestPosition.current;
+      return token === menuRun.current && now.focusedId === focusedId && now.selected.size === chosen.selected.size
+        && [...chosen.selected].every(id => now.selected.has(id));
+    };
+    const drop = (reason?: KeptDropReason) => {
+      if (token !== menuRun.current) return;
+      onMenuWait?.(null);
+      if (reason) onMenuDropped?.(reason);
+    };
+    onMenuWait?.({ label: action.label, name: action.opens && focusedId ? focusedName(focusedId) : undefined });
+    void (async () => {
+      const ready = await listing.settled(SETTLE_WAIT_MS);
+      if (token !== menuRun.current) return;
+      if (!ready) { drop(listing.state.status === 'error' ? undefined : 'unsettled'); return; }
+      let focusedIndex = latestPosition.current.focusedIndex;
+      try {
+        for (const id of ids) {
+          if (!unchanged()) break;
+          const index = await listing.locate(id);
+          if (index === null) { drop('changed'); return; }
+          if (id === focusedId) focusedIndex = index;
+        }
+        if (focusedId && unchanged() && (await listing.entryAt(focusedIndex))?.id !== focusedId) { drop('changed'); return; }
+      } catch { drop('changed'); return; }
+      if (!unchanged()) { drop('changed'); return; }
+      onPosition(current => current.focusedId === focusedId && current.focusedIndex !== focusedIndex ? { ...current, focusedIndex } : current);
+      setQueuedMenu({ token, label: action.label, at, focusedIndex, unchanged });
+    })();
+  };
+  // Runs after the focused index update above has been rendered, so the
+  // rebuilt menu item reads the focused entry's own row.
+  useEffect(() => {
+    if (!queuedMenu || queuedMenu.token !== menuRun.current) return;
+    setQueuedMenu(null);
+    const runnable = queuedMenu.unchanged() && (!position.focusedId || position.focusedIndex === queuedMenu.focusedIndex);
+    menuRun.current++;
+    onMenuWait?.(null);
+    const latest = latestMenuActions.current?.find(item => item.label === queuedMenu.label);
+    if (!runnable || !latest || latest.disabled || listing.state.refreshing) { onMenuDropped?.('changed'); return; }
+    latest.run(queuedMenu.at);
+  }, [queuedMenu]);
+  // Leaving the folder or tab abandons a waiting item without a message.
+  useEffect(() => () => { menuRun.current++; onMenuWait?.(null); }, []);
   const initialized = useRef(position.focusedId !== null);
   const count = synthetic ? 100_000 : listing.state.total;
   const virtual = useFixedList(count, scroller);
