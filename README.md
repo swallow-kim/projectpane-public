@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current source version is **1.6.0**. Until the 1.6.0 release is published, download the Windows x64 installer and SHA256 checksums from the [1.5.3 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.5.3), published on November 16, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current version is **1.6.0**. Download the Windows x64 installer and SHA256 checksums from the [1.6.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.6.0), published on December 7, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
