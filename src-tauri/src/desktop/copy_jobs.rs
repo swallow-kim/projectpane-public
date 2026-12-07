@@ -26,6 +26,8 @@ pub struct Page {
     id: String,
     offset: u64,
     limit: usize,
+    #[serde(default)]
+    filter: OutcomeFilter,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -188,7 +190,8 @@ pub async fn read_copy_job_outcomes(
 ) -> Result<OutcomePage, Fault> {
     main_window(&window)?;
     let jobs = copies(&state).await?;
-    blocking(move || jobs.outcomes(&request.id, request.offset, request.limit)).await
+    blocking(move || jobs.outcomes(&request.id, request.offset, request.limit, request.filter))
+        .await
 }
 #[tauri::command]
 pub async fn export_copy_capture(
@@ -262,6 +265,19 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(actual, ids);
+    }
+    #[test]
+    fn page_filter_defaults_to_all() {
+        let page = serde_json::from_str::<Page>(r#"{"id":"x","offset":0,"limit":16}"#).unwrap();
+        assert_eq!(page.filter, OutcomeFilter::All);
+        let page =
+            serde_json::from_str::<Page>(r#"{"id":"x","offset":0,"limit":16,"filter":"problems"}"#)
+                .unwrap();
+        assert_eq!(page.filter, OutcomeFilter::Problems);
+        assert!(
+            serde_json::from_str::<Page>(r#"{"id":"x","offset":0,"limit":16,"filter":"bad"}"#)
+                .is_err()
+        );
     }
     #[tokio::test]
     async fn activation_does_not_retry_other_failures() {

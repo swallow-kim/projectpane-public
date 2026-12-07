@@ -224,6 +224,20 @@ pub struct OutcomePage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Fault>,
 }
+/// Which outcomes a result page keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeFilter {
+    #[default]
+    All,
+    /// Failed and unknown outcomes, including the unknown of each unresolved intent.
+    Problems,
+}
+impl OutcomeFilter {
+    fn keeps(self, status: ItemStatus) -> bool {
+        self == Self::All || matches!(status, ItemStatus::Failed | ItemStatus::Unknown)
+    }
+}
 impl CopyJobs {
     pub fn open(default: &Path, over: Option<&OsStr>) -> Result<Arc<Self>, Fault> {
         let root = crate::persistence::resolve_data_root(default, over)
@@ -789,7 +803,13 @@ impl CopyJobs {
             }
         }
     }
-    pub fn outcomes(&self, id: &str, offset: u64, limit: usize) -> Result<OutcomePage, Fault> {
+    pub fn outcomes(
+        &self,
+        id: &str,
+        offset: u64,
+        limit: usize,
+        filter: OutcomeFilter,
+    ) -> Result<OutcomePage, Fault> {
         if !valid_token(id) || limit == 0 || limit > 128 {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
@@ -805,7 +825,15 @@ impl CopyJobs {
             None => (self.snapshot(id)?.status.active(), None, None),
         };
         if active {
-            return read_page_until(&self.directory, id, offset, limit, None, durable_end);
+            return read_page_until(
+                &self.directory,
+                id,
+                offset,
+                limit,
+                None,
+                durable_end,
+                filter,
+            );
         }
         let evidence = match evidence {
             Some(evidence) => evidence,
@@ -825,6 +853,7 @@ impl CopyJobs {
             limit,
             Some(&evidence),
             durable_end,
+            filter,
         )
     }
     /// Pairing evidence below `durable_end`, with the header's root and

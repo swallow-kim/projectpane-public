@@ -78,9 +78,16 @@ export async function beginCopyJob(captureId: string, destination: string, proje
 
 export const listCopyJobs = () => call('list_copy_jobs', undefined, z.array(copyJobSchema).max(256));
 export const cancelCopyJob = (id: string) => call('cancel_copy_job', { id }, copyJobSchema);
-export async function readCopyOutcomes(id: string, offset: number) {
-  const page = await call('read_copy_job_outcomes', { id, offset, limit: 16 }, pageSchema);
-  if (page.nextOffset < offset || (page.items.length > 0 && page.nextOffset === offset)) throw new IpcFault('protocol_error');
-  return page;
+export type CopyOutcomeFilter = 'all' | 'problems';
+/** The most empty filtered pages skipped in one read; each spent its scan budget. */
+export const MAX_FILTER_HOPS = 32;
+export async function readCopyOutcomes(id: string, offset: number, filter: CopyOutcomeFilter = 'all'): Promise<CopyOutcomePage> {
+  let hops = 0;
+  for (;;) {
+    const page = await call('read_copy_job_outcomes', { id, offset, limit: 16, filter }, pageSchema);
+    if (page.nextOffset < offset || (page.items.length > 0 && page.nextOffset === offset)) throw new IpcFault('protocol_error');
+    if (filter === 'problems' && page.items.length === 0 && !page.done && page.nextOffset > offset && hops < MAX_FILTER_HOPS) { hops++; offset = page.nextOffset; continue; }
+    return page;
+  }
 }
 export const copyJobActive = (job: CopyJob) => job.status === 'running' || job.status === 'cancel_requested';

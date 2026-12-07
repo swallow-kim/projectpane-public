@@ -64,4 +64,20 @@ describe('copy outcome paging', () => {
     vi.mocked(invoke).mockResolvedValue(value);
     await expect(readCopyOutcomes('job', 0)).resolves.toEqual(value);
   });
+  it('hops over empty filtered pages', async () => {
+    const failed = { source: 'C:\\source', destination: 'D:\\target', status: 'failed', hresult: -2147467259 };
+    vi.mocked(invoke).mockResolvedValueOnce({ items: [], nextOffset: 100, done: false }).mockResolvedValueOnce({ items: [failed], nextOffset: 200, done: true });
+    const page = await readCopyOutcomes('job', 0, 'problems');
+    expect(page.items).toEqual([failed]);
+    const requests = vi.mocked(invoke).mock.calls.map(call => (call[1] as { request: { offset: number; filter: string } }).request);
+    expect(requests.map(request => request.offset)).toEqual([0, 100]);
+    expect(requests.every(request => request.filter === 'problems')).toBe(true);
+  });
+  it('stops after 32 empty filtered hops', async () => {
+    let nextOffset = 0;
+    vi.mocked(invoke).mockImplementation(async () => ({ items: [], nextOffset: nextOffset += 100, done: false }));
+    const page = await readCopyOutcomes('job', 0, 'problems');
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(33);
+    expect(page.items).toEqual([]);
+  });
 });

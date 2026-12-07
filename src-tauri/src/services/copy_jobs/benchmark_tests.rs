@@ -142,7 +142,7 @@ fn run_mode(
     let mut records = 0u64;
     loop {
         let page = reopened
-            .outcomes(&started.id, offset, 128)
+            .outcomes(&started.id, offset, 128, OutcomeFilter::All)
             .map_err(failure)?;
         if page.failure.is_some() || (!page.done && page.next_offset <= offset) {
             return Err(format!("{mode}: incomplete journal outcome page"));

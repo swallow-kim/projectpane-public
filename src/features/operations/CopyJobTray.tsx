@@ -1,7 +1,7 @@
 import { useOperationMessage } from './use-operation-message';
 import { t, useLanguage } from '../../shared/i18n';
 import { useEffect, useRef, useState } from 'react';
-import { cancelCopyJob, copyJobActive, listCopyJobs, readCopyOutcomes, type CopyJob, type CopyOutcomePage } from './copy-job-client';
+import { cancelCopyJob, copyJobActive, listCopyJobs, readCopyOutcomes, type CopyJob, type CopyOutcomeFilter, type CopyOutcomePage } from './copy-job-client';
 import { operationError } from './operation-client';
 import { nativeResultReason } from './native-result';
 import { operationStatusText } from '../../shared/operations';
@@ -28,7 +28,7 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
   const [error, setError] = useOperationMessage();
   const [pollError, setPollError] = useOperationMessage();
   const actionRevision = useRef(0);
-  const [page, setPage] = useState<{ id: string; offset: number; value: CopyOutcomePage } | null>(null);
+  const [page, setPage] = useState<{ id: string; offset: number; filter: CopyOutcomeFilter; value: CopyOutcomePage } | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -56,9 +56,9 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
     };
     void poll(); return () => { disposed = true; clearTimeout(timer); };
   }, [revision]);
-  const load = async (id: string, offset: number) => {
+  const load = async (id: string, offset: number, filter: CopyOutcomeFilter) => {
     if (pending.current) return; pending.current = true; setBusy(true);
-    try { const value = await readCopyOutcomes(id, offset); setPage({ id, offset, value }); setError(null); }
+    try { const value = await readCopyOutcomes(id, offset, filter); setPage({ id, offset, filter, value }); setError(null); }
     catch (error) { setError(() => t('복사 결과 조회: {error}', 'Reading copy results: {error}', { error: operationError(error) })); }
     finally { pending.current = false; setBusy(false); }
   };
@@ -84,11 +84,14 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
         {!job.journalSaved && <span>{t("결과 저장 여부 확인 필요", "Result storage needs review")}</span>}
         {job.failure && <span>{operationError(job.failure)}</span>}
         {copyJobActive(job) && <button disabled={busy || job.status === 'cancel_requested'} onClick={() => void cancel(job.id)}>{t("복사 취소", "Cancel copy")}</button>}
-        <button disabled={busy} onClick={() => void load(job.id, 0)}>{t("복사 결과 보기", "View copy results")}</button>
+        <button disabled={busy} onClick={() => void load(job.id, 0, 'all')}>{t("복사 결과 보기", "View copy results")}</button>
       </li>)}</ol>
-      {page && <section aria-label={t("복사 결과 페이지", "Copy result page")}>{page.value.failure && <p role="alert">{t("복사 결과 기록이 불완전합니다. 확인 가능한 기록만 표시합니다. 원본과 대상 파일을 확인하세요. 자동으로 다시 복사하지 않습니다.", "The copy result log is incomplete. Only verified records are shown. Check the source and destination files. Copying will not restart automatically.")}</p>}<ol>{page.value.items.map((item, index) => <li key={index}>{outcomeLabels[item.status]}: {item.source}<div>→ {item.destination}</div>{item.status === 'skipped' ? <div>{t("기존 항목을 보존하고 건너뛰었습니다.", "Skipped; the existing item was preserved.")}</div> : item.status !== 'changed' && <div>{nativeResultReason(item.hresult)}</div>}</li>)}</ol>
-        <button disabled={busy || page.offset === 0} onClick={() => void load(page.id, 0)}>{t("처음 결과", "First results")}</button>
-        <button disabled={busy || page.value.done} onClick={() => void load(page.id, page.value.nextOffset)}>{!page.value.done && page.value.nextOffset === page.offset ? t("복사 결과 새로 고침", "Refresh copy results") : t("다음 복사 결과", "Next copy results")}</button>
+      {page && <section aria-label={t("복사 결과 페이지", "Copy result page")}>{page.value.failure && <p role="alert">{t("복사 결과 기록이 불완전합니다. 확인 가능한 기록만 표시합니다. 원본과 대상 파일을 확인하세요. 자동으로 다시 복사하지 않습니다.", "The copy result log is incomplete. Only verified records are shown. Check the source and destination files. Copying will not restart automatically.")}</p>}
+        <button disabled={busy} aria-pressed={page.filter === 'all'} onClick={() => void load(page.id, 0, 'all')}>{t("전체 결과", "All results")}</button>
+        <button disabled={busy} aria-pressed={page.filter === 'problems'} onClick={() => void load(page.id, 0, 'problems')}>{t("문제 항목만", "Problems only")}</button>
+        <ol>{page.value.items.map((item, index) => <li key={index}>{outcomeLabels[item.status]}: {item.source}<div>→ {item.destination}</div>{item.status === 'skipped' ? <div>{t("기존 항목을 보존하고 건너뛰었습니다.", "Skipped; the existing item was preserved.")}</div> : item.status !== 'changed' && <div>{nativeResultReason(item.hresult)}</div>}</li>)}</ol>
+        <button disabled={busy || page.offset === 0} onClick={() => void load(page.id, 0, page.filter)}>{t("처음 결과", "First results")}</button>
+        <button disabled={busy || page.value.done} onClick={() => void load(page.id, page.value.nextOffset, page.filter)}>{!page.value.done && page.value.nextOffset === page.offset ? t("복사 결과 새로 고침", "Refresh copy results") : t("다음 복사 결과", "Next copy results")}</button>
       </section>}
       <button onClick={() => setExpanded(false)}>{t("닫기", "Close")}</button>
     </dialog>

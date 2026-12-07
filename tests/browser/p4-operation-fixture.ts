@@ -7,7 +7,7 @@ export async function installOperations(page: Page, entryCount = 1) {
   await installProjects(page, true, false, true, entryCount);
   await page.addInitScript(() => {
     type Action = { kind: OperationPreview['kind'] | 'archive'; extract?: boolean; parent?: string; name?: string; destination?: string; selection?: { entryIds: string[] } };
-    type Request = { id?: string; projectId: string | null; action?: Action; token?: string; destination?: string; mode?: TransferPreview['mode']; selection?: { entryIds: string[] }; copyName?: string; skipExisting?: boolean; captureId?: string; paths?: string[]; conflictPolicy?: 'fail' | 'skip'; name?: string; offset?: number; limit?: number };
+    type Request = { id?: string; projectId: string | null; action?: Action; token?: string; destination?: string; mode?: TransferPreview['mode']; selection?: { entryIds: string[] }; copyName?: string; skipExisting?: boolean; captureId?: string; paths?: string[]; conflictPolicy?: 'fail' | 'skip'; name?: string; offset?: number; limit?: number; filter?: 'all' | 'problems' };
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
     const previous = bridge.invoke;
     const calls: { command: string; args: unknown }[] = [];
@@ -81,9 +81,15 @@ export async function installOperations(page: Page, entryCount = 1) {
         job.status = 'cancel_requested'; return { ...job };
       }
       if (command === 'read_copy_job_outcomes') {
-        const items = Reflect.get(window, 'p4CopyOutcomes') ?? [];
+        const items: { status: string }[] = Reflect.get(window, 'p4CopyOutcomes') ?? [];
         const offset = request?.offset ?? 0; const limit = request?.limit ?? 16;
-        return { items: items.slice(offset, offset + limit), nextOffset: Math.min(items.length, offset + limit), done: !Reflect.get(window, 'p4CopyPageActive') && offset + limit >= items.length, ...(Reflect.get(window, 'p4CopyPageFault') ? { failure: { code: Reflect.get(window, 'p4CopyPageFault') } } : {}) };
+        const filter = request?.filter ?? 'all'; const budget: number = Reflect.get(window, 'p4CopyScanBudget') ?? Infinity;
+        const kept: typeof items = []; let index = offset;
+        while (index < items.length && kept.length < limit && index - offset < budget) {
+          const item = items[index++];
+          if (filter === 'all' || item.status === 'failed' || item.status === 'unknown') kept.push(item);
+        }
+        return { items: kept, nextOffset: index, done: !Reflect.get(window, 'p4CopyPageActive') && index >= items.length, ...(Reflect.get(window, 'p4CopyPageFault') ? { failure: { code: Reflect.get(window, 'p4CopyPageFault') } } : {}) };
       }
       if (command === 'list_archive_tools') return [{ id: 'seven_zip', label: '7-Zip' }, { id: 'bandizip', label: 'Bandizip' }];
       if (command === 'launch_archive_tool') { if (Reflect.get(window, 'p4ArchiveLaunchFails')) throw { code: 'not_found' }; return true; }

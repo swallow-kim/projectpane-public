@@ -59,7 +59,9 @@ fn copy_1025_roots_with_bounded_capture_pages_and_reopen() {
     let mut offset = 0;
     let mut count = 0;
     loop {
-        let page = jobs.outcomes(&started.id, offset, 128).unwrap();
+        let page = jobs
+            .outcomes(&started.id, offset, 128, OutcomeFilter::All)
+            .unwrap();
         assert!(page.items.len() <= 128);
         assert!(page.next_offset > offset || page.done);
         offset = page.next_offset;
@@ -183,7 +185,7 @@ fn recovery_reports_unmatched_intent_without_replaying() {
     let snapshot = reopened.snapshot(&id).unwrap();
     assert_eq!(snapshot.status, CopyStatus::InterruptedUnknown);
     assert_eq!(snapshot.counts.unknown, 1);
-    let page = reopened.outcomes(&id, 0, 128).unwrap();
+    let page = reopened.outcomes(&id, 0, 128, OutcomeFilter::All).unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].status, ItemStatus::Unknown);
     assert!(page.done);
@@ -370,7 +372,16 @@ fn active_pages_exclude_staged_outcomes_and_failure_prefix_keeps_unknown() {
         },
     })
     .unwrap();
-    let page = read_page_until(&jobs.directory, id, 0, 128, None, Some(first)).unwrap();
+    let page = read_page_until(
+        &jobs.directory,
+        id,
+        0,
+        128,
+        None,
+        Some(first),
+        OutcomeFilter::All,
+    )
+    .unwrap();
     assert!(page.items.is_empty() && !page.done);
     assert_eq!(page.next_offset, first);
     log.intent("source-b", "target-b").unwrap();
@@ -384,7 +395,16 @@ fn active_pages_exclude_staged_outcomes_and_failure_prefix_keeps_unknown() {
         },
     })
     .unwrap();
-    let active = read_page_until(&jobs.directory, id, 0, 128, None, Some(committed)).unwrap();
+    let active = read_page_until(
+        &jobs.directory,
+        id,
+        0,
+        128,
+        None,
+        Some(committed),
+        OutcomeFilter::All,
+    )
+    .unwrap();
     assert_eq!(active.items.len(), 1);
     assert_eq!(active.items[0].source, "source-a");
     let evidence = replay(&jobs.directory, &header, Some(committed)).unwrap().1;
@@ -395,6 +415,7 @@ fn active_pages_exclude_staged_outcomes_and_failure_prefix_keeps_unknown() {
         128,
         Some(&evidence),
         Some(committed),
+        OutcomeFilter::All,
     )
     .unwrap();
     assert!(terminal.done);
@@ -556,7 +577,9 @@ fn several_pending_intents_recover_as_unknown_in_intent_order() {
     );
     assert_eq!(snapshot.outcome_count, 3);
     assert!(snapshot.journal_saved);
-    let page = reopened.outcomes("several", 0, 128).unwrap();
+    let page = reopened
+        .outcomes("several", 0, 128, OutcomeFilter::All)
+        .unwrap();
     assert_eq!(
         statuses(&page.items),
         [
@@ -588,13 +611,17 @@ fn outcome_for_an_unknown_pair_is_rejected() {
     let snapshot = reopened.snapshot("unpaired").unwrap();
     assert!(!snapshot.journal_saved);
     assert_eq!(snapshot.counts.unknown, 1);
-    let page = reopened.outcomes("unpaired", 0, 128).unwrap();
+    let page = reopened
+        .outcomes("unpaired", 0, 128, OutcomeFilter::All)
+        .unwrap();
     assert_eq!(
         statuses(&page.items),
         [(ItemStatus::Unknown, Some(a.as_str()))]
     );
     assert!(page.done && page.failure.is_some());
-    let page = reopened.outcomes("unpaired", 0, 1).unwrap();
+    let page = reopened
+        .outcomes("unpaired", 0, 1, OutcomeFilter::All)
+        .unwrap();
     assert_eq!(page.items.len(), 1);
     assert!(page.done && page.failure.is_some());
 }
@@ -722,7 +749,9 @@ fn schema_1_journals_still_read() {
     let snapshot = reopened.snapshot("legacy").unwrap();
     assert_eq!(snapshot.status, CopyStatus::Succeeded);
     assert!(snapshot.journal_saved);
-    let page = reopened.outcomes("legacy", 0, 128).unwrap();
+    let page = reopened
+        .outcomes("legacy", 0, 128, OutcomeFilter::All)
+        .unwrap();
     assert_eq!(
         statuses(&page.items),
         [(ItemStatus::Changed, Some(a.as_str()))]
@@ -731,7 +760,9 @@ fn schema_1_journals_still_read() {
     let damaged = reopened.snapshot("future").unwrap();
     assert!(!damaged.journal_saved);
     assert!(damaged.failure.is_some());
-    let page = reopened.outcomes("future", 0, 128).unwrap();
+    let page = reopened
+        .outcomes("future", 0, 128, OutcomeFilter::All)
+        .unwrap();
     assert_eq!(
         statuses(&page.items),
         [(ItemStatus::Changed, Some(a.as_str()))]
@@ -772,7 +803,16 @@ fn active_pages_never_move_back_with_several_pending() {
         .unwrap();
     log.intent("source-c", "target-c").unwrap();
     let durable = log.durable_end();
-    let page = read_page_until(&jobs.directory, id, 0, 128, None, Some(durable)).unwrap();
+    let page = read_page_until(
+        &jobs.directory,
+        id,
+        0,
+        128,
+        None,
+        Some(durable),
+        OutcomeFilter::All,
+    )
+    .unwrap();
     assert_eq!(
         statuses(&page.items),
         [(ItemStatus::Changed, Some("target-b"))]
@@ -788,6 +828,7 @@ fn active_pages_never_move_back_with_several_pending() {
         128,
         None,
         Some(log.durable_end()),
+        OutcomeFilter::All,
     )
     .unwrap();
     assert_eq!(
@@ -817,7 +858,9 @@ fn terminal_pages_show_each_unknown_once_across_page_boundaries() {
     let mut offset = 0;
     let mut seen = Vec::new();
     loop {
-        let page = reopened.outcomes("boundaries", offset, 1).unwrap();
+        let page = reopened
+            .outcomes("boundaries", offset, 1, OutcomeFilter::All)
+            .unwrap();
         assert!(page.next_offset > offset);
         offset = page.next_offset;
         seen.extend(
@@ -837,6 +880,91 @@ fn terminal_pages_show_each_unknown_once_across_page_boundaries() {
             (ItemStatus::Unknown, Some(c)),
         ]
     );
+}
+#[test]
+fn filtered_pages_advance_by_bytes_and_never_stall() {
+    let (_temp, jobs, _source, _target) = fixture();
+    let id = "filtered";
+    let path = jobs.directory.join(format!("{id}.journal"));
+    let mut file = open_file(&path, true).unwrap();
+    for n in 0..150 {
+        let source = format!("C:\\{}-{n}", "s".repeat(30000));
+        let destination = format!("D:\\{}-{n}", "d".repeat(30000));
+        write_record(
+            &mut file,
+            &outcome(&source, Some(&destination), ItemStatus::Changed),
+        )
+        .unwrap();
+    }
+    write_record(
+        &mut file,
+        &outcome("C:\\failed", Some("D:\\failed"), ItemStatus::Failed),
+    )
+    .unwrap();
+    drop(file);
+    assert!(fs::metadata(&path).unwrap().len() > FILTER_SCAN_BYTES);
+    let evidence = journal_evidence(&jobs.directory, id, None).unwrap();
+    let mut offset = 0;
+    let mut pages = Vec::new();
+    let mut items = Vec::new();
+    loop {
+        let page = read_page_until(
+            &jobs.directory,
+            id,
+            offset,
+            128,
+            Some(&evidence),
+            None,
+            OutcomeFilter::Problems,
+        )
+        .unwrap();
+        assert!(page.next_offset > offset);
+        assert!(page.failure.is_none());
+        offset = page.next_offset;
+        pages.push((page.items.len(), page.done));
+        items.extend(page.items);
+        if page.done {
+            break;
+        }
+    }
+    assert_eq!(pages[0], (0, false));
+    assert_eq!(statuses(&items), [(ItemStatus::Failed, Some("D:\\failed"))]);
+    assert!(pages.len() <= 3);
+}
+#[test]
+fn problem_filter_keeps_unknowns_from_unresolved_intents() {
+    let (temp, jobs, source, target) = fixture();
+    let header = schema_2_header("problems", "capture", 1, &target);
+    let [a, b, c] = ["a", "b", "c"].map(|leaf| destination(&header, leaf));
+    let [sa, sb, sc] = ["a", "b", "c"].map(|leaf| source.join(leaf).to_str().unwrap().to_owned());
+    write_job(
+        &jobs.directory,
+        &header,
+        &[
+            // Accepted: nothing is pending yet.
+            outcome(&sb, Some(&b), ItemStatus::Changed),
+            intent(&sa, &a),
+            // An intent-less failure, accepted while `a` is pending.
+            outcome(&sc, Some(&c), ItemStatus::Failed),
+        ],
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let all = reopened
+        .outcomes("problems", 0, 128, OutcomeFilter::All)
+        .unwrap();
+    assert_eq!(all.items.len(), 3);
+    let page = reopened
+        .outcomes("problems", 0, 128, OutcomeFilter::Problems)
+        .unwrap();
+    assert_eq!(
+        statuses(&page.items),
+        [
+            (ItemStatus::Unknown, Some(a.as_str())),
+            (ItemStatus::Failed, Some(c.as_str())),
+        ]
+    );
+    assert!(page.done && page.failure.is_none());
 }
 #[test]
 fn intents_beyond_the_pending_limit_are_corrupt() {

@@ -50,6 +50,28 @@ test('cancellation is explicit, preserves already copied files, and paginates ou
   expect(calls.every((c: any) => c.args.request.limit === 16)).toBe(true);
 });
 
+test('problem filter shows only failed and unknown items and pages by offset', async ({ page }) => {
+  const dialog = await start(page);
+  await page.evaluate(() => {
+    for (const job of Reflect.get(window, 'p4CopyJobs').values()) Object.assign(job, { status: 'failed', counts: { changed: 38, skipped: 0, failed: 1, unknown: 1 }, outcomeCount: 40, rootsCompleted: 0 });
+    Reflect.set(window, 'p4CopyOutcomes', Array.from({ length: 40 }, (_, i) => ({ source: `C:\\source\\file-${i}.txt`, destination: `D:\\target\\file-${i}.txt`, status: i === 5 ? 'failed' : i === 30 ? 'unknown' : 'changed', hresult: i === 5 || i === 30 ? -2147467259 : 0 })));
+    Reflect.set(window, 'p4CopyScanBudget', 16);
+  });
+  await dialog.getByRole('button', { name: '복사 결과 보기', exact: true }).click();
+  const result = dialog.getByRole('region', { name: '복사 결과 페이지' });
+  await expect(result.getByRole('listitem')).toHaveCount(16);
+  await expect(result.getByRole('button', { name: '전체 결과', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(result.getByRole('button', { name: '문제 항목만', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await result.getByRole('button', { name: '문제 항목만', exact: true }).click();
+  await expect(result.getByRole('button', { name: '문제 항목만', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(result.getByRole('listitem')).toHaveCount(1); await expect(result.getByRole('listitem')).toContainText('file-5.txt');
+  await result.getByRole('button', { name: '다음 복사 결과', exact: true }).click();
+  await expect(result.getByRole('listitem')).toHaveCount(1); await expect(result.getByRole('listitem')).toContainText('file-30.txt');
+  await expect(result.getByRole('button', { name: '문제 항목만', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const calls = await page.evaluate(() => Reflect.get(window, 'p4Calls').filter((c: any) => c.command === 'read_copy_job_outcomes').map((c: any) => c.args.request));
+  expect(calls.map((request: any) => [request.offset, request.filter])).toEqual([[0, 'all'], [0, 'problems'], [16, 'problems']]);
+});
+
 test('an active empty result page can refresh without discarding the job', async ({ page }) => {
   const dialog = await start(page);
   await page.evaluate(() => Reflect.set(window, 'p4CopyPageActive', true));

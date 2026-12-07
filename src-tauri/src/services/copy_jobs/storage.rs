@@ -421,11 +421,25 @@ pub(super) fn read_page(
     } else {
         None
     };
-    read_page_until(directory, id, offset, limit, evidence.as_ref(), None)
+    read_page_until(
+        directory,
+        id,
+        offset,
+        limit,
+        evidence.as_ref(),
+        None,
+        OutcomeFilter::All,
+    )
 }
+/// Journal bytes a `Problems` page scans past its offset before it ends, kept
+/// items or not, so a long run of dropped outcomes never makes one page read
+/// the whole journal.
+pub(super) const FILTER_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 /// One page of outcomes. `terminal` is `None` while the job is active; for a
 /// finished job it is the journal's evidence, so each recovered unknown appears
 /// once, at its intent, and the page stops at the first rejected record.
+/// `filter` drops the outcomes it does not keep; `next_offset` still moves past
+/// them, and a `Problems` page may end empty at its scan budget.
 pub(super) fn read_page_until(
     directory: &Path,
     id: &str,
@@ -433,6 +447,7 @@ pub(super) fn read_page_until(
     limit: usize,
     terminal: Option<&Evidence>,
     durable_end: Option<u64>,
+    filter: OutcomeFilter,
 ) -> Result<OutcomePage, Fault> {
     let mut file = read_file(&directory.join(format!("{id}.journal")))?;
     let physical_end = file.metadata().map_err(Fault::from)?.len();
@@ -469,7 +484,9 @@ pub(super) fn read_page_until(
     let mut failure = None;
     while items.len() < limit {
         let before = reader.stream_position().map_err(Fault::from)?;
-        if before >= end {
+        if before >= end
+            || (filter == OutcomeFilter::Problems && before - offset >= FILTER_SCAN_BYTES)
+        {
             break;
         }
         let item = match read_record::<Event>(&mut reader) {
@@ -490,7 +507,7 @@ pub(super) fn read_page_until(
                 break;
             }
         };
-        if let Some(item) = item {
+        if let Some(item) = item.filter(|item| filter.keeps(item.status)) {
             let size = serde_json::to_vec(&item)
                 .map_err(|_| Fault::new(FaultCode::InvalidState))?
                 .len()
