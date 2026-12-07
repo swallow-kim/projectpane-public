@@ -373,3 +373,110 @@ pub(super) fn opened_identity(
     }
     Ok(file_index)
 }
+
+#[cfg(test)]
+mod tests {
+    //! `parse` on hand-built records: a name length or a next-entry offset that
+    //! does not fit the batch fails as malformed instead of reading past it.
+    use super::*;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ARCHIVE;
+
+    /// One record naming `name`, whose `FileNameLength` says `length` bytes
+    /// and whose `NextEntryOffset` is `next`. The batch ends after the name.
+    fn record(next: u32, name: &str, length: u32) -> Vec<u8> {
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let start = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+        let mut batch = vec![0; start + 2 * units.len()];
+        let mut put = |at: usize, value: &[u8]| batch[at..at + value.len()].copy_from_slice(value);
+        put(
+            offset_of!(FILE_ID_BOTH_DIR_INFO, NextEntryOffset),
+            &next.to_ne_bytes(),
+        );
+        put(
+            offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength),
+            &length.to_ne_bytes(),
+        );
+        put(
+            offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes),
+            &FILE_ATTRIBUTE_ARCHIVE.to_ne_bytes(),
+        );
+        put(
+            offset_of!(FILE_ID_BOTH_DIR_INFO, EndOfFile),
+            &5i64.to_ne_bytes(),
+        );
+        put(
+            offset_of!(FILE_ID_BOTH_DIR_INFO, FileId),
+            &42u64.to_ne_bytes(),
+        );
+        for (n, unit) in units.iter().enumerate() {
+            put(start + 2 * n, &unit.to_ne_bytes());
+        }
+        batch
+    }
+
+    /// The listed child of the record at `at`.
+    fn child_at(batch: &[u8], at: usize) -> ListedChild {
+        match parse(batch, at) {
+            Ok(Record {
+                child: Some(Ok(child)),
+                ..
+            }) => child,
+            Ok(_) => panic!("no child at {at}"),
+            Err(error) => panic!("{error:?} at {at}"),
+        }
+    }
+
+    fn assert_malformed(batch: &[u8], at: usize) {
+        match parse(batch, at) {
+            Err(error) => assert_eq!(error.code, FaultCode::IoError),
+            Ok(_) => panic!("parsed a malformed record at {at}"),
+        }
+    }
+
+    #[test]
+    fn a_well_formed_record_parses() {
+        let batch = record(0, "a.txt", 10);
+        assert_eq!(parse(&batch, 0).ok().map(|record| record.next), Some(0));
+        let child = child_at(&batch, 0);
+        assert_eq!(
+            (
+                child.name.as_str(),
+                child.file_id,
+                child.attributes,
+                child.size
+            ),
+            ("a.txt", 42, FILE_ATTRIBUTE_ARCHIVE, 5)
+        );
+    }
+
+    #[test]
+    fn an_odd_file_name_length_is_malformed() {
+        assert_malformed(&record(0, "a.txt", 9), 0);
+        assert_malformed(&record(0, "a.txt", 1), 0);
+    }
+
+    #[test]
+    fn a_file_name_length_past_the_batch_is_malformed() {
+        assert_malformed(&record(0, "a.txt", 12), 0);
+        assert_malformed(&record(0, "a.txt", u32::MAX - 1), 0);
+    }
+
+    #[test]
+    fn a_next_entry_offset_past_the_batch_is_malformed() {
+        let first = record(4096, "a.txt", 10);
+        assert_eq!(parse(&first, 0).ok().map(|record| record.next), Some(4096));
+        // Where the listing would read next: past the end, at the end, and
+        // so near the end that the record's fixed fields are cut off.
+        assert_malformed(&first, 4096);
+        assert_malformed(&first, first.len());
+        assert_malformed(&first, first.len() - 4);
+        // An offset inside the batch reaches the next record.
+        let mut chained = record(0, "a.txt", 10);
+        let second = chained.len();
+        chained[offset_of!(FILE_ID_BOTH_DIR_INFO, NextEntryOffset)..][..4]
+            .copy_from_slice(&(second as u32).to_ne_bytes());
+        chained.extend(record(0, "b.txt", 10));
+        assert_eq!(child_at(&chained, 0).name, "a.txt");
+        assert_eq!(child_at(&chained, second).name, "b.txt");
+    }
+}

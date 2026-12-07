@@ -574,6 +574,15 @@ impl Batch {
     }
 }
 
+/// Takes `by` from a count that was added to first: a folder's or root's
+/// outstanding children, or the unconfirmed intents. Taking more than was
+/// added is an accounting bug: a test build panics on it, and a release
+/// build stops the count at 0.
+fn settle(count: &mut usize, by: usize) {
+    debug_assert!(*count >= by, "accounting underflow: {count} - {by}");
+    *count = count.saturating_sub(by);
+}
+
 /// A preparation failure, with the failed entry's intent-less outcome when
 /// Task 3 reports one. It is reported only after the open batch is dropped.
 type PrepareFailure = (Fault, Option<ItemOutcome>);
@@ -743,7 +752,7 @@ impl<'r> Engine<'r> {
                 let Some(folder) = state.folders.get_mut(&id) else {
                     return;
                 };
-                folder.outstanding = folder.outstanding.saturating_sub(1);
+                settle(&mut folder.outstanding, 1);
                 // Once stopped, nothing is finalized.
                 if folder.outstanding == 0 && folder.exhausted && !state.stopped {
                     state.finalize.push_back(id);
@@ -754,7 +763,7 @@ impl<'r> Engine<'r> {
                 let Some(slot) = state.roots.iter_mut().find(|slot| slot.index == index) else {
                     return;
                 };
-                slot.outstanding = slot.outstanding.saturating_sub(1);
+                settle(&mut slot.outstanding, 1);
                 if slot.outstanding > 0 {
                     return;
                 }
@@ -821,7 +830,7 @@ impl<'r> Engine<'r> {
     fn confirm(&self, count: usize) {
         if count > 0 {
             let mut state = self.lock();
-            state.unconfirmed = state.unconfirmed.saturating_sub(count);
+            settle(&mut state.unconfirmed, count);
         }
     }
 
@@ -1264,4 +1273,87 @@ fn prepare_child(
         let failed = outcome(&child, target, ItemStatus::Failed, E_FAIL);
         (error, Some(failed))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Task 3's batch-close rule and the scheduler's counters, on the private
+    //! types. `Batch::started` stands in for the clock, so the window is
+    //! tested without waiting for it.
+    use super::*;
+    use std::time::Duration;
+
+    /// A batch holding one skipped item, opened at `started`.
+    fn open_batch(started: Instant) -> Batch {
+        let mut batch = Batch::default();
+        batch.push(Item::Skip {
+            outcome: ItemOutcome {
+                source: "source".into(),
+                destination: None,
+                status: ItemStatus::Skipped,
+                hresult: 0,
+            },
+            parent: Parent::Root(0),
+        });
+        batch.started = Some(started);
+        batch
+    }
+
+    /// An opening time the window cannot run out from during a test.
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(3600)
+    }
+
+    #[test]
+    fn a_batch_closes_at_the_handle_limit() {
+        let mut batch = open_batch(later());
+        batch.handles = BATCH_HANDLE_LIMIT - 1;
+        assert!(!batch.should_close());
+        batch.handles = BATCH_HANDLE_LIMIT;
+        assert!(batch.should_close());
+    }
+
+    #[test]
+    fn a_batch_closes_at_the_intent_limit() {
+        let mut batch = open_batch(later());
+        batch.intents = INTENT_BATCH_LIMIT - 1;
+        assert!(!batch.should_close());
+        batch.intents = INTENT_BATCH_LIMIT;
+        assert!(batch.should_close());
+    }
+
+    #[test]
+    fn a_batch_closes_once_its_window_has_passed() {
+        assert!(!open_batch(later()).should_close());
+        let opened = Instant::now().checked_sub(INTENT_BATCH_WINDOW).unwrap();
+        assert!(open_batch(opened).should_close());
+    }
+
+    #[test]
+    fn an_empty_batch_never_closes() {
+        let batch = Batch {
+            handles: BATCH_HANDLE_LIMIT,
+            intents: INTENT_BATCH_LIMIT,
+            started: Instant::now().checked_sub(INTENT_BATCH_WINDOW),
+            ..Batch::default()
+        };
+        assert!(!batch.should_close());
+    }
+
+    #[test]
+    fn settle_takes_from_the_count() {
+        let mut count = 3;
+        settle(&mut count, 2);
+        assert_eq!(count, 1);
+        settle(&mut count, 1);
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "accounting underflow")]
+    fn settle_panics_on_underflow_in_a_test_build() {
+        let mut count = 1;
+        settle(&mut count, 2);
+    }
 }

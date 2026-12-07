@@ -782,6 +782,39 @@ fn many_file_roots_in_few_batches(workers: usize, sink: &dyn CopySink, recording
     }
 }
 
+/// A file with 63 named streams holds 64 handles while its batch is open, so
+/// `BATCH_HANDLE_LIMIT` (512) closes a batch after 8 of them, however fast
+/// they are prepared. The intent limit (64) and the window can only close it
+/// sooner, so only the upper bound is asserted.
+#[test]
+fn files_with_many_streams_close_their_batch_at_the_handle_limit() {
+    let f = Fixture::new();
+    for n in 0..16 {
+        let file = f.write(&format!("X\\{n:02}.txt"), b"main");
+        for stream in 0..63 {
+            fs::write(format!("{}:s{stream}", text(&file)), b"stream").unwrap();
+        }
+    }
+    let sink = RecordingSink::default();
+    let (result, _) = f.copy(&[f.source("X")], 1, &AtomicBool::new(false), &sink);
+    result.unwrap();
+    let records = sink.records();
+    let copied = f.copied("X");
+    assert!(replay(&records, std::slice::from_ref(&copied)).is_empty());
+    let sizes: Vec<usize> = intents(&records)
+        .iter()
+        .map(|(_, pairs)| pairs.len())
+        .collect();
+    // The folder, its 16 files, and the folder's finalize.
+    assert_eq!(sizes.iter().sum::<usize>(), 18, "{sizes:?}");
+    assert!(sizes.iter().all(|&size| size <= 8), "{sizes:?}");
+    for n in 0..16 {
+        let target = f.copied(&format!("X\\{n:02}.txt"));
+        assert_eq!(fs::read(&target).unwrap(), b"main");
+        assert_eq!(fs::read(format!("{target}:s62")).unwrap(), b"stream");
+    }
+}
+
 /// Records which thread reported each outcome, then forwards every call.
 struct Threads<'s> {
     inner: &'s RecordingSink<'s>,
