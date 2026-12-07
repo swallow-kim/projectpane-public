@@ -12,6 +12,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   const generation = useRef(0);
   const epoch = generation.current;
   const [actionError, setActionError] = useState<FaultCode | null>(null);
+  const [launchError, setLaunchError] = useState<FaultCode | null>(null);
   const listing = useListing(pane);
   const tab = state.tabs.find(value => value.id === state.activeId) ?? state.tabs[0];
   if (!tab) throw new Error('Pane must contain a tab');
@@ -25,6 +26,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   const source = tab.source;
   useEffect(() => {
     setActionError(null);
+    setLaunchError(null);
     if (visible && desktop && source === 'real' && path) listing.navigate(path, id, view.current);
     else listing.stop();
     return () => listing.stop();
@@ -39,6 +41,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     try { nextPath = resolveNavigationPath(nextPath, projectRoot); }
     catch { setActionError('invalid_path'); return; }
     setActionError(null);
+    setLaunchError(null);
     if (nextPath === path) { listing.refresh(path, id, view.current); return; }
     listing.stop();
     update(value => navigateTab(value, nextPath, focusId));
@@ -57,18 +60,19 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   const activate = (entryId: string) => {
     if (!desktop || source !== 'real' || !visible) return;
     setActionError(null);
+    setLaunchError(null);
     void listing.activate(entryId).then(result => {
       if (generation.current !== epoch || current.current.tab.id !== id || currentLocation(current.current.tab).path !== path || !current.current.visible) return;
       if (result.kind === 'folder' && result.path !== null) navigate(result.path);
     }).catch((error: unknown) => {
       const code = toFaultCode(error);
-      if (code !== 'cancelled' && code !== 'stale_request' && generation.current === epoch && current.current.tab.id === id && currentLocation(current.current.tab).path === path && current.current.visible) setActionError(code);
+      if (code !== 'cancelled' && code !== 'stale_request' && generation.current === epoch && current.current.tab.id === id && currentLocation(current.current.tab).path === path && current.current.visible) setLaunchError(code);
     });
   };
   return {
-    state, setState, tab, location, listing, actionError, update, navigate, changeView, activate,
+    state, setState, tab, location, listing, actionError, launchError, update, navigate, changeView, activate,
     generation: epoch,
-    restore: (next: PaneState) => { generation.current += 1; listing.stop(); setActionError(null); setState(next); setRefresh(value => value + 1); },
+    restore: (next: PaneState) => { generation.current += 1; listing.stop(); setActionError(null); setLaunchError(null); setState(next); setRefresh(value => value + 1); },
     add: (path?: string) => setState(value => addTab(value, path ?? projectRoot)),
     initializeRoot: (root: string) => setState(value => initializePaneRoot(value, root)),
     close: (tabId: string) => setState(value => closeTab(value, tabId)),

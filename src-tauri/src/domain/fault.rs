@@ -22,6 +22,9 @@ pub enum FaultCode {
     Cancelled,
     Timeout,
     StaleRequest,
+    NoAssociation,
+    LaunchCancelled,
+    LaunchFailed,
 }
 
 impl FaultCode {
@@ -45,6 +48,9 @@ impl FaultCode {
             Self::Cancelled => "cancelled",
             Self::Timeout => "timeout",
             Self::StaleRequest => "stale_request",
+            Self::NoAssociation => "no_association",
+            Self::LaunchCancelled => "launch_cancelled",
+            Self::LaunchFailed => "launch_failed",
         }
     }
 }

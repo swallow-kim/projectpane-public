@@ -57,11 +57,14 @@ pub async fn locate_entry(
 
 #[tauri::command]
 pub async fn activate_entry(
+    window: tauri::WebviewWindow,
     broker: tauri::State<'_, Broker>,
     identity: Identity,
     entry_id: String,
 ) -> Result<ActivationReply, Fault> {
-    broker.activate(identity, entry_id).await
+    // The window owns any prompt Windows shows while opening the file.
+    let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
+    broker.activate(identity, entry_id, owner).await
 }
 
 #[tauri::command]

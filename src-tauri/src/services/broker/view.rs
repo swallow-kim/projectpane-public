@@ -70,6 +70,7 @@ impl Broker {
         &self,
         identity: Identity,
         entry_id: String,
+        owner: Option<isize>,
     ) -> Result<ActivationReply, Fault> {
         let started = Instant::now();
         let target = self.resolve_activation(&identity, entry_id).await?;
@@ -104,7 +105,7 @@ impl Broker {
                 // Activation is accepted against the current snapshot here. Release
                 // the slot lock before native dispatch so a slow shell cannot block listings.
                 drop(slots);
-                activation::open_file(&target.path)?;
+                activation::open_file(&target.path, owner)?;
                 Ok(ActivationReply {
                     identity,
                     kind: target.kind,

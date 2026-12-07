@@ -82,6 +82,9 @@ fn fault_codes_have_exact_closed_wire_and_safe_log_labels() {
         FaultCode::Cancelled,
         FaultCode::Timeout,
         FaultCode::StaleRequest,
+        FaultCode::NoAssociation,
+        FaultCode::LaunchCancelled,
+        FaultCode::LaunchFailed,
     ];
     let labels = [
         "invalid_request",
@@ -98,6 +101,9 @@ fn fault_codes_have_exact_closed_wire_and_safe_log_labels() {
         "cancelled",
         "timeout",
         "stale_request",
+        "no_association",
+        "launch_cancelled",
+        "launch_failed",
     ];
     for (code, label) in codes.into_iter().zip(labels) {
         assert_eq!(code.as_str(), label);

@@ -1,0 +1,42 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLanguage } from './i18n';
+import { faultMessage, launchFaultMessage, nativeFaultSchema, type FaultCode } from './fault';
+
+const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
+  ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
+  ['launch_cancelled', '실행을 취소했습니다.', 'The launch was cancelled.'],
+  ['launch_failed', '파일을 열지 못했습니다.', 'The file could not be opened.'],
+  ['io_error', '파일을 열지 못했습니다.', 'The file could not be opened.'],
+  ['not_found', '파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요.', 'The file was not found. Refresh the list.'],
+  ['access_denied', '이 파일을 열 권한이 없습니다.', 'You do not have permission to open this file.'],
+  ['invalid_path', '이 항목은 열 수 없습니다.', 'This item cannot be opened.'],
+  ['busy', '앞선 실행 요청을 처리하고 있습니다. 잠시 후 다시 시도하세요.', 'An earlier launch is still in progress. Try again shortly.'],
+  ['timeout', '프로그램 응답을 기다리고 있습니다. 실행은 계속될 수 있습니다.', 'Still waiting for the app. The launch may continue.'],
+];
+
+beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi.fn(() => null) }); setLanguage('ko'); });
+afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
+
+describe('launch fault messages', () => {
+  it.each(launchMessages)('explains %s in Korean and English', (code, ko, en) => {
+    expect(launchFaultMessage(code)).toBe(ko);
+    setLanguage('en');
+    expect(launchFaultMessage(code)).toBe(en);
+  });
+
+  it('falls back to the general message for codes without a launch message', () => {
+    expect(launchFaultMessage('worker_unavailable')).toBe(faultMessage('worker_unavailable'));
+    setLanguage('en');
+    expect(launchFaultMessage('ipc_error')).toBe(faultMessage('ipc_error'));
+  });
+
+  it('accepts the three launch codes from the core with the same general messages', () => {
+    for (const [code, ko, en] of launchMessages.slice(0, 3)) {
+      expect(nativeFaultSchema.parse({ code })).toEqual({ code });
+      setLanguage('ko');
+      expect(faultMessage(code)).toBe(ko);
+      setLanguage('en');
+      expect(faultMessage(code)).toBe(en);
+    }
+  });
+});

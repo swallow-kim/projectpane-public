@@ -1,7 +1,7 @@
 import { t } from './i18n';
 import { z } from 'zod';
 
-export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request'] as const;
+export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed'] as const;
 export const nativeFaultSchema = z.strictObject({ code: z.enum(nativeFaultCodes) });
 export type FaultCode = typeof nativeFaultCodes[number] | 'ipc_error';
 
@@ -24,10 +24,29 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   cancelled: t("조회를 취소했습니다.", "The listing was cancelled."),
   timeout: t("폴더가 제한 시간 안에 응답하지 않았습니다.", "The folder did not respond within the time limit."),
   stale_request: t("이미 종료된 조회의 응답입니다.", "This response belongs to a listing that has already ended."),
+  no_association: t("이 파일 형식에 연결된 프로그램이 없습니다.", "No app is associated with this file type."),
+  launch_cancelled: t("실행을 취소했습니다.", "The launch was cancelled."),
+  launch_failed: t("파일을 열지 못했습니다.", "The file could not be opened."),
   ipc_error: t("앱과 연결하지 못했습니다. 다시 시도하세요.", "Could not connect to the app. Try again."),
 });
 
 export function faultMessage(code: FaultCode): string { return messages()[code]; }
+
+/** Messages for a failed file launch; codes without a launch-specific message fall back to `faultMessage`. */
+export function launchFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'no_association': return t("이 파일 형식에 연결된 프로그램이 없습니다.", "No app is associated with this file type.");
+    case 'launch_cancelled': return t("실행을 취소했습니다.", "The launch was cancelled.");
+    case 'launch_failed':
+    case 'io_error': return t("파일을 열지 못했습니다.", "The file could not be opened.");
+    case 'not_found': return t("파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요.", "The file was not found. Refresh the list.");
+    case 'access_denied': return t("이 파일을 열 권한이 없습니다.", "You do not have permission to open this file.");
+    case 'invalid_path': return t("이 항목은 열 수 없습니다.", "This item cannot be opened.");
+    case 'busy': return t("앞선 실행 요청을 처리하고 있습니다. 잠시 후 다시 시도하세요.", "An earlier launch is still in progress. Try again shortly.");
+    case 'timeout': return t("프로그램 응답을 기다리고 있습니다. 실행은 계속될 수 있습니다.", "Still waiting for the app. The launch may continue.");
+    default: return faultMessage(code);
+  }
+}
 export function isRetryable(code: FaultCode): boolean {
   return code !== 'invalid_request' && code !== 'invalid_path' && code !== 'cancelled' && code !== 'stale_request';
 }

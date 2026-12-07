@@ -1,30 +1,68 @@
 use crate::domain::{Fault, FaultCode};
-use std::{sync::Arc, time::Duration};
-use tokio::sync::{Semaphore, oneshot};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+
+/// Launches that may wait behind the one running native dispatch.
+pub(super) const MAX_QUEUED_LAUNCHES: usize = 4;
 
 pub(super) struct NativeLauncher {
     permit: Arc<Semaphore>,
+    waiting: AtomicUsize,
+    queue_wait: Duration,
 }
 
 impl Default for NativeLauncher {
     fn default() -> Self {
-        Self {
-            permit: Arc::new(Semaphore::new(1)),
-        }
+        Self::new(Duration::from_secs(3))
+    }
+}
+
+/// Holds one place in the launch queue until the waiter leaves, however it leaves.
+struct QueuePlace<'a>(&'a AtomicUsize);
+
+impl Drop for QueuePlace<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
 impl NativeLauncher {
+    pub(super) fn new(queue_wait: Duration) -> Self {
+        Self {
+            permit: Arc::new(Semaphore::new(1)),
+            waiting: AtomicUsize::new(0),
+            queue_wait,
+        }
+    }
+
+    async fn admit(&self) -> Result<OwnedSemaphorePermit, Fault> {
+        if let Ok(permit) = self.permit.clone().try_acquire_owned() {
+            return Ok(permit);
+        }
+        self.waiting
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
+                (waiting < MAX_QUEUED_LAUNCHES).then_some(waiting + 1)
+            })
+            .map_err(|_| Fault::new(FaultCode::Busy))?;
+        let _place = QueuePlace(&self.waiting);
+        match tokio::time::timeout(self.queue_wait, self.permit.clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(_)) | Err(_) => Err(Fault::new(FaultCode::Busy)),
+        }
+    }
+
     pub(super) async fn run<T, F>(&self, deadline: Duration, job: F) -> Result<T, Fault>
     where
         T: Send + 'static,
         F: FnOnce() -> Result<T, Fault> + Send + 'static,
     {
-        let permit = self
-            .permit
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Fault::new(FaultCode::Busy))?;
+        let permit = self.admit().await?;
         let (sender, receiver) = oneshot::channel();
         std::thread::Builder::new()
             .name("native-open".into())
@@ -49,7 +87,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_keeps_native_capacity_busy_until_dispatch_really_finishes() {
-        let launcher = Arc::new(NativeLauncher::default());
+        let launcher = Arc::new(NativeLauncher::new(Duration::from_millis(20)));
         let pending_launcher = launcher.clone();
         let (entered, started) = oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
@@ -81,5 +119,102 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    type Release = std::sync::mpsc::Sender<()>;
+
+    /// Starts a job that holds the only permit until the returned sender fires.
+    async fn hold(
+        launcher: &Arc<NativeLauncher>,
+    ) -> (Release, tokio::task::JoinHandle<Result<(), Fault>>) {
+        let held = launcher.clone();
+        let (entered, started) = oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let pending = tokio::spawn(async move {
+            held.run(Duration::from_secs(30), move || {
+                let _ = entered.send(());
+                blocked.recv().map_err(|_| Fault::new(FaultCode::IoError))
+            })
+            .await
+        });
+        started.await.unwrap();
+        (release, pending)
+    }
+
+    async fn waiters_reach(launcher: &NativeLauncher, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while launcher.waiting.load(Ordering::Acquire) != count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    fn queue(
+        launcher: &Arc<NativeLauncher>,
+        value: usize,
+    ) -> tokio::task::JoinHandle<Result<usize, Fault>> {
+        let queued = launcher.clone();
+        tokio::spawn(async move { queued.run(Duration::from_secs(30), move || Ok(value)).await })
+    }
+
+    #[tokio::test]
+    async fn queued_launch_runs_after_the_first_finishes() {
+        let launcher = Arc::new(NativeLauncher::new(Duration::from_secs(30)));
+        let (release, first) = hold(&launcher).await;
+        let second = queue(&launcher, 2);
+        waiters_reach(&launcher, 1).await;
+        assert!(!second.is_finished());
+        release.send(()).unwrap();
+        assert!(first.await.unwrap().is_ok());
+        assert_eq!(second.await.unwrap().unwrap(), 2);
+        assert_eq!(launcher.waiting.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn queue_rejects_beyond_four_waiters() {
+        let launcher = Arc::new(NativeLauncher::new(Duration::from_secs(30)));
+        let (release, first) = hold(&launcher).await;
+        let queued: Vec<_> = (0..MAX_QUEUED_LAUNCHES)
+            .map(|value| queue(&launcher, value))
+            .collect();
+        waiters_reach(&launcher, MAX_QUEUED_LAUNCHES).await;
+        // The queue wait is 30 seconds, so only an immediate rejection fits in one.
+        let sixth = tokio::time::timeout(
+            Duration::from_secs(1),
+            launcher.run(Duration::from_secs(30), || Ok(99)),
+        )
+        .await
+        .expect("a full queue answers at once");
+        assert_eq!(sixth.unwrap_err().code, FaultCode::Busy);
+        assert_eq!(
+            launcher.waiting.load(Ordering::Acquire),
+            MAX_QUEUED_LAUNCHES
+        );
+        release.send(()).unwrap();
+        assert!(first.await.unwrap().is_ok());
+        for (value, waiter) in queued.into_iter().enumerate() {
+            assert_eq!(waiter.await.unwrap().unwrap(), value);
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_launch_gives_up_with_busy_after_queue_wait() {
+        let launcher = Arc::new(NativeLauncher::new(Duration::from_millis(20)));
+        let (release, first) = hold(&launcher).await;
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = ran.clone();
+        let queued = launcher
+            .run(Duration::from_secs(30), move || {
+                observed.store(true, Ordering::Release);
+                Ok(())
+            })
+            .await;
+        assert_eq!(queued.unwrap_err().code, FaultCode::Busy);
+        assert_eq!(launcher.waiting.load(Ordering::Acquire), 0);
+        release.send(()).unwrap();
+        assert!(first.await.unwrap().is_ok());
+        assert!(!ran.load(Ordering::Acquire));
     }
 }

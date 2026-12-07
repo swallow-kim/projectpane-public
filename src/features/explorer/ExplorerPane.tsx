@@ -1,7 +1,7 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { desktop } from '../../shared/ipc';
-import { faultMessage } from '../../shared/fault';
+import { faultMessage, launchFaultMessage } from '../../shared/fault';
 import { FileList } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { currentLocation, moveTab, parentPath, rememberPosition, updateTab, type PaneState } from './navigation';
@@ -208,6 +208,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
         transferEnabled={Boolean(transfer) && !transfer?.busy} canPaste={Boolean(transfer?.clipboard)} transfer={transferAction} />}
       </div>
       {nav.actionError && <div className="listing-feedback" role="alert">{faultMessage(nav.actionError)}</div>}
+      {nav.launchError && <div className="listing-feedback" role="alert">{launchFaultMessage(nav.launchError)}</div>}
       {tabNotice && <div className="listing-feedback" role="status">{t(...tabNotice)}</div>}
       {nav.state.selectionLimited && <div className="listing-feedback" role="alert">{t("선택 상태 한도에 도달했습니다. 기존 선택을 해제하거나 탭을 닫은 뒤 다시 시도하세요.", "The selection state limit has been reached. Clear an existing selection or close a tab, then try again.")}</div>}
       {!synthetic && <ListingFeedback state={listing.state} retry={nav.reload} />}
