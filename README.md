@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current version is **1.5.3**. Download the Windows x64 installer and SHA256 checksums from the [1.5.3 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.5.3), published on November 16, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current source version is **1.6.0**. Until the 1.6.0 release is published, download the Windows x64 installer and SHA256 checksums from the [1.5.3 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.5.3), published on November 16, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
@@ -20,6 +20,16 @@ The current version is **1.5.3**. Download the Windows x64 installer and SHA256 
 - Korean and English interface options, switchable immediately from the header with a saved preference.
 
 See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts, and the [changelog](CHANGELOG.md) for version history. Most detailed guides are currently in Korean; the English README summarizes the main behavior and limitations.
+
+## 1.6.0: faster copies
+
+Copying many small files is much faster. Entries are prepared in batches of up to 64 and recorded with one journal sync per batch, copied files are no longer flushed one at a time (as in Explorer), and up to 8 workers run when both sides are WSL or local NTFS without seek penalty. On the validation PC (SATA SSD C:, 7200 rpm hard disk D:, WSL Ubuntu), 600 small files took 2.3 s instead of 46.7 s from C: to D: and 0.34 s instead of 4.6 s within C:; a 2,051-file tree took 17.5 s instead of 162.5 s; and 300 small files took 0.7 s instead of 4.4 s to WSL and 2.0 s instead of 10.1 s from WSL. Large files on a hard disk copy at the same speed as before.
+
+The copy panel shows the copied size and rate at once, and the total and remaining time once a read-only size scan finishes. **Problems only** lists failed and needs-review items.
+
+Because copied files are no longer flushed one by one, abrupt power loss during a copy or shortly after it can leave files recorded as copied empty or partial, and the record cannot tell which. The source is untouched. Delete the copied targets, or copy into a new folder, and copy again; copying again with skip-existing keeps the damaged files. A 1.5.3 build shows a 1.6.0 copy record as a damaged diagnostic and does not replay it or change any data.
+
+[1.6.0 package and release validation](docs/release-1.6.0-validation.md).
 
 ## 1.5.3: project tab types and ordering
 
@@ -98,6 +108,6 @@ Creating a signed installer with `npm run desktop:build` requires a separately s
 - [User and recovery guide](docs/user-guide.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-1.5.3.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-1.6.0.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons, SDKs and installer tools retain their respective licenses.

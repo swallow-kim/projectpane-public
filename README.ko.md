@@ -4,7 +4,7 @@
 
 Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝트별 폴더와 화면 구성을 저장하고 여러 폴더에서 기본 파일 작업을 수행합니다.
 
-현재 소스 버전은 **1.5.3**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 2026-11-16 게시한 [1.5.3 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.5.3)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
+현재 소스 버전은 **1.6.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. 1.6.0 릴리스가 게시되기 전까지 Windows x64 설치 파일과 SHA256은 2026-11-16 게시한 [1.5.3 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.5.3)에서 제공합니다. 1.5.3은 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
 
 ## 기능
 
@@ -19,6 +19,16 @@ Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝�
 - 업데이트 버튼과 시작 후 하루 한 번 확인. 설치형은 사용자 선택으로 다운로드·서명 검증·설치·재시작하며, ZIP은 다운로드 안내만 제공합니다.
 
 자세한 동작과 단축키는 [사용·복구 안내](docs/user-guide.md), 기능별 변경은 [변경 내역](CHANGELOG.md)을 참고하세요.
+
+## 1.6.0 복사 속도 개선
+
+작은 파일이 많은 복사가 크게 빨라졌습니다. 항목을 최대 64개씩 준비해 묶음마다 기록을 한 번만 디스크에 반영하고, 탐색기처럼 복사한 파일을 하나씩 디스크에 강제로 쓰지 않습니다. 양쪽이 WSL이거나 탐색 지연이 없는 로컬 NTFS이면 최대 8개 worker로 복사합니다. 검증 PC(SATA SSD C:, 7200 rpm HDD D:, WSL Ubuntu)에서 작은 파일 600개는 C:→D: 46.7초가 2.3초로, C:→C: 4.6초가 0.34초로 줄었습니다. 파일 2,051개 트리는 162.5초가 17.5초로, 작은 파일 300개는 WSL로 4.4초가 0.7초로, WSL에서 10.1초가 2.0초로 줄었습니다. HDD의 큰 파일 속도는 이전과 같습니다.
+
+**복사 작업**은 복사한 크기와 속도를 바로 보여 주고, 읽기 전용 크기 확인이 끝나면 전체 크기와 남은 시간을 표시합니다. **문제 항목만**은 실패했거나 확인이 필요한 항목만 보여 줍니다.
+
+복사한 파일을 하나씩 강제로 쓰지 않으므로, 복사 중이나 복사 직후에 갑자기 전원이 꺼지면 완료로 기록된 파일이 비어 있거나 일부만 복사되어 있을 수 있으며 기록만으로는 어느 파일인지 알 수 없습니다. 원본은 그대로입니다. 복사된 대상을 삭제하거나 새 폴더를 대상으로 지정한 뒤 다시 복사하세요. 기존 파일 건너뛰기로 다시 복사하면 손상된 파일이 그대로 남습니다. 1.5.3은 1.6.0의 복사 기록을 손상된 진단 기록으로 표시하며 재실행하거나 데이터를 바꾸지 않습니다.
+
+[1.6.0 패키지·배포 검증](docs/release-1.6.0-validation.md).
 
 ## 1.5.3 프로젝트 탭 유형과 순서
 
@@ -97,6 +107,6 @@ Windows 산출 경로는 src-tauri/target/release/bundle/nsis/입니다. 빌드�
 - [사용·복구 안내](docs/user-guide.md)
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
-- [의존성 목록](docs/dependency-licenses-1.5.3.md), [원문 고지 모음](docs/third-party-license-texts.md)
+- [의존성 목록](docs/dependency-licenses-1.6.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
 ProjectPane 소유 코드·문서는 MIT입니다. 제3자 코드·아이콘·SDK·설치 도구에는 각각의 원래 조건이 적용됩니다.
