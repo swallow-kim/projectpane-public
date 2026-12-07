@@ -1,7 +1,11 @@
 //! P2 enumeration. A folder is listed with `FileIdBothDirectoryInfo` on its
 //! pinned handle, and each child is opened relative to that handle with an
 //! identity check, instead of a by-path open that walks every ancestor.
-use super::{capture_source, guarded_io, phase_probe::timed};
+use super::{
+    capture_source, guarded_io,
+    phase_probe::timed,
+    volume_profile::{VolumeKind, VolumeProfile},
+};
 use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
 use std::{
     fs::{self, DirEntry, File, ReadDir},
@@ -12,8 +16,8 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES},
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_GENERIC_READ, FILE_ID_BOTH_DIR_INFO,
-        FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_READ, FileIdBothDirectoryInfo,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_GENERIC_READ,
+        FILE_ID_BOTH_DIR_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_READ, FileIdBothDirectoryInfo,
         FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
     },
 };
@@ -274,14 +278,43 @@ fn by_path(entry: std::io::Result<DirEntry>) -> Result<ListedChild, Fault> {
     })
 }
 
+/// Whether `open_child` holds a child to the file ID its listing gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListedIds {
+    /// The opened child must have the listed ID.
+    Enforced,
+    /// The listed ID is not compared with the opened child's.
+    Unverified,
+}
+impl ListedIds {
+    /// `Enforced` for a source on local NTFS or WSL only; see `open_child`.
+    pub fn for_source(source: Option<VolumeProfile>) -> Self {
+        match source.map(|profile| profile.kind) {
+            Some(VolumeKind::LocalNtfs | VolumeKind::Wsl) => Self::Enforced,
+            Some(VolumeKind::Other) | None => Self::Unverified,
+        }
+    }
+}
+
 /// Opens a listed child of `parent` (the pinned handle of `parent_source`).
-/// A child with a file ID is opened relative to `parent` and must have that
-/// ID, the parent's volume and the listed directory bit. A child without one
-/// takes today's by-path open.
+/// A child with a file ID is opened relative to `parent` and must be on the
+/// parent's volume, have the listed directory bit and a nonzero file index.
+/// A child without one takes today's by-path open.
+///
+/// With `ListedIds::Enforced` the opened child must also have the listed ID,
+/// which catches a child swapped between the listing and the open. Only local
+/// NTFS and WSL sources get it: there the listing's FileId is the nFileIndex
+/// the open returns (the WSL source copy in the release gate checks WSL). On
+/// ReFS and Dev Drive (128-bit IDs), SMB, FAT/exFAT and undetected volumes
+/// that equality is unverified, and a provider that disagreed would fail
+/// every child, making the whole source uncopyable where 1.5.3 copied it.
+/// Those sources get `Unverified`, which keeps the volume, directory-bit and
+/// nonzero-index checks: at least the by-path guarantees 1.5.3 had.
 pub(super) fn open_child(
     parent: &File,
     parent_source: &OperationSource,
     child: &ListedChild,
+    ids: ListedIds,
 ) -> Result<(OperationSource, File), Fault> {
     // A name with a separator or `..` must never resolve below or above `parent`.
     validate_leaf_name(&child.name)?;
@@ -302,18 +335,8 @@ pub(super) fn open_child(
         guarded_io::open_named(parent, &name, FILE_GENERIC_READ, FILE_SHARE_READ)
             .and_then(|file| guarded_io::info(&file).map(|info| (file, info)))
     )?;
-    let file_index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    if file_index == 0 {
-        return Err(Fault::new(FaultCode::UnsupportedProvider));
-    }
-    let folder = child.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-    if info.dwVolumeSerialNumber != parent_source.volume
-        || file_index != child.file_id
-        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != folder
-    {
-        return Err(Fault::new(FaultCode::StaleRequest));
-    }
-    let kind = if folder {
+    let file_index = opened_identity(&info, parent_source, child, ids)?;
+    let kind = if child.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         EntryKind::Folder
     } else {
         EntryKind::File
@@ -327,4 +350,26 @@ pub(super) fn open_child(
         },
         file,
     ))
+}
+
+/// `open_child`'s checks of a child opened by ID, from the opened handle's
+/// `info`. Returns the child's file index.
+pub(super) fn opened_identity(
+    info: &BY_HANDLE_FILE_INFORMATION,
+    parent_source: &OperationSource,
+    child: &ListedChild,
+    ids: ListedIds,
+) -> Result<u64, Fault> {
+    let file_index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if file_index == 0 {
+        return Err(Fault::new(FaultCode::UnsupportedProvider));
+    }
+    let folder = child.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    if info.dwVolumeSerialNumber != parent_source.volume
+        || (ids == ListedIds::Enforced && file_index != child.file_id)
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != folder
+    {
+        return Err(Fault::new(FaultCode::StaleRequest));
+    }
+    Ok(file_index)
 }

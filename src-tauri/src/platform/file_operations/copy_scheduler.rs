@@ -14,7 +14,7 @@
 //! calls, and a sink never waits on the engine, so `stop` waits at most for
 //! the sink calls already in flight.
 use super::{
-    child_listing::{ListedChild, open_child},
+    child_listing::{ListedChild, ListedIds, open_child},
     copy_batch::{
         BATCH_HANDLE_LIMIT, CreatedFolder, Entry, INTENT_BATCH_LIMIT, INTENT_BATCH_WINDOW,
         Prepared, TargetFolder, aborted, apply_entry, finalize_folder, prepare_entry,
@@ -1234,16 +1234,18 @@ fn prepare_child(
     let listed = listed.map_err(|error| (error, None))?;
     let target = Path::new(&folder.target.path).join(&listed.name);
     let target = path_text(&target).map_err(|error| (error, None))?;
-    let (child, input) = open_child(&folder.pin, &folder.source, &listed).map_err(|error| {
-        let source = Path::new(&folder.source.path).join(&listed.name);
-        let failed = path_text(&source).ok().map(|source| ItemOutcome {
-            source: source.to_owned(),
-            destination: Some(target.to_owned()),
-            status: ItemStatus::Failed,
-            hresult: E_FAIL,
-        });
-        (error, failed)
-    })?;
+    let ids = ListedIds::for_source(plan.source);
+    let (child, input) =
+        open_child(&folder.pin, &folder.source, &listed, ids).map_err(|error| {
+            let source = Path::new(&folder.source.path).join(&listed.name);
+            let failed = path_text(&source).ok().map(|source| ItemOutcome {
+                source: source.to_owned(),
+                destination: Some(target.to_owned()),
+                status: ItemStatus::Failed,
+                hresult: E_FAIL,
+            });
+            (error, failed)
+        })?;
     if child.kind == EntryKind::Folder && depth >= MAX_DEPTH {
         return Err((Fault::new(FaultCode::ResourceLimit), None));
     }

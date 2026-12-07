@@ -2,10 +2,14 @@
 //! pinned parent, with an identity check instead of an ancestor walk.
 use super::{
     capture_source,
-    child_listing::{FAIL_FIRST_QUERY, ListedChild, Listing, by_path_fallback, open_child},
+    child_listing::{
+        FAIL_FIRST_QUERY, ListedChild, ListedIds, Listing, by_path_fallback, open_child,
+        opened_identity,
+    },
     copy_root,
     phase_probe::{Phase, Session},
     stream_copy::E_FAIL,
+    volume_profile::{VolumeKind, VolumeProfile},
 };
 use crate::domain::{
     Fault, FaultCode,
@@ -21,8 +25,8 @@ use std::{
     sync::{Mutex, atomic::AtomicBool},
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
 };
 
 /// A %TEMP% folder `parent` with its canonical identity.
@@ -234,9 +238,134 @@ fn open_child_rejects_a_swapped_child() {
     fs::rename(f.child("a.txt"), f.child("a.old")).unwrap();
     fs::write(f.child("a.txt"), b"replacement").unwrap();
     assert_eq!(
-        open_child(&folder, &f.parent, &listed).unwrap_err().code,
+        open_child(&folder, &f.parent, &listed, ListedIds::Enforced)
+            .unwrap_err()
+            .code,
         FaultCode::StaleRequest
     );
+}
+
+/// `name` as its parent lists it, but with a listed ID one off from the ID its
+/// open returns, as a provider whose listing and open disagree would list it.
+fn mismatched(f: &Fixture, folder: &File, name: &str) -> ListedChild {
+    let mut listed = f.listed(folder, name);
+    listed.file_id = listed.file_id.wrapping_add(1);
+    assert_ne!(listed.file_id, 0);
+    listed
+}
+
+#[test]
+fn enforced_ids_reject_a_mismatched_listed_id() {
+    let f = Fixture::new();
+    fs::write(f.child("a.txt"), b"bytes").unwrap();
+    let folder = f.open();
+    let listed = mismatched(&f, &folder, "a.txt");
+    assert_eq!(
+        open_child(&folder, &f.parent, &listed, ListedIds::Enforced)
+            .unwrap_err()
+            .code,
+        FaultCode::StaleRequest
+    );
+}
+
+#[test]
+fn unverified_ids_open_a_child_whose_listed_id_differs() {
+    let f = Fixture::new();
+    fs::write(f.child("a.txt"), b"bytes").unwrap();
+    let folder = f.open();
+    let listed = mismatched(&f, &folder, "a.txt");
+    let (source, _pin) = open_child(&folder, &f.parent, &listed, ListedIds::Unverified).unwrap();
+    // The source carries the opened child's own identity, not the listed ID.
+    assert_eq!(
+        source,
+        capture_source(f.child("a.txt").to_str().unwrap()).unwrap()
+    );
+}
+
+#[test]
+fn both_modes_reject_a_directory_bit_or_volume_mismatch() {
+    let f = Fixture::new();
+    fs::write(f.child("a.txt"), b"bytes").unwrap();
+    fs::create_dir(f.child("d")).unwrap();
+    let folder = f.open();
+    let mut elsewhere = f.parent.clone();
+    elsewhere.volume ^= 1;
+    for ids in [ListedIds::Enforced, ListedIds::Unverified] {
+        // A file listed as a folder, and a folder listed as a file.
+        let mut file = f.listed(&folder, "a.txt");
+        file.attributes |= FILE_ATTRIBUTE_DIRECTORY;
+        let mut subfolder = f.listed(&folder, "d");
+        subfolder.attributes &= !FILE_ATTRIBUTE_DIRECTORY;
+        for listed in [&file, &subfolder] {
+            assert_eq!(
+                open_child(&folder, &f.parent, listed, ids)
+                    .unwrap_err()
+                    .code,
+                FaultCode::StaleRequest,
+                "{ids:?} {}",
+                listed.name
+            );
+        }
+        // The parent's recorded volume is not the one the child opens on.
+        let listed = f.listed(&folder, "a.txt");
+        assert_eq!(
+            open_child(&folder, &elsewhere, &listed, ids)
+                .unwrap_err()
+                .code,
+            FaultCode::StaleRequest,
+            "{ids:?}"
+        );
+    }
+}
+
+/// No local volume returns file index 0, so the opened handle's info is built.
+#[test]
+fn a_zero_file_index_is_an_unsupported_provider_in_both_modes() {
+    let f = Fixture::new();
+    let listed = ListedChild {
+        name: "a.txt".to_owned(),
+        file_id: 7,
+        attributes: FILE_ATTRIBUTE_ARCHIVE,
+        size: 5,
+    };
+    let info = BY_HANDLE_FILE_INFORMATION {
+        dwFileAttributes: FILE_ATTRIBUTE_ARCHIVE,
+        dwVolumeSerialNumber: f.parent.volume,
+        ..Default::default()
+    };
+    for ids in [ListedIds::Enforced, ListedIds::Unverified] {
+        assert_eq!(
+            opened_identity(&info, &f.parent, &listed, ids)
+                .unwrap_err()
+                .code,
+            FaultCode::UnsupportedProvider,
+            "{ids:?}"
+        );
+    }
+}
+
+#[test]
+fn listed_ids_are_enforced_only_on_local_ntfs_and_wsl_sources() {
+    let profile = |kind| {
+        Some(VolumeProfile {
+            kind,
+            serial: 1,
+            seek_penalty: Some(false),
+        })
+    };
+    assert_eq!(
+        ListedIds::for_source(profile(VolumeKind::LocalNtfs)),
+        ListedIds::Enforced
+    );
+    assert_eq!(
+        ListedIds::for_source(profile(VolumeKind::Wsl)),
+        ListedIds::Enforced
+    );
+    assert_eq!(
+        ListedIds::for_source(profile(VolumeKind::Other)),
+        ListedIds::Unverified
+    );
+    assert_eq!(ListedIds::for_source(None), ListedIds::Unverified);
 }
 
 #[test]
@@ -245,7 +374,9 @@ fn reparse_children_fail_like_capture_source() {
     let (link, real) = f.junction();
     let folder = f.open();
     let listed = f.listed(&folder, "link");
-    let opened = open_child(&folder, &f.parent, &listed).unwrap_err().code;
+    let opened = open_child(&folder, &f.parent, &listed, ListedIds::Enforced)
+        .unwrap_err()
+        .code;
     let captured = capture_source(link.to_str().unwrap()).unwrap_err().code;
     assert_eq!(opened, captured);
     assert_eq!(opened, FaultCode::UnsafeReparsePoint);
@@ -289,7 +420,7 @@ fn zero_file_id_opens_by_path() {
         size: 5,
     };
     let _recorder = by_path_opens();
-    let (source, _pin) = open_child(&folder, &f.parent, &child).unwrap();
+    let (source, _pin) = open_child(&folder, &f.parent, &child, ListedIds::Enforced).unwrap();
     assert_eq!(
         source,
         capture_source(f.child("a.txt").to_str().unwrap()).unwrap()
@@ -395,7 +526,7 @@ fn unsupported_first_query_lists_by_path() {
     assert_eq!(children[0].size, 5);
     assert_ne!(children[2].attributes & FILE_ATTRIBUTE_DIRECTORY, 0);
     let _recorder = by_path_opens();
-    let (source, _pin) = open_child(&folder, &f.parent, &children[0]).unwrap();
+    let (source, _pin) = open_child(&folder, &f.parent, &children[0], ListedIds::Enforced).unwrap();
     assert_eq!(
         source,
         capture_source(f.child("a.txt").to_str().unwrap()).unwrap()
