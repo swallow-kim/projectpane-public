@@ -69,7 +69,12 @@ mod tests {
 
     #[test]
     fn the_shipped_changelog_dates_the_current_version() {
-        assert!(release_date(CHANGELOG, env!("CARGO_PKG_VERSION")).is_some());
+        assert!(
+            release_date(CHANGELOG, env!("CARGO_PKG_VERSION")).is_some(),
+            "CHANGELOG.md has no heading for {}: add `## {} — <YYYY-MM-DD>` with the release date",
+            env!("CARGO_PKG_VERSION"),
+            env!("CARGO_PKG_VERSION")
+        );
         assert!(current_window_title().starts_with(concat!(
             "ProjectPane ",
             env!("CARGO_PKG_VERSION"),
