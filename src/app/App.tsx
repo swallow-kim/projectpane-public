@@ -22,6 +22,7 @@ import { useFileTransfer } from '../features/operations/use-file-transfer';
 import { clearDropFeedback, showDropFeedback } from '../features/operations/drop-feedback';
 import { nativeDrop } from '../features/operations/native-drop';
 import { bindFocusRefresh } from '../features/explorer/focus-refresh';
+import { bindShellMenuPhase } from '../features/explorer/shell-menu-phase';
 import { bindMouseNavigation } from '../features/explorer/mouse-navigation';
 import { bindWatchRefresh } from '../features/explorer/watch-refresh';
 import { pollWatch } from '../shared/watch-ipc';
@@ -44,6 +45,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const favorites = useFavoritesStore();
   const [showFavorites, setShowFavorites] = useState(false);
   const [updatePreparing, setUpdatePreparing] = useState(false);
+  const [shellMenuPending, setShellMenuPending] = useState<{ x: number; y: number } | null>(null);
+  const shellMenuBusySeen = useRef(false);
   const [palette, setPalette] = useState<readonly PaletteItem[] | null>(null);
   const panes = useRef<Array<PaneHandle | null>>([]);
   const active = useRef<number | null>(null);
@@ -106,6 +109,21 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     return () => { disposed = true; unlisten.forEach(stop => stop()); clearDropFeedback(); };
   }, [transferTarget]);
   useEffect(() => { clearDropFeedback(); }, [projects.toolbar.selectedId, projects.busy, transfer.busy, fileAction]);
+  const changeShellMenuPending = useCallback((at: { x: number; y: number } | null) => { shellMenuBusySeen.current = false; setShellMenuPending(at); }, []);
+  useEffect(() => {
+    if (transfer.busy) shellMenuBusySeen.current = true;
+    else if (shellMenuBusySeen.current) { shellMenuBusySeen.current = false; setShellMenuPending(null); }
+  }, [transfer.busy]);
+  useEffect(() => {
+    if (!shellMenuPending) return;
+    const timer = window.setTimeout(() => setShellMenuPending(null), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [shellMenuPending]);
+  useEffect(() => {
+    if (!desktop) return;
+    const binding = bindShellMenuPhase(listen, phase => { if (phase !== 'preparing') setShellMenuPending(null); });
+    return () => binding.dispose();
+  }, []);
   const refreshBusy = useRef(false);
   const watchEnabled = useRef(false);
   const [watchFailed, setWatchFailed] = useState(false);
@@ -203,6 +221,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
 
   return <FavoritesContext.Provider value={favorites}><main onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => event.preventDefault()}>
+    {shellMenuPending && <div className="shell-menu-pending" role="status" style={{ left: shellMenuPending.x, top: shellMenuPending.y }}>{t("Windows 메뉴 준비 중…", "Preparing the Windows menu…")}</div>}
     {desktop && <OperationCloseDialog updating={updatePreparing} />}
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
     {palette && <QuickPalette items={palette} dismiss={() => setPalette(null)} run={runPalette} />}
@@ -238,7 +257,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     <div className="explorer-workspace" id="project-workspace" role={desktop && projects.available ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
     <div inert={projects.busy} className={`panes layout-${layout}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) 0px minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout === 4 ? `minmax(min-content, ${rows}fr) 0px minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath}
-        restored={restored?.[pane]} onWorkspaceChange={projects.capture} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer}
+        restored={restored?.[pane]} onWorkspaceChange={projects.capture} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { active.current = pane; projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}
       {layout === 4 && <Splitter axis="rows" value={rows} change={setRows} />}

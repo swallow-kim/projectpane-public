@@ -32,7 +32,8 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending }: {
+  readonly onShellMenuPending?: (at: { x: number; y: number } | null) => void;
   readonly transfer?: FileTransfer;
   readonly fileActionsAvailable?: boolean;
   readonly onFileAction?: (draft: FileActionDraft) => void;
@@ -159,6 +160,19 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     const selection = captureSelection();
     if (selection) transfer?.exportNative(selection, action, action === 'relative_path' ? projectRoot ?? location.path : null);
   };
+  const openNativeMenu = (at: { x: number; y: number }, entryId?: string) => {
+    if (!filesReady || composition.current || transfer?.busy) return false;
+    const selection = captureSelection(entryId);
+    if (!selection || selection.entryIds.length < 1 || selection.entryIds.length > 128) return false;
+    onShellMenuPending?.(at);
+    transfer?.exportNative(selection, 'context_menu', null);
+    return true;
+  };
+  const focusedRowPoint = () => {
+    const list = content.current?.querySelector<HTMLElement>('[role="listbox"]');
+    const bounds = (list?.querySelector('[data-focused="true"]') ?? list)?.getBoundingClientRect();
+    return bounds ? { x: bounds.left + 16, y: bounds.top + 16 } : { x: 16, y: 16 };
+  };
   const requestFileAction = (kind: FileActionKind) => {
     if (!filesReady || composition.current || (kind === 'recycle' && !recycleEligible)) return;
     try {
@@ -219,11 +233,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       {!synthetic && location.path && (!watchablePath(location.path) || unavailableWatch === watchKey)
         && <div className="listing-feedback" role="status">{t("이 폴더는 자동 갱신 없이 표시됩니다. F5 또는 앱으로 돌아와 목록을 갱신하세요.", "This folder does not refresh automatically. Press F5 or return to the app to refresh the list.")}</div>}
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
-        typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)}
+        typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? [
           { label: t("열기", "Open"), disabled: !filesSteady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId); } },
           { label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !filesSteady || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('reveal') },
-          { label: t("Windows 메뉴", "Windows menu"), description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply."), disabled: !filesSteady || transfer?.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('context_menu') },
+          { label: t("Windows 메뉴", "Windows menu"), description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly."), disabled: !filesSteady || transfer?.busy || !location.position.selected.size || location.position.selected.size > 128, run: at => { openNativeMenu(at ?? focusedRowPoint()); } },
           { label: t("절대경로 복사", "Copy absolute path"), description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('absolute_path') },
           { label: projectRoot ? t("상대경로 복사 (프로젝트 루트 기준)", "Copy relative path (project root)") : t("상대경로 복사 (현재 폴더 기준)", "Copy relative path (current folder)"), description: t('{base} 기준: {path} · 여러 항목은 한 줄씩 복사합니다.', 'Relative to {base}: {path} · One item per line.', { base: projectRoot ? t('프로젝트 루트', 'project root') : t('현재 패널 폴더', 'current pane folder'), path: projectRoot ?? location.path }), disabled: !filesSteady || !location.path || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('relative_path') },
           { label: t("Windows에 복사", "Copy to Windows clipboard"), disabled: !filesSteady || !location.position.selected.size, run: () => nativeAction('clipboard') },

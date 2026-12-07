@@ -17,8 +17,9 @@ import './marquee.css';
 import { filterTypingKey } from './filter-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
 
-export function FileList({ pane, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter }: {
+export function FileList({ pane, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter }: {
   readonly typeFilter?: (key: string) => boolean;
+  readonly onNativeMenu?: (at: { x: number; y: number }, entryId?: string) => boolean;
   readonly onBack?: () => void;
   readonly eraseFilter?: () => boolean;
   readonly cancelTransfer?: () => boolean;
@@ -52,12 +53,12 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
   latestMenuActions.current = menuActions;
   // A menu item chosen over retained rows runs once the refresh swaps in, as
   // the item of the same label in the menu rebuilt from the fresh snapshot.
-  const runMenuAction = useCallback((action: FileMenuAction) => {
-    if (!listing.state.refreshing) { action.run(); return; }
+  const runMenuAction = useCallback((action: FileMenuAction, at: { x: number; y: number }) => {
+    if (!listing.state.refreshing) { action.run(at); return; }
     void listing.settled(SETTLE_WAIT_MS).then(ready => {
       if (!ready) return;
       const latest = latestMenuActions.current?.find(item => item.label === action.label);
-      if (latest && !latest.disabled) latest.run();
+      if (latest && !latest.disabled) latest.run(at);
     });
   }, [listing]);
   const initialized = useRef(position.focusedId !== null);
@@ -87,6 +88,11 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
     initialized.current = true;
     onPosition(current => ({ ...current, selected: new Set([firstEntry.id]), focusedId: firstEntry.id, anchorId: firstEntry.id }));
   }, [firstEntry, count, onPosition, position]);
+  const focusedRowPoint = () => {
+    const element = scroller.current?.querySelector('[data-focused="true"]') ?? scroller.current;
+    const bounds = element?.getBoundingClientRect();
+    return bounds ? { x: bounds.left + 16, y: bounds.top + 16 } : null;
+  };
   const activate = (id: string, name?: string) => { if (!synthetic && !composing() && !selection.pending) onActivate(id, name); };
   const focusedName = (id: string) => {
     const entry = listing.cache.row(position.focusedIndex);
@@ -159,9 +165,8 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
         if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
           if (menuActions && menuReady && !selection.pending) {
             event.preventDefault();
-            const element = scroller.current?.querySelector('[data-focused="true"]') ?? scroller.current;
-            const bounds = element?.getBoundingClientRect();
-            if (bounds) setMenu({ x: bounds.left + 16, y: bounds.top + 16 });
+            const at = focusedRowPoint();
+            if (at && !(event.ctrlKey && event.shiftKey && event.key === 'F10' && onNativeMenu?.(at))) setMenu(at);
           }
           return;
         }
@@ -215,7 +220,9 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
               if (!entry || !menuReady || selection.pending) return;
               onPosition(current => ({ ...current, selected: current.selected.has(entry.id) ? current.selected : new Set([entry.id]),
                 focusedId: entry.id, focusedIndex: row.index, anchorId: current.selected.has(entry.id) ? current.anchorId : entry.id }));
-              setMenu({ x: event.clientX, y: event.clientY });
+              const at = { x: event.clientX, y: event.clientY };
+              if (event.shiftKey && onNativeMenu?.(at, entry.id)) return;
+              setMenu(at);
             }}
             aria-posinset={row.index + 1} aria-setsize={count} className="file-row" key={row.key}
             data-entry-id={entry?.id} data-focused={entry?.id === position.focusedId}
