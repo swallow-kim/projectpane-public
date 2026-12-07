@@ -198,20 +198,52 @@ impl TreeMoveProgress {
         }
         // Reject newly observed directory data before returning control to the
         // Shell's remaining recursion/cleanup. No application-side deletion.
+        if self.check_remaining_folders(roots, descendants).is_err() {
+            context.state.borrow_mut().report.evidence.outcomes_complete = false;
+            return Err(E_ABORT.into());
+        }
+        Ok(())
+    }
+    /// Every folder the Shell has not finished must still be the planned
+    /// directory without directory streams. A folder the Shell created at the
+    /// target and has since removed at the source is settled once everything
+    /// below it was relocated: nothing remains there to inspect.
+    pub(super) fn check_remaining_folders(
+        &self,
+        roots: &[OperationSource],
+        descendants: &[OperationSource],
+    ) -> Result<(), Fault> {
+        let state = self.0.borrow();
         for folder in roots
             .iter()
             .chain(descendants)
-            .filter(|s| s.kind == EntryKind::Folder && !self.0.borrow().moved.contains(&s.path))
+            .filter(|s| s.kind == EntryKind::Folder && !state.moved.contains(&s.path))
         {
-            if recheck(folder)
-                .and_then(|_| move_tree::no_directory_streams(&folder.path))
-                .is_err()
-            {
-                context.state.borrow_mut().report.evidence.outcomes_complete = false;
-                return Err(E_ABORT.into());
+            let settled = state.pending.contains_key(&folder.path)
+                && std::fs::symlink_metadata(&folder.path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                && descendants
+                    .iter()
+                    .filter(|s| {
+                        s.path != folder.path && Path::new(&s.path).starts_with(&folder.path)
+                    })
+                    .all(|s| state.moved.contains(&s.path) || state.pending.contains_key(&s.path));
+            if !settled {
+                recheck(folder)?;
+                move_tree::no_directory_streams(&folder.path)?;
             }
         }
         Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn mark_pending(&self, source: &OperationSource, target: OperationSource) {
+        let mut state = self.0.borrow_mut();
+        state.created.insert(target.path.clone(), target.clone());
+        state.pending.insert(source.path.clone(), target);
+    }
+    #[cfg(test)]
+    pub(super) fn mark_moved(&self, source: &OperationSource) {
+        self.0.borrow_mut().moved.insert(source.path.clone());
     }
     pub fn finish(&self, context: &SinkContext) {
         let pending = self.0.borrow();

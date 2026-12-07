@@ -331,3 +331,170 @@ fn native_tree_move_cancellation_and_new_directory_stream_after_first_item_prese
         assert!(folder.exists());
     }
 }
+
+#[tokio::test]
+#[ignore = "explicit C/D synthetic fixture required"]
+async fn native_tree_move_with_populated_sibling_subfolders_completes_both_directions() {
+    let fixture = Fixture::new();
+    let (c, d) = fixture.paths();
+    let names = [
+        "sub1/a.txt",
+        "sub1/deep/c.txt",
+        "sub2/b.txt",
+        "한글 폴더/d.txt",
+        "top.txt",
+    ];
+    let folder = c.join("tree");
+    for name in names {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, name.as_bytes()).unwrap();
+    }
+    fs::create_dir(folder.join("empty")).unwrap();
+    for (from, to) in [(&c, &d), (&d, &c)] {
+        let folder = from.join("tree");
+        let report = run(plan(&[&folder], to).unwrap(), false).await.unwrap();
+        eprintln!("sibling move report: {report:?}");
+        assert_eq!(report.status(), OperationStatus::Succeeded);
+        assert_eq!(report.counts.changed, 11);
+        assert_eq!(report.counts.unknown, 0);
+        assert!(report.evidence.outcomes_complete && report.evidence.perform_succeeded);
+        assert!(!folder.exists());
+        for name in names {
+            assert_eq!(
+                fs::read(to.join("tree").join(name)).unwrap(),
+                name.as_bytes()
+            );
+        }
+        assert!(to.join("tree/empty").is_dir());
+    }
+}
+
+#[tokio::test]
+#[ignore = "explicit C/D synthetic fixture required"]
+async fn native_tree_move_of_two_root_folders_completes() {
+    let fixture = Fixture::new();
+    let (c, d) = fixture.paths();
+    for name in ["first/a.txt", "second/b.txt"] {
+        let file = c.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, name.as_bytes()).unwrap();
+    }
+    let (first, second) = (c.join("first"), c.join("second"));
+    let report = run(plan(&[&first, &second], &d).unwrap(), false)
+        .await
+        .unwrap();
+    eprintln!("two root move report: {report:?}");
+    assert_eq!(report.status(), OperationStatus::Succeeded);
+    assert_eq!(report.counts.changed, 4);
+    assert!(!first.exists() && !second.exists());
+    assert_eq!(fs::read(d.join("first/a.txt")).unwrap(), b"first/a.txt");
+    assert_eq!(fs::read(d.join("second/b.txt")).unwrap(), b"second/b.txt");
+}
+
+struct Remaining {
+    _dir: tempfile::TempDir,
+    root: OperationSource,
+    sub1: OperationSource,
+    a: OperationSource,
+    sub2: OperationSource,
+    b: OperationSource,
+}
+impl Remaining {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        for name in ["sub1/a.txt", "sub2/b.txt"] {
+            fs::create_dir_all(tree.join(name).parent().unwrap()).unwrap();
+            fs::write(tree.join(name), name.as_bytes()).unwrap();
+        }
+        let source = |name: &str| capture_source(tree.join(name).to_str().unwrap()).unwrap();
+        Self {
+            root: capture_source(tree.to_str().unwrap()).unwrap(),
+            sub1: source("sub1"),
+            a: source("sub1/a.txt"),
+            sub2: source("sub2"),
+            b: source("sub2/b.txt"),
+            _dir: dir,
+        }
+    }
+    fn check(
+        &self,
+        progress: &move_tree_sink::TreeMoveProgress,
+    ) -> Result<(), crate::domain::Fault> {
+        progress.check_remaining_folders(
+            std::slice::from_ref(&self.root),
+            &[
+                self.sub1.clone(),
+                self.a.clone(),
+                self.sub2.clone(),
+                self.b.clone(),
+            ],
+        )
+    }
+}
+
+#[test]
+fn settled_pending_folder_removed_by_shell_is_not_a_violation() {
+    let fixture = Remaining::new();
+    let progress = move_tree_sink::TreeMoveProgress::default();
+    fixture.check(&progress).unwrap();
+    progress.mark_pending(&fixture.sub1, fixture.root.clone());
+    progress.mark_moved(&fixture.a);
+    fs::remove_dir_all(&fixture.sub1.path).unwrap();
+    fixture.check(&progress).unwrap();
+}
+
+#[test]
+fn removed_folder_with_unmoved_children_is_a_violation() {
+    let fixture = Remaining::new();
+    let progress = move_tree_sink::TreeMoveProgress::default();
+    progress.mark_pending(&fixture.sub1, fixture.root.clone());
+    fs::remove_dir_all(&fixture.sub1.path).unwrap();
+    assert!(fixture.check(&progress).is_err());
+}
+
+#[test]
+fn removed_folder_the_shell_never_created_is_a_violation() {
+    let fixture = Remaining::new();
+    let progress = move_tree_sink::TreeMoveProgress::default();
+    progress.mark_moved(&fixture.b);
+    fs::remove_dir_all(&fixture.sub2.path).unwrap();
+    assert!(fixture.check(&progress).is_err());
+}
+
+#[test]
+fn present_folder_with_directory_stream_is_a_violation() {
+    let fixture = Remaining::new();
+    let progress = move_tree_sink::TreeMoveProgress::default();
+    progress.mark_pending(&fixture.sub1, fixture.root.clone());
+    progress.mark_moved(&fixture.a);
+    fs::write(format!("{}:extra", fixture.sub1.path), b"directory ADS").unwrap();
+    assert!(fixture.check(&progress).is_err());
+    fs::write(format!("{}:extra", fixture.sub2.path), b"directory ADS").unwrap();
+    fs::remove_file(format!("{}:extra", fixture.sub1.path)).unwrap();
+    assert!(fixture.check(&progress).is_err());
+}
+
+#[test]
+fn directory_stream_is_still_caught_after_a_sibling_settled() {
+    let fixture = Remaining::new();
+    let progress = move_tree_sink::TreeMoveProgress::default();
+    progress.mark_pending(&fixture.sub1, fixture.root.clone());
+    progress.mark_moved(&fixture.a);
+    fs::remove_dir_all(&fixture.sub1.path).unwrap();
+    fixture.check(&progress).unwrap();
+    fs::write(format!("{}:extra", fixture.sub2.path), b"directory ADS").unwrap();
+    assert!(fixture.check(&progress).is_err());
+}
+
+#[test]
+fn pending_folder_replaced_by_a_file_is_a_violation() {
+    let fixture = Remaining::new();
+    let progress = move_tree_sink::TreeMoveProgress::default();
+    progress.mark_pending(&fixture.sub1, fixture.root.clone());
+    progress.mark_moved(&fixture.a);
+    fs::remove_dir_all(&fixture.sub1.path).unwrap();
+    fs::write(&fixture.sub1.path, b"impostor").unwrap();
+    assert!(fixture.check(&progress).is_err());
+}
