@@ -283,6 +283,7 @@ fn identity(source: HANDLE) -> Option<(u32, u64)> {
 ///   `remove_target` removed this call's target (`removed_unchecked`),
 ///   `Unknown` otherwise.
 /// - FILE_EXISTS and ALREADY_EXISTS name someone else's item: `Failed`.
+///   Under skip-existing `apply_entry` records them `Skipped` instead.
 /// - Anything else is `Unknown` when a target is present and `Failed` when
 ///   none is, with `E_CHANGED_STATE` for a changed source and `E_ABORT` for a
 ///   cancel. Ask `falls_back_to_byte_loop` first: its row is not an outcome.

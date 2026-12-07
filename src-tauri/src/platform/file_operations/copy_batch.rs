@@ -58,6 +58,9 @@ pub(super) struct Prepared {
     copyfile2: bool,
     /// The run's destination is WSL (9P), which lists no named streams.
     destination_wsl: bool,
+    /// The copy skips existing targets: a name collision at create is
+    /// recorded `Skipped`, as an occupied target at the probe is.
+    skip_existing: bool,
 }
 impl Prepared {
     /// Source handles this entry pins: the primary stream and each named stream.
@@ -140,6 +143,7 @@ pub(super) fn prepare_entry(
         streams,
         copyfile2,
         destination_wsl: matches!(plan.destination, Some(d) if d.kind == VolumeKind::Wsl),
+        skip_existing,
     }))
 }
 
@@ -173,6 +177,20 @@ fn stopped(
         outcome: outcome(source, target_path, status, hresult),
         folder: None,
         error: Some(error),
+    }
+}
+
+/// Under skip-existing, the create met an existing name after the intent was
+/// durable. Two names that differ only in letter case both pass the probe and
+/// collide here, as can an item created since the probe. The item is skipped
+/// with no change, as an occupied target at the probe is: a folder is not
+/// entered, the existing item is not touched, and the copy goes on. Without
+/// skip-existing the collision fails the item and stops the copy.
+fn skipped_at_create(source: &OperationSource, target_path: &str) -> Applied {
+    Applied {
+        outcome: outcome(source, target_path, ItemStatus::Skipped, 0),
+        folder: None,
+        error: None,
     }
 }
 
@@ -232,6 +250,9 @@ fn apply_copyfile2(
             copy2_outcome(&result, removed, true)
         }
         // Someone else's item: never probed, never removed.
+        HRESULT_FILE_EXISTS | HRESULT_ALREADY_EXISTS if entry.skip_existing => {
+            return skipped_at_create(source, target_path);
+        }
         HRESULT_FILE_EXISTS | HRESULT_ALREADY_EXISTS => copy2_outcome(&result, false, true),
         _ => {
             let present = timed!(
@@ -321,6 +342,7 @@ fn apply_bytes(
         mut input,
         basic,
         mut streams,
+        skip_existing,
         ..
     } = entry;
     if let Err(error) = cancelled(cancel) {
@@ -331,7 +353,10 @@ fn apply_bytes(
         guarded_io::create(&parent.handle, &name, folder)
     ) {
         Ok(file) => file,
-        // A racing collision is not a proven skip. No mutation was made.
+        Err(error) if skip_existing && error.code == FaultCode::DestinationExists => {
+            return skipped_at_create(&source, &target_path);
+        }
+        // No mutation was made.
         Err(error) => return stopped(&source, &target_path, ItemStatus::Failed, E_FAIL, error),
     };
     let mut copied_streams = Vec::new();

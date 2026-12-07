@@ -656,6 +656,37 @@ fn intent_less_skip_and_failure_are_accepted_while_others_are_pending() {
         }
     );
 }
+/// Under skip-existing a name collision at create records `Skipped` for an
+/// intent that is already durable; the reader pairs it like any outcome, so
+/// the root's RootDone that follows is accepted.
+#[test]
+fn a_skipped_outcome_resolves_its_pending_intent() {
+    let (temp, jobs, source, target) = fixture();
+    let header = schema_2_header("skipped-at-create", "capture", 1, &target);
+    let a = destination(&header, "a");
+    let sa = source.join("a").to_str().unwrap().to_owned();
+    write_job(
+        &jobs.directory,
+        &header,
+        &[
+            intent(&sa, &a),
+            outcome(&sa, Some(&a), ItemStatus::Skipped),
+            Event::RootDone,
+        ],
+    );
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let snapshot = reopened.snapshot("skipped-at-create").unwrap();
+    assert!(snapshot.journal_saved);
+    assert_eq!(snapshot.roots_completed, 1);
+    assert_eq!(
+        snapshot.counts,
+        Counts {
+            skipped: 1,
+            ..Counts::default()
+        }
+    );
+}
 #[test]
 fn duplicate_pending_destination_is_corrupt() {
     let (temp, jobs, source, target) = fixture();

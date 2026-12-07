@@ -3,9 +3,10 @@
 //! first failure stops new intents, and roots finish in capture order.
 use super::{
     capture_source,
+    copy_file2::{COPYFILE2_MIN_BYTES, HRESULT_FILE_EXISTS},
     copy_scheduler::{CopySink, EnginePlan, RunStats, copy_roots_with, detect_plan},
     stream_copy::{E_ABORT, E_FAIL, apply_basic, read_basic},
-    volume_profile::{VolumeKey, VolumeKind},
+    volume_profile::{VolumeKey, VolumeKind, VolumeProfile},
 };
 use crate::domain::{
     Fault, FaultCode,
@@ -886,4 +887,202 @@ fn detect_plan_for_temp_to_temp_uses_local_ntfs_profiles() {
     assert_eq!(plan.destination.unwrap().kind, VolumeKind::LocalNtfs);
     assert_eq!(plan.source.unwrap().kind, VolumeKind::LocalNtfs);
     assert!([1, 8].contains(&plan.workers), "workers {}", plan.workers);
+}
+
+/// Makes `occupant` right after an intent batch naming `source` is recorded,
+/// so that item's create meets a name collision after its intent, as the
+/// later of two names that differ only in letter case meets the earlier one.
+struct OccupyAfterIntent<'s> {
+    inner: &'s RecordingSink<'s>,
+    source: String,
+    occupant: PathBuf,
+    folder: bool,
+}
+
+impl CopySink for OccupyAfterIntent<'_> {
+    fn intents(&self, batch: &[(&str, &str)]) -> Result<(), Fault> {
+        self.inner.intents(batch)?;
+        if batch.iter().any(|&(source, _)| source == self.source) {
+            if self.folder {
+                fs::create_dir(&self.occupant).unwrap();
+            } else {
+                fs::write(&self.occupant, b"occupant").unwrap();
+            }
+        }
+        Ok(())
+    }
+    fn outcome(&self, item: ItemOutcome) -> Result<(), Fault> {
+        self.inner.outcome(item)
+    }
+    fn root_done(&self, index: u64) -> Result<(), Fault> {
+        self.inner.root_done(index)
+    }
+}
+
+/// What `leaf` is in the case-collision fixture.
+#[derive(Clone, Copy)]
+enum Leaf {
+    /// A small file, copied by the byte loop.
+    File,
+    /// A file of `COPYFILE2_MIN_BYTES`, copied by CopyFile2.
+    Large,
+    /// A folder holding `inner.txt`.
+    Folder,
+}
+
+/// Copies folder `X` = {a.txt, `leaf`, c.txt} with local NTFS profiles while
+/// the upper-case spelling of `leaf` appears in the target right after
+/// `leaf`'s intent.
+fn copy_into_case_collision(skip: bool, leaf: &str, kind: Leaf) -> CaseCollision {
+    let f = Fixture::new();
+    f.write("X\\a.txt", b"a");
+    let (relative, bytes) = match kind {
+        Leaf::File => (leaf.to_owned(), b"leaf".to_vec()),
+        Leaf::Large => (leaf.to_owned(), vec![7; COPYFILE2_MIN_BYTES as usize]),
+        Leaf::Folder => (format!("{leaf}\\inner.txt"), b"inner".to_vec()),
+    };
+    f.write(&format!("X\\{relative}"), &bytes);
+    f.write("X\\c.txt", b"c");
+    let root = f.source("X");
+    let source = text(&Path::new(&root.path).join(leaf));
+    let occupant = PathBuf::from(f.copied(&format!("X\\{}", leaf.to_uppercase())));
+    let recording = RecordingSink::default();
+    let sink = OccupyAfterIntent {
+        inner: &recording,
+        source: source.clone(),
+        occupant: occupant.clone(),
+        folder: matches!(kind, Leaf::Folder),
+    };
+    let ntfs = VolumeProfile {
+        kind: VolumeKind::LocalNtfs,
+        serial: 1,
+        seek_penalty: Some(false),
+    };
+    let local = |_: &OperationSource| {
+        (
+            Some(VolumeKey::new("test", 0)),
+            EnginePlan {
+                workers: 1,
+                source: Some(ntfs),
+                destination: Some(ntfs),
+            },
+        )
+    };
+    let (result, _) = copy_roots_with(
+        &mut std::iter::once(Ok::<_, Fault>(root)),
+        &f.target,
+        None,
+        skip,
+        &AtomicBool::new(false),
+        &sink,
+        &local,
+    );
+    let records = recording.records();
+    // The collision came after the leaf's intent.
+    assert!(
+        intents(&records)
+            .iter()
+            .any(|(_, pairs)| pairs.iter().any(|(named, _)| *named == source)),
+        "{records:?}"
+    );
+    CaseCollision {
+        target: f.copied(&format!("X\\{leaf}")),
+        root: f.copied("X"),
+        source,
+        occupant,
+        result,
+        records,
+        _f: f,
+    }
+}
+
+struct CaseCollision {
+    _f: Fixture,
+    /// The copied `X`.
+    root: String,
+    source: String,
+    /// Where the leaf was to be copied.
+    target: String,
+    occupant: PathBuf,
+    result: Result<(), Fault>,
+    records: Vec<Recorded>,
+}
+
+impl CaseCollision {
+    /// The leaf's (status, HRESULT); it has exactly one outcome.
+    fn leaf(&self) -> (ItemStatus, i32) {
+        let found: Vec<_> = outcomes(&self.records)
+            .into_iter()
+            .filter(|(_, item)| item.source == self.source)
+            .map(|(_, item)| {
+                assert_eq!(item.destination.as_deref(), Some(self.target.as_str()));
+                (item.status, item.hresult)
+            })
+            .collect();
+        let [found] = found[..] else {
+            panic!("{:?}", self.records);
+        };
+        found
+    }
+    /// Every outcome other than the leaf's is `Changed`.
+    fn others_changed(&self) -> bool {
+        outcomes(&self.records)
+            .iter()
+            .filter(|(_, item)| item.source != self.source)
+            .all(|(_, item)| item.status == ItemStatus::Changed)
+    }
+}
+
+/// Under skip-existing, a name collision at create, after the intent, skips
+/// the item with no change and the copy goes on, as 1.5.3 skipped the second
+/// of two names that differ only in letter case.
+#[test]
+fn skip_records_a_create_time_collision_as_skipped_and_continues() {
+    for (leaf, kind) in [("b.txt", Leaf::File), ("b.bin", Leaf::Large)] {
+        let run = copy_into_case_collision(true, leaf, kind);
+        run.result.as_ref().unwrap();
+        assert!(replay(&run.records, std::slice::from_ref(&run.root)).is_empty());
+        assert_eq!(run.leaf(), (ItemStatus::Skipped, 0), "{leaf}");
+        assert!(run.others_changed(), "{:?}", run.records);
+        assert_eq!(fs::read(&run.occupant).unwrap(), b"occupant", "{leaf}");
+        assert_eq!(fs::read(Path::new(&run.root).join("c.txt")).unwrap(), b"c");
+    }
+}
+
+/// A skipped folder is not entered, as a skip at probe time is not.
+#[test]
+fn skip_records_a_create_time_folder_collision_as_skipped_without_entering_it() {
+    let run = copy_into_case_collision(true, "b", Leaf::Folder);
+    run.result.as_ref().unwrap();
+    assert!(replay(&run.records, std::slice::from_ref(&run.root)).is_empty());
+    assert_eq!(run.leaf(), (ItemStatus::Skipped, 0));
+    assert!(run.others_changed(), "{:?}", run.records);
+    assert_eq!(fs::read_dir(&run.occupant).unwrap().count(), 0);
+    assert_eq!(fs::read(Path::new(&run.root).join("c.txt")).unwrap(), b"c");
+}
+
+/// Under fail-on-existing the same collision still fails the item with
+/// DestinationExists and stops the copy.
+#[test]
+fn fail_still_stops_on_a_create_time_collision() {
+    for (leaf, kind, hresult) in [
+        ("b.txt", Leaf::File, E_FAIL),
+        ("b.bin", Leaf::Large, HRESULT_FILE_EXISTS),
+        ("b", Leaf::Folder, E_FAIL),
+    ] {
+        let run = copy_into_case_collision(false, leaf, kind);
+        assert_eq!(
+            run.result.as_ref().unwrap_err().code,
+            FaultCode::DestinationExists,
+            "{leaf}"
+        );
+        assert!(replay(&run.records, std::slice::from_ref(&run.root)).is_empty());
+        assert_eq!(run.leaf(), (ItemStatus::Failed, hresult), "{leaf}");
+        assert!(!Path::new(&run.root).join("c.txt").exists(), "{leaf}");
+        if matches!(kind, Leaf::Folder) {
+            assert_eq!(fs::read_dir(&run.occupant).unwrap().count(), 0);
+        } else {
+            assert_eq!(fs::read(&run.occupant).unwrap(), b"occupant", "{leaf}");
+        }
+    }
 }

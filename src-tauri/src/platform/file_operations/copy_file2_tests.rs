@@ -13,7 +13,7 @@ use super::{
     copy_scheduler::{EnginePlan, copy_roots_with},
     copy_scheduler_tests::{Recorded, RecordingSink, replay},
     guarded_io,
-    stream_copy::{E_ABORT, StreamDescription, apply_basic, read_basic, stream_inventory},
+    stream_copy::{E_ABORT, E_FAIL, StreamDescription, apply_basic, read_basic, stream_inventory},
     volume_profile::{VolumeKind, VolumeProfile},
 };
 use crate::domain::{
@@ -22,6 +22,7 @@ use crate::domain::{
 };
 use std::{
     cell::Cell,
+    collections::HashMap,
     env,
     fs::{self, File, OpenOptions},
     io,
@@ -836,6 +837,118 @@ fn wsl_target_rejects_stream_sources_before_intent_and_copies_plain_files() {
         .collect();
     assert_eq!(names, ["plain.txt"]);
     assert!(names.iter().all(|name| !name.contains('\u{F03A}')));
+    fs::remove_dir_all(&guard.0).unwrap();
+    assert_absent(guard.0.to_str().unwrap());
+}
+
+/// The case users meet with Linux kernel headers such as `xt_CONNMARK.h` and
+/// `xt_connmark.h`: a WSL folder whose children differ only in letter case,
+/// copied to Windows with the production planner (byte loop for the small
+/// pair, CopyFile2 for the large pair, and a folder pair). Under skip-existing
+/// the later of each pair is skipped and the copy finishes, as in 1.5.3;
+/// under fail-on-existing the later one fails and the copy stops.
+#[test]
+#[ignore = "needs PROJECTPANE_WSL_FIXTURE_PARENT"]
+fn wsl_case_only_siblings_skip_under_skip_and_stop_a_fail_copy() {
+    let parent = env::var("PROJECTPANE_WSL_FIXTURE_PARENT")
+        .expect("set PROJECTPANE_WSL_FIXTURE_PARENT to a folder under \\wsl.localhost");
+    let child = Path::new(&parent).join(format!(
+        "projectpane-case-pair-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&child).unwrap();
+    let guard = RemoveOnDrop(child);
+    let headers = guard.0.join("headers");
+    fs::create_dir(&headers).unwrap();
+    let large = pattern(COPYFILE2_MIN_BYTES as usize + 17);
+    for (name, bytes) in [
+        ("xt_CONNMARK.h", b"upper".to_vec()),
+        ("xt_connmark.h", b"lower".to_vec()),
+        ("BIG.bin", large.clone()),
+        ("big.bin", large.clone()),
+    ] {
+        fs::write(headers.join(name), bytes).unwrap();
+    }
+    for name in ["Dir", "dir"] {
+        fs::create_dir(headers.join(name)).unwrap();
+        fs::write(headers.join(name).join("inner.txt"), name).unwrap();
+    }
+    assert_eq!(
+        fs::read_dir(&headers).unwrap().count(),
+        6,
+        "the fixture needs a case-sensitive Linux folder"
+    );
+    let source = capture_source(headers.to_str().unwrap()).unwrap();
+    for skip in [true, false] {
+        let local = tempfile::tempdir().unwrap();
+        let destination = capture_source(local.path().to_str().unwrap()).unwrap();
+        let sink = RecordingSink::default();
+        let result = copy_roots(
+            &mut std::iter::once(Ok::<_, Fault>(source.clone())),
+            &destination,
+            None,
+            skip,
+            &AtomicBool::new(false),
+            &sink,
+        );
+        let records = sink.records();
+        let root = text(&Path::new(&destination.path).join("headers"));
+        assert!(replay(&records, std::slice::from_ref(&root)).is_empty());
+        // The outcomes of each case pair's members, by lower-case name.
+        let mut pairs: HashMap<String, Vec<(ItemStatus, i32)>> = HashMap::new();
+        for record in &records {
+            if let Recorded::Outcome(item) = record
+                && Path::new(&item.source).parent() == Some(Path::new(&source.path))
+            {
+                let leaf = Path::new(&item.source).file_name().unwrap();
+                pairs
+                    .entry(leaf.to_str().unwrap().to_lowercase())
+                    .or_default()
+                    .push((item.status, item.hresult));
+            }
+        }
+        if skip {
+            result.unwrap();
+            assert_eq!(pairs.len(), 3, "{records:?}");
+            for (name, statuses) in &pairs {
+                let skipped = statuses
+                    .iter()
+                    .filter(|&&status| status == (ItemStatus::Skipped, 0))
+                    .count();
+                let changed = statuses
+                    .iter()
+                    .filter(|&&(status, _)| status == ItemStatus::Changed)
+                    .count();
+                assert_eq!(skipped, 1, "{name}: {statuses:?}");
+                assert_eq!(changed + skipped, statuses.len(), "{name}: {statuses:?}");
+            }
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+            assert_eq!(fs::read(Path::new(&root).join("big.bin")).unwrap(), large);
+        } else {
+            assert_eq!(result.unwrap_err().code, FaultCode::DestinationExists);
+            let failed: Vec<_> = pairs
+                .values()
+                .flatten()
+                .filter(|(status, hresult)| {
+                    *status == ItemStatus::Failed && [E_FAIL, HRESULT_FILE_EXISTS].contains(hresult)
+                })
+                .collect();
+            // Another pair's collision may already be in flight when the
+            // first one stops the copy.
+            assert!(!failed.is_empty(), "{records:?}");
+            assert!(
+                pairs
+                    .values()
+                    .flatten()
+                    .all(|(status, _)| *status != ItemStatus::Skipped),
+                "{records:?}"
+            );
+        }
+    }
     fs::remove_dir_all(&guard.0).unwrap();
     assert_absent(guard.0.to_str().unwrap());
 }
