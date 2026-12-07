@@ -78,7 +78,7 @@ async fn missing_subscription_is_isolated_and_not_reopened_when_other_paths_chan
     std::fs::create_dir(&missing_path).unwrap();
     tick().await;
     let next = hub.poll(vec![missing.clone(), path.clone()]).await.unwrap();
-    assert_eq!((next.changed, next.unavailable), (2, 1));
+    assert_eq!((next.changed, next.unavailable), (0, 1));
     std::fs::write(root.path().join("healthy.txt"), b"still live").unwrap();
     tick().await;
     let next = hub.poll(vec![missing.clone(), path.clone()]).await.unwrap();
@@ -88,5 +88,66 @@ async fn missing_subscription_is_isolated_and_not_reopened_when_other_paths_chan
     tick().await;
     let retried = hub.poll(vec![missing]).await.unwrap();
     assert_eq!((retried.changed, retried.unavailable), (1, 0));
+    hub.close();
+}
+
+fn dir() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_owned();
+    (dir, path)
+}
+
+#[tokio::test]
+async fn retained_path_is_not_revalidated_when_another_pane_navigates() {
+    let (_a, a) = dir();
+    let (_b, b) = dir();
+    let (_c, c) = dir();
+    let hub = hub();
+    assert_eq!(hub.poll(vec![a.clone(), b]).await.unwrap().changed, 0b11);
+    tick().await;
+    assert_eq!(hub.poll(vec![a, c]).await.unwrap().changed, 0b10);
+    hub.close();
+}
+
+#[tokio::test]
+async fn retained_path_keeps_quiet_when_its_slot_shifts() {
+    let (_a, a) = dir();
+    let (_b, b) = dir();
+    let hub = hub();
+    assert_eq!(hub.poll(vec![a, b.clone()]).await.unwrap().changed, 0b11);
+    tick().await;
+    assert_eq!(hub.poll(vec![b]).await.unwrap().changed, 0);
+    hub.close();
+}
+
+#[tokio::test]
+async fn duplicate_new_paths_are_both_revalidated() {
+    let (_a, a) = dir();
+    let (_c, c) = dir();
+    let hub = hub();
+    assert_eq!(hub.poll(vec![a.clone()]).await.unwrap().changed, 0b1);
+    tick().await;
+    assert_eq!(
+        hub.poll(vec![a, c.clone(), c]).await.unwrap().changed,
+        0b110
+    );
+    hub.close();
+}
+
+#[tokio::test]
+async fn change_on_a_retained_path_surfaces_on_the_next_poll() {
+    let (a_dir, a) = dir();
+    let (_b, b) = dir();
+    let (_c, c) = dir();
+    let hub = hub();
+    assert_eq!(hub.poll(vec![a.clone(), b]).await.unwrap().changed, 0b11);
+    std::fs::write(a_dir.path().join("new.txt"), b"x").unwrap();
+    tick().await;
+    assert_eq!(
+        hub.poll(vec![a.clone(), c.clone()]).await.unwrap().changed,
+        0b10
+    );
+    tick().await;
+    assert_eq!(hub.poll(vec![a, c]).await.unwrap().changed, 0b01);
     hub.close();
 }

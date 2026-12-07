@@ -81,9 +81,11 @@ impl WatchHub {
                     .generation
                     .checked_add(1)
                     .ok_or_else(|| Fault::new(FaultCode::ResourceLimit))?;
+                let admitted = admitted_mask(&state.paths, &paths);
                 worker.replace(state.generation, paths.clone()).await?;
-                // Revalidate once after admission to cover the listing-before-watch gap.
-                (1u8 << paths.len()) - 1
+                // Revalidate once after admission, only for newly watched paths, to cover the
+                // listing-before-watch gap.
+                admitted
             } else {
                 worker.poll().await?
             }
@@ -116,5 +118,27 @@ impl WatchHub {
             session.stop().await?;
         }
         Ok(())
+    }
+}
+
+/// Bit per position of `next` whose path value was not in `previous`.
+fn admitted_mask(previous: &[String], next: &[String]) -> u8 {
+    next.iter()
+        .enumerate()
+        .filter(|(_, path)| !previous.contains(path))
+        .fold(0u8, |mask, (index, _)| mask | (1u8 << index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::admitted_mask;
+
+    #[test]
+    fn only_newly_admitted_paths_are_marked() {
+        let s = |v: &[&str]| v.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(admitted_mask(&[], &s(&["a", "b"])), 0b11);
+        assert_eq!(admitted_mask(&s(&["a", "b"]), &s(&["a", "c"])), 0b10);
+        assert_eq!(admitted_mask(&s(&["a", "b"]), &s(&["b"])), 0);
+        assert_eq!(admitted_mask(&s(&["a"]), &s(&["a", "c", "c"])), 0b110);
     }
 }
