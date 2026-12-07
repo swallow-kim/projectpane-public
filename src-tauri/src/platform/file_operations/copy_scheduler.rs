@@ -1031,12 +1031,15 @@ impl<'r> Engine<'r> {
             let index = {
                 let mut state = self.lock();
                 // Two roots in flight never share a target, so two pending
-                // intents never share a destination.
+                // intents never share a destination. A done root keeps its
+                // target until its RootDone is written: the reader rejects a
+                // RootDone while an intent at or inside that target is
+                // pending, which a later root with the same target would have
+                // if the target were removed meanwhile. This wait cannot
+                // deadlock: the done slot leaves once every earlier root is
+                // done, and no earlier root waits for this later one.
                 let blocked = state.roots.len() >= ROOT_WINDOW
-                    || state
-                        .roots
-                        .iter()
-                        .any(|slot| !slot.done && slot.target == checked.target);
+                    || state.roots.iter().any(|slot| slot.target == checked.target);
                 if blocked {
                     // In the same critical section as the check, so the slot
                     // that unblocks it cannot be missed.

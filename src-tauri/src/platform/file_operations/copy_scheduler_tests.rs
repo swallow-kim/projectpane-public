@@ -581,6 +581,108 @@ fn same_leaf_roots_never_share_a_pending_destination() {
     assert_eq!(fs::read(&target).unwrap(), b"one");
 }
 
+/// Holds root 0's folder create at its outcome, so root 1's RootDone waits
+/// behind it. Root 1's outcome removes its target, as an external delete
+/// would, so a root 2 with the same target finds no occupied target. An
+/// intent batch naming root 2 is held until RootDone(1) is written. The waits
+/// are bounded so a scheduler that orders things differently finishes.
+struct DeferredRootDone<'s> {
+    inner: &'s RecordingSink<'s>,
+    folder: String,
+    first: String,
+    second: String,
+    target: String,
+    seen: Mutex<Seen>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Seen {
+    folder_held: bool,
+    second_intent: bool,
+    first_done: bool,
+}
+
+impl DeferredRootDone<'_> {
+    fn wait_for(&self, until: impl Fn(&Seen) -> bool, limit: Duration) {
+        let seen = self.seen.lock().unwrap();
+        drop(
+            self.changed
+                .wait_timeout_while(seen, limit, |seen| !until(seen))
+                .unwrap(),
+        );
+    }
+}
+
+impl CopySink for DeferredRootDone<'_> {
+    fn intents(&self, batch: &[(&str, &str)]) -> Result<(), Fault> {
+        self.inner.intents(batch)?;
+        if batch.contains(&(self.second.as_str(), self.target.as_str())) {
+            self.seen.lock().unwrap().second_intent = true;
+            self.changed.notify_all();
+            self.wait_for(|seen| seen.first_done, Duration::from_secs(30));
+        }
+        Ok(())
+    }
+    fn outcome(&self, item: ItemOutcome) -> Result<(), Fault> {
+        if item.source == self.folder
+            && item.status == ItemStatus::Changed
+            && !std::mem::replace(&mut self.seen.lock().unwrap().folder_held, true)
+        {
+            // A scheduler that blocks root 2 never writes its intent here.
+            self.wait_for(|seen| seen.second_intent, Duration::from_secs(3));
+        }
+        if item.source == self.first && item.status == ItemStatus::Changed {
+            fs::remove_file(&self.target).unwrap();
+        }
+        self.inner.outcome(item)
+    }
+    fn root_done(&self, index: u64) -> Result<(), Fault> {
+        self.inner.root_done(index)?;
+        if index == 1 {
+            self.seen.lock().unwrap().first_done = true;
+            self.changed.notify_all();
+        }
+        Ok(())
+    }
+}
+
+/// A done root keeps blocking a later root with the same target until its
+/// RootDone is written. Otherwise, after that target is deleted externally,
+/// the later root's intent can still be pending at the earlier RootDone, and
+/// the reader rejects a healthy journal.
+#[test]
+fn a_done_root_blocks_a_same_target_root_until_its_root_done() {
+    let f = Fixture::new();
+    f.write("Y\\inside.txt", b"inside");
+    f.write("a\\f.txt", b"one");
+    f.write("b\\f.txt", b"two");
+    let roots = [f.source("Y"), f.source("a\\f.txt"), f.source("b\\f.txt")];
+    let target = f.copied("f.txt");
+    let recording = RecordingSink::default();
+    let sink = DeferredRootDone {
+        inner: &recording,
+        folder: roots[0].path.clone(),
+        first: roots[1].path.clone(),
+        second: roots[2].path.clone(),
+        target: target.clone(),
+        seen: Mutex::default(),
+        changed: Condvar::new(),
+    };
+    let (result, _) = f.copy(&roots, 2, &AtomicBool::new(false), &sink);
+    result.unwrap();
+    let records = recording.records();
+    assert!(replay(&records, &[f.copied("Y"), target.clone(), target.clone()]).is_empty());
+    assert_eq!(fs::read(&target).unwrap(), b"two");
+    assert_eq!(
+        root_done(&records)
+            .iter()
+            .map(|&(_, index)| index)
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+}
+
 #[test]
 fn many_file_roots_share_intent_batches() {
     let recording = RecordingSink::default();
