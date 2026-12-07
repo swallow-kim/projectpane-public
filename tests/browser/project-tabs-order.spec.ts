@@ -231,6 +231,11 @@ test('obsolete classification replies cannot overwrite a newly edited root', asy
 
 test('desktop pointer drag works with mouse movement and leaves the active tab selected', async ({ page }) => {
   await setup(page);
+  await expect(tab(page, 'alpha')).toHaveAttribute('data-root-kind', 'windows');
+  await expect(tab(page, 'beta')).toHaveAttribute('data-root-kind', 'windows');
+  // The fixture's unsupported watcher adds a notice asynchronously above the tabs.
+  // Wait for that layout change before capturing pointer coordinates.
+  await expect(page.locator('.notice').filter({ hasText: 'F5' })).toBeVisible();
   const source = await tab(page, 'alpha').boundingBox(), target = await tab(page, 'beta').boundingBox();
   if (!source || !target) throw new Error('Expected visible tabs');
   await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
