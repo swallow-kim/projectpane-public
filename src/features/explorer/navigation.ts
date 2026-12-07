@@ -115,9 +115,15 @@ export function moveTab(pane: PaneState, id: string, direction: -1 | 1): PaneSta
 export function rememberPosition(tab: ExplorerTab, position: ListPosition): ExplorerTab {
   return { ...tab, history: tab.history.map((location, index) => index === tab.cursor ? { ...location, position } : location) };
 }
-export function navigateTab(tab: ExplorerTab, path: string): ExplorerTab {
+export function entryIdForName(name: string): string {
+  let id = 'w-';
+  for (let index = 0; index < name.length; index++) id += name.charCodeAt(index).toString(16).padStart(4, '0');
+  return id;
+}
+export function navigateTab(tab: ExplorerTab, path: string, focusId?: string): ExplorerTab {
   if (currentLocation(tab).path === path) return { ...tab, draft: path };
-  let history = [...tab.history.slice(0, tab.cursor + 1), { path, position: emptyPosition() }];
+  const position = focusId === undefined ? emptyPosition() : { ...emptyPosition(), selected: new Set([focusId]), focusedId: focusId, anchorId: focusId, scrollId: focusId };
+  let history = [...tab.history.slice(0, tab.cursor + 1), { path, position }];
   const bytes = (locations: readonly Location[]) => locations.reduce((sum, item) => sum + new TextEncoder().encode(item.path).byteLength, 0);
   while (history.length > 1 && (history.length > MAX_HISTORY || bytes(history) > MAX_HISTORY_BYTES)) history = history.slice(1);
   return { ...tab, draft: path, history, cursor: history.length - 1, view: { ...tab.view, filter: '' } };
@@ -144,4 +150,11 @@ export function parentPath(path: string): string | null {
   if (clean.length < root.length) return null;
   const parent = clean.slice(0, clean.lastIndexOf('\\'));
   return parent.length < root.length ? root : parent;
+}
+export function upTarget(path: string): { path: string; focusId: string } | null {
+  const parent = parentPath(path);
+  if (parent === null) return null;
+  const clean = path.replace(/[\\/]+$/, '');
+  const name = clean.slice(Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/')) + 1);
+  return name ? { path: parent, focusId: entryIdForName(name) } : null;
 }

@@ -22,6 +22,7 @@ import { useFileTransfer } from '../features/operations/use-file-transfer';
 import { clearDropFeedback, showDropFeedback } from '../features/operations/drop-feedback';
 import { nativeDrop } from '../features/operations/native-drop';
 import { bindFocusRefresh } from '../features/explorer/focus-refresh';
+import { bindMouseNavigation } from '../features/explorer/mouse-navigation';
 import { bindWatchRefresh } from '../features/explorer/watch-refresh';
 import { pollWatch } from '../shared/watch-ipc';
 import { listen } from '@tauri-apps/api/event';
@@ -183,6 +184,11 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       window.removeEventListener('keydown', keydown);
     };
   }, [layout, projects.busy]);
+
+  useEffect(() => {
+    const binding = bindMouseNavigation(window, document, (pane, delta) => panes.current[pane ?? active.current ?? 0]?.shortcut(delta < 0 ? 'back' : 'forward'), () => !document.querySelector('dialog[open]'));
+    return () => binding.dispose();
+  }, []);
 
   const changeLayout = (count: LayoutCount) => {
     if (count > layout && projects.rootPath) {

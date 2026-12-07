@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addTab, closeTab, createPane, currentLocation, moveTab, navigateTab, parentPath, rememberPosition, travelTab, updateTab, protectTab, reopenTab } from './navigation';
+import { addTab, closeTab, createPane, currentLocation, moveTab, navigateTab, entryIdForName, upTarget, parentPath, rememberPosition, travelTab, updateTab, protectTab, reopenTab } from './navigation';
 
 describe('independent navigation state', () => {
   it('protects closing only and reopens fresh state with view, never selection or old history', () => {
@@ -79,5 +79,19 @@ describe('independent navigation state', () => {
     expect(parentPath('\\\\?\\UNC\\server\\share\\child')).toBe('\\\\?\\UNC\\server\\share\\');
     expect(parentPath('https://example.com/path')).toBe(null);
     expect(parentPath('/tmp/child')).toBe('/tmp');
+  });
+});
+
+describe('going up', () => {
+  it('entry ids match the worker encoding', () => {
+    expect(entryIdForName('가a')).toBe('w-ac000061');
+  });
+  it('going up focuses the folder that was left', () => {
+    expect(upTarget('C:\\a\\b')).toEqual({ path: 'C:\\a', focusId: 'w-0062' });
+    expect(upTarget('C:\\')).toBeNull();
+    const next = navigateTab(createPane('C:\\a\\b').tabs[0]!, 'C:\\a', 'w-0062');
+    const position = next.history[next.cursor]!.position;
+    expect([...position.selected]).toEqual(['w-0062']);
+    expect([position.focusedId, position.anchorId, position.scrollId]).toEqual(['w-0062', 'w-0062', 'w-0062']);
   });
 });

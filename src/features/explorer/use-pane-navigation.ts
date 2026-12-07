@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { resolveNavigationPath } from './navigation-path';
 import { desktop } from '../../shared/ipc';
 import { toFaultCode, type FaultCode } from '../../shared/fault';
-import { addTab, closeTab, createPane, currentLocation, emptyPosition, navigateTab, parentPath, rememberPosition, travelTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
+import { addTab, closeTab, createPane, currentLocation, emptyPosition, navigateTab, upTarget, rememberPosition, travelTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
 import { useListing } from './use-listing';
 import { reopenTab, protectTab, initializePaneRoot } from './navigation';
 
@@ -34,14 +34,14 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     const active = value.tabs.find(item => item.id === value.activeId);
     return active ? updateTab(value, change(active)) : value;
   });
-  const navigate = (nextPath: string) => {
+  const navigate = (nextPath: string, focusId?: string) => {
     if (!desktop || source !== 'real' || !nextPath) return;
     try { nextPath = resolveNavigationPath(nextPath, projectRoot); }
     catch { setActionError('invalid_path'); return; }
     setActionError(null);
     if (nextPath === path) { listing.refresh(path, id, view.current); return; }
     listing.stop();
-    update(value => navigateTab(value, nextPath));
+    update(value => navigateTab(value, nextPath, focusId));
   };
   const viewRequest = useRef(0);
   const changeView = (next: TabView) => {
@@ -75,7 +75,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     reopen: () => setState(reopenTab),
     protect: () => setState(value => protectTab(value, value.activeId)),
     travel: (delta: -1 | 1) => update(value => travelTab(value, delta)),
-    up: () => { const parent = parentPath(path); if (parent) navigate(parent); },
+    up: () => { const target = upTarget(path); if (target) navigate(target.path, target.focusId); },
     reload: () => { if (desktop && source === 'real' && path && visible) listing.refresh(path, id, view.current); },
   };
 }

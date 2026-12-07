@@ -187,7 +187,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
         event.preventDefault();
         if (!composition.current) nav.navigate(tab.draft);
       }}>
-        <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+←)", "Back (Alt+←)")} disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)}><ArrowLeft size={15} aria-hidden="true" /></button>
+        <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace)", "Back (Alt+← · Backspace)")} disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)}><ArrowLeft size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→)", "Forward (Alt+→)")} disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)}><ArrowRight size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={t("상위 폴더", "Up one level")} title={t("상위 폴더 (Alt+↑)", "Up one level (Alt+↑)")} disabled={!canNavigate || parentPath(location.path) === null} onClick={nav.up}><ArrowUp size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || !location.path} onClick={nav.reload}><RotateCw size={14} aria-hidden="true" /></button>
@@ -207,7 +207,6 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} canPaste={Boolean(transfer?.clipboard)} transfer={transferAction} />}
       </div>
-      {tab.history.length >= 32 && <div className="history-limit" role="status">{t("탐색 기록 최대 32개 · 이전 기록은 자동 정리됩니다.", "Up to 32 navigation history entries · Older entries are removed automatically.")}</div>}
       {nav.actionError && <div className="listing-feedback" role="alert">{faultMessage(nav.actionError)}</div>}
       {tabNotice && <div className="listing-feedback" role="status">{t(...tabNotice)}</div>}
       {nav.state.selectionLimited && <div className="listing-feedback" role="alert">{t("선택 상태 한도에 도달했습니다. 기존 선택을 해제하거나 탭을 닫은 뒤 다시 시도하세요.", "The selection state limit has been reached. Clear an existing selection or close a tab, then try again.")}</div>}
@@ -215,7 +214,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       {!synthetic && location.path && (!watchablePath(location.path) || unavailableWatch === watchKey)
         && <div className="listing-feedback" role="status">{t("이 폴더는 자동 갱신 없이 표시됩니다. F5 또는 앱으로 돌아와 목록을 갱신하세요.", "This folder does not refresh automatically. Press F5 or return to the app to refresh the list.")}</div>}
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
-        typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false}
+        typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)}
         menuActions={canNavigate ? [
           { label: t("열기", "Open"), disabled: !filesReady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId); } },
           { label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !filesReady || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('reveal') },

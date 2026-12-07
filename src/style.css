@@ -64,7 +64,7 @@ button:not(:disabled):hover { background: var(--active); }
 .tab-item [role=tab] { max-width: 160px; overflow: hidden; text-overflow: ellipsis; border-radius: 5px 0 0 5px; }
 .tab-item [aria-selected=true] { background: var(--active); border-color: var(--accent); }
 .tab-item .tab-close { border-radius: 0 5px 5px 0; padding-inline: 6px; }
-.tab-limit, .history-limit { color: var(--muted); font-size: 10px; }
+.tab-limit { color: var(--muted); font-size: 10px; }
 .history-limit { padding: 4px 8px; }
 .navigation-toolbar { flex-shrink: 0; overflow-x: auto; }
 .navigation-toolbar button { flex-shrink: 0; padding: 4px 8px; }

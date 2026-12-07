@@ -84,3 +84,13 @@ pub(super) fn decode(id: &str) -> Result<OsString, Fault> {
     }
     Ok(name)
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_utf16_units_as_four_hex_digits() {
+        assert_eq!(encode(OsStr::new("가a")), "w-ac000061");
+    }
+}

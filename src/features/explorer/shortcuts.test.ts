@@ -60,3 +60,7 @@ it('cycles only visible panes after a layout reduction', () => {
   expect(targetPane(3, 'address', 1)).toBe(0);
   expect(targetPane(0, 'next', 1)).toBe(0);
 });
+
+it('does not treat Backspace as a window-wide shortcut', () => {
+  expect(paneShortcut({ ...key, key: 'Backspace', keyCode: 8 }, false)).toBeNull();
+});

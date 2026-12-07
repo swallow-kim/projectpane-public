@@ -3,7 +3,7 @@ import { ArrowDownAZ, ArrowUpAZ } from 'lucide-react';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import type { TabView } from './navigation';
 
-export type ViewToolbarHandle = { typeFilter: (key: string) => boolean };
+export type ViewToolbarHandle = { typeFilter: (key: string) => boolean; eraseFilter: () => boolean };
 
 export function ViewToolbar({ pane, view, disabled, change, ref, returnToList }: {
   readonly ref?: Ref<ViewToolbarHandle>;
@@ -37,6 +37,14 @@ export function ViewToolbar({ pane, view, disabled, change, ref, returnToList }:
     // its normal caret/selection behavior.
     placeCaret.current = true;
     setFilter(key); commitFilter(key);
+    input.current.focus({ preventScroll: true });
+    return true;
+  },
+  eraseFilter() {
+    if (disabled || composing.current || !input.current || !filter) return false;
+    const next = Array.from(filter).slice(0, -1).join('');
+    placeCaret.current = true;
+    setFilter(next); commitFilter(next);
     input.current.focus({ preventScroll: true });
     return true;
   } }));

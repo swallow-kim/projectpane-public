@@ -17,8 +17,10 @@ import './marquee.css';
 import { filterTypingKey } from './filter-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
 
-export function FileList({ pane, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter }: {
+export function FileList({ pane, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter }: {
   readonly typeFilter?: (key: string) => boolean;
+  readonly onBack?: () => void;
+  readonly eraseFilter?: () => boolean;
   readonly cancelTransfer?: () => boolean;
   readonly nativeTransfer?: (action: 'clipboard' | 'paste') => void;
   readonly beginPointerDrag?: (event: PointerEvent, entryId: string, started: () => void) => void;
@@ -102,6 +104,13 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
         if (event.defaultPrevented || composing() || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape' && marquee.cancel()) { event.preventDefault(); event.stopPropagation(); return; }
         if (marquee.active) { event.preventDefault(); event.stopPropagation(); return; }
+        if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && visible
+          && event.target === event.currentTarget && !document.querySelector('dialog[open]')) {
+          event.preventDefault(); event.stopPropagation();
+          if (event.repeat) return;
+          if (!eraseFilter?.()) onBack?.();
+          return;
+        }
         // Redirect one printable key, including when the current filter has no
         // results. The original key's default insertion must not run twice.
         if (visible && event.target === event.currentTarget && !document.querySelector('dialog[open]')
