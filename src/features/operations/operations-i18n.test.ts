@@ -38,7 +38,7 @@ describe('file operation localization', () => {
     setLanguage('ko');
     expect(copyFallbackNotice({ code })).toContain('원본은 그대로 남습니다');
   });
-  it.each([0x80070070, 0x80070027, 0x80070005, 0x80070020, 0x80070021, 0x80270027, 0x80270028, 0x80270021, 0x80270022, 0x80270023, 0x80270024, 0x80270032, 0x80270033, 0x8027000d, 0x8027003f])('localizes HRESULT %s without changing the diagnostic code', code => {
+  it.each([0x80070070, 0x80070027, 0x80070005, 0x80070020, 0x80070021, 0x80270027, 0x80270028, 0x80270021, 0x80270022, 0x80270023, 0x80270024, 0x80270032, 0x80270033, 0x8027000d, 0x8027003f, 0x80004005, 0x80004004, 0x80000000, 0x8000000c, 0x80070050, 0x800700b7, 0x800704d3, 0x80070002, 0x80070003, 0x800700ce, 0x8007007b, 0x80070004, 0x800705aa])('localizes HRESULT %s without changing the diagnostic code', code => {
     const before = nativeResultCode(code);
     setLanguage('en');
     expect(nativeResultReason(code)).not.toMatch(/[가-힣]/);

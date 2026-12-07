@@ -15,8 +15,15 @@ it('explains the observed signed native sharing HRESULT without losing its bits'
   expect(nativeResultReason(-2144927705)).toContain('원본 파일을 다른 앱이 사용 중입니다');
 });
 
+it('explains stop, unknown-recovery and CopyFile2 codes with signed bits', () => {
+  expect(nativeResultReason(-2147483648)).toContain('결과를 확인하지 못했습니다');
+  expect(nativeResultReason(0x80004004 | 0)).toContain('취소되었거나');
+  expect(nativeResultReason(0x8000000c | 0)).toContain('원본이 바뀌어');
+  expect(nativeResultCode(-2147483648)).toBe('0x80000000');
+});
+
 it('keeps unknown codes visible without inventing a failure reason or cancellation', () => {
-  for (const code of [0, 0x270005, -2147483648, -2144927744]) {
+  for (const code of [0, 0x270005, -2144927744]) {
     expect(nativeResultReason(code)).toBeNull();
     expect(nativeResultCode(code)).toMatch(/^0x[0-9a-f]{8}$/);
   }
