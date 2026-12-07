@@ -121,6 +121,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .find(|window| window.label == "main")
                 .ok_or_else(|| io::Error::other("main_config_unavailable"))?;
             let window = tauri::WebviewWindowBuilder::from_config(app, window_config)?
+                .title(projectpane_core::domain::release::current_window_title())
                 .visible(false)
                 .on_navigation(|url| navigation::allowed(url, cfg!(debug_assertions)))
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
