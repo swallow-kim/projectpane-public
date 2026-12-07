@@ -33,6 +33,8 @@ test('a hidden real pane restores its scroll anchor after a delayed restart', as
   const list = pane.getByRole('listbox');
   await list.evaluate(element => { element.scrollTop = 70 * 26 + 7; });
   await expect(pane.locator('[data-entry-id="item-70"]')).toBeVisible();
+  // The watch-unavailable notice moves the panes down; wait for it before clicking.
+  await expect(page.getByText('자동 갱신을 사용할 수 없습니다.', { exact: false })).toBeVisible();
   await pane.locator('[data-entry-id="item-72"]').click();
   await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe((70 * 26 + 7));
   await page.getByRole('button', { name: '1패널', exact: true }).click();

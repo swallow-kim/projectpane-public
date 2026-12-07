@@ -7,6 +7,9 @@ test('all four columns resize, align with rows and persist without changing sele
   const pane = page.getByRole('region', { name: '패널 1', exact: true });
   const list = pane.getByRole('listbox');
   await expect(list.getByRole('option').first()).toBeVisible();
+  // The watch-unavailable notice moves the panes down; wait for it before
+  // measuring the handles.
+  await expect(page.getByText('자동 갱신을 사용할 수 없습니다.', { exact: false })).toBeVisible();
   const selected = await list.getByRole('option', { selected: true }).count();
   for (const label of ['이름', '유형', '크기', '수정한 날짜']) {
     const handle = pane.getByRole('separator', { name: `${label} 열 너비`, exact: true });

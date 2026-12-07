@@ -71,6 +71,9 @@ async function holdRefreshes(page: Page) {
   const list = pane.getByRole('listbox');
   await expect(list.getByRole('option')).toHaveCount(3);
   await expect(list).toHaveAttribute('aria-busy', 'false');
+  // The watch-unavailable notice moves the panes down; wait for it before any
+  // test uses pointer coordinates.
+  await expect(page.getByText('자동 갱신을 사용할 수 없습니다.', { exact: false })).toBeVisible();
   await page.evaluate(() => {
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
     const previous = bridge.invoke;
