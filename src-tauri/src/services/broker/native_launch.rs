@@ -4,7 +4,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
@@ -57,19 +57,22 @@ impl NativeLauncher {
         }
     }
 
+    /// Runs `job` once the launch leaves the queue. The job receives that moment:
+    /// the activation deadline counts from it, never from the time spent queued.
     pub(super) async fn run<T, F>(&self, deadline: Duration, job: F) -> Result<T, Fault>
     where
         T: Send + 'static,
-        F: FnOnce() -> Result<T, Fault> + Send + 'static,
+        F: FnOnce(Instant) -> Result<T, Fault> + Send + 'static,
     {
         let permit = self.admit().await?;
+        let admitted = Instant::now();
         let (sender, receiver) = oneshot::channel();
         std::thread::Builder::new()
             .name("native-open".into())
             .spawn(move || {
                 // An IPC timeout does not cancel native execution. The dedicated
                 // thread retains this permit until completion, bounding stuck calls to one.
-                let result = job();
+                let result = job(admitted);
                 drop(permit);
                 let _ = sender.send(result);
             })
@@ -93,7 +96,7 @@ mod tests {
         let (release, blocked) = std::sync::mpsc::channel();
         let pending = tokio::spawn(async move {
             pending_launcher
-                .run(Duration::from_millis(80), move || {
+                .run(Duration::from_millis(80), move |_| {
                     let _ = entered.send(());
                     blocked.recv().map_err(|_| Fault::new(FaultCode::IoError))?;
                     Ok(())
@@ -102,7 +105,7 @@ mod tests {
         });
         started.await.unwrap();
         let result = pending.await.unwrap();
-        let retry = launcher.run(Duration::from_millis(10), || Ok(())).await;
+        let retry = launcher.run(Duration::from_millis(10), |_| Ok(())).await;
         release.send(()).unwrap();
         assert_eq!(result.unwrap_err().code, FaultCode::Timeout);
         assert_eq!(retry.unwrap_err().code, FaultCode::Busy);
@@ -115,7 +118,7 @@ mod tests {
         .unwrap();
         assert!(
             launcher
-                .run(Duration::from_secs(1), || Ok(()))
+                .run(Duration::from_secs(1), |_| Ok(()))
                 .await
                 .is_ok()
         );
@@ -131,7 +134,7 @@ mod tests {
         let (entered, started) = oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
         let pending = tokio::spawn(async move {
-            held.run(Duration::from_secs(30), move || {
+            held.run(Duration::from_secs(30), move |_| {
                 let _ = entered.send(());
                 blocked.recv().map_err(|_| Fault::new(FaultCode::IoError))
             })
@@ -156,7 +159,11 @@ mod tests {
         value: usize,
     ) -> tokio::task::JoinHandle<Result<usize, Fault>> {
         let queued = launcher.clone();
-        tokio::spawn(async move { queued.run(Duration::from_secs(30), move || Ok(value)).await })
+        tokio::spawn(async move {
+            queued
+                .run(Duration::from_secs(30), move |_| Ok(value))
+                .await
+        })
     }
 
     #[tokio::test]
@@ -183,7 +190,7 @@ mod tests {
         // The queue wait is 30 seconds, so only an immediate rejection fits in one.
         let sixth = tokio::time::timeout(
             Duration::from_secs(1),
-            launcher.run(Duration::from_secs(30), || Ok(99)),
+            launcher.run(Duration::from_secs(30), |_| Ok(99)),
         )
         .await
         .expect("a full queue answers at once");
@@ -206,7 +213,7 @@ mod tests {
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed = ran.clone();
         let queued = launcher
-            .run(Duration::from_secs(30), move || {
+            .run(Duration::from_secs(30), move |_| {
                 observed.store(true, Ordering::Release);
                 Ok(())
             })
@@ -216,5 +223,28 @@ mod tests {
         release.send(()).unwrap();
         assert!(first.await.unwrap().is_ok());
         assert!(!ran.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn queued_launch_gets_its_full_deadline_once_it_leaves_the_queue() {
+        let launcher = Arc::new(NativeLauncher::new(Duration::from_secs(30)));
+        let (release, first) = hold(&launcher).await;
+        let deadline = Duration::from_millis(50);
+        let queued = launcher.clone();
+        let second = tokio::spawn(async move {
+            queued
+                .run(deadline, move |admitted| {
+                    if admitted.elapsed() >= deadline {
+                        return Err(Fault::new(FaultCode::Timeout));
+                    }
+                    Ok(())
+                })
+                .await
+        });
+        waiters_reach(&launcher, 1).await;
+        tokio::time::sleep(deadline * 2).await;
+        release.send(()).unwrap();
+        assert!(first.await.unwrap().is_ok());
+        assert!(second.await.unwrap().is_ok());
     }
 }

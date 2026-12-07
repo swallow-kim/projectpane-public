@@ -1,6 +1,5 @@
 use super::{Broker, display::DISPLAY_PAGE_SIZE};
 use crate::{domain::*, platform::activation};
-use std::time::Instant;
 
 impl Broker {
     pub async fn set_view(&self, identity: Identity, view: ListingView) -> Result<Reply, Fault> {
@@ -72,7 +71,6 @@ impl Broker {
         entry_id: String,
         owner: Option<isize>,
     ) -> Result<ActivationReply, Fault> {
-        let started = Instant::now();
         let target = self.resolve_activation(&identity, entry_id).await?;
         match target.kind {
             ActivationKind::Folder => {
@@ -86,8 +84,10 @@ impl Broker {
         }
         let slots = self.slots.clone();
         let deadline = self.deadline;
+        // A launch that waited behind another gets the full activation time
+        // from the moment it leaves the queue.
         self.native_launch
-            .run(deadline.saturating_sub(started.elapsed()), move || {
+            .run(deadline, move |admitted| {
                 let slots = slots
                     .lock()
                     .map_err(|_| Fault::new(FaultCode::InvalidState))?;
@@ -99,7 +99,7 @@ impl Broker {
                 if *current.cancelled.borrow() {
                     return Err(Fault::new(FaultCode::StaleRequest));
                 }
-                if started.elapsed() >= deadline {
+                if admitted.elapsed() >= deadline {
                     return Err(Fault::new(FaultCode::Timeout));
                 }
                 // Activation is accepted against the current snapshot here. Release
