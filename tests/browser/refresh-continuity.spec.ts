@@ -362,3 +362,16 @@ test('cancelling the refresh drops a waiting menu item and says why', async ({ p
   await expect(pane.locator('footer').getByText('실행 대기 중', { exact: false })).toHaveCount(0);
   expect(await operationCalls(page)).toEqual([]);
 });
+
+test('the Opening status stays for 1.5 seconds after a quick launch and then clears', async ({ page }) => {
+  const { list, pane } = await holdRefreshes(page, { clock: true });
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  await list.getByRole('option').nth(2).dblclick();
+  const opening = pane.locator('footer').getByText('여는 중: 파일-2.txt', { exact: true });
+  await expect(opening).toBeVisible();
+  await expect.poll(() => callsOf(page, 'activate_entry')).toEqual(['entry-2']);
+  await page.clock.runFor(1499);
+  await expect(opening).toBeVisible();
+  await page.clock.runFor(1);
+  await expect(opening).toHaveCount(0);
+});
