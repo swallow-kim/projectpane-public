@@ -1,5 +1,21 @@
 # 변경 내역
 
+## 1.6.1 — 2026-12-07
+
+- Backspace in the file list goes back to the previous folder. In the address bar and other inputs it still edits text, and with a name filter active it erases the filter first. It is ignored during IME composition and while a dialog is open.
+- The mouse back and forward buttons go back and forward in the pane under the pointer.
+- Going up to the parent folder focuses and selects the folder you came from.
+- Removed the "history limit of 32" banner from the navigation bar. The limit of 32 entries is unchanged.
+- Navigating in one pane no longer makes the other panes re-read their folders. When the set of watched folders changes, only the newly watched folders are read again.
+- Files open with the Windows default action from their own folder. This fixes file types whose default action is not "open" and programs that expect to start in the file's folder.
+- A file type with no associated program opens the Windows "Open with" dialog.
+- A second launch requested while one is in progress waits up to 3 seconds (up to 4 waiting) instead of being refused at once.
+- Launch failures now show their own messages (no associated app, cancelled, not found, no permission, still in progress, still waiting) instead of a folder-reading error.
+- The window title shows the version and release date, for example `ProjectPane 1.6.1 · 2026-12-07`. The date is read at build time from this file's version heading.
+- While a folder is refreshed in the background, a double-click or Enter is kept and opens the item when the refresh finishes (the status bar shows "Opening: <name>"), a click selects the row, the context menu stays usable and its item runs after the refresh, and the sort and filter controls stay enabled and apply after the refresh.
+- Shift+right-click on a file, or Ctrl+Shift+F10, opens the Windows shell menu directly. A "Preparing the Windows menu…" notice appears at the pointer until the menu shows.
+
+
 ## 1.6.0 — 2026-12-07
 
 - Faster copy jobs. Each copy prepares up to 64 entries at a time and records them with one shared journal sync instead of one sync per file, and copied files are no longer flushed one by one, matching Explorer. Measured on the validation PC: 600 small files from an SSD to an HDD in 2.3 s instead of 46.7 s, a 2,051-file tree in 17.5 s instead of 162.5 s, and small-file copies between Windows and WSL 80–84% faster. Large files on an HDD are unchanged.

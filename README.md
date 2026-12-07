@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current version is **1.6.0**. Download the Windows x64 installer and SHA256 checksums from the [1.6.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.6.0), published on December 7, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current source version is **1.6.1**. Until the 1.6.1 release is published, download the Windows x64 installer and SHA256 checksums from the [1.6.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.6.0), published on December 7, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
@@ -20,6 +20,12 @@ The current version is **1.6.0**. Download the Windows x64 installer and SHA256 
 - Korean and English interface options, switchable immediately from the header with a saved preference.
 
 See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts, and the [changelog](CHANGELOG.md) for version history. Most detailed guides are currently in Korean; the English README summarizes the main behavior and limitations.
+
+## 1.6.1: everyday navigation and opening files
+
+Backspace in the file list and the mouse back and forward buttons navigate history in the pane under the pointer, and going up selects the folder you came from. Navigating in one pane no longer makes the other panes re-read their folders. Files open with the Windows default action from their own folder, a file type with no associated program opens the Windows "Open with" dialog, and launch failures show their own messages. While a folder refreshes in the background, a double-click, Enter, click, context-menu item, sort or filter is kept and applied when the refresh finishes. Shift+right-click or Ctrl+Shift+F10 opens the Windows menu directly. The window title shows the version and release date.
+
+[1.6.1 validation record](docs/release-1.6.1-validation.md) (the installer, signing and updater checks are not part of it).
 
 ## 1.6.0: faster copies
 
@@ -108,6 +114,6 @@ Creating a signed installer with `npm run desktop:build` requires a separately s
 - [User and recovery guide](docs/user-guide.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-1.6.0.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-1.6.1.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons, SDKs and installer tools retain their respective licenses.
