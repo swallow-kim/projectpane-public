@@ -25,6 +25,10 @@ struct State {
     created: HashMap<String, OperationSource>,
     pending: HashMap<String, OperationSource>,
     moved: HashSet<String>,
+    /// Folders every descendant of which was moved or is pending. `moved` and
+    /// `pending` only grow, so a drained folder stays drained and its
+    /// descendants are scanned once.
+    drained: HashSet<String>,
 }
 #[derive(Clone, Default)]
 pub(super) struct TreeMoveProgress(Rc<RefCell<State>>);
@@ -213,21 +217,33 @@ impl TreeMoveProgress {
         roots: &[OperationSource],
         descendants: &[OperationSource],
     ) -> Result<(), Fault> {
-        let state = self.0.borrow();
+        let mut state = self.0.borrow_mut();
+        let State {
+            pending,
+            moved,
+            drained,
+            ..
+        } = &mut *state;
         for folder in roots
             .iter()
             .chain(descendants)
-            .filter(|s| s.kind == EntryKind::Folder && !state.moved.contains(&s.path))
+            .filter(|s| s.kind == EntryKind::Folder && !moved.contains(&s.path))
         {
-            let settled = state.pending.contains_key(&folder.path)
+            let settled = pending.contains_key(&folder.path)
                 && std::fs::symlink_metadata(&folder.path)
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                && descendants
-                    .iter()
-                    .filter(|s| {
-                        s.path != folder.path && Path::new(&s.path).starts_with(&folder.path)
-                    })
-                    .all(|s| state.moved.contains(&s.path) || state.pending.contains_key(&s.path));
+                && (drained.contains(&folder.path) || {
+                    let all = descendants
+                        .iter()
+                        .filter(|s| {
+                            s.path != folder.path && Path::new(&s.path).starts_with(&folder.path)
+                        })
+                        .all(|s| moved.contains(&s.path) || pending.contains_key(&s.path));
+                    if all {
+                        drained.insert(folder.path.clone());
+                    }
+                    all
+                });
             if !settled {
                 recheck(folder)?;
                 move_tree::no_directory_streams(&folder.path)?;

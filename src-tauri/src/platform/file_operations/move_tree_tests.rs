@@ -498,3 +498,45 @@ fn pending_folder_replaced_by_a_file_is_a_violation() {
     fs::write(&fixture.sub1.path, b"impostor").unwrap();
     assert!(fixture.check(&progress).is_err());
 }
+
+#[test]
+fn settled_folders_are_not_rescanned_on_every_callback() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    fs::create_dir(&tree).unwrap();
+    let root = capture_source(tree.to_str().unwrap()).unwrap();
+    let progress = move_tree_sink::TreeMoveProgress::default();
+    let mut descendants = Vec::new();
+    for index in 0..600_u64 {
+        let folder = tree.join(format!("d{index:04}"));
+        let entry = |path: &std::path::Path, kind, offset| OperationSource {
+            path: path.to_str().unwrap().into(),
+            kind,
+            volume: root.volume,
+            file_index: 1_000_000 + 2 * index + offset,
+        };
+        let folder_entry = entry(&folder, crate::domain::EntryKind::Folder, 0);
+        let file_entry = entry(&folder.join("f.txt"), crate::domain::EntryKind::File, 1);
+        // The Shell created each folder at the target, moved its file and
+        // removed the source folder: every folder below the root is settled.
+        progress.mark_pending(&folder_entry, root.clone());
+        progress.mark_moved(&file_entry);
+        descendants.push(folder_entry);
+        descendants.push(file_entry);
+    }
+    let roots = std::slice::from_ref(&root);
+    progress
+        .check_remaining_folders(roots, &descendants)
+        .unwrap();
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        progress
+            .check_remaining_folders(roots, &descendants)
+            .unwrap();
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "{elapsed:?}"
+    );
+}
