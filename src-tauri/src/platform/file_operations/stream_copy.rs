@@ -6,6 +6,7 @@
 use super::{
     copy_scheduler::{CopySink, Request, copy_with_planner, one_worker},
     guarded_io,
+    volume_profile::is_wsl_path,
 };
 use crate::domain::{Fault, FaultCode, operations::*};
 use std::{
@@ -346,9 +347,7 @@ pub(super) fn verify_source_streams(
 ) -> Result<u64, Fault> {
     let latest = read_basic(primary)?;
     let info = guarded_io::info(primary)?;
-    if latest.LastWriteTime != basic.LastWriteTime
-        || latest.CreationTime != basic.CreationTime
-        || latest.FileAttributes != basic.FileAttributes
+    if !source_unchanged(&latest, basic, is_wsl_path(&source.path))
         || info.dwVolumeSerialNumber != source.volume
         || ((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
             != source.file_index
@@ -357,6 +356,25 @@ pub(super) fn verify_source_streams(
     }
     verify_stream_inventory(source, primary, streams)?;
     Ok((u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow))
+}
+/// Whether the source's basic info still matches what was captured: the
+/// last-write time, the attributes and, except on a WSL source, the creation
+/// time.
+///
+/// The WSL (9P) provider reports a file's creation time as its Linux birth
+/// time until the file's data is first read, and as its ctime after that,
+/// although Linux's own birth, ctime and mtime do not change. The copy's own
+/// read would make every never-read WSL file look changed, so the creation
+/// time is not compared there. A change to the data still moves the last-write
+/// time, and the target keeps the creation time captured at prepare.
+pub(super) fn source_unchanged(
+    latest: &FILE_BASIC_INFO,
+    captured: &FILE_BASIC_INFO,
+    wsl: bool,
+) -> bool {
+    latest.LastWriteTime == captured.LastWriteTime
+        && latest.FileAttributes == captured.FileAttributes
+        && (wsl || latest.CreationTime == captured.CreationTime)
 }
 pub(super) fn verify_stream_inventory(
     source: &OperationSource,
@@ -438,6 +456,45 @@ mod tests {
     use super::*;
     use crate::platform::file_operations::capture_source;
     use std::fs;
+    /// Basic info as a WSL file reports it before its first data read: the
+    /// creation time is the Linux birth time.
+    fn captured() -> FILE_BASIC_INFO {
+        FILE_BASIC_INFO {
+            CreationTime: 134_410_820_753_095_255,
+            LastAccessTime: 134_410_820_753_127_881,
+            LastWriteTime: 134_410_820_753_127_881,
+            ChangeTime: 134_410_820_753_127_881,
+            FileAttributes: FILE_ATTRIBUTE_ARCHIVE,
+        }
+    }
+    #[test]
+    fn a_creation_time_change_counts_only_off_wsl() {
+        let captured = captured();
+        // After the first read, WSL reports the ctime as the creation time.
+        let latest = FILE_BASIC_INFO {
+            CreationTime: captured.LastWriteTime,
+            ..captured
+        };
+        assert!(source_unchanged(&latest, &captured, true));
+        assert!(!source_unchanged(&latest, &captured, false));
+    }
+    #[test]
+    fn a_last_write_or_attribute_change_counts_on_and_off_wsl() {
+        let captured = captured();
+        let written = FILE_BASIC_INFO {
+            LastWriteTime: captured.LastWriteTime + 1,
+            ..captured
+        };
+        let read_only = FILE_BASIC_INFO {
+            FileAttributes: captured.FileAttributes | FILE_ATTRIBUTE_READONLY,
+            ..captured
+        };
+        for wsl in [false, true] {
+            assert!(source_unchanged(&captured, &captured, wsl));
+            assert!(!source_unchanged(&written, &captured, wsl));
+            assert!(!source_unchanged(&read_only, &captured, wsl));
+        }
+    }
     #[test]
     fn stream_queries_preserve_local_and_unc_names_in_extended_namespace() {
         for (path, expected) in [

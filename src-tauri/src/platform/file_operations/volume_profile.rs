@@ -60,7 +60,7 @@ impl VolumeKey {
     }
 }
 
-fn is_wsl_path(path: &str) -> bool {
+pub(super) fn is_wsl_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.starts_with(r"\\wsl.localhost\") || lower.starts_with(r"\\wsl$\")
 }
