@@ -176,10 +176,23 @@ pub async fn warm_shell_menu(
     })
     .await
     .unwrap_or_else(|_| Err(Fault::new(FaultCode::WorkerUnavailable)));
-    if warmed.is_err() {
-        eprintln!("shell_menu_warm_failed");
+    if let Some(line) = warm_failure_line(&warmed) {
+        eprintln!("{line}");
     }
     Ok(())
+}
+
+/// The log line for a warm-up that did not prepare the Windows menu. `Busy`
+/// is not a failure: a Windows menu was showing when the idle timer fired.
+fn warm_failure_line(warmed: &Result<(), Fault>) -> Option<String> {
+    match warmed {
+        Ok(()) => None,
+        Err(fault) if fault.code == FaultCode::Busy => None,
+        Err(fault) => Some(format!(
+            "shell_menu_warm_failed code={}",
+            fault.code.as_str()
+        )),
+    }
 }
 
 #[tauri::command]
@@ -266,4 +279,23 @@ pub async fn run_static_verb(
             static_verbs::run(&path, verb_scope(&path, kind), &verb_id, owner)
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warm_up_logs_the_fault_code_and_not_a_menu_still_showing() {
+        assert_eq!(warm_failure_line(&Ok(())), None);
+        assert_eq!(warm_failure_line(&Err(Fault::new(FaultCode::Busy))), None);
+        assert_eq!(
+            warm_failure_line(&Err(Fault::new(FaultCode::WorkerUnavailable))).as_deref(),
+            Some("shell_menu_warm_failed code=worker_unavailable")
+        );
+        assert_eq!(
+            warm_failure_line(&Err(Fault::new(FaultCode::InvalidPath))).as_deref(),
+            Some("shell_menu_warm_failed code=invalid_path")
+        );
+    }
 }
