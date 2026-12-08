@@ -23,6 +23,7 @@ fn main() {
             "clipboard_sequence",
             "list_static_verbs",
             "run_static_verb",
+            "warm_shell_menu",
             "list_projects",
             "classify_project_roots",
             "reorder_projects",

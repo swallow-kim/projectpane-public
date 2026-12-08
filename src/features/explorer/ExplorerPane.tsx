@@ -41,8 +41,9 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete }: {
   readonly onShellMenuPending?: (at: { x: number; y: number } | null) => void;
+  readonly onListingComplete?: () => void;
   readonly transfer?: FileTransfer;
   readonly fileActionsAvailable?: boolean;
   readonly onFileAction?: (draft: FileActionDraft) => void;
@@ -59,6 +60,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   const nav = usePaneNavigation(pane, initialPath, visible, restored, projectRoot);
   useEffect(() => { onWorkspaceChange?.(); }, [nav.state, onWorkspaceChange]);
   const { tab, location, listing } = nav;
+  const listingComplete = tab.source === 'real' && ['complete', 'capped'].includes(listing.state.status);
+  useEffect(() => { if (listingComplete) onListingComplete?.(); }, [listingComplete, onListingComplete]);
   const diagnostics = usePreference('diagnostics');
   const navigationMs = useSyncExternalStore(navigationTiming.subscribe, () => navigationTiming.last(pane));
   const diagnosticsText = t('이동 {nav}ms · 첫 배치 {batch}ms · 조회 {starts}회', 'Navigate {nav}ms · First batch {batch}ms · Reads {starts}', {

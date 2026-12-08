@@ -24,6 +24,10 @@ export async function exportToExplorer(selection: OperationSelection, action: Ex
   }
   return parsed('export_to_explorer', { selection, action, basePath }, z.boolean());
 }
+/** Builds and discards a Windows menu in the desktop app, so the next one opens sooner. */
+export async function warmShellMenu(): Promise<void> {
+  await invoke('warm_shell_menu');
+}
 export function clipboardSequence(): Promise<number> {
   return parsed('clipboard_sequence', {}, z.number().int().min(1).max(0xffff_ffff));
 }

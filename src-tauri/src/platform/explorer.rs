@@ -1,5 +1,6 @@
 //! Narrow Shell integration for physical filesystem items. External transfers are copy-only.
 pub mod context_menu;
+pub mod menu_host;
 pub mod path_text;
 pub mod static_verbs;
 // Research implementation only. No desktop command, feature flag, or clipboard

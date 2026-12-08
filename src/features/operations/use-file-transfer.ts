@@ -7,6 +7,7 @@ import { captureTransfer, clipboardSequence, exportToExplorer, operationError, t
 import { trackPointerTransfer } from './pointer-transfer';
 import { canFallbackToCopy } from './cut-fallback';
 import { IpcFault, toFaultCode } from '../../shared/fault';
+import { writePreference } from '../../shared/preferences';
 
 function stageLabel(stage: string | null): string {
   switch (stage) {
@@ -142,7 +143,11 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
           accepted = await exportCopyCapture(captured.id, action);
           if (action === 'clipboard' && !accepted) throw new Error('Clipboard write not confirmed');
         } finally { await discardCopyCapture(captured.id).catch(() => {}); }
-      } else accepted = await exportToExplorer(selection, action, basePath);
+      } else {
+        accepted = await exportToExplorer(selection, action, basePath);
+        // Chosen or dismissed, the Windows menu was used: warm it at the next start.
+        if (action === 'context_menu') writePreference('shellMenuUsed', true);
+      }
       if (action === 'absolute_path' || action === 'relative_path') {
         if (!accepted) throw new Error('Path clipboard write not confirmed');
         if (epoch === generation.current) {

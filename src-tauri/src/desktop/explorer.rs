@@ -11,7 +11,7 @@ use projectpane_core::{
     services::{Broker, operations::OperationCloseState},
 };
 use serde::Deserialize;
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 use tauri::{Emitter, WebviewWindow};
 
 #[derive(Deserialize)]
@@ -54,15 +54,12 @@ pub async fn export_to_explorer(
     if matches!(action, ExportAction::Properties) && selection.entry_ids.len() != 1 {
         return Err(Fault::new(FaultCode::InvalidRequest));
     }
-    let mut paths = Vec::with_capacity(selection.entry_ids.len());
-    for id in selection.entry_ids {
-        paths.push(
-            broker
-                .resolve_activation(&selection.identity, id)
-                .await?
-                .path,
-        );
-    }
+    let mut paths: Vec<String> = broker
+        .resolve_selection(&selection.identity, selection.entry_ids)
+        .await?
+        .into_iter()
+        .map(|target| target.path)
+        .collect();
     if matches!(
         action,
         ExportAction::AbsolutePath | ExportAction::RelativePath
@@ -114,27 +111,24 @@ pub async fn export_to_explorer(
             .hwnd()
             .map_err(|_| Fault::new(FaultCode::InvalidState))?
             .0 as usize;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        std::thread::Builder::new()
-            .name("projectpane-shell-menu".into())
-            .spawn(move || {
-                // Keep admission even when the requesting webview is gone.
-                let _permit = _permit;
-                let result = explorer::context_menu::show(lease, owner, paths, |phase| {
-                    let _ = window.emit("projectpane-shell-menu", phase);
-                });
-                let phase = match &result {
-                    Ok(true) => explorer::context_menu::MenuPhase::Invoked,
-                    Ok(false) => explorer::context_menu::MenuPhase::Cancelled,
-                    Err(_) => explorer::context_menu::MenuPhase::Failed,
-                };
-                let _ = window.emit("projectpane-shell-menu", phase);
-                let _ = tx.send(result);
-            })
-            .map_err(|_| Fault::new(FaultCode::WorkerUnavailable))?;
-        return rx
-            .await
-            .map_err(|_| Fault::new(FaultCode::WorkerUnavailable))?;
+        let host = Arc::clone(&state.shell_host);
+        return tokio::task::spawn_blocking(move || {
+            // Keep admission even when the requesting webview is gone.
+            let _permit = _permit;
+            let events = window.clone();
+            let result = host.show(lease, owner, paths, move |phase| {
+                let _ = events.emit("projectpane-shell-menu", phase);
+            });
+            let phase = match &result {
+                Ok(true) => explorer::context_menu::MenuPhase::Invoked,
+                Ok(false) => explorer::context_menu::MenuPhase::Cancelled,
+                Err(_) => explorer::context_menu::MenuPhase::Failed,
+            };
+            let _ = window.emit("projectpane-shell-menu", phase);
+            result
+        })
+        .await
+        .map_err(|_| Fault::new(FaultCode::WorkerUnavailable))?;
     }
     if matches!(action, ExportAction::Drag) {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -159,6 +153,33 @@ pub async fn export_to_explorer(
     })
     .await
     .map_err(|_| Fault::new(FaultCode::IoError))?
+}
+
+/// Builds and discards a Windows menu on the shell menu thread, so the next
+/// Shift+right-click finds the Shell extensions loaded. A failure is only logged.
+#[tauri::command]
+pub async fn warm_shell_menu(
+    window: WebviewWindow,
+    state: tauri::State<'_, DesktopOperations>,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    if state.closing.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let host = Arc::clone(&state.shell_host);
+    let warmed = tokio::task::spawn_blocking(move || {
+        let path = std::env::current_exe()?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| Fault::new(FaultCode::InvalidPath))?;
+        host.warm(path)
+    })
+    .await
+    .unwrap_or_else(|_| Err(Fault::new(FaultCode::WorkerUnavailable)));
+    if warmed.is_err() {
+        eprintln!("shell_menu_warm_failed");
+    }
+    Ok(())
 }
 
 #[tauri::command]

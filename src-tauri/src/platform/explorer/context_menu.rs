@@ -1,5 +1,6 @@
-//! Opt-in Shell menu host. COM interfaces and HWND/HMENU never cross threads.
-use super::{OleApartment, ShellSelection, native_error};
+//! Opt-in Shell menu. COM interfaces and HWND/HMENU never cross threads: `show`
+//! and `warm` run on the `menu_host` thread, which owns the OLE apartment.
+use super::{ShellSelection, native_error};
 use crate::domain::{Fault, FaultCode};
 use std::{
     cell::RefCell,
@@ -266,16 +267,44 @@ fn invocation(owner: HWND, point: POINT, offset: u16) -> CMINVOKECOMMANDINFOEX {
     }
 }
 
-/// Call on a dedicated thread. Returning true means InvokeCommand accepted the
-/// request, not that an extension's external work completed successfully.
-pub fn show(
+/// A populated Shell menu that is not shown. Fields drop in order: the popup,
+/// the message forwarder, then the menu.
+struct Built {
+    popup: Popup,
+    count: u32,
+    _forwarder: ForwardGuard,
+    menu: IContextMenu,
+}
+
+/// Builds the Shell menu for `paths`: `context` and `populate`, no display.
+fn build(paths: &[String], owner: HWND) -> Result<Built, Fault> {
+    let menu = context(paths, owner)?;
+    let forwarder = ForwardGuard::new(&menu);
+    let (popup, count) = populate(&menu)?;
+    Ok(Built {
+        popup,
+        count,
+        _forwarder: forwarder,
+        menu,
+    })
+}
+
+/// Builds the Shell menu for `path` and discards it unshown, so the Shell
+/// extensions it loads stay loaded for the next real menu. No owner window:
+/// `GetUIObjectOf` takes a null owner, and nothing is shown or invoked.
+pub(super) fn warm(path: String) -> Result<(), Fault> {
+    build(&[path], HWND::default()).map(drop)
+}
+
+/// Call on the `menu_host` thread. Returning true means InvokeCommand accepted
+/// the request, not that an extension's external work completed successfully.
+pub(super) fn show(
     lease: MenuLease,
     parent: usize,
     paths: Vec<String>,
     phase: impl Fn(MenuPhase),
 ) -> Result<bool, Fault> {
     let session = &lease.0;
-    let _ole = OleApartment::new()?;
     let parent = HWND(parent as *mut _);
     if !unsafe { IsWindow(Some(parent)) }.as_bool() {
         return Err(Fault::new(FaultCode::InvalidState));
@@ -300,9 +329,19 @@ pub fn show(
     }
     let owner = OwnerWindow::new(Some(parent), point)?;
     phase(MenuPhase::Preparing);
-    let menu = context(&paths, owner.hwnd)?;
-    let _forwarder = ForwardGuard::new(&menu);
-    let (popup, count) = populate(&menu)?;
+    let built = build(&paths, owner.hwnd)?;
+    display(session, &built, parent, &owner, point, &phase)
+}
+
+/// Shows a built menu with `TrackPopupMenuEx` and invokes the chosen command.
+fn display(
+    session: &MenuSession,
+    built: &Built,
+    parent: HWND,
+    owner: &OwnerWindow,
+    point: POINT,
+    phase: &impl Fn(MenuPhase),
+) -> Result<bool, Fault> {
     if session.cancelled.load(Ordering::Acquire) {
         return Ok(false);
     }
@@ -323,7 +362,7 @@ pub fn show(
             unsafe { SetLastError(ERROR_SUCCESS) };
             let command = unsafe {
                 TrackPopupMenuEx(
-                    popup.0,
+                    built.popup.0,
                     (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
                     point.x,
                     point.y,
@@ -342,7 +381,7 @@ pub fn show(
     if unsafe { GetForegroundWindow() } == owner.hwnd {
         let _ = unsafe { SetForegroundWindow(parent) };
     }
-    let Some(offset) = command_offset(command, count)? else {
+    let Some(offset) = command_offset(command, built.count)? else {
         return Ok(false);
     };
     if session.cancelled.load(Ordering::Acquire) || !unsafe { IsWindow(Some(parent)) }.as_bool() {
@@ -350,7 +389,9 @@ pub fn show(
     }
     let info = invocation(parent, point, offset);
     unsafe {
-        menu.InvokeCommand((&info as *const CMINVOKECOMMANDINFOEX).cast::<CMINVOKECOMMANDINFO>())
+        built
+            .menu
+            .InvokeCommand((&info as *const CMINVOKECOMMANDINFOEX).cast::<CMINVOKECOMMANDINFO>())
     }
     .map_err(native_error)?;
     Ok(true)
@@ -358,6 +399,7 @@ pub fn show(
 
 #[cfg(test)]
 mod tests {
+    use super::super::OleApartment;
     use super::*;
     #[test]
     fn cancellation_and_command_offsets_never_invoke_an_unselected_verb() {

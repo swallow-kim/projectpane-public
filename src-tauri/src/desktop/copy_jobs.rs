@@ -86,15 +86,12 @@ pub async fn append_copy_capture(
             if selection.entry_ids.len() > CHUNK_ITEMS {
                 return Err(Fault::new(FaultCode::ResourceLimit));
             }
-            let identity = &selection.identity;
-            let broker = &*broker;
-            resolve_bounded(selection.entry_ids, |ids| {
-                broker.resolve_activations(identity, ids)
-            })
-            .await?
-            .into_iter()
-            .map(|target| target.path)
-            .collect()
+            broker
+                .resolve_selection(&selection.identity, selection.entry_ids)
+                .await?
+                .into_iter()
+                .map(|target| target.path)
+                .collect()
         }
         (None, Some(paths)) => explorer::normalize_import_paths(paths)?,
         _ => return Err(Fault::new(FaultCode::InvalidRequest)),
@@ -221,51 +218,9 @@ pub async fn export_copy_capture(
         }
     }
 }
-
-// Only read-only broker resolution is retried, never a filesystem mutation.
-async fn resolve_bounded<T, F, Fut>(ids: Vec<String>, mut resolve: F) -> Result<Vec<T>, Fault>
-where
-    F: FnMut(Vec<String>) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<T>, Fault>>,
-{
-    let mut targets = Vec::new();
-    let mut offset = 0;
-    let mut size = CHUNK_ITEMS;
-    while offset < ids.len() {
-        let end = (offset + size).min(ids.len());
-        match resolve(ids[offset..end].to_vec()).await {
-            Ok(chunk) => {
-                if chunk.len() != end - offset {
-                    return Err(Fault::new(FaultCode::ProtocolError));
-                }
-                targets.extend(chunk);
-                offset = end;
-            }
-            Err(error) if error.code == FaultCode::PayloadLimit && end - offset > 1 => {
-                size = (end - offset) / 2
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(targets)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn oversized_read_only_activation_packets_split_without_reordering() {
-        let ids = (0..128).map(|n| n.to_string()).collect::<Vec<_>>();
-        let actual = resolve_bounded(ids.clone(), |chunk| async move {
-            if chunk.len() > 3 {
-                Err(Fault::new(FaultCode::PayloadLimit))
-            } else {
-                Ok(chunk)
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(actual, ids);
-    }
     #[test]
     fn page_filter_defaults_to_all() {
         let page = serde_json::from_str::<Page>(r#"{"id":"x","offset":0,"limit":16}"#).unwrap();
@@ -278,16 +233,5 @@ mod tests {
             serde_json::from_str::<Page>(r#"{"id":"x","offset":0,"limit":16,"filter":"bad"}"#)
                 .is_err()
         );
-    }
-    #[tokio::test]
-    async fn activation_does_not_retry_other_failures() {
-        let mut calls = 0;
-        let result = resolve_bounded(vec!["one".into(), "two".into()], |_: Vec<String>| {
-            calls += 1;
-            std::future::ready(Err::<Vec<String>, _>(Fault::new(FaultCode::StaleRequest)))
-        })
-        .await;
-        assert!(result.is_err());
-        assert_eq!(calls, 1);
     }
 }

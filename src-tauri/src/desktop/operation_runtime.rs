@@ -15,6 +15,7 @@ pub struct DesktopOperations {
     pub closing: AtomicBool,
     pub exit_allowed: AtomicBool,
     pub shell_menu: Arc<projectpane_core::platform::explorer::context_menu::MenuSession>,
+    pub shell_host: Arc<projectpane_core::platform::explorer::menu_host::ShellMenuHost>,
 }
 
 impl DesktopOperations {
@@ -59,6 +60,7 @@ impl DesktopOperations {
             closing: AtomicBool::new(false),
             exit_allowed: AtomicBool::new(false),
             shell_menu: Arc::default(),
+            shell_host: Arc::default(),
         }
     }
 

@@ -33,6 +33,12 @@ import { PreferencesDialog } from './PreferencesDialog';
 import { QuickPalette } from '../features/navigation/QuickPalette';
 import { paletteItems, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
 import { UpdateControl } from '../features/updates/UpdateControl';
+import { warmShellMenu } from '../features/operations/operation-client';
+import { readPreference } from '../shared/preferences';
+
+// The Windows menu is warmed after the first listing and this long without input.
+const SHELL_MENU_WARM_IDLE_MS = 3000;
+const SHELL_MENU_WARM_INPUTS = ['pointerdown', 'keydown', 'wheel'] as const;
 
 const warningMessages = () => ({
   state_unavailable: t("창 위치를 저장할 수 없습니다.", "The window position could not be saved."),
@@ -49,6 +55,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [updatePreparing, setUpdatePreparing] = useState(false);
   const [shellMenuPending, setShellMenuPending] = useState<{ x: number; y: number } | null>(null);
   const shellMenuBusySeen = useRef(false);
+  const shellMenuRequestedAt = useRef<number | null>(null);
+  const shellMenuWarmed = useRef(false);
+  const [listed, setListed] = useState(false);
+  const listingComplete = useCallback(() => setListed(true), []);
   const [palette, setPalette] = useState<readonly PaletteItem[] | null>(null);
   const panes = useRef<Array<PaneHandle | null>>([]);
   const active = useRef<number | null>(null);
@@ -115,7 +125,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     return () => { disposed = true; unlisten.forEach(stop => stop()); clearDropFeedback(); };
   }, [transferTarget]);
   useEffect(() => { clearDropFeedback(); }, [projects.toolbar.selectedId, projects.busy, transfer.busy, fileAction]);
-  const changeShellMenuPending = useCallback((at: { x: number; y: number } | null) => { shellMenuBusySeen.current = false; setShellMenuPending(at); }, []);
+  const changeShellMenuPending = useCallback((at: { x: number; y: number } | null) => {
+    shellMenuBusySeen.current = false; shellMenuRequestedAt.current = at ? performance.now() : null; setShellMenuPending(at);
+  }, []);
   useEffect(() => {
     if (transfer.busy) shellMenuBusySeen.current = true;
     else if (shellMenuBusySeen.current) { shellMenuBusySeen.current = false; setShellMenuPending(null); }
@@ -127,9 +139,33 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   }, [shellMenuPending]);
   useEffect(() => {
     if (!desktop) return;
-    const binding = bindShellMenuPhase(listen, phase => { if (phase !== 'preparing') setShellMenuPending(null); });
+    const binding = bindShellMenuPhase(listen, phase => {
+      if (phase === 'preparing') return;
+      const requestedAt = shellMenuRequestedAt.current;
+      shellMenuRequestedAt.current = null;
+      // Read at log time, so turning diagnostics on or off applies without a reload.
+      if (phase === 'tracking' && requestedAt !== null && readPreference('diagnostics')) {
+        console.info(`[diagnostics] Windows menu: request to tracking ${(performance.now() - requestedAt).toFixed(1)} ms`);
+      }
+      setShellMenuPending(null);
+    });
     return () => binding.dispose();
   }, []);
+  // Once per run, for users of the Windows menu: build one in the background
+  // after the first listing and 3 s without input, so the next opens sooner.
+  useEffect(() => {
+    if (!desktop || !listed || shellMenuWarmed.current) return;
+    let timer = 0;
+    const restart = () => { window.clearTimeout(timer); timer = window.setTimeout(warm, SHELL_MENU_WARM_IDLE_MS); };
+    const stop = () => { window.clearTimeout(timer); for (const type of SHELL_MENU_WARM_INPUTS) window.removeEventListener(type, restart, true); };
+    const warm = () => {
+      stop(); shellMenuWarmed.current = true;
+      if (readPreference('shellMenuUsed')) void warmShellMenu().catch(() => { /* Only a speed-up: the menu still opens cold. */ });
+    };
+    for (const type of SHELL_MENU_WARM_INPUTS) window.addEventListener(type, restart, { capture: true, passive: true });
+    restart();
+    return stop;
+  }, [listed]);
   const refreshBusy = useRef(false);
   const watchEnabled = useRef(false);
   const [watchFailed, setWatchFailed] = useState(false);
@@ -270,7 +306,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     <div className="explorer-workspace" id="project-workspace" role={desktop && projects.available ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
     <div inert={projects.busy} className={`panes layout-${layout}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) 0px minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout === 4 ? `minmax(min-content, ${rows}fr) 0px minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath}
-        restored={restored?.[pane]} onWorkspaceChange={projects.capture} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending}
+        restored={restored?.[pane]} onWorkspaceChange={projects.capture} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { active.current = pane; projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}
       {layout === 4 && <Splitter axis="rows" value={rows} change={setRows} />}

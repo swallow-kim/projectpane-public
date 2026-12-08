@@ -162,6 +162,98 @@ async fn errors_are_not_empty_folders_and_worker_capacity_is_four() {
     }
 }
 
+/// The entry ids of every entry the listing of `id` holds, in listing order.
+async fn listed_ids(broker: &Broker, id: &Identity, total: usize) -> Vec<String> {
+    while !broker.read(id.clone(), None).await.unwrap().batch.complete {}
+    let mut ids = Vec::new();
+    for offset in (0..total).step_by(BATCH_SIZE) {
+        let page = broker.read(id.clone(), Some(offset)).await.unwrap();
+        ids.extend(page.batch.entries.into_iter().map(|entry| entry.id));
+    }
+    assert_eq!(ids.len(), total);
+    ids
+}
+
+#[tokio::test]
+async fn resolve_selection_matches_one_by_one() {
+    let dir = tempdir().unwrap();
+    for i in 0..5 {
+        fs::write(dir.path().join(format!("한글 {i}.txt")), b"unchanged").unwrap();
+    }
+    let broker = broker();
+    let id = identity(0, 1);
+    let first = broker
+        .start(id.clone(), dir.path().to_string_lossy().into())
+        .await
+        .unwrap();
+    assert!(first.batch.complete);
+    let ids = listed_ids(&broker, &id, 5).await;
+    let mut one_by_one = Vec::new();
+    for entry_id in &ids {
+        let target = broker
+            .resolve_activation(&id, entry_id.clone())
+            .await
+            .unwrap();
+        one_by_one.push((target.kind, target.path));
+    }
+    let batched: Vec<_> = broker
+        .resolve_selection(&id, ids)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|target| (target.kind, target.path))
+        .collect();
+    assert_eq!(batched, one_by_one);
+    broker.cancel(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn resolve_selection_handles_more_than_one_batch() {
+    let dir = tempdir().unwrap();
+    let other = tempdir().unwrap();
+    for i in 0..300 {
+        fs::write(dir.path().join(format!("file-{i:03}.txt")), b"unchanged").unwrap();
+    }
+    fs::write(other.path().join("ghost.txt"), b"elsewhere").unwrap();
+    let broker = broker();
+    // An id that names no entry of the selection's folder.
+    let ghost = identity(1, 1);
+    let reply = broker
+        .start(ghost.clone(), other.path().to_string_lossy().into())
+        .await
+        .unwrap();
+    let missing = reply.batch.entries[0].id.clone();
+    broker.cancel(&ghost).await.unwrap();
+    let id = identity(0, 1);
+    broker
+        .start(id.clone(), dir.path().to_string_lossy().into())
+        .await
+        .unwrap();
+    // Reversed, so the reply order can only come from the request.
+    let mut ids = listed_ids(&broker, &id, 300).await;
+    ids.reverse();
+    let paths: Vec<_> = broker
+        .resolve_selection(&id, ids.clone())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|target| target.path)
+        .collect();
+    let expected: Vec<_> = (0..300)
+        .rev()
+        .map(|i| {
+            dir.path()
+                .join(format!("file-{i:03}.txt"))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(paths, expected);
+    ids[200] = missing;
+    assert!(broker.resolve_selection(&id, ids).await.is_err());
+    broker.cancel(&id).await.unwrap();
+}
+
 #[test]
 fn invalid_window_limits_are_rejected() {
     let mut listing = Listing::default();
