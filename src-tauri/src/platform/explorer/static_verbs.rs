@@ -30,8 +30,8 @@ const MAX_INDIRECT_UNITS: usize = 1024;
 /// The longest label shown, in characters.
 const MAX_LABEL_CHARS: usize = 200;
 /// Verbs the pane menu offers itself, or that only Explorer should run.
-const BUILTIN: [&str; 7] = [
-    "open", "openas", "runas", "print", "edit", "explore", "find",
+const BUILTIN: [&str; 8] = [
+    "open", "openas", "runas", "print", "printto", "edit", "explore", "find",
 ];
 /// Values that mark a verb run by a COM handler, hidden or turned off.
 const SKIPPED_VALUES: [&str; 4] = [
@@ -616,11 +616,12 @@ mod tests {
     fn builtin_verbs_are_skipped() {
         let root = TestRoot::new();
         for verb in [
-            "open", "openas", "runas", "print", "edit", "explore", "find",
+            "open", "openas", "runas", "print", "printto", "edit", "explore", "find",
         ] {
             root.verb(ANY_FILE_SHELL, verb, Some("x.exe"), &[]);
         }
         root.verb(SYSTEM_SHELL, "RunAs", Some("x.exe"), &[]);
+        root.verb(PROG_ID_SHELL, "PrintTo", Some("x.exe /pt"), &[]);
         assert_eq!(list(root.key, TXT), []);
     }
 
