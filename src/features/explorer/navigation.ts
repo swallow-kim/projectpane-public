@@ -151,7 +151,8 @@ export function childPath(parent: string, name: string): string {
 const DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)$/i;
 /** True when `childPath(parent, name)` names exactly the listed entry, so it can be opened without asking the app. */
 export function isPlainName(name: string): boolean {
-  if (!name || /[ .]$/.test(name) || /[:\\/]/.test(name)) return false;
+  // U+FFFD stands for what a lossy UTF-16 read could not decode; the entry has another name.
+  if (!name || /[ .]$/.test(name) || /[:\\/]/.test(name) || name.includes('\uFFFD')) return false;
   return !DEVICE_NAME.test(name.split('.')[0]!.replace(/ +$/, ''));
 }
 

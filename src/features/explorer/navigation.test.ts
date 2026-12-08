@@ -31,6 +31,9 @@ describe('direct folder navigation', () => {
     expect(isPlainName('lpt9.log')).toBe(false);
     expect(isPlainName('a:b')).toBe(false);
     expect(isPlainName('')).toBe(false);
+    // A name read lossily from UTF-16 (an unpaired surrogate) names no real entry.
+    expect(isPlainName('bad\uFFFDname')).toBe(false);
+    expect(isPlainName('\uFFFD')).toBe(false);
   });
   it('jumps to a history entry and ignores one out of range', () => {
     expect(travelToTab(tabWithHistory(['C:\\a', 'C:\\b', 'C:\\c'], 2), 0).cursor).toBe(0);
