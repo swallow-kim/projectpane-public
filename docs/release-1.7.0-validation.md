@@ -2,18 +2,31 @@
 
 This release adds built-in deleting (Delete to the Recycle Bin, Shift+Delete permanently, no count limit, delete jobs in the job tray), a grouped pane menu with "Open with…", "Run as administrator" and registered "Other commands", a Settings dialog, a history list on the Back and Forward buttons, direct folder navigation, remembered rows when going back, notices that no longer shift the list, a reused folder-reading helper process, calmer automatic refresh of watched folders, and a Windows menu that is built on one thread and prepared ahead of time. The changes are listed in the [changelog](../CHANGELOG.md).
 
-This record covers automated checks and automated measurements only. No installer was built or signed for it, no package hash is recorded, and none of the desktop checks below was done; they are listed at the end under "Not done".
+Product build commit: `25e440e4867e314b53221d51b3e4d4589a18fee7`. Built from a fresh clone of clean committed source on 2026-12-08. Later documentation or test-only changes do not alter the package. None of the desktop checks below was done before the release; they are listed under "Desktop checks" and "Not done".
+
+## Exact package
+
+- Installer SHA256: `0f9a7d22359a4529088f5d2cca1bb487f8e04df57a475af32846e0c0835f0005`.
+- Extracted app SHA256: `21ed7b154e5beddee69e2b7ac2fb26e4022d02e3a9c8b44593e9b871bbd568c3`.
+- Worker SHA256: `443bdb53a04b5b9670a8b503b2dd7db0182c36c190cdbf680b60fa34437269df`.
+
+The build used a target folder outside the checkout and remapped the checkout, user profile and target paths, as 1.6.1 did. The extracted NSIS payload matched compiled binaries, allowing only Tauri's exact bundle marker. All 14 notice resources and relative links passed; no duplicate destinations or local build paths were found. The package is signed with the same updater key as 1.3.0 through 1.6.1. The actual updater accepted the final signed package and rejected tampering, a mismatched version and a missing signature, and did not offer an older version. Updater signatures are separate from Windows Authenticode signing.
+
+## Exact packaged native smoke
+
+The app extracted from the final installer ran with its own data folder and an isolated WebView2 profile. It opened its window and responded, and its main window title was `ProjectPane 1.7.0 · 2026-12-08`. It created its data folders and log, and closed normally with exit code 0. No ProjectPane or WebView2 process remained 1.2 s after closing, and the log recorded no errors. The installed application and the user's data were not used. This smoke does not exercise deleting, menus, navigation or refresh; they are covered by the automated checks below, and the desktop checks that were not done are listed further down.
 
 ## Automated checks
 
-Run on the Windows development machine on the source of this change, after the version was raised to 1.7.0. No CI workflow result is claimed.
+Run on the Windows development machine. No CI workflow result is claimed. The figures below were first taken after the version was raised to 1.7.0; the final source (`25e440e`, after the fixes from the final review) was checked again, as the last item says.
 
 - Typecheck passed. Production build passed.
 - Vitest: 59 files, 681 tests passed. Node/security scripts: 27 passed (23 in 1.6.1; the four new ones are the memory summary samples described below).
 - Browser (Playwright, trace off, development server on 127.0.0.1:1420): one full run on the final source had 388 passed and 0 failed (2.2 minutes). The pointer-cancel drag test that failed about once in 15 runs earlier in this stage did not fail in this run, and no failure needed a rerun. That test's cause was not fixed.
 - Rust formatting check passed. Strict Clippy (`-D warnings`, all targets, `--locked`) reported 0 warnings with default features and with the `desktop` feature.
 - `cargo test --locked`: library 559 passed, 32 ignored; all 16 test binaries together 627 passed, 0 failed, 34 ignored. `cargo test --locked --features desktop`: library 559 passed, 32 ignored; desktop binary 27 passed, 4 ignored; all 17 test binaries together 654 passed, 0 failed, 38 ignored.
-- The release-date test `the_shipped_changelog_dates_the_current_version` reads the heading `## 1.7.0 — 2026-12-08` of the changelog and passed as part of the Rust runs above. The date is the date this record was written; change the heading to the real release date before the release build, because the window title takes its date from it.
+- The release-date test `the_shipped_changelog_dates_the_current_version` reads the heading `## 1.7.0 — 2026-12-08` of the changelog and passed as part of the Rust runs above. 2026-12-08 is the release date, and the window title of the packaged app shows it.
+- Final source `25e440e`: typecheck and production build passed; Vitest 688 passed; Node/security scripts 27 passed; Rust formatting and both strict Clippy runs passed; `cargo test --locked` 628 passed and `cargo test --locked --features desktop` 656 passed, 0 failed. Browser: one full run had 389 passed and 1 failed (`shell-menu.spec.ts:95`); run alone 10 times, that test failed once. Its click can land on the status bar when a late app-wide notice shifts the layout, the same cause as the pointer-cancel drag test above; the cause was not fixed.
 
 ## Memory summary script
 
@@ -61,7 +74,7 @@ All of these were not done.
 
 ## Not done
 
-- 하지 않음 (출시 전 소유자 확인): building the installer (`npm run desktop:build`), using the 1.7.0 build for 10 minutes in four panes, and counting its processes. It would show 4 read helpers (4 to 5 if the spare helper were added) and 1 watch helper told apart by their command line, with the memory sum of the processes beside the earlier record in `docs/validation.md`. Whether to run the installed-app smoke with the 1.7.0 build is for the owner to decide.
+- 하지 않음: using the 1.7.0 build for 10 minutes in four panes and counting its processes. It would show 4 read helpers and 1 watch helper told apart by their command line, with the memory sum of the processes beside the earlier record in `docs/validation.md`. The installed-app smoke was not run with the 1.7.0 build.
 - 하지 않음: the three hands-on checks of 1.6.1 that its record left open and that were not repeated here: the mouse with physical back and forward buttons, opening files (`.ttf`, an unknown extension, a path longer than 260 characters, a second launch while the "Open with" dialog is open, cancelling that dialog, and the number of dialogs), and Shift+right-click with Ctrl+Shift+F10 and the Menu key, including during a refresh. Their steps are in the [1.6.1 record](release-1.6.1-validation.md).
-- 하지 않음: clean-machine install, upgrading an installed app through the updater, signing, package hashes, memory and performance measurements of the installed app, and Windows 11.
-- No installer, signature or published package is part of this record. The updater and installer code are unchanged apart from the version and the bundled license file name.
+- 하지 않음: clean-machine install, upgrading an installed app through the updater, memory and performance measurements of the installed app, and Windows 11.
+- The isolated synthetic updater handoff was not rerun. The installer and updater code are unchanged since 1.5.3 apart from the version and the bundled license file name. The packaged smoke above is an exact-package smoke, not an installed-app upgrade test.

@@ -25,7 +25,7 @@ See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts
 
 Delete sends the selection to the Recycle Bin and Shift+Delete deletes it permanently, with no limit on the number of selected items or items inside folders. Deletes run as jobs under the job tray, now named "Copy and delete jobs"; cancelling a delete does not restore items that were already deleted. A folder that contains a link cannot be sent to the Recycle Bin, and permanent delete removes a link itself without touching what it points to. The pane menu is grouped and gains "Open with…", "Run as administrator" and "Other commands ▸", and a new Settings dialog chooses the default right-click menu (ProjectPane or Windows) and shows navigation times. Right-clicking Back or Forward lists the tab's history. Opening and moving between folders is faster (the pane's helper process is reused and remembered rows appear at once when going back), notices no longer shift the list, and watched folders refresh less often. Going back to 1.6.0 or 1.6.1 shows a delete job's record as one damaged record.
 
-[1.7.0 validation record](docs/release-1.7.0-validation.md) (the installer, signing, updater and desktop measurements are not part of it).
+[1.7.0 package and release validation](docs/release-1.7.0-validation.md).
 
 ## 1.6.1: everyday navigation and opening files
 
