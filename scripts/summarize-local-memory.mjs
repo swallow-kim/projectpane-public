@@ -43,7 +43,13 @@ for (const folder of readdirSync(values.input, { withFileTypes: true }).filter(d
         assert.equal(sample[key], sample.processes.reduce((sum, p) => sum + p[key], 0));
       }
       assert.equal(sample.processes.filter(p => p.name === 'projectpane').length, 1);
-      assert.equal(sample.processes.filter(p => p.name === 'projectpane-read-worker').length, 4);
+      const workers = sample.processes.filter(p => p.name === 'projectpane-read-worker');
+      if (workers.some(p => p.workerMode !== undefined)) {
+        // Samples that classify each helper process: 4 read workers (one per pane) and 1 watch worker.
+        assert.ok(workers.every(p => p.workerMode === 'read' || p.workerMode === 'watch'), 'every helper process must be classified as read or watch');
+        assert.equal(workers.filter(p => p.workerMode === 'read').length, 4);
+        assert.equal(workers.filter(p => p.workerMode === 'watch').length, 1);
+      } else assert.equal(workers.length, 4);
       const processes = sample.processes.map(p => {
         assert.ok(allowedNames.has(p.name) && allowedRoles.has(p.role));
         return [p.name, p.role, p.privateBytes, p.workingSetBytes, p.handles];

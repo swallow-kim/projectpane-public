@@ -1,6 +1,6 @@
 # Locked dependency license inventory
 
-ProjectPane 1.6.1. Exact lockfiles and Windows x64 desktop dependency graph. Scope is conservative, not a byte-level linked-binary SBOM; optional packages for other platforms remain listed. Dependencies retain their own licenses.
+ProjectPane 1.7.0. Exact lockfiles and Windows x64 desktop dependency graph. Scope is conservative, not a byte-level linked-binary SBOM; optional packages for other platforms remain listed. Dependencies retain their own licenses.
 
 | Ecosystem | Package/version | Declared license | Scope | Exact source |
 |---|---|---|---|---|
