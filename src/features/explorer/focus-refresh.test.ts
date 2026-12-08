@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { bindFocusRefresh, FOCUS_REFRESH_DELAY_MS } from './focus-refresh';
+import { bindFocusRefresh, FOCUS_REFRESH_DELAY_MS, unwatchedPanes } from './focus-refresh';
 
 function fixture(hidden = false) {
   const host = new EventTarget();
@@ -64,4 +64,9 @@ it('an operation refresh consumes a pending return without losing a future retur
   expect(f.refresh).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
   f.event('blur'); f.binding.acknowledge(); f.event('focus'); f.tick();
   expect(f.refresh).toHaveBeenCalledTimes(1); f.binding.dispose();
+});
+
+it('re-reads only panes the watch does not cover, or every pane when the watch failed', () => {
+  expect(unwatchedPanes([{ watched: () => true }, { watched: () => false }, null, {}], true)).toEqual([1, 3]);
+  expect(unwatchedPanes([{ watched: () => true }, { watched: () => true }], false)).toEqual([0, 1]);
 });

@@ -87,3 +87,34 @@ test('one reload releases combined completion and focus invalidations', async ({
   await copy.getByRole('button', { name: '취소', exact: true }).click();
   await page.waitForTimeout(500); expect(await starts(page)).toBe(before + 1);
 });
+
+type Watch = { changed: string[]; unavailable: string[] };
+const polls = (page: Page) => page.evaluate(() => Reflect.get(window, 'p3Calls').filter((call: { command: string; args: { paths?: string[] } }) => call.command === 'poll_watch' && call.args.paths?.length).length);
+
+test.describe('with a working watch', () => {
+  test.beforeEach(async ({ page }) => {
+    // The outer hook already loaded the page; reload so the watch answers from the first poll on.
+    await page.addInitScript(() => Reflect.set(window, 'p3Watch', { changed: [], unavailable: [] }));
+    await page.reload();
+    await expect(page.getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
+    // A second poll starts only after the first answer reached the pane.
+    await expect.poll(() => polls(page)).toBeGreaterThanOrEqual(2);
+  });
+
+  test('returning to the app does not re-read a watched pane', async ({ page }) => {
+    const before = await starts(page);
+    await returnToApp(page); await page.waitForTimeout(600);
+    expect(await starts(page)).toBe(before);
+  });
+
+  test('returning to the app re-reads a pane whose watch is unavailable', async ({ page }) => {
+    const path = await page.evaluate(() => Reflect.get(window, 'p3Calls').findLast((call: { command: string; args: { paths?: string[] } }) => call.command === 'poll_watch' && call.args.paths?.length).args.paths[0]);
+    await page.evaluate((value: string) => (Reflect.get(window, 'p3Watch') as Watch).unavailable.push(value), path);
+    await expect(page.getByText('자동 갱신 없이 표시됩니다', { exact: false })).toBeVisible();
+    const before = await starts(page);
+    await returnToApp(page);
+    await expect.poll(() => starts(page)).toBe(before + 1);
+    await page.waitForTimeout(300);
+    expect(await starts(page)).toBe(before + 1);
+  });
+});

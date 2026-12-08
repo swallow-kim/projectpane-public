@@ -51,3 +51,8 @@ export function bindFocusRefresh(
     },
   };
 }
+
+/** Panes to re-read on return: all of them when the watch failed, otherwise those the watch is not covering. */
+export function unwatchedPanes(panes: readonly ({ watched?: () => boolean } | null | undefined)[], watchWorking: boolean): number[] {
+  return panes.flatMap((pane, index) => pane && (!watchWorking || !pane.watched?.()) ? [index] : []);
+}

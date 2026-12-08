@@ -25,7 +25,8 @@ export type PaneHandle = {
   readonly protectTab?: () => void;
   readonly transferTarget?: () => string | null;
   readonly watchTarget?: () => WatchTarget | null;
-  readonly watchStatus?: (key: string, unavailable: boolean) => void;
+  readonly watched?: () => boolean;
+  readonly watchStatus?: (key: string, unavailable: boolean, dirty?: boolean) => void;
   readonly refreshFiles?: () => void;
   readonly snapshot: () => PaneState;
   readonly restore: (state: PaneState) => void;
@@ -58,6 +59,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     nav: navigationMs === null ? '–' : navigationMs.toFixed(1), batch: listing.state.firstBatchMs === undefined ? '–' : listing.state.firstBatchMs.toFixed(1), starts: listing.starts });
   const watchKey = JSON.stringify([nav.generation, tab.id, location.path]);
   const [unavailableWatch, setUnavailableWatch] = useState<string | null>(null);
+  const [changedWatch, setChangedWatch] = useState<string | null>(null);
+  const watchReport = useRef<{ key: string; unavailable: boolean } | null>(null);
   const [composing, setComposing] = useState(false);
   const [selectionPending, setSelectionPending] = useState(false);
   const [tabNotice, setTabNotice] = useState<readonly [string, string] | null>(null);
@@ -114,7 +117,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       ? { key: watchKey, path: location.path,
         ready: !composition.current && !selectionPending && !listing.state.viewPending && ['complete', 'capped'].includes(listing.state.status) }
       : null,
-    watchStatus: (key, unavailable) => { if (key === watchKey) setUnavailableWatch(unavailable ? key : null); },
+    watched: () => visible && tab.source === 'real' && watchablePath(location.path)
+      && watchReport.current?.key === watchKey && !watchReport.current.unavailable,
+    watchStatus: (key, unavailable, dirty = false) => {
+      if (key !== watchKey) return;
+      watchReport.current = { key, unavailable };
+      setUnavailableWatch(unavailable ? key : null);
+      setChangedWatch(dirty && !unavailable ? key : null);
+    },
     focusAddress, cancelLoading, snapshot: () => nav.state, restore: nav.restore,
     refreshFiles: () => {
       if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
@@ -284,6 +294,6 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
         })} onActivate={nav.activate} />
     </div>
     <footer><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
-        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span><span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></footer>
+        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></footer>
   </section>;
 }

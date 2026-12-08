@@ -151,3 +151,14 @@ async fn change_on_a_retained_path_surfaces_on_the_next_poll() {
     assert_eq!(hub.poll(vec![a, c]).await.unwrap().changed, 0b01);
     hub.close();
 }
+
+#[tokio::test]
+async fn change_made_during_a_long_gap_is_reported() {
+    let (a_dir, a) = dir();
+    let hub = hub();
+    assert_eq!(hub.poll(vec![a.clone()]).await.unwrap().changed, 0b1);
+    std::fs::write(a_dir.path().join("new.txt"), b"x").unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(hub.poll(vec![a]).await.unwrap().changed, 0b1);
+    hub.close();
+}

@@ -133,6 +133,21 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
         if (command === 'start_listing' || command === 'read_listing' || command === 'set_listing_view') return { identity: args.identity, batch: { offset: args.offset ?? 0,
           entries: withEntry ? Array.from({ length: entryCount }, (_, index) => ({ id: `entry-${index}`, name: index === 0 ? '한글.txt' : `파일-${index}.txt`, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 })).slice(args.offset ?? 0, (args.offset ?? 0) + 64) : [],
           total: withEntry ? entryCount : 0, complete: true, capped: false, snapshotBytes: 128, capReason: null, revision: 0 } };
+        // Opt-in watch service: a spec sets window.p3Watch = { changed: [], unavailable: [] } to answer poll_watch.
+        // A path in `changed` reports its bit once; a path in `unavailable` keeps reporting it. Default stays "reject".
+        if (command === 'poll_watch') {
+          const watch = Reflect.get(window, 'p3Watch') as { changed: string[]; unavailable: string[] } | undefined;
+          const paths = (args as { paths?: string[] }).paths ?? [];
+          if (watch) {
+            let changed = 0, unavailable = 0;
+            paths.forEach((path, slot) => {
+              if (watch.unavailable.includes(path)) unavailable |= 1 << slot;
+              else if (watch.changed.includes(path)) { changed |= 1 << slot; }
+            });
+            watch.changed = watch.changed.filter(path => !paths.includes(path));
+            return { changed, unavailable };
+          }
+        }
         throw { code: 'unavailable' };
       },
     } });

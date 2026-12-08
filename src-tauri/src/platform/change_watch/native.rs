@@ -5,8 +5,8 @@ use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Storage::FileSystem::{
         FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-        FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY, FILE_NOTIFY_CHANGE_SIZE,
-        FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+        FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification,
+        FindFirstChangeNotificationW, FindNextChangeNotification,
     },
     System::Threading::WaitForSingleObject,
 };
@@ -23,8 +23,7 @@ impl Notification {
             | FILE_NOTIFY_CHANGE_DIR_NAME
             | FILE_NOTIFY_CHANGE_ATTRIBUTES
             | FILE_NOTIFY_CHANGE_SIZE
-            | FILE_NOTIFY_CHANGE_LAST_WRITE
-            | FILE_NOTIFY_CHANGE_SECURITY;
+            | FILE_NOTIFY_CHANGE_LAST_WRITE;
         // SAFETY: FFI category8: the terminated UTF16 allocation lives through
         // this synchronous call; subtree=false and flags are documented filters.
         let handle = unsafe { FindFirstChangeNotificationW(path.as_ptr(), 0, filter) };

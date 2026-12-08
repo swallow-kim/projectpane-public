@@ -21,7 +21,7 @@ import type { FileActionDraft } from '../shared/operations';
 import { useFileTransfer } from '../features/operations/use-file-transfer';
 import { clearDropFeedback, showDropFeedback } from '../features/operations/drop-feedback';
 import { nativeDrop } from '../features/operations/native-drop';
-import { bindFocusRefresh } from '../features/explorer/focus-refresh';
+import { bindFocusRefresh, unwatchedPanes } from '../features/explorer/focus-refresh';
 import { bindShellMenuPhase } from '../features/explorer/shell-menu-phase';
 import { bindMouseNavigation } from '../features/explorer/mouse-navigation';
 import { bindWatchRefresh } from '../features/explorer/watch-refresh';
@@ -56,20 +56,24 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [rows, setRows] = useState(50);
   const [fileAction, setFileAction] = useState<FileActionDraft | null>(null);
   const fileActionOpen = useRef(false);
-  const pendingRefresh = useRef(false);
+  const pendingRefresh = useRef<'all' | 'unwatched' | null>(null);
   const focusRefresh = useRef<ReturnType<typeof bindFocusRefresh> | null>(null);
-  const refreshFiles = useCallback(() => {
-    if (fileActionOpen.current) { pendingRefresh.current = true; return; }
-    pendingRefresh.current = false;
+  const watchBinding = useRef<ReturnType<typeof bindWatchRefresh> | null>(null);
+  const watchFailedRef = useRef(false);
+  const refreshFiles = useCallback((scope: 'all' | 'unwatched' = 'all') => {
+    if (fileActionOpen.current) { pendingRefresh.current = pendingRefresh.current === 'all' ? 'all' : scope; return; }
+    pendingRefresh.current = null;
     focusRefresh.current?.acknowledge();
-    panes.current.forEach(pane => pane?.refreshFiles?.());
+    if (scope === 'all') panes.current.forEach(pane => pane?.refreshFiles?.());
+    else unwatchedPanes(panes.current, !watchFailedRef.current).forEach(index => panes.current[index]?.refreshFiles?.());
   }, []);
+  const operationDone = useCallback(() => { watchBinding.current?.expedite(); refreshFiles('unwatched'); }, [refreshFiles]);
   const changeFileAction = useCallback((draft: FileActionDraft | null) => {
     fileActionOpen.current = draft !== null;
     setFileAction(draft);
-    if (!draft && pendingRefresh.current) refreshFiles();
+    if (!draft && pendingRefresh.current) refreshFiles(pendingRefresh.current);
   }, [refreshFiles]);
-  const operations = useOperationState(refreshFiles);
+  const operations = useOperationState(operationDone);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
     { layout, columns, rows, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
@@ -151,12 +155,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     if (!desktop) return;
     const binding = bindWatchRefresh(() => panes.current, () => watchEnabled.current,
       () => !refreshBusy.current && !composing.current && !document.hidden && !document.querySelector('dialog[open]'),
-      pollWatch, () => setWatchFailed(true));
-    return () => binding.dispose();
+      pollWatch, () => { watchFailedRef.current = true; setWatchFailed(true); });
+    watchBinding.current = binding;
+    return () => { binding.dispose(); watchBinding.current = null; };
   }, []);
   useEffect(() => {
     if (!desktop) return;
-    const binding = bindFocusRefresh(window, document, refreshFiles, () => !refreshBusy.current && !composing.current && !document.querySelector('dialog[open]'));
+    const binding = bindFocusRefresh(window, document, () => refreshFiles('unwatched'), () => !refreshBusy.current && !composing.current && !document.querySelector('dialog[open]'));
     focusRefresh.current = binding;
     return () => { binding.dispose(); focusRefresh.current = null; };
   }, [refreshFiles]);
@@ -232,7 +237,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     <header className="app-header"><h1>ProjectPane</h1>
       <LanguageControl />
       {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing} />}
-      {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={refreshFiles} />}
+      {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} />}
       {desktop && <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} />}
       <button className="favorites-manage" disabled={!projects.ready || projects.busy || closing} title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={openPalette}>{t("빠른 이동", "Quick navigation")}</button>
       {desktop && <button className="favorites-manage" onClick={() => setShowFavorites(true)}>{t("즐겨찾기 관리", "Manage favorites")}</button>}
