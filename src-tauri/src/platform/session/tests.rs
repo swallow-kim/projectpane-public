@@ -1,30 +1,46 @@
 use super::*;
 
 pub(super) async fn fixture(reply: &str) -> (Session, tempfile::NamedTempFile) {
+    let (session, mut reply_files) = fixture_replies(&[reply]).await;
+    (session, reply_files.remove(0))
+}
+
+/// A worker that answers each request with the next of `replies`, in order,
+/// then blocks on one more request.
+async fn fixture_replies(replies: &[&str]) -> (Session, Vec<tempfile::NamedTempFile>) {
     use std::io::Write;
-    let mut reply_file = tempfile::NamedTempFile::new().unwrap();
-    writeln!(reply_file, "{reply}").unwrap();
-    reply_file.flush().unwrap();
+    let reply_files: Vec<_> = replies
+        .iter()
+        .map(|reply| {
+            let mut reply_file = tempfile::NamedTempFile::new().unwrap();
+            writeln!(reply_file, "{reply}").unwrap();
+            reply_file.flush().unwrap();
+            reply_file
+        })
+        .collect();
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
+        let answers: String = reply_files
+            .iter()
+            .map(|file| format!("set /P request= & type \"{}\" & ", file.path().display()))
+            .collect();
         let mut command = Command::new("cmd.exe");
-        command.as_std_mut().raw_arg(format!(
-            "/D /S /C \"set /P request= & type \"{}\" & set /P blocked=\"",
-            reply_file.path().display()
-        ));
+        command
+            .as_std_mut()
+            .raw_arg(format!("/D /S /C \"{answers}set /P blocked=\""));
         command.creation_flags(0x00000008);
         command
     };
     #[cfg(unix)]
     let mut command = {
+        let answers: String = (1..=reply_files.len())
+            .map(|index| format!("read request; cat \"${index}\"; "))
+            .collect();
         let mut command = Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "read request; cat \"$1\"; read blocked",
-            "fixture",
-            reply_file.path().to_str().unwrap(),
-        ]);
+        command
+            .args(["-c", &format!("{answers}read blocked"), "fixture"])
+            .args(reply_files.iter().map(|file| file.path().to_str().unwrap()));
         command
     };
     let mut child = command
@@ -59,7 +75,7 @@ pub(super) async fn fixture(reply: &str) -> (Session, tempfile::NamedTempFile) {
         }),
         cancelled: watch::channel(false).0,
     };
-    (session, reply_file)
+    (session, reply_files)
 }
 
 #[tokio::test]
@@ -88,6 +104,42 @@ async fn malformed_replies_are_protocol_errors_and_reaped_before_return() {
     }
 }
 
+#[tokio::test]
+async fn a_payload_limit_keeps_the_worker_for_the_next_request() {
+    let (session, _reply_files) = fixture_replies(&[PAYLOAD_LIMIT_REPLY, PROGRESS_REPLY]).await;
+    let current = identity("test-1");
+    let pid = session.pipes.lock().await.child.id();
+    assert!(pid.is_some());
+    // Too large to send: refused before anything is written to the worker.
+    let oversized = Request::ActivateMany {
+        entry_ids: vec!["x".repeat(MAX_FRAME)],
+    };
+    // Answered by the worker's own fault frame, as when its targets would not
+    // fit one reply.
+    let answered = Request::ActivateMany {
+        entry_ids: vec!["a".into(), "b".into()],
+    };
+    for request in [oversized, answered] {
+        let fault = session
+            .exchange_response(&current, request, Duration::from_secs(8))
+            .await
+            .unwrap_err();
+        assert_eq!(fault.code, FaultCode::PayloadLimit);
+        assert!(!*session.cancelled.borrow());
+        let mut pipes = session.pipes.lock().await;
+        assert_eq!(pipes.child.id(), pid);
+        assert!(pipes.child.try_wait().unwrap().is_none());
+    }
+    // The same worker answers the next request.
+    let reply = session
+        .exchange(&current, Request::Progress, Duration::from_secs(8))
+        .await
+        .unwrap();
+    assert_eq!(reply.identity, current);
+    assert_eq!(session.pipes.lock().await.child.id(), pid);
+    session.stop().await;
+}
+
 /// The folder the fixture session was opened for.
 const FIXTURE_PATH: &str = r"C:\fixture";
 
@@ -95,6 +147,8 @@ const FIXTURE_PATH: &str = r"C:\fixture";
 const NEXT_PATH: &str = r"C:\next";
 
 const PROGRESS_REPLY: &str = r#"{"Ok":{"revision":1,"offset":0,"entries":[],"total":0,"complete":true,"capped":false,"snapshotBytes":0,"capReason":null}}"#;
+
+const PAYLOAD_LIMIT_REPLY: &str = r#"{"Err":{"code":"payload_limit"}}"#;
 
 pub(super) fn identity(request_id: &str) -> Identity {
     Identity {

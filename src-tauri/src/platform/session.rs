@@ -316,6 +316,8 @@ impl Session {
         match &result {
             Ok(WorkerResponse::Batch(batch)) => pipes.complete = batch.complete,
             Ok(_) => {}
+            // A payload limit leaves the pipe framed: the request was refused
+            // before writing, or the worker answered with its own fault line.
             Err(failed)
                 if matches!(
                     failed.fault.code,
@@ -323,6 +325,7 @@ impl Session {
                         | FaultCode::InvalidPath
                         | FaultCode::NotFound
                         | FaultCode::AccessDenied
+                        | FaultCode::PayloadLimit
                 ) => {}
             Err(_) => {
                 self.cancelled.send_replace(true);
