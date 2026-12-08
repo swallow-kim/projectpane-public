@@ -41,8 +41,10 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload }: {
   readonly onShellMenuPending?: (at: { x: number; y: number } | null) => void;
+  /** The user reloaded this pane (F5 or its refresh button, menu item or retry). */
+  readonly onReload?: (pane: number) => void;
   readonly onListingComplete?: () => void;
   readonly transfer?: FileTransfer;
   readonly fileActionsAvailable?: boolean;
@@ -104,6 +106,12 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     pendingRefresh.current = null;
     nav.reload();
   }, [selectionPending, watchKey, visible]);
+  // A reload the user asked for reads the folder now; a watch read still waiting for it is dropped.
+  const reload = () => {
+    if (!nav.reload()) return;
+    pendingRefresh.current = null;
+    onReload?.(pane);
+  };
   const composition = useRef(false);
   const address = useRef<HTMLInputElement>(null);
   const viewToolbar = useRef<ViewToolbarHandle>(null);
@@ -167,7 +175,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
         case 'back': nav.travel(-1); break;
         case 'forward': nav.travel(1); break;
         case 'up': nav.up(); break;
-        case 'refresh': nav.reload(); break;
+        case 'refresh': reload(); break;
         default: focusAddress();
       }
       return true;
@@ -313,7 +321,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
         <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace) · 우클릭: 탐색 기록", "Back (Alt+← · Backspace) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)} onContextMenu={openHistory}><ArrowLeft size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→) · 우클릭: 탐색 기록", "Forward (Alt+→) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)} onContextMenu={openHistory}><ArrowRight size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={t("상위 폴더", "Up one level")} title={t("상위 폴더 (Alt+↑)", "Up one level (Alt+↑)")} disabled={!canNavigate || parentPath(location.path) === null} onClick={nav.up}><ArrowUp size={15} aria-hidden="true" /></button>
-        <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || !location.path} onClick={nav.reload}><RotateCw size={14} aria-hidden="true" /></button>
+        <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || !location.path} onClick={reload}><RotateCw size={14} aria-hidden="true" /></button>
         <input title={location.path || tab.draft} ref={address} aria-label={t('패널 {number} 주소', 'Pane {number} address', { number: pane + 1 })} placeholder={synthetic ? t("한글 IME 입력 시험", "Korean IME input test") : t("절대 경로 (예: C:\\Work)", "Absolute path (e.g. C:\\Work)")}
           value={tab.draft} onChange={event => nav.update(value => ({ ...value, draft: event.target.value }))}
           onKeyDown={event => {
@@ -332,7 +340,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       </div>
       {/* Notices are drawn over the list so they never move its rows. */}
       <div className="pane-list">
-      {!synthetic && <ListingFeedback state={listing.state} retry={nav.reload} />}
+      {!synthetic && <ListingFeedback state={listing.state} retry={reload} />}
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({
@@ -346,7 +354,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
             transfer: transferAction,
             file: requestFileAction,
             staticVerb: runRegisteredVerb,
-            refresh: nav.reload,
+            refresh: reload,
           },
         }) : undefined}
         onSelectionPending={changeSelectionPending} onMenuWait={wait => { setMenuWait(wait); if (wait) nav.dropKept(null); }} onMenuDropped={nav.dropKept} onMenuOpenChange={setMenuOpen}

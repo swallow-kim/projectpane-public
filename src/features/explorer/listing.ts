@@ -101,11 +101,13 @@ export class ListingController {
     this.begin(path, tabId, view, false, seed);
   }
 
-  refresh(path: string, tabId: string, view: ListingView = DEFAULT_VIEW) {
-    if (this.replacement && this.currentPath === path && this.current?.tabId === tabId) return;
+  /** Reads the folder again; false when a read of it that keeps the shown rows is already running. */
+  refresh(path: string, tabId: string, view: ListingView = DEFAULT_VIEW): boolean {
+    if (this.replacement && this.currentPath === path && this.current?.tabId === tabId) return false;
     const retain = this.currentPath === path && this.current?.tabId === tabId && !this.state.viewPending
       && ['complete', 'capped'].includes(this.state.status);
     this.begin(path, tabId, view, retain);
+    return true;
   }
 
   // The rows on screen of a settled listing, for showing again on a later visit:

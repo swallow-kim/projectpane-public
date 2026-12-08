@@ -212,6 +212,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     },
     up: () => { const target = upTarget(path); if (target) navigate(target.path, target.focusId); },
     // A reload retains the shown rows, so no first-rows paint marks its end; it is not timed.
-    reload: () => { if (desktop && source === 'real' && path && visible) listing.refresh(path, id, view.current); },
+    // Returns whether a new read started.
+    reload: () => Boolean(desktop && source === 'real' && path && visible) && listing.refresh(path, id, view.current),
   };
 }
