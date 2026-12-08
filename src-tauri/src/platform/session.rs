@@ -1,11 +1,16 @@
 #[cfg(windows)]
 use super::worker_job;
 use crate::domain::*;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::Path,
+    process::Stdio,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{Mutex as AsyncMutex, watch},
+    sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, watch},
     time::timeout,
 };
 pub(crate) struct Pipes {
@@ -14,15 +19,99 @@ pub(crate) struct Pipes {
     _job: worker_job::WorkerJob,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    /// Whether the last `Batch` under the current binding finished the listing.
+    complete: bool,
+}
+
+/// The listing a worker serves. Only the holder of the pipe lock changes it.
+struct Binding {
+    /// `None` while the worker is parked between listings.
+    identity: Option<Identity>,
+    /// Counts parks, so a late retirement cannot end a later park.
+    parked: u64,
 }
 
 pub(crate) struct Session {
-    pub(crate) identity: Identity,
+    binding: Mutex<Binding>,
+    pid: Option<u32>,
     pub(crate) pipes: AsyncMutex<Pipes>,
+    /// Once set it stays set; a cancelled session is never claimed again.
     pub(crate) cancelled: watch::Sender<bool>,
 }
 
+/// A failed exchange. `transport` is true only when no intact reply arrived
+/// (a pipe error, EOF, or a malformed reply line); a worker's own fault, a
+/// timeout and a cancellation are not transport failures.
+pub(crate) struct Failed {
+    pub(crate) fault: Fault,
+    pub(crate) transport: bool,
+}
+
+impl Failed {
+    fn lost(fault: impl Into<Fault>) -> Self {
+        Self {
+            fault: fault.into(),
+            transport: true,
+        }
+    }
+}
+
+impl From<Fault> for Failed {
+    fn from(fault: Fault) -> Self {
+        Self {
+            fault,
+            transport: false,
+        }
+    }
+}
+
+/// An idle worker rebound to a new identity. It holds the pipe lock.
+pub(crate) struct Claim<'a> {
+    session: &'a Session,
+    pipes: AsyncMutexGuard<'a, Pipes>,
+    identity: Identity,
+}
+
+impl Claim<'_> {
+    pub(crate) async fn open(
+        mut self,
+        path: String,
+        view: ListingView,
+        deadline: Duration,
+    ) -> Result<Reply, Failed> {
+        match self
+            .session
+            .transact(&mut self.pipes, Request::Open { path, view }, deadline)
+            .await?
+        {
+            WorkerResponse::Batch(batch) => Ok(Reply {
+                identity: self.identity,
+                batch,
+            }),
+            WorkerResponse::Located(_) | WorkerResponse::Target(_) | WorkerResponse::Targets(_) => {
+                Err(Fault::new(FaultCode::ProtocolError).into())
+            }
+        }
+    }
+}
+
 impl Session {
+    fn binding(&self) -> MutexGuard<'_, Binding> {
+        self.binding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bound_to(&self, expected: &Identity) -> bool {
+        self.binding().identity.as_ref() == Some(expected)
+    }
+
+    pub(crate) fn identity(&self) -> Option<Identity> {
+        self.binding().identity.clone()
+    }
+
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub(crate) async fn stop_confirmed(&self) -> Result<(), Fault> {
         self.cancelled.send_replace(true);
         let mut pipes = self.pipes.lock().await;
@@ -40,14 +129,98 @@ impl Session {
         let _ = pipes.child.wait().await;
     }
 
+    /// Stops the worker only while it still serves `expected`.
+    pub(crate) async fn stop_if(&self, expected: &Identity) -> bool {
+        {
+            let binding = self.binding();
+            if binding.identity.as_ref() != Some(expected) {
+                return false;
+            }
+            // Signalled under the binding lock: a claim either sees the signal
+            // and fails, or rebinds first and this returns false.
+            self.cancelled.send_replace(true);
+        }
+        // Wait with the binding lock released; a claim takes it while holding
+        // the pipe lock. An in-flight request ends as `Cancelled` first.
+        let mut pipes = self.pipes.lock().await;
+        let _ = pipes.child.kill().await;
+        let _ = pipes.child.wait().await;
+        true
+    }
+
+    /// Rebinds an idle, live worker to `identity`.
+    pub(crate) fn try_claim(&self, identity: Identity) -> Option<Claim<'_>> {
+        let mut pipes = self.pipes.try_lock().ok()?;
+        if !matches!(pipes.child.try_wait(), Ok(None)) {
+            return None;
+        }
+        {
+            let mut binding = self.binding();
+            if *self.cancelled.borrow() {
+                return None;
+            }
+            binding.identity = Some(identity.clone());
+        }
+        pipes.complete = false;
+        Some(Claim {
+            session: self,
+            pipes,
+            identity,
+        })
+    }
+
+    /// Unbinds an idle, live worker whose listing for `expected` is complete.
+    /// A worker still enumerating a folder is not kept.
+    pub(crate) fn park(&self, expected: &Identity) -> Option<u64> {
+        if !self.bound_to(expected) {
+            return None;
+        }
+        let mut pipes = self.pipes.try_lock().ok()?;
+        if !pipes.complete || !matches!(pipes.child.try_wait(), Ok(None)) {
+            return None;
+        }
+        let mut binding = self.binding();
+        if binding.identity.as_ref() != Some(expected) || *self.cancelled.borrow() {
+            return None;
+        }
+        binding.identity = None;
+        binding.parked += 1;
+        Some(binding.parked)
+    }
+
+    /// Stops the worker only if it is still in the park numbered `parked`.
+    pub(crate) async fn retire(&self, parked: u64) -> bool {
+        let still_parked =
+            |binding: &Binding| binding.identity.is_none() && binding.parked == parked;
+        // Checked before the lock too, so an expiring park never makes a
+        // reused worker's request see `Busy`.
+        if !still_parked(&self.binding()) {
+            return false;
+        }
+        let Ok(mut pipes) = self.pipes.try_lock() else {
+            return false;
+        };
+        {
+            let binding = self.binding();
+            if !still_parked(&binding) {
+                return false;
+            }
+            self.cancelled.send_replace(true);
+        }
+        let _ = pipes.child.kill().await;
+        let _ = pipes.child.wait().await;
+        true
+    }
+
     pub(crate) async fn exchange(
         &self,
+        expected: &Identity,
         request: Request,
         deadline: Duration,
     ) -> Result<Reply, Fault> {
-        match self.exchange_response(request, deadline).await? {
+        match self.exchange_response(expected, request, deadline).await? {
             WorkerResponse::Batch(batch) => Ok(Reply {
-                identity: self.identity.clone(),
+                identity: expected.clone(),
                 batch,
             }),
             WorkerResponse::Located(_) | WorkerResponse::Target(_) | WorkerResponse::Targets(_) => {
@@ -58,57 +231,83 @@ impl Session {
 
     pub(crate) async fn exchange_response(
         &self,
+        expected: &Identity,
         request: Request,
         deadline: Duration,
     ) -> Result<WorkerResponse, Fault> {
+        // A late request for a replaced identity must not take the lock from
+        // the current one, nor read a batch of its listing.
+        if !self.bound_to(expected) {
+            return Err(Fault::new(FaultCode::StaleRequest));
+        }
         // No waiting IPC queue: only one outstanding request per worker.
         let mut pipes = self
             .pipes
             .try_lock()
             .map_err(|_| Fault::new(FaultCode::Busy))?;
+        if !self.bound_to(expected) {
+            return Err(Fault::new(FaultCode::StaleRequest));
+        }
+        self.transact(&mut pipes, request, deadline)
+            .await
+            .map_err(|failed| failed.fault)
+    }
+
+    /// One request and reply under the caller's pipe lock.
+    async fn transact(
+        &self,
+        pipes: &mut Pipes,
+        request: Request,
+        deadline: Duration,
+    ) -> Result<WorkerResponse, Failed> {
         let mut cancel = self.cancelled.subscribe();
         if *cancel.borrow() {
-            return Err(Fault::new(FaultCode::Cancelled));
+            return Err(Fault::new(FaultCode::Cancelled).into());
         }
         let io = async {
             let mut data =
                 serde_json::to_vec(&request).map_err(|_| Fault::new(FaultCode::ProtocolError))?;
             if data.len() >= MAX_FRAME {
-                return Err(Fault::new(FaultCode::PayloadLimit));
+                return Err(Fault::new(FaultCode::PayloadLimit).into());
             }
             data.push(b'\n');
-            pipes.input.write_all(&data).await?;
-            pipes.input.flush().await?;
+            pipes.input.write_all(&data).await.map_err(Failed::lost)?;
+            pipes.input.flush().await.map_err(Failed::lost)?;
             let mut line = Vec::new();
             (&mut pipes.output)
                 .take(MAX_FRAME as u64 + 1)
                 .read_until(b'\n', &mut line)
-                .await?;
+                .await
+                .map_err(Failed::lost)?;
             if line.len() > MAX_FRAME || !line.ends_with(b"\n") {
-                return Err(Fault::new(FaultCode::ProtocolError));
+                return Err(Failed::lost(Fault::new(FaultCode::ProtocolError)));
             }
             let response = serde_json::from_slice::<Result<WorkerResponse, Fault>>(&line)
-                .map_err(|_| Fault::new(FaultCode::ProtocolError))??;
+                .map_err(|_| Failed::lost(Fault::new(FaultCode::ProtocolError)))??;
             response.validate(&request)?;
             Ok(response)
         };
         let result = tokio::select! {
             biased;
-            _ = cancel.changed() => Err(Fault::new(FaultCode::Cancelled)),
-            result = timeout(deadline, io) => result.unwrap_or_else(|_| Err(Fault::new(FaultCode::Timeout))),
+            _ = cancel.changed() => Err(Fault::new(FaultCode::Cancelled).into()),
+            result = timeout(deadline, io) => result.unwrap_or_else(|_| Err(Fault::new(FaultCode::Timeout).into())),
         };
-        if result.as_ref().is_err_and(|fault| {
-            !matches!(
-                fault.code,
-                FaultCode::InvalidRequest
-                    | FaultCode::InvalidPath
-                    | FaultCode::NotFound
-                    | FaultCode::AccessDenied
-            )
-        }) {
-            self.cancelled.send_replace(true);
-            let _ = pipes.child.kill().await;
-            let _ = pipes.child.wait().await;
+        match &result {
+            Ok(WorkerResponse::Batch(batch)) => pipes.complete = batch.complete,
+            Ok(_) => {}
+            Err(failed)
+                if matches!(
+                    failed.fault.code,
+                    FaultCode::InvalidRequest
+                        | FaultCode::InvalidPath
+                        | FaultCode::NotFound
+                        | FaultCode::AccessDenied
+                ) => {}
+            Err(_) => {
+                self.cancelled.send_replace(true);
+                let _ = pipes.child.kill().await;
+                let _ = pipes.child.wait().await;
+            }
         }
         result
     }
@@ -150,13 +349,18 @@ impl Session {
             .take()
             .ok_or_else(|| Fault::new(FaultCode::WorkerUnavailable))?;
         Ok(Self {
-            identity,
+            binding: Mutex::new(Binding {
+                identity: Some(identity),
+                parked: 0,
+            }),
+            pid: child.id(),
             pipes: AsyncMutex::new(Pipes {
                 child,
                 #[cfg(windows)]
                 _job: job,
                 input,
                 output: BufReader::new(output),
+                complete: false,
             }),
             cancelled: watch::channel(false).0,
         })

@@ -13,7 +13,9 @@ impl Broker {
 
     async fn query(&self, identity: &Identity, request: Request) -> Result<WorkerResponse, Fault> {
         let session = self.get(identity)?;
-        let result = session.exchange_response(request, self.deadline).await;
+        let result = session
+            .exchange_response(identity, request, self.deadline)
+            .await;
         if *session.cancelled.borrow() {
             self.cancel(identity).await?;
         }
@@ -94,7 +96,7 @@ impl Broker {
                 let current = slots[identity.pane]
                     .session
                     .as_ref()
-                    .filter(|session| session.identity == identity)
+                    .filter(|session| session.identity().as_ref() == Some(&identity))
                     .ok_or_else(|| Fault::new(FaultCode::StaleRequest))?;
                 if *current.cancelled.borrow() {
                     return Err(Fault::new(FaultCode::StaleRequest));

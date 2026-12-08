@@ -1,4 +1,7 @@
-use super::{tests::fixture, *};
+use super::{
+    tests::{fixture, identity},
+    *,
+};
 use serde_json::{Value, json};
 
 fn shared_contract() -> Value {
@@ -42,7 +45,9 @@ fn shared_reply_contract_deserializes_and_validates_for_display_window() {
 
 async fn reject(batch: Value, request: Request) {
     let (session, _reply_file) = fixture(&json!({"Ok": batch}).to_string()).await;
-    let result = session.exchange(request, Duration::from_secs(8)).await;
+    let result = session
+        .exchange(&identity("test-1"), request, Duration::from_secs(8))
+        .await;
     if result.is_ok() {
         session.stop().await;
     }
@@ -161,6 +166,7 @@ async fn worker_allows_256_unique_entries_but_rejects_257() {
     let (session, _reply_file) = fixture(&json!({"Ok": reply}).to_string()).await;
     let result = session
         .exchange(
+            &identity("test-1"),
             Request::Window {
                 offset: 0,
                 limit: BATCH_SIZE,

@@ -100,8 +100,9 @@ fn main() {
         ));
     }));
     // Reap our owned subprocess even when the expected RED assertion panics.
-    runtime.block_on(broker.cancel(&identity())).unwrap();
-    eprintln!("fixture cancelled and reaped");
+    // A cancelled complete listing would stay parked, so shut the broker down.
+    runtime.block_on(broker.shutdown()).unwrap();
+    eprintln!("fixture shut down and reaped");
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }

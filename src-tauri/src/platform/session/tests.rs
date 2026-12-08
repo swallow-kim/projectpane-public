@@ -43,18 +43,18 @@ pub(super) async fn fixture(reply: &str) -> (Session, tempfile::NamedTempFile) {
     let input = child.stdin.take().unwrap();
     let output = BufReader::new(child.stdout.take().unwrap());
     let session = Session {
-        identity: Identity {
-            pane: 0,
-            tab_id: "test".into(),
-            request_id: "test-1".into(),
-            generation: 1,
-        },
+        binding: Mutex::new(Binding {
+            identity: Some(identity("test-1")),
+            parked: 0,
+        }),
+        pid: child.id(),
         pipes: AsyncMutex::new(Pipes {
             child,
             input,
             output,
             #[cfg(windows)]
             _job: job,
+            complete: false,
         }),
         cancelled: watch::channel(false).0,
     };
@@ -73,7 +73,11 @@ async fn malformed_replies_are_protocol_errors_and_reaped_before_return() {
     ] {
         let (session, _reply_file) = fixture(reply).await;
         let result = session
-            .exchange(Request::Progress, Duration::from_secs(8))
+            .exchange(
+                &identity("test-1"),
+                Request::Progress,
+                Duration::from_secs(8),
+            )
             .await;
         assert_eq!(result.unwrap_err().code, FaultCode::ProtocolError);
         let mut pipes = session.pipes.lock().await;
@@ -81,4 +85,61 @@ async fn malformed_replies_are_protocol_errors_and_reaped_before_return() {
         assert!(pipes.child.try_wait().unwrap().is_some());
         assert!(*session.cancelled.borrow());
     }
+}
+
+const PROGRESS_REPLY: &str = r#"{"Ok":{"revision":1,"offset":0,"entries":[],"total":0,"complete":true,"capped":false,"snapshotBytes":0,"capReason":null}}"#;
+
+pub(super) fn identity(request_id: &str) -> Identity {
+    Identity {
+        pane: 0,
+        tab_id: "test".into(),
+        request_id: request_id.into(),
+        generation: 1,
+    }
+}
+
+#[tokio::test]
+async fn exchange_for_a_replaced_identity_is_stale_and_keeps_the_worker() {
+    let (session, _reply_file) = fixture(PROGRESS_REPLY).await;
+    let (a, b) = (identity("test-1"), identity("test-2"));
+    drop(session.try_claim(b.clone()).unwrap());
+    assert_eq!(
+        session
+            .exchange(&a, Request::Progress, Duration::from_secs(8))
+            .await
+            .unwrap_err()
+            .code,
+        FaultCode::StaleRequest
+    );
+    assert!(!*session.cancelled.borrow());
+    let reply = session
+        .exchange(&b, Request::Progress, Duration::from_secs(8))
+        .await
+        .unwrap();
+    assert_eq!(reply.identity, b);
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn cancel_of_a_replaced_identity_leaves_the_claimed_session_alone() {
+    let (session, _reply_file) = fixture(PROGRESS_REPLY).await;
+    let (a, b) = (identity("test-1"), identity("test-2"));
+    let claim = session.try_claim(b.clone()).unwrap();
+    assert_eq!(session.park(&a), None);
+    // A wrong stop would wait for the claim's pipe lock; fail instead of hanging.
+    assert!(
+        !timeout(Duration::from_secs(5), session.stop_if(&a))
+            .await
+            .unwrap()
+    );
+    assert!(!*session.cancelled.borrow());
+    drop(claim);
+    assert_eq!(session.park(&a), None);
+    assert!(!session.stop_if(&a).await);
+    session
+        .exchange(&b, Request::Progress, Duration::from_secs(8))
+        .await
+        .unwrap();
+    assert!(session.stop_if(&b).await);
+    assert!(session.try_claim(identity("test-3")).is_none());
 }
