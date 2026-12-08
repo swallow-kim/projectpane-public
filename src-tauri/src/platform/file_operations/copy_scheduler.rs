@@ -55,6 +55,11 @@ pub trait CopySink: Sync {
     /// not counted. Called often and from every worker, so it must be cheap
     /// and must never wait on the engine.
     fn copied(&self, _bytes: u64) {}
+    /// A permanent delete removed `entries` more entries (files, links and
+    /// folders, roots included). The delete engine calls it every 256
+    /// removals and when a root ends, so it must be cheap and must never wait
+    /// on the engine.
+    fn removed(&self, _entries: u64) {}
 }
 
 /// How a run of roots on one volume pair is copied.

@@ -79,11 +79,16 @@ mod copy_file2_tests;
 mod copy_scheduler;
 #[cfg(test)]
 mod copy_scheduler_tests;
+mod delete_tree;
+#[cfg(test)]
+mod delete_tree_tests;
+mod recycle_root;
 mod size_scan;
 mod stream_copy;
 #[cfg(test)]
 pub(crate) use copy_scheduler::plan_summary;
 pub use copy_scheduler::{CopySink, copy_roots};
+pub use delete_tree::{DeleteMode, delete_roots};
 pub use size_scan::scan_sizes;
 pub use stream_copy::copy_root;
 
