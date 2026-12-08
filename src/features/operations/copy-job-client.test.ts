@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { OperationSelection } from '../../shared/operations';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 afterEach(() => vi.resetAllMocks());
-import { copyChunks, copyJobSchema, stageCopy, readCopyOutcomes } from './copy-job-client';
+import { beginDeleteJob, copyChunks, copyJobSchema, describeCapture, stageCopy, readCopyOutcomes } from './copy-job-client';
 import { nativeDrop } from './native-drop';
 describe('bounded large copy packets', () => {
   it.each([129, 1025, 10001])('retains all %i roots without imposing an operation cap', count => {
@@ -51,6 +51,46 @@ describe('copy job snapshots', () => {
     expect(copyJobSchema.safeParse({ ...base, bytesCopied: 5, bytesFound: 10, scanComplete: false }).success).toBe(true);
     expect(copyJobSchema.safeParse({ ...base, bytesFound: 10, scanComplete: false }).success).toBe(false);
     expect(copyJobSchema.safeParse({ ...base, bytesCopied: -1, bytesFound: 10, scanComplete: false }).success).toBe(false);
+  });
+  it('a copy job without kind parses as copy', () => {
+    const job = copyJobSchema.parse({ ...base, bytesCopied: 0, bytesFound: 0, scanComplete: false });
+    expect(job.kind).toBe('copy');
+    expect(job.entriesRemoved).toBe(0);
+  });
+  it('a delete job parses with its kind', () => {
+    const job = copyJobSchema.parse({ ...base, bytesCopied: 0, bytesFound: 0, scanComplete: false, kind: 'delete', entriesRemoved: 7 });
+    expect(job.kind).toBe('delete');
+    expect(job.entriesRemoved).toBe(7);
+    expect(copyJobSchema.safeParse({ ...base, bytesCopied: 0, bytesFound: 0, scanComplete: false, kind: 'move' }).success).toBe(false);
+  });
+});
+
+describe('delete jobs', () => {
+  const job = { id: 'job', projectId: null, status: 'running', counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: false, kind: 'delete' };
+  it('beginDeleteJob sends the capture, mode and project', async () => {
+    vi.mocked(invoke).mockResolvedValue(job);
+    await expect(beginDeleteJob('capture', 'permanent', null)).resolves.toMatchObject({ id: 'job', kind: 'delete' });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('begin_delete_job', { request: { captureId: 'capture', mode: 'permanent', projectId: null } });
+  });
+  it('beginDeleteJob refuses a job of another kind or project', async () => {
+    vi.mocked(invoke).mockResolvedValue(job);
+    await expect(beginDeleteJob('capture', 'recycle', null)).rejects.toMatchObject({ code: 'protocol_error' });
+    vi.mocked(invoke).mockResolvedValue({ ...job, kind: 'recycle', projectId: 'project-a' });
+    await expect(beginDeleteJob('capture', 'recycle', null)).rejects.toMatchObject({ code: 'protocol_error' });
+    vi.mocked(invoke).mockResolvedValue({ ...job, kind: undefined });
+    await expect(beginDeleteJob('capture', 'permanent', null)).rejects.toMatchObject({ code: 'protocol_error' });
+  });
+  it('describeCapture reads the sealed capture summary', async () => {
+    const summary = { count: 3, folders: 1, files: 2, sample: ['C:\\a', 'C:\\b', 'C:\\c'], fixedLocal: true };
+    vi.mocked(invoke).mockResolvedValue(summary);
+    await expect(describeCapture('capture')).resolves.toEqual(summary);
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('describe_copy_capture', { request: { id: 'capture' } });
+  });
+  it('describeCapture refuses a summary whose parts do not add up', async () => {
+    vi.mocked(invoke).mockResolvedValue({ count: 3, folders: 1, files: 1, sample: ['C:\\a'], fixedLocal: true });
+    await expect(describeCapture('capture')).rejects.toMatchObject({ code: 'protocol_error' });
+    vi.mocked(invoke).mockResolvedValue({ count: 1, folders: 0, files: 1, sample: ['C:\\a', 'C:\\b'], fixedLocal: true });
+    await expect(describeCapture('capture')).rejects.toMatchObject({ code: 'protocol_error' });
   });
 });
 

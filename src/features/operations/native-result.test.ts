@@ -22,6 +22,16 @@ it('explains stop, unknown-recovery and CopyFile2 codes with signed bits', () =>
   expect(nativeResultCode(-2147483648)).toBe('0x80000000');
 });
 
+it('delete reasons have their own text', () => {
+  // Not supported, changed after selection, cancelled, folder kept because it is not empty.
+  const codes = [0x80070032, 0x800703ee, 0x800704c7, 0x80070091];
+  const reasons = codes.map(code => nativeResultReason(code | 0));
+  expect(reasons.every(reason => reason !== null)).toBe(true);
+  expect(new Set(reasons).size).toBe(codes.length);
+  expect(nativeResultReason(0x80070032 | 0)).toContain('휴지통으로 보낼 수 없습니다');
+  expect(nativeResultReason(0x800704c7 | 0)).toBe('취소되어 처리하지 않았습니다.');
+});
+
 it('keeps unknown codes visible without inventing a failure reason or cancellation', () => {
   for (const code of [0, 0x270005, -2144927744]) {
     expect(nativeResultReason(code)).toBeNull();

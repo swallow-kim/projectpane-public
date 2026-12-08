@@ -256,8 +256,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           }
           return;
         }
-        if (!synthetic && menuReady && !selection.pending && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-          const shortcut = event.altKey ? event.key === 'Enter' ? 'Alt+Enter' : null : event.key;
+        // Shift reaches the menu only with Delete; other Shift chords keep their own meaning.
+        if (!synthetic && menuReady && !selection.pending && !event.ctrlKey && !event.metaKey && (!event.shiftKey || event.key === 'Delete')) {
+          const shortcut = event.altKey ? event.key === 'Enter' ? 'Alt+Enter' : null : event.shiftKey ? 'Shift+Delete' : event.key;
           const action = menuActions?.find(action => action.shortcut === shortcut);
           if (action) { event.preventDefault(); event.stopPropagation(); if (!event.repeat && !action.disabled) action.run(); return; }
         }

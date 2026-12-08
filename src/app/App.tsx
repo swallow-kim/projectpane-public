@@ -14,7 +14,7 @@ import { captureWorkspace, restoreWorkspace } from '../features/projects/workspa
 import type { PaneState } from '../features/explorer/navigation';
 import { OperationCloseDialog } from '../features/operations/OperationCloseDialog';
 import { FileActionDialog } from '../features/operations/FileActionDialog';
-import { RecycleDialog } from '../features/operations/RecycleDialog';
+import { DeleteDialog } from '../features/operations/DeleteDialog';
 import { OperationTray } from '../features/operations/OperationTray';
 import { useOperationState } from '../features/operations/use-operation-state';
 import type { FileActionDraft } from '../shared/operations';
@@ -300,8 +300,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {projects.toolbar.readOnly && <div className="notice"><button disabled={projects.busy} onClick={projects.recoverAsNew}>{t("현재 상태를 새 프로젝트로 저장", "Save current state as a new project")}</button></div>}
     {projects.warnings.length > 0 && <div className="notice" role="alert">{t("저장된 상태를 복구하거나 일부 상태를 적용하지 못했습니다. ", "The saved state was recovered or could not be fully applied. ")}{projects.toolbar.readOnly ? t("원본 보호를 위해 저장을 차단했습니다.", "Saving is blocked to protect the original.") : t("현재 상태를 확인하세요.", "Please review the current state.")}</div>}
     {!projects.ready && <div className="notice" role="status">{t("프로젝트 불러오는 중…", "Loading projects…")}</div>}
-    {fileAction && (fileAction.kind === 'recycle'
-      ? <RecycleDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={operations.refresh} />
+    {fileAction && (fileAction.kind === 'recycle' || fileAction.kind === 'delete'
+      ? <DeleteDialog draft={fileAction} mode={fileAction.kind === 'recycle' ? 'recycle' : 'permanent'} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => transfer.submitted(fileAction)} />
       : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => { transfer.submitted(fileAction); operations.refresh(); }} />)}
     <div className="explorer-workspace" id="project-workspace" role={desktop && projects.available ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
     <div inert={projects.busy} className={`panes layout-${layout}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) 0px minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout === 4 ? `minmax(min-content, ${rows}fr) 0px minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>

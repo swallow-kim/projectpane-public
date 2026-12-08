@@ -1,7 +1,10 @@
-import type { CopyJob } from '../../src/features/operations/copy-job-client';
+import type { z } from 'zod';
+import type { copyJobSchema } from '../../src/features/operations/copy-job-client';
 import type { Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
 import type { OperationPreview, OperationReport, OperationSnapshot, TransferPreview } from '../../src/shared/operations';
+// The wire shape: the service omits `kind` and `entriesRemoved` for a copy job.
+type CopyJob = z.input<typeof copyJobSchema>;
 
 export async function installOperations(page: Page, entryCount = 1) {
   await installProjects(page, true, false, true, entryCount);
@@ -15,6 +18,7 @@ export async function installOperations(page: Page, entryCount = 1) {
     const operations = new Map<string, OperationSnapshot>();
     const reports = new Map<string, OperationReport>();
     const captures = new Map<string, { id: string; count: number; sealed: boolean }>();
+    const captureRoots = new Map<string, string[]>();
     const copyJobs = new Map<string, CopyJob>();
     const copyDestinations = new Map<string, string>();
     let next = 0;
@@ -31,7 +35,7 @@ export async function installOperations(page: Page, entryCount = 1) {
       } },
     });
     bridge.invoke = async (command, args) => {
-      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'import_from_explorer', 'clipboard_sequence'].includes(command)) return previous(command, args);
+      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'import_from_explorer', 'clipboard_sequence'].includes(command)) return previous(command, args);
       calls.push({ command, args: structuredClone(args) });
       const request = (args as { request?: Request } | undefined)?.request;
       if (command === 'list_copy_jobs') return [...copyJobs.values()];
@@ -49,6 +53,7 @@ export async function installOperations(page: Page, entryCount = 1) {
           const roots = request?.selection?.entryIds ?? request?.paths ?? [];
           if (!roots.length || roots.length > 128 || new TextEncoder().encode(JSON.stringify(request)).length >= 65536) throw { code: 'payload_limit' };
           capture.count += roots.length;
+          captureRoots.set(capture.id, [...captureRoots.get(capture.id) ?? [], ...roots]);
         } else {
           if (Reflect.get(window, 'p4HoldCopyCapture')) await new Promise<void>(resolve => { release = resolve; });
           capture.sealed = true;
@@ -56,7 +61,21 @@ export async function installOperations(page: Page, entryCount = 1) {
         }
         return { ...capture };
       }
-      if (command === 'discard_copy_capture') { captures.delete(request?.id ?? ''); return; }
+      if (command === 'discard_copy_capture') { captures.delete(request?.id ?? ''); captureRoots.delete(request?.id ?? ''); return; }
+      if (command === 'describe_copy_capture') {
+        const capture = captures.get(request?.id ?? '');
+        if (!capture?.sealed) throw { code: 'stale_request' };
+        const roots = captureRoots.get(capture.id) ?? [];
+        return { count: capture.count, folders: 0, files: capture.count, sample: roots.slice(0, 16).map(id => `C:\\Native\\${id}-검증.txt`), fixedLocal: true };
+      }
+      if (command === 'begin_delete_job') {
+        const capture = captures.get(request?.captureId ?? '');
+        if (!capture?.sealed || !capture.count) throw { code: 'stale_request' };
+        if (Reflect.get(window, 'p4DeleteError')) throw { code: Reflect.get(window, 'p4DeleteError') };
+        const job: CopyJob = { id: `delete-${++next}`, projectId: request?.projectId ?? null, status: 'running', counts: counts(), rootsTotal: capture.count, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: false, kind: (request as { mode?: string } | undefined)?.mode === 'recycle' ? 'recycle' : 'delete' };
+        copyJobs.set(job.id, job);
+        return { ...job };
+      }
       if (command === 'export_copy_capture') {
         if (!captures.get(request?.id ?? '')?.sealed) throw { code: 'stale_request' };
         if (Reflect.get(window, 'p4ExportError')) throw { code: Reflect.get(window, 'p4ExportError') };

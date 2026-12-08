@@ -22,7 +22,7 @@ export const transferPreviewSchema = z.strictObject({ token, mode: z.enum(['copy
 export type TransferPreview = z.infer<typeof transferPreviewSchema>;
 export type TransferMode = TransferPreview['mode'];
 export const operationKindSchema = z.enum(['new_folder', 'rename', 'copy', 'copy_as', 'copy_skip_existing', 'move', 'recycle', 'compress', 'extract']);
-export type FileActionKind = Exclude<z.infer<typeof operationKindSchema>, 'copy_as' | 'copy_skip_existing'>;
+export type FileActionKind = Exclude<z.infer<typeof operationKindSchema>, 'copy_as' | 'copy_skip_existing'> | 'delete';
 const path = z.string().min(1).max(32768);
 const reportPath = path.refine(value => !value.includes('\0') && new TextEncoder().encode(value).byteLength <= 32768);
 const decisionKey = (value: string) => value.replace(/[A-Z]/g, letter => letter.toLowerCase());
@@ -62,7 +62,7 @@ export const operationReportSchema = z.strictObject({
 });
 export type OperationReport = z.infer<typeof operationReportSchema>;
 export type FileActionDraft = { readonly kind: FileActionKind; readonly root: string; readonly selection: OperationSelection | null; readonly transfer?: TransferPreview; readonly destination?: string; readonly copyConflict?: boolean; readonly copyFallback?: TransferPreview; readonly copyFallbackReason?: string; readonly copyFallbackCode?: string; readonly archiveName?: string; readonly archiveFormat?: string; readonly renameEntry?: { readonly name: string; readonly kind: 'file' | 'folder' } };
-export const fileActionText: Readonly<Record<FileActionKind, string>> = { get new_folder() { return t("새 폴더", "New folder"); }, get rename() { return t("이름 변경", "Rename"); }, get copy() { return t("파일 복사", "Copy files"); }, get move() { return t("파일 이동", "Move files"); }, get recycle() { return t("휴지통", "Recycle Bin"); }, get compress() { return t("압축하기", "Compress"); }, get extract() { return t("압축 해제", "Extract"); } };
+export const fileActionText: Readonly<Record<FileActionKind, string>> = { get new_folder() { return t("새 폴더", "New folder"); }, get rename() { return t("이름 변경", "Rename"); }, get copy() { return t("파일 복사", "Copy files"); }, get move() { return t("파일 이동", "Move files"); }, get recycle() { return t("휴지통", "Recycle Bin"); }, get delete() { return t("영구 삭제", "Delete permanently"); }, get compress() { return t("압축하기", "Compress"); }, get extract() { return t("압축 해제", "Extract"); } };
 export const terminalOperation = (status: z.infer<typeof operationStatusSchema>) => ['succeeded', 'partially_succeeded', 'cancelled', 'failed', 'interrupted_unknown'].includes(status);
 export const removableOperation = (operation: OperationSnapshot) => operation.journalSaved && ['succeeded', 'partially_succeeded', 'cancelled', 'failed'].includes(operation.status);
 

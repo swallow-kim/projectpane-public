@@ -8,16 +8,21 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
 });
 
-test('F2 and Delete open explicit confirmations; Shift+Delete never submits a deletion', async ({ page }) => {
+test('F2, Delete and Shift+Delete open explicit confirmations and never submit a deletion', async ({ page }) => {
   await list(page).press('F2');
   const rename = page.getByRole('dialog', { name: '이름 변경', exact: true });
   await expect(rename).toBeVisible();
   expect(await calls(page, 'execute_operation')).toHaveLength(0);
   await rename.getByRole('button', { name: '취소', exact: true }).click();
-  await list(page).press('Shift+Delete'); await expect(page.getByRole('dialog')).toHaveCount(0);
+  await list(page).press('Shift+Delete');
+  const permanent = page.getByRole('dialog', { name: '영구 삭제', exact: true });
+  await expect(permanent).toBeVisible();
+  await permanent.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await list(page).press('Delete');
-  await expect(page.getByRole('dialog', { name: '휴지통', exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '휴지통으로 이동', exact: true })).toBeVisible();
   expect(await calls(page, 'execute_operation')).toHaveLength(0);
+  expect(await calls(page, 'begin_delete_job')).toHaveLength(0);
 });
 
 test('properties uses one validated item and Explorer reveal preserves multiple selected items', async ({ page }) => {

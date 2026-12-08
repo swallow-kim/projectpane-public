@@ -279,9 +279,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     return bounds ? { x: bounds.left + 16, y: bounds.top + 16 } : { x: 16, y: 16 };
   };
   const requestFileAction = (kind: FileActionKind) => {
-    if (!filesReady || composition.current || (kind === 'recycle' && !recycleEligible)) return;
+    if (!filesReady || composition.current || ((kind === 'recycle' || kind === 'delete') && !recycleEligible)) return;
     try {
-      if (kind !== 'copy' && kind !== 'move' && kind !== 'new_folder' && location.position.selected.size > 1024) { setTabNotice(["이 작업은 한 번에 최대 1,024개를 지원합니다. 선택을 줄여 다시 시도하세요.", "This action supports up to 1,024 items at a time. Select fewer items and try again."]); return; }
+      if (!['copy', 'move', 'recycle', 'delete', 'new_folder'].includes(kind) && location.position.selected.size > 1024) { setTabNotice(["이 작업은 한 번에 최대 1,024개를 지원합니다. 선택을 줄여 다시 시도하세요.", "This action supports up to 1,024 items at a time. Select fewer items and try again."]); return; }
       if (kind === 'new_folder') listing.operationIdentity(tab.id, location.path);
       const selection = kind === 'new_folder' ? null : captureSelection();
       if (kind !== 'new_folder' && !selection) return;

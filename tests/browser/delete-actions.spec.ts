@@ -1,0 +1,157 @@
+import { expect, test, type Page } from '@playwright/test';
+import { confirmDelete, confirmRecycle, deleteDialog, gotoRecycle, installRecycle, recycleButton, recycleCallCount, recycleCalls, recycleDialog } from './p4-recycle-fixture';
+
+const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
+async function selectFirst(page: Page) {
+  await gotoRecycle(page);
+  await list(page).getByRole('option').first().click();
+  await expect(recycleButton(page)).toBeEnabled();
+}
+/** A delete job and an operation record the service already holds when the app starts. */
+async function seedTrays(page: Page) {
+  await page.addInitScript(() => {
+    const counts = { changed: 2, skipped: 0, failed: 0, unknown: 0 };
+    Reflect.get(window, 'p4Operations').set('operation-old', { id: 'operation-old', projectId: null, status: 'succeeded', counts: { ...counts, changed: 1 }, journalSaved: true });
+    Reflect.get(window, 'p4CopyJobs').set('delete-old', { id: 'delete-old', projectId: null, status: 'succeeded', counts, rootsTotal: 2, rootsCompleted: 2, outcomeCount: 2, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: true, kind: 'delete', entriesRemoved: 7 });
+    Reflect.set(window, 'p4CopyOutcomes', [
+      { source: 'C:\\Native\\removed.txt', destination: null, status: 'changed', hresult: 0 },
+      { source: 'C:\\Native\\changed.txt', destination: null, status: 'skipped', hresult: 0x800703ee | 0 },
+    ]);
+  });
+}
+
+test('shift+delete opens the permanent delete dialog with cancel focused', async ({ page }) => {
+  await installRecycle(page);
+  await selectFirst(page);
+  await list(page).press('Shift+Delete');
+  await expect(deleteDialog(page)).toBeVisible();
+  await expect(deleteDialog(page).getByRole('heading')).toHaveText('영구 삭제');
+  await expect(deleteDialog(page).getByRole('button', { name: '취소', exact: true })).toBeFocused();
+  await expect(confirmDelete(page)).toBeEnabled();
+  await expect(deleteDialog(page)).toContainText('되돌릴 수 없습니다');
+  expect(await recycleCallCount(page, 'begin_delete_job')).toBe(0);
+});
+
+test('delete starts a recycle job and never calls the old path', async ({ page }) => {
+  await installRecycle(page);
+  await selectFirst(page);
+  await list(page).press('Delete');
+  await expect(confirmRecycle(page)).toBeEnabled();
+  await confirmRecycle(page).click();
+  await expect(recycleDialog(page)).toHaveCount(0);
+  const started = await recycleCalls(page, 'begin_delete_job');
+  expect(started).toEqual([{ request: { captureId: expect.any(String), mode: 'recycle', projectId: null } }]);
+  expect(await recycleCallCount(page, 'prepare_operation')).toBe(0);
+  expect(await recycleCallCount(page, 'execute_operation')).toBe(0);
+  await expect.poll(() => recycleCallCount(page, 'discard_copy_capture')).toBe(1);
+  const discarded = await recycleCalls(page, 'discard_copy_capture');
+  expect(discarded).toEqual([{ request: { id: (started[0] as { request: { captureId: string } }).request.captureId } }]);
+  await expect(page.getByRole('region', { name: '복사·삭제 작업', exact: true })).toBeVisible();
+  expect(await recycleCallCount(page, 'discard_copy_capture')).toBe(1);
+});
+
+test('shift+delete confirms into a permanent job', async ({ page }) => {
+  await installRecycle(page);
+  await selectFirst(page);
+  await list(page).press('Shift+Delete');
+  await confirmDelete(page).click();
+  await expect(deleteDialog(page)).toHaveCount(0);
+  expect(await recycleCalls(page, 'begin_delete_job')).toEqual([{ request: { captureId: expect.any(String), mode: 'permanent', projectId: null } }]);
+  await expect.poll(() => recycleCallCount(page, 'discard_copy_capture')).toBe(1);
+  await expect(page.getByRole('region', { name: '복사·삭제 작업', exact: true })).toBeVisible();
+  expect(await recycleCallCount(page, 'discard_copy_capture')).toBe(1);
+});
+
+test('a selection above 1,024 items can be deleted', async ({ page }) => {
+  await installRecycle(page, { count: 1500 });
+  await selectFirst(page);
+  await list(page).press('Control+a');
+  await expect(page.getByRole('region', { name: '패널 1', exact: true }).getByText('1,500개 선택')).toBeVisible();
+  await expect(recycleButton(page)).toBeEnabled();
+  await list(page).press('Shift+Delete');
+  await expect(confirmDelete(page)).toBeEnabled();
+  await expect(page.getByText('최대 1,024개', { exact: false })).toHaveCount(0);
+  expect(await recycleCallCount(page, 'append_copy_capture')).toBe(12);
+  await expect(deleteDialog(page)).toContainText('1,500');
+  await expect(deleteDialog(page)).toContainText('외 1,484개');
+});
+
+test('escape discards the staged selection', async ({ page }) => {
+  await installRecycle(page);
+  await selectFirst(page);
+  await list(page).press('Shift+Delete');
+  await expect(confirmDelete(page)).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(deleteDialog(page)).toHaveCount(0);
+  await expect.poll(() => recycleCallCount(page, 'discard_copy_capture')).toBe(1);
+  expect(await recycleCallCount(page, 'begin_delete_job')).toBe(0);
+  await list(page).press('Shift+Delete');
+  await expect(confirmDelete(page)).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(deleteDialog(page)).toHaveCount(0);
+  await expect.poll(() => recycleCallCount(page, 'discard_copy_capture')).toBe(2);
+  expect(await recycleCallCount(page, 'begin_copy_capture')).toBe(2);
+});
+
+test('shift+delete does nothing while typing in the filter', async ({ page }) => {
+  await installRecycle(page);
+  await selectFirst(page);
+  const filter = page.getByRole('searchbox', { name: '패널 1 이름 필터', exact: true });
+  await filter.click();
+  await filter.press('Shift+Delete');
+  await filter.press('Delete');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await recycleCallCount(page, 'begin_copy_capture')).toBe(0);
+});
+
+test('recycle is refused with guidance on a drive without a recycle bin', async ({ page }) => {
+  await installRecycle(page);
+  await page.addInitScript(() => { window.recycle.fixedLocal = false; });
+  await selectFirst(page);
+  await list(page).press('Delete');
+  await expect(recycleDialog(page).getByRole('alert')).toContainText('이 드라이브에서는 휴지통을 쓸 수 없습니다. 영구 삭제하려면 Shift+Delete를 누르세요.');
+  await expect(confirmRecycle(page)).toBeDisabled();
+  await confirmRecycle(page).dispatchEvent('click');
+  expect(await recycleCallCount(page, 'begin_delete_job')).toBe(0);
+});
+
+test('a busy job is explained', async ({ page }) => {
+  await installRecycle(page);
+  await page.addInitScript(() => { window.recycle.startError = 'busy'; });
+  await selectFirst(page);
+  await list(page).press('Shift+Delete');
+  await confirmDelete(page).click();
+  await expect(deleteDialog(page).getByRole('alert')).toHaveText('다른 복사·삭제 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.');
+  await expect(deleteDialog(page)).toBeVisible();
+  await expect(confirmDelete(page)).toBeEnabled();
+  expect(await recycleCallCount(page, 'discard_copy_capture')).toBe(0);
+  await deleteDialog(page).getByRole('button', { name: '취소', exact: true }).click();
+  await expect(deleteDialog(page)).toHaveCount(0);
+  await expect.poll(() => recycleCallCount(page, 'discard_copy_capture')).toBe(1);
+  expect(await recycleCallCount(page, 'begin_delete_job')).toBe(1);
+});
+
+test('the two trays keep different names', async ({ page }) => {
+  await installRecycle(page);
+  await seedTrays(page);
+  await gotoRecycle(page);
+  await expect(page.getByRole('button', { name: /파일 작업 \d+개/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^복사·삭제 작업/ })).toHaveCount(1);
+});
+
+test('the tray labels a delete job and hides destinations', async ({ page }) => {
+  await installRecycle(page);
+  await seedTrays(page);
+  await gotoRecycle(page);
+  await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
+  const dialog = page.getByRole('dialog', { name: '복사 진행과 결과', exact: true });
+  await expect(dialog).toContainText('영구 삭제');
+  await expect(dialog).toContainText('지운 항목 7개');
+  await expect(dialog).toContainText('삭제를 취소해도 이미 지운 항목은 되돌릴 수 없습니다.');
+  await dialog.getByRole('button', { name: '삭제 결과 보기', exact: true }).click();
+  const results = dialog.getByRole('region', { name: '복사 결과 페이지' }).getByRole('listitem');
+  await expect(results).toHaveCount(2);
+  await expect(results.first()).toContainText('삭제함: C:\\Native\\removed.txt');
+  await expect(results.nth(1)).toContainText('선택한 뒤 다른 항목으로 바뀌어 건드리지 않았습니다.');
+  await expect(dialog.getByRole('region', { name: '복사 결과 페이지' })).not.toContainText('→');
+});

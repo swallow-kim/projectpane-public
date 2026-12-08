@@ -50,7 +50,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     }
     setCopyRevision(value => value + 1);
     if (epoch !== generation.current) return true;
-    setNotice(() => t('복사 작업 {count}개 시작. 복사 작업에서 진행 상황과 결과를 확인하세요.', 'Started copying {count} items. Check Copy jobs for progress and results.', { count: job.rootsTotal.toLocaleString(locale()) }));
+    setNotice(() => t('복사 작업 {count}개 시작. 복사·삭제 작업에서 진행 상황과 결과를 확인하세요.', 'Started copying {count} items. Check Copy and delete jobs for progress and results.', { count: job.rootsTotal.toLocaleString(locale()) }));
     return true;
   };
   const [error, setError] = useOperationMessage();
@@ -67,7 +67,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     return () => { generation.current++; cancelPointer.current?.(); if (copyCapture.current) void discardCopyCapture(copyCapture.current).catch(() => {}); copyCapture.current = null; };
   }, [projectId]);
   const copyFailure = (error: unknown) => { const failedStage = stageRef.current; const uncertain = dispatchUncertain.current; return () => uncertain
-    ? t("복사 실행 상태를 확인하지 못했습니다. 복사 작업에서 결과를 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy execution status could not be confirmed. Check Copy jobs for results. It will not run again automatically.")
+    ? t("복사 실행 상태를 확인하지 못했습니다. 복사·삭제 작업에서 결과를 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy execution status could not be confirmed. Check Copy and delete jobs for results. It will not run again automatically.")
     : stageLabel(failedStage) + ': ' + operationError(error); };
   const capture = async (mode: TransferMode, selection: OperationSelection, destination?: string) => {
     if (pending.current) { setError(() => t('현재 {stage} 처리 중입니다. 완료 후 다시 시도하거나 항목 수집을 취소하세요.', '{stage} is in progress. Try again when it finishes, or cancel item collection.', { stage: stageLabel(stage) })); return; }
@@ -214,7 +214,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   return {
     clipboard, busy, error: error?.() ?? null, notice: notice?.() ?? null, stage: stage === null ? null : stageLabel(stage), copyRevision,
     canCancelPreparing: busy && ['선택 항목 수집', '끌어온 항목 수집', 'Windows 클립보드 읽기'].includes(stage ?? ''),
-    cancelPreparing: () => { generation.current++; setNotice(() => t("항목 수집 취소 요청. 이미 실행한 복사는 복사 작업에서 취소하세요.", "Requested cancellation of item collection. Cancel copies already running in Copy jobs.")); },
+    cancelPreparing: () => { generation.current++; setNotice(() => t("항목 수집 취소 요청. 이미 실행한 복사는 복사·삭제 작업에서 취소하세요.", "Requested cancellation of item collection. Cancel copies already running in Copy and delete jobs.")); },
     clear: () => {
       if (pending.current || !clipboard) return false;
       if (copyCapture.current) void discardCopyCapture(copyCapture.current).catch(() => {}); copyCapture.current = null;
@@ -245,7 +245,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       } else if (clipboard.mode === 'copy') setError(() => t("복사 원본을 다시 선택한 뒤 복사하세요.", "Select the source items again before copying.")); else open(draft);
     },
     submitted: (draft: FileActionDraft) => {
-      if (draft.kind === 'copy' || draft.kind === 'move') setCopyRevision(value => value + 1);
+      if (['copy', 'move', 'recycle', 'delete'].includes(draft.kind)) setCopyRevision(value => value + 1);
       if (draft.transfer?.mode === 'move') setClipboard(current => current?.token === draft.transfer?.token ? null : current);
     },
     beginDrag: (selection: OperationSelection) => {

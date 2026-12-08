@@ -11,8 +11,13 @@ const token = z.string().regex(/^[A-Za-z0-9-]{1,80}$/);
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const captureSchema = z.strictObject({ id: token, count, sealed: z.boolean() });
 export type CopyCapture = z.infer<typeof captureSchema>;
-export const copyJobSchema = z.strictObject({ id: token, projectId: token.nullable(), status: z.enum(['running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'interrupted_unknown']), counts: operationCountsSchema, rootsTotal: count, rootsCompleted: count, outcomeCount: count, journalSaved: z.boolean(), failure: z.strictObject({ code: z.string() }).optional(), bytesCopied: count, bytesFound: count, scanComplete: z.boolean() }).refine(v => v.rootsCompleted <= v.rootsTotal);
+export const copyJobSchema = z.strictObject({ id: token, projectId: token.nullable(), status: z.enum(['running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'interrupted_unknown']), counts: operationCountsSchema, rootsTotal: count, rootsCompleted: count, outcomeCount: count, journalSaved: z.boolean(), failure: z.strictObject({ code: z.string() }).optional(), bytesCopied: count, bytesFound: count, scanComplete: z.boolean(),
+  // The service omits both for a copy job, and `entriesRemoved` while it is zero.
+  kind: z.enum(['copy', 'recycle', 'delete']).default('copy'), entriesRemoved: z.number().int().nonnegative().default(0) }).refine(v => v.rootsCompleted <= v.rootsTotal);
 export type CopyJob = z.infer<typeof copyJobSchema>;
+export type DeleteMode = 'recycle' | 'permanent';
+export const captureSummarySchema = z.strictObject({ count: z.number().int().positive(), folders: z.number().int().nonnegative(), files: z.number().int().nonnegative(), sample: z.array(z.string().min(1)).max(16), fixedLocal: z.boolean() });
+export type CaptureSummary = z.infer<typeof captureSummarySchema>;
 const outcomeSchema = z.strictObject({ source: z.string().max(32768), destination: z.string().max(32768).nullable(), status: z.enum(['changed', 'skipped', 'failed', 'unknown']), hresult: z.number().int() });
 const pageSchema = z.strictObject({ items: z.array(outcomeSchema).max(128), nextOffset: count, done: z.boolean(), failure: z.strictObject({ code: z.string() }).optional() });
 export type CopyOutcomePage = z.infer<typeof pageSchema>;
@@ -63,6 +68,12 @@ export async function captureCopyClipboard() {
   if (!capture.sealed || !capture.count) throw new IpcFault('protocol_error');
   return capture;
 }
+/** What a sealed capture holds, read from its list; the service opens no item. */
+export async function describeCapture(captureId: string): Promise<CaptureSummary> {
+  const summary = await call('describe_copy_capture', { id: captureId }, captureSummarySchema);
+  if (summary.folders + summary.files !== summary.count || summary.sample.length > summary.count) throw new IpcFault('protocol_error');
+  return summary;
+}
 export const exportCopyCapture = (id: string, action: 'clipboard' | 'drag') => call('export_copy_capture', { id, action }, z.boolean());
 export async function beginCopyJob(captureId: string, destination: string, projectId: string | null, name?: string, skipExisting = false) {
   try {
@@ -75,7 +86,12 @@ export async function beginCopyJob(captureId: string, destination: string, proje
   } catch { throw new IpcFault('invalid_path'); }
   return call('begin_copy_job', { captureId, destination, projectId, conflictPolicy: skipExisting ? 'skip' : 'fail', ...(name !== undefined ? { name } : {}) }, copyJobSchema);
 }
-
+/** Starts a recycle or permanent delete of a sealed capture's items. */
+export async function beginDeleteJob(captureId: string, mode: DeleteMode, projectId: string | null): Promise<CopyJob> {
+  const job = await call('begin_delete_job', { captureId, mode, projectId }, copyJobSchema);
+  if (job.kind !== (mode === 'recycle' ? 'recycle' : 'delete') || job.projectId !== projectId) throw new IpcFault('protocol_error');
+  return job;
+}
 export const listCopyJobs = () => call('list_copy_jobs', undefined, z.array(copyJobSchema).max(256));
 export const cancelCopyJob = (id: string) => call('cancel_copy_job', { id }, copyJobSchema);
 export type CopyOutcomeFilter = 'all' | 'problems';

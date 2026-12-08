@@ -49,6 +49,22 @@ describe('pane menu', () => {
     expect(menu.run.native).toHaveBeenCalledWith('properties');
   });
 
+  it('the permanent delete item sits under recycle with Shift+Delete', () => {
+    const menu = context();
+    const organize = buildPaneMenu(menu).filter(action => action.group === 'organize');
+    const recycle = organize.findIndex(action => action.label === '휴지통으로 이동');
+    const permanent = organize[recycle + 1];
+    expect(recycle).toBeGreaterThanOrEqual(0);
+    expect(permanent?.label).toBe('영구 삭제');
+    expect(permanent?.shortcut).toBe('Shift+Delete');
+    expect(permanent?.disabled).toBe(false);
+    permanent?.run();
+    expect(menu.run.file).toHaveBeenCalledWith('delete');
+    const link = buildPaneMenu(context({ focused: { name: 'a.lnk', kind: 'link', selected: true }, recycleEligible: false }));
+    expect(item(link, '휴지통으로 이동')?.disabled).toBe(true);
+    expect(item(link, '영구 삭제')?.disabled).toBe(true);
+  });
+
   it('open, open with and run as administrator pass their launch verb', () => {
     const menu = context({ focused: { name: 'setup.exe', kind: 'file', selected: true } });
     const actions = buildPaneMenu(menu);

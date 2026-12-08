@@ -44,23 +44,29 @@ test('English large-cut fallback explains preserved originals and copies only af
   expect(submitted).toHaveLength(1);
   expect(submitted[0].args.request.destination).toBe('C:\\한글 대상');
   expect(await calls(page, 'execute_operation')).toHaveLength(0);
-  await expect(page.getByRole('region', { name: 'Copy jobs', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Copy and delete jobs', exact: true })).toBeVisible();
 });
 
 test('English folder recycle shows safety guidance and cancellation never deletes', async ({ page }, info) => {
   await installRecycle(page, { kind: 'folder' }); await english(page);
   await list(page).getByRole('option').first().click();
   await page.getByRole('button', { name: 'Pane 1 Recycle Bin', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Recycle Bin', exact: true });
-  await expect(dialog).toContainText('including folder contents');
-  await expect(dialog).toContainText('Nothing is deleted if the Recycle Bin is unavailable');
+  const dialog = page.getByRole('dialog', { name: 'Move to Recycle Bin', exact: true });
+  await expect(dialog).toContainText('including everything inside the folders');
   await expect(dialog).toContainText('C:\\Native\\entry-0-검증.txt');
   await expect(dialog.getByRole('button', { name: 'Send to Recycle Bin', exact: true })).toBeEnabled();
   await dialog.screenshot({ path: info.outputPath('english-folder-recycle.png') });
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).not.toBeVisible();
-  await expect.poll(async () => (await calls(page, 'discard_operation')).length).toBe(1);
-  expect(await calls(page, 'execute_operation')).toHaveLength(0);
+  await expect.poll(async () => (await calls(page, 'discard_copy_capture')).length).toBe(1);
+  expect(await calls(page, 'begin_delete_job')).toHaveLength(0);
+  // Nothing is deleted when the drive has no Recycle Bin: the confirmation stays off.
+  await page.evaluate(() => { window.recycle.fixedLocal = false; });
+  await page.getByRole('button', { name: 'Pane 1 Recycle Bin', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('The Recycle Bin is not available on this drive');
+  await expect(dialog.getByRole('button', { name: 'Send to Recycle Bin', exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(await calls(page, 'begin_delete_job')).toHaveLength(0);
 });
 
 test('an existing dialog error retranslates without retrying or changing the typed name', async ({ page }) => {

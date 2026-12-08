@@ -6,7 +6,7 @@ async function start(page: Page) {
   const list = page.locator('[data-pane="0"] [role="listbox"]');
   await expect(list).toHaveAttribute('aria-busy', 'false'); await list.press('Control+v');
   await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p4CopyJobs').size)).toBe(1);
-  await page.getByRole('region', { name: '복사 작업', exact: true }).getByRole('button', { name: /^복사 작업/ }).click();
+  await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
   return page.getByRole('dialog', { name: '복사 진행과 결과', exact: true });
 }
 

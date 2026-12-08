@@ -11,7 +11,7 @@ export type FileMenuAction = {
   readonly opens?: boolean;
   readonly description?: string;
   readonly disabled?: boolean;
-  readonly shortcut?: 'F2' | 'Delete' | 'Alt+Enter';
+  readonly shortcut?: 'F2' | 'Delete' | 'Shift+Delete' | 'Alt+Enter';
   /** Items of a submenu opened to the right of this item. */
   readonly children?: readonly FileMenuAction[];
   readonly run: (at?: { x: number; y: number }) => void;

@@ -22,7 +22,7 @@ export type PaneMenuContext = {
     readonly native: (action: NativeMenuAction) => void;
     readonly windowsMenu: (at?: { x: number; y: number }) => void;
     readonly transfer: (action: 'copy' | 'move' | 'paste') => void;
-    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'new_folder') => void;
+    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'delete' | 'new_folder') => void;
     readonly staticVerb: (id: string) => void;
     readonly refresh: () => void;
   };
@@ -73,6 +73,7 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
       disabled: !steady || !context.path || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('relative_path') },
     { id: 'rename', group: 'organize', label: t("이름 변경", "Rename"), shortcut: 'F2', disabled: !steady || !one, run: () => run.file('rename') },
     { id: 'recycle', group: 'organize', label: t("휴지통으로 이동", "Move to Recycle Bin"), shortcut: 'Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('recycle') },
+    { id: 'delete', group: 'organize', label: t("영구 삭제", "Delete permanently"), shortcut: 'Shift+Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('delete') },
     { id: 'compress', group: 'organize', label: t("압축하기…", "Compress…"), disabled: !steady || !selected || selected > MAX_FILE_ACTION_ITEMS, run: () => run.file('compress') },
     ...(one && ARCHIVE.test(focused?.name ?? '') ? [{ id: 'extract', group: 'organize' as const, label: t("압축 해제…", "Extract…"), disabled: !steady, run: () => run.file('extract') }] : []),
     { id: 'new-folder', group: 'create', label: t("새 폴더", "New folder"), disabled: !steady, run: () => run.file('new_folder') },

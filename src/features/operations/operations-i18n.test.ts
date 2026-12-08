@@ -18,6 +18,9 @@ describe('file operation localization', () => {
     expect(Object.values(operationStatusText).every(value => !/[가-힣]/.test(value))).toBe(true);
     setLanguage('ko');
     expect(fileActionText.recycle).toBe('휴지통');
+    expect(fileActionText.delete).toBe('영구 삭제');
+    setLanguage('en');
+    expect(fileActionText.delete).toBe('Delete permanently');
   });
   it.each(['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'destination_exists', 'busy', 'stale_request', 'invalid_request', 'access_denied', 'not_found', 'worker_unavailable', 'invalid_state', 'payload_limit', 'resource_limit', 'io_error'])('localizes error %s', code => {
     setLanguage('en');
@@ -27,7 +30,7 @@ describe('file operation localization', () => {
     setLanguage('ko');
     expect(operationError({ code })).toMatch(/[가-힣]/);
   });
-  it.each(['copy_skip_existing', 'copy_as', 'recycle', 'compress', 'extract', 'move'] as const)('localizes action-specific guidance for %s', kind => {
+  it.each(['copy_skip_existing', 'copy_as', 'recycle', 'delete', 'compress', 'extract', 'move'] as const)('localizes action-specific guidance for %s', kind => {
     setLanguage('en');
     expect(operationError({ code: 'invalid_request' }, kind)).not.toMatch(/[가-힣]/);
   });
@@ -38,7 +41,7 @@ describe('file operation localization', () => {
     setLanguage('ko');
     expect(copyFallbackNotice({ code })).toContain('원본은 그대로 남습니다');
   });
-  it.each([0x80070070, 0x80070027, 0x80070005, 0x80070020, 0x80070021, 0x80270027, 0x80270028, 0x80270021, 0x80270022, 0x80270023, 0x80270024, 0x80270032, 0x80270033, 0x8027000d, 0x8027003f, 0x80004005, 0x80004004, 0x80000000, 0x8000000c, 0x80070050, 0x800700b7, 0x800704d3, 0x80070002, 0x80070003, 0x800700ce, 0x8007007b, 0x80070004, 0x800705aa])('localizes HRESULT %s without changing the diagnostic code', code => {
+  it.each([0x80070070, 0x80070027, 0x80070005, 0x80070020, 0x80070021, 0x80270027, 0x80270028, 0x80270021, 0x80270022, 0x80270023, 0x80270024, 0x80270032, 0x80270033, 0x8027000d, 0x8027003f, 0x80004005, 0x80004004, 0x80000000, 0x8000000c, 0x80070050, 0x800700b7, 0x800704d3, 0x80070002, 0x80070003, 0x800700ce, 0x8007007b, 0x80070004, 0x800705aa, 0x80070032, 0x800703ee, 0x800704c7, 0x80070091])('localizes HRESULT %s without changing the diagnostic code', code => {
     const before = nativeResultCode(code);
     setLanguage('en');
     expect(nativeResultReason(code)).not.toMatch(/[가-힣]/);

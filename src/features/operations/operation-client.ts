@@ -42,6 +42,8 @@ export async function importFromExplorer(paths: readonly string[] | null): Promi
   return result;
 }
 export async function prepareFileAction(draft: FileActionDraft, value: string, projectId: string | null, copyName?: string, skipExisting = false): Promise<OperationPreview> {
+  // Recycle and permanent delete run as delete jobs (`DeleteDialog`), never as an operation record.
+  if (draft.kind === 'recycle' || draft.kind === 'delete') throw new IpcFault('invalid_request');
   const validSource = draft.transfer ? draft.transfer.mode === 'copy' && draft.transfer.count > 0
     : operationSelectionSchema.safeParse(draft.selection).success && new Set(draft.selection?.entryIds).size === draft.selection?.entryIds.length;
   const sourceCount = draft.transfer?.count ?? draft.selection?.entryIds.length;
@@ -58,12 +60,9 @@ export async function prepareFileAction(draft: FileActionDraft, value: string, p
       throw error;
     }
   }
-  if (draft.kind === 'recycle' && (draft.transfer || !operationSelectionSchema.safeParse(draft.selection).success
-    || new Set(draft.selection?.entryIds).size !== draft.selection?.entryIds.length)) throw new IpcFault('invalid_request');
   const action = skipExisting ? { kind: 'copy_skip_existing', selection: draft.selection, destination: value }
     : copyName !== undefined ? { kind: 'copy_as', selection: draft.selection, destination: value, name: copyName }
     : draft.kind === 'compress' || draft.kind === 'extract' ? { kind: 'archive', selection: draft.selection, destination: draft.root, name: value, extract: draft.kind === 'extract' }
-    : draft.kind === 'recycle' ? { kind: draft.kind, selection: draft.selection }
     : draft.kind === 'new_folder' ? { kind: draft.kind, parent: draft.root, name: value }
     : draft.kind === 'rename' ? { kind: draft.kind, selection: draft.selection, name: value }
     : { kind: draft.kind, selection: draft.selection, destination: value };
@@ -76,8 +75,7 @@ export async function prepareFileAction(draft: FileActionDraft, value: string, p
   if (preview.projectId !== projectId || preview.kind !== expectedKind || preview.sources.length !== (draft.transfer?.count ?? draft.selection?.entryIds.length ?? 0)
     || (draft.kind === 'rename' && (preview.destination?.replaceAll('/', '\\').split('\\').at(-1) !== value
       || (draft.renameEntry && preview.sources[0]?.replaceAll('/', '\\').split('\\').at(-1) !== draft.renameEntry.name)))
-    || (copyName !== undefined && preview.destination?.replaceAll('/', '\\').split('\\').at(-1) !== copyName)
-    || (draft.kind === 'recycle' && preview.destination !== null)) {
+    || (copyName !== undefined && preview.destination?.replaceAll('/', '\\').split('\\').at(-1) !== copyName)) {
     await discardFileAction(preview.id);
     throw new IpcFault('protocol_error');
   }

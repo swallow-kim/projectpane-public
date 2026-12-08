@@ -12,7 +12,7 @@ export function PaneFileActions({ pane, enabled, selected, recycleEligible, requ
   useLanguage();
   return <div className="file-actions" role="group" aria-label={t('패널 {pane} 파일 작업', 'Pane {pane} file operations', { pane: pane + 1 })} onKeyDown={event => event.stopPropagation()}>
     {(['new_folder', 'rename', 'copy', 'move', 'recycle'] as const).map(kind => { const Icon = actionIcons[kind]; return <button key={kind} type="button" title={fileActionText[kind]}
-      aria-label={t('패널 {pane} {action}', 'Pane {pane} {action}', { pane: pane + 1, action: fileActionText[kind] })} disabled={!enabled || (kind !== 'new_folder' && selected === 0) || (kind === 'rename' && selected !== 1) || (kind === 'recycle' && (!recycleEligible || selected > 1024))}
+      aria-label={t('패널 {pane} {action}', 'Pane {pane} {action}', { pane: pane + 1, action: fileActionText[kind] })} disabled={!enabled || (kind !== 'new_folder' && selected === 0) || (kind === 'rename' && selected !== 1) || (kind === 'recycle' && !recycleEligible)}
       onClick={() => request(kind)}><Icon size={15} aria-hidden="true" /></button>; })}
     <button type="button" disabled={!enabled || !transferEnabled || !selected} aria-label={t("복사 담기", "Copy to app")} title={t("앱 안에 복사 (Ctrl+Shift+C)", "Copy within app (Ctrl+Shift+C)")} onClick={() => transfer('copy')}><ClipboardCopy size={15} aria-hidden="true" /></button>
     <button type="button" disabled={!enabled || !transferEnabled || !selected} aria-label={t("잘라내기", "Cut")} title={t("앱 안에 잘라내기 (Ctrl+X)", "Cut within app (Ctrl+X)")} onClick={() => transfer('move')}><Scissors size={15} aria-hidden="true" /></button>

@@ -90,7 +90,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
           // An accepted operation may have lost its reply. Never prepare a
           // second copy or discard the uncertain operation on dialog close.
           prepared.current = null; setUncertain(true); submitted();
-          setError(() => draft.kind === 'copy' ? t("복사 실행 상태를 확인하지 못했습니다. 복사 작업에서 결과를 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy execution status could not be confirmed. Check Copy jobs for results. It will not run again automatically.") : t("복사 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
+          setError(() => draft.kind === 'copy' ? t("복사 실행 상태를 확인하지 못했습니다. 복사·삭제 작업에서 결과를 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy execution status could not be confirmed. Check Copy and delete jobs for results. It will not run again automatically.") : t("복사 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
         } else setError(() => operationError(error, skipExisting ? 'copy_skip_existing' : copyWithName ? 'copy_as' : draft.kind));
       }
     } finally { sending.current = false; if (epoch === generation.current) setBusy(false); }

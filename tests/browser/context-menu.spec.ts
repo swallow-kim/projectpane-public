@@ -73,7 +73,7 @@ test('the file menu shows its five groups in order with four separators', async 
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(4);
   expect(await labels(page)).toEqual(['열기', '연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴',
     '복사 담기', '잘라내기', '앱에 붙여넣기', 'Windows에 복사', 'Windows에서 붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)',
-    '이름 변경', '휴지통으로 이동', '압축하기…', '새 폴더', 'Windows 속성', '새로 고침']);
+    '이름 변경', '휴지통으로 이동', '영구 삭제', '압축하기…', '새 폴더', 'Windows 속성', '새로 고침']);
   // Not an executable: no "Run as administrator".
   await expect(page.getByRole('menuitem', { name: '관리자 권한으로 실행', exact: true })).toHaveCount(0);
 });
