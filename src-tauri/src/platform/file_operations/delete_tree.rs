@@ -296,8 +296,11 @@ fn recycle_check(root: &OperationSource, cancel: &AtomicBool) -> Judgement {
         return None;
     }
     match walk(file, attributes, &root.path, cancel, &mut LinkScan) {
-        Ok(_) | Err(Stop::Cancelled | Stop::Fault(_)) => None,
+        Ok(_) | Err(Stop::Cancelled) => None,
         Err(Stop::Judged(status, hresult)) => Some((status, hresult)),
+        // A scan that could not finish proves nothing about the folder, so
+        // the root fails rather than going to Windows.
+        Err(Stop::Fault(_)) => Some((ItemStatus::Failed, E_FAIL)),
     }
 }
 
