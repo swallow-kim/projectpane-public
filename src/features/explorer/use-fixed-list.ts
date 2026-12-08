@@ -39,14 +39,20 @@ export function useFixedList(count: number, scroller: RefObject<HTMLDivElement |
     const index = range.first + offset;
     return { index, key: index, start: index * ROW_HEIGHT, size: ROW_HEIGHT };
   });
+  // Reads a scroll position set in code now, instead of on the next scroll frame.
+  const sync = () => {
+    const element = scroller.current;
+    if (!element) return;
+    measured.current = { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight };
+    setViewport({ top: element.scrollTop, height: element.clientHeight });
+  };
   return {
-    rows, totalSize: count * ROW_HEIGHT,
+    rows, totalSize: count * ROW_HEIGHT, sync,
     scrollToIndex(index: number) {
       const element = scroller.current;
       if (!element || !count) return;
       element.scrollTop = revealRow(Math.max(0, Math.min(count - 1, index)), element.scrollTop, element.clientHeight);
-      measured.current = { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight };
-      setViewport({ top: element.scrollTop, height: element.clientHeight });
+      sync();
     },
   };
 }

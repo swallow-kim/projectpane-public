@@ -1,15 +1,15 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
-import { useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
 import { desktop } from '../../shared/ipc';
 import { faultMessage, launchFaultMessage } from '../../shared/fault';
 import { FileList, type MenuWait } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
-import { currentLocation, moveTab, parentPath, rememberPosition, updateTab, type PaneState } from './navigation';
+import { currentLocation, folderName, moveTab, parentPath, rememberPosition, updateTab, type PaneState } from './navigation';
 import type { PaneShortcut } from './shortcuts';
 import { TabBar } from './TabBar';
 import { ViewToolbar, type ViewToolbarHandle } from './ViewToolbar';
 import { FavoriteButtons } from '../favorites/FavoriteButtons';
-import { ArrowLeft, ArrowRight, ArrowUp, RotateCw, CornerDownLeft } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUp, RotateCw, CornerDownLeft, X } from 'lucide-react';
 import { usePaneNavigation } from './use-pane-navigation';
 import { PaneFileActions } from '../operations/PaneFileActions';
 import type { FileActionDraft, FileActionKind } from '../../shared/operations';
@@ -17,6 +17,10 @@ import type { FileTransfer } from '../operations/use-file-transfer';
 import { navigationTiming } from './navigation-timing';
 import { usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchTarget } from './watch-refresh';
+import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
+
+// How long a pane's status notice stays before it goes away by itself.
+const STATUS_NOTICE_MS = 6000;
 
 export type PaneHandle = {
   readonly initializeRoot?: (root: string) => void;
@@ -65,7 +69,16 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   const [selectionPending, setSelectionPending] = useState(false);
   const [tabNotice, setTabNotice] = useState<readonly [string, string] | null>(null);
   const [menuWait, setMenuWait] = useState<MenuWait | null>(null);
-  useEffect(() => { setTabNotice(null); }, [tab.id, nav.generation]);
+  // The back and forward buttons' history menu, and the button that opened it.
+  const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
+  const historyOpener = useRef<HTMLButtonElement | null>(null);
+  const closeHistory = useCallback(() => { setHistoryMenu(null); historyOpener.current?.focus({ preventScroll: true }); }, []);
+  useEffect(() => { setTabNotice(null); setHistoryMenu(null); }, [tab.id, nav.generation]);
+  useEffect(() => {
+    if (!tabNotice) return;
+    const timer = setTimeout(() => setTabNotice(null), STATUS_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [tabNotice]);
   const selectionPendingRef = useRef(false);
   const pendingRefresh = useRef<string | null>(null);
   const changeSelectionPending = useCallback((pending: boolean) => {
@@ -188,6 +201,30 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     transfer?.exportNative(selection, 'context_menu', null);
     return true;
   };
+  const openHistory = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    if (!canNavigate || tab.history.length < 2) return;
+    historyOpener.current = event.currentTarget;
+    setHistoryMenu({ x: event.clientX, y: event.clientY });
+  };
+  // Newest first; the current entry is shown but cannot be chosen.
+  const historyActions: FileMenuAction[] = tab.history.map((entry, index) => ({
+    label: folderName(entry.path), description: entry.path, disabled: index === tab.cursor, run: () => nav.travelTo(index) })).reverse();
+  // An alert stays until it is closed or replaced; a status goes away by itself.
+  const alertNotice = (text: string, close: () => void) => <div className="listing-feedback" role="alert"><span>{text}</span>
+    <button type="button" className="notice-close" aria-label={t("알림 닫기", "Dismiss")} title={t("알림 닫기", "Dismiss")} onClick={close}><X size={12} aria-hidden="true" /></button></div>;
+  const notices = [
+    nav.actionError && alertNotice(faultMessage(nav.actionError), nav.dismissActionError),
+    nav.launchError && alertNotice(launchFaultMessage(nav.launchError), nav.dismissLaunchError),
+    nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
+      ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
+      : t("새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the requested action was not run. Try again shortly."), () => nav.dropKept(null)),
+    tabNotice && <div className="listing-feedback" role="status">{t(...tabNotice)}</div>,
+    nav.state.selectionLimited && alertNotice(t("선택 상태 한도에 도달했습니다. 기존 선택을 해제하거나 탭을 닫은 뒤 다시 시도하세요.", "The selection state limit has been reached. Clear an existing selection or close a tab, then try again."),
+      () => nav.setState(value => ({ ...value, selectionLimited: false }))),
+  ].filter(Boolean);
+  const unwatched = !synthetic && location.path && (!watchablePath(location.path) || unavailableWatch === watchKey)
+    ? t("이 폴더는 자동 갱신 없이 표시됩니다. F5 또는 앱으로 돌아와 목록을 갱신하세요.", "This folder does not refresh automatically. Press F5 or return to the app to refresh the list.") : null;
   const focusedRowPoint = () => {
     const list = content.current?.querySelector<HTMLElement>('[role="listbox"]');
     const bounds = (list?.querySelector('[data-focused="true"]') ?? list)?.getBoundingClientRect();
@@ -225,8 +262,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
         event.preventDefault();
         if (!composition.current) nav.navigate(tab.draft);
       }}>
-        <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace)", "Back (Alt+← · Backspace)")} disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)}><ArrowLeft size={15} aria-hidden="true" /></button>
-        <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→)", "Forward (Alt+→)")} disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)}><ArrowRight size={15} aria-hidden="true" /></button>
+        <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace) · 우클릭: 탐색 기록", "Back (Alt+← · Backspace) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)} onContextMenu={openHistory}><ArrowLeft size={15} aria-hidden="true" /></button>
+        <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→) · 우클릭: 탐색 기록", "Forward (Alt+→) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)} onContextMenu={openHistory}><ArrowRight size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={t("상위 폴더", "Up one level")} title={t("상위 폴더 (Alt+↑)", "Up one level (Alt+↑)")} disabled={!canNavigate || parentPath(location.path) === null} onClick={nav.up}><ArrowUp size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || !location.path} onClick={nav.reload}><RotateCw size={14} aria-hidden="true" /></button>
         <input title={location.path || tab.draft} ref={address} aria-label={t('패널 {number} 주소', 'Pane {number} address', { number: pane + 1 })} placeholder={synthetic ? t("한글 IME 입력 시험", "Korean IME input test") : t("절대 경로 (예: C:\\Work)", "Absolute path (e.g. C:\\Work)")}
@@ -245,20 +282,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} canPaste={Boolean(transfer?.clipboard)} transfer={transferAction} />}
       </div>
-      {nav.actionError && <div className="listing-feedback" role="alert">{faultMessage(nav.actionError)}</div>}
-      {nav.launchError && <div className="listing-feedback" role="alert">{launchFaultMessage(nav.launchError)}</div>}
-      {nav.keptDropped && <div className="listing-feedback" role="alert">{nav.keptDropped === 'changed'
-        ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
-        : t("새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the requested action was not run. Try again shortly.")}</div>}
-      {tabNotice && <div className="listing-feedback" role="status">{t(...tabNotice)}</div>}
-      {nav.state.selectionLimited && <div className="listing-feedback" role="alert">{t("선택 상태 한도에 도달했습니다. 기존 선택을 해제하거나 탭을 닫은 뒤 다시 시도하세요.", "The selection state limit has been reached. Clear an existing selection or close a tab, then try again.")}</div>}
+      {/* Notices are drawn over the list so they never move its rows. */}
+      <div className="pane-list">
       {!synthetic && <ListingFeedback state={listing.state} retry={nav.reload} />}
-      {!synthetic && location.path && (!watchablePath(location.path) || unavailableWatch === watchKey)
-        && <div className="listing-feedback" role="status">{t("이 폴더는 자동 갱신 없이 표시됩니다. F5 또는 앱으로 돌아와 목록을 갱신하세요.", "This folder does not refresh automatically. Press F5 or return to the app to refresh the list.")}</div>}
-      <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
+      <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? [
-          { label: t("열기", "Open"), opens: true, disabled: !filesSteady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId, focusedEntry?.name); } },
+          { label: t("열기", "Open"), opens: true, disabled: !filesSteady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind }); } },
           { label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !filesSteady || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('reveal') },
           { label: t("Windows 메뉴", "Windows menu"), description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly."), disabled: !filesSteady || transfer?.busy || !location.position.selected.size || location.position.selected.size > 128, run: at => { openNativeMenu(at ?? focusedRowPoint()); } },
           { label: t("절대경로 복사", "Copy absolute path"), description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('absolute_path') },
@@ -292,8 +322,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
           const next = change(previous);
           return next === previous ? state : updateTab(state, rememberPosition(target, next));
         })} onActivate={nav.activate} />
+      {notices.length > 0 && <div className="pane-notices">{notices.map((notice, index) => <Fragment key={index}>{notice}</Fragment>)}</div>}
+      </div>
     </div>
+    {historyMenu && <FileContextMenu x={historyMenu.x} y={historyMenu.y} label={t("탐색 기록", "History")} actions={historyActions} close={closeHistory} />}
     <footer><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
-        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></footer>
+        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></footer>
   </section>;
 }

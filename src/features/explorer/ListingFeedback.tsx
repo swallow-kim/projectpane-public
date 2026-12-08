@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import { t, useLanguage } from '../../shared/i18n';
 import { faultMessage, isRetryable } from '../../shared/fault';
-import type { ListingState } from './listing';
+import { LOADING_NOTICE_DELAY_MS, type ListingState } from './listing';
 
 export function listingStatus(state: ListingState): string {
   if (state.refreshing) return t("새로 고치는 중…", "Refreshing…");
@@ -19,8 +20,19 @@ export function ListingFeedback({ state, retry }: {
   readonly retry: () => void;
 }) {
   useLanguage();
+  // Reading and applying a view are drawn over the list, and only once they
+  // last long enough to notice, so a quick load neither flashes nor moves rows.
+  const busy = !state.refreshing && (state.status === 'loading' || state.viewPending === true);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!busy) return;
+    const timer = setTimeout(() => setSlow(true), LOADING_NOTICE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [busy]);
   if (state.refreshing) return null;
-  if (state.status === 'complete' && state.total > 0 && !state.viewPending) return null;
+  if (busy) return slow ? <div className="listing-feedback listing-busy"><span>{listingStatus(state)}</span></div> : null;
+  if (state.status === 'complete' && state.total > 0) return null;
   return <div className="listing-feedback" role={state.status === 'error' ? 'alert' : undefined}>
     <span>{listingStatus(state)}</span>
     {state.status === 'error' && isRetryable(state.error) &&

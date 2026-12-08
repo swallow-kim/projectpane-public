@@ -36,6 +36,13 @@ input::placeholder { color: var(--muted); }
 .modified { font-variant-numeric: tabular-nums; }
 footer { display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; color: var(--muted); border-top: 1px solid var(--border); font-size: 10px; }
 .listing-feedback { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--border); }
+.pane-list { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.pane-notices { position: absolute; top: 0; left: 0; right: 0; z-index: 3; display: flex; flex-direction: column; gap: 2px; padding: 2px 4px; pointer-events: none; }
+.pane-notices > .listing-feedback, .listing-feedback.listing-busy { background: var(--surface); border: 1px solid var(--input-border); border-radius: 4px; box-shadow: 0 4px 12px #0006; }
+.pane-notices > .listing-feedback { pointer-events: auto; color: var(--text); }
+.listing-feedback.listing-busy { position: absolute; top: 2px; right: 6px; z-index: 2; pointer-events: none; }
+.listing-feedback .notice-close { flex: none; padding: 2px; border-color: transparent; background: transparent; }
+.pane > footer > .listing-feedback { display: block; flex: 0 1 auto; min-width: 0; padding: 0; border: 0; color: inherit; font-size: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [hidden] { display: none !important; }
 select { font: inherit; color: var(--text); background: var(--input-bg); border: 1px solid var(--input-border); border-radius: 4px; padding: 4px; }
 select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

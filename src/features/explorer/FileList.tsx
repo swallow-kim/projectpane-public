@@ -1,5 +1,6 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Entry } from '../../shared/contracts';
 import { SETTLE_WAIT_MS, type ListingController } from './listing';
 import type { ListPosition, PositionUpdate } from './navigation';
 import { syntheticRow } from './synthetic';
@@ -16,13 +17,17 @@ import { useMarquee } from './use-marquee';
 import './marquee.css';
 import { filterTypingKey } from './filter-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
-import type { KeptDropReason } from './use-pane-navigation';
+import type { ActivateOptions, KeptDropReason } from './use-pane-navigation';
 import { navigationTiming } from './navigation-timing';
 
 /** A menu item chosen during a refresh and waiting for the swap. `name` is set for "Open". */
 export type MenuWait = { readonly label: string; readonly name?: string };
 
-export function FileList({ pane, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped }: {
+  // The folder and tab shown here. Until the pane's listing is for both, it is
+  // still the one being left and this list neither reads nor shows it.
+  readonly path: string;
+  readonly tabId: string;
   readonly onMenuWait?: (wait: MenuWait | null) => void;
   readonly onMenuDropped?: (reason: KeptDropReason) => void;
   readonly typeFilter?: (key: string) => boolean;
@@ -46,7 +51,7 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
   readonly composing: () => boolean;
   readonly position: ListPosition;
   readonly onPosition: (update: PositionUpdate) => void;
-  readonly onActivate: (entryId: string, name?: string) => void;
+  readonly onActivate: (entryId: string, options?: ActivateOptions) => void;
 }) {
   useLanguage();
   const columns = useColumnWidths(pane);
@@ -82,7 +87,7 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
       onMenuWait?.(null);
       if (reason) onMenuDropped?.(reason);
     };
-    onMenuWait?.({ label: action.label, name: action.opens && focusedId ? focusedName(focusedId) : undefined });
+    onMenuWait?.({ label: action.label, name: action.opens && focusedId ? focusedEntry(focusedId)?.name : undefined });
     void (async () => {
       const ready = await listing.settled(SETTLE_WAIT_MS);
       if (token !== menuRun.current) return;
@@ -117,20 +122,24 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
   // Leaving the folder or tab abandons a waiting item without a message.
   useEffect(() => () => { menuRun.current++; onMenuWait?.(null); }, []);
   const initialized = useRef(position.focusedId !== null);
-  const count = synthetic ? 100_000 : listing.state.total;
+  const current = synthetic || (listing.path === path && listing.tabId === tabId);
+  // Remembered rows stand in for the listing until it swaps in.
+  const seeded = !synthetic && current && listing.state.seeded === true;
+  const count = synthetic ? 100_000 : current ? listing.state.total : 0;
   const virtual = useFixedList(count, scroller);
   const { rows } = virtual;
   const first = rows[0]?.index ?? 0;
   const last = rows.at(-1)?.index ?? 0;
   const selection = useSelection({ synthetic, listing, position, onPosition, count, reveal: virtual.scrollToIndex, onPending: onSelectionPending });
-  const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller });
+  const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller, path, tabId, sync: virtual.sync });
   const marquee = useMarquee({ scroller, enabled: visible && !composing() && !selection.pending && !menu
     && (synthetic || (!listing.state.viewPending && !listing.state.refreshing && ['complete', 'capped'].includes(listing.state.status))),
     revision: synthetic ? 0 : listing.state.revision, count, selected: position.selected,
     cancelSelection: selection.cancel, commit: selection.marquee });
-  const firstEntry = synthetic ? syntheticRow(0) : listing.cache.row(0);
+  const firstEntry = synthetic ? syntheticRow(0) : current && !seeded ? listing.cache.row(0) : undefined;
   const hasFirstRow = firstEntry !== undefined;
-  // The first painted rows end the navigation clock begun by use-pane-navigation.
+  // The first painted rows of the new listing end the navigation clock begun by
+  // use-pane-navigation; remembered rows painted before it do not.
   useEffect(() => {
     if (synthetic || !hasFirstRow) return;
     const frame = requestAnimationFrame(() => navigationTiming.firstRows(pane));
@@ -138,21 +147,21 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
   }, [synthetic, hasFirstRow, pane]);
   // A load that ends without ever showing a row (empty folder, error) must not
   // leave its start for a later, unrelated paint. Runs after the first-rows frame.
-  const loadEnded = !synthetic && ['complete', 'capped', 'error'].includes(listing.state.status);
+  const loadEnded = !synthetic && current && ['complete', 'capped', 'error'].includes(listing.state.status);
   useEffect(() => {
     if (!loadEnded) return;
     const frame = requestAnimationFrame(() => navigationTiming.cancel(pane));
     return () => cancelAnimationFrame(frame);
   }, [loadEnded, pane, listing.state.revision]);
-  const loadedAnchor = synthetic ? undefined : listing.cache.row(position.scrollIndex)?.id;
+  const loadedAnchor = synthetic ? undefined : current ? listing.cache.row(position.scrollIndex)?.id : undefined;
   useEffect(() => {
     // Scroll events already persist offsets. Only fill a missing anchor when
     // its page arrives; unconditional effect dispatches cascade during keys.
     if (position.scrollId === null && loadedAnchor !== undefined) scroll.changed();
   }, [loadedAnchor, position.scrollId]);
   useEffect(() => {
-    if (!synthetic && listing.state.status !== 'error') listing.window(first, last);
-  }, [synthetic, first, last, count, listing, listing.state.revision]);
+    if (!synthetic && current && listing.state.status !== 'error') listing.window(first, last);
+  }, [synthetic, current, first, last, count, listing, listing.state.revision]);
   useEffect(() => {
     if (initialized.current || !firstEntry || !count) return;
     initialized.current = true;
@@ -163,10 +172,12 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
     const bounds = element?.getBoundingClientRect();
     return bounds ? { x: bounds.left + 16, y: bounds.top + 16 } : null;
   };
-  const activate = (id: string, name?: string) => { if (!synthetic && !composing() && !selection.pending) onActivate(id, name); };
-  const focusedName = (id: string) => {
-    const entry = listing.cache.row(position.focusedIndex);
-    return entry?.id === id ? entry.name : undefined;
+  const activate = (id: string, entry?: Entry) => {
+    if (!synthetic && !composing() && !selection.pending) onActivate(id, entry && { name: entry.name, kind: entry.kind });
+  };
+  const focusedEntry = (id: string) => {
+    const entry = current ? listing.cache.row(position.focusedIndex) : undefined;
+    return entry?.id === id ? entry : undefined;
   };
 
   return <><div className="listing-table" style={columns.style}>
@@ -227,7 +238,7 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
           // Opening the focused row is kept and runs after the swap.
           if (event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
             event.preventDefault();
-            if (!event.repeat && position.focusedId) activate(position.focusedId, focusedName(position.focusedId));
+            if (!event.repeat && position.focusedId) activate(position.focusedId, focusedEntry(position.focusedId));
           }
           return;
         }
@@ -260,7 +271,7 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
         }
         if (!count) return;
         if (event.key === 'Enter') {
-          if (!event.repeat && position.focusedId) { event.preventDefault(); activate(position.focusedId, focusedName(position.focusedId)); }
+          if (!event.repeat && position.focusedId) { event.preventDefault(); activate(position.focusedId, focusedEntry(position.focusedId)); }
           return;
         }
         let next: number;
@@ -323,7 +334,7 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
               }
               scroller.current?.focus(); scroll.interrupt(); void selection.select(row.index, event);
             }}
-            onDoubleClick={() => { if (entry) activate(entry.id, entry.name); }}
+            onDoubleClick={() => { if (entry) activate(entry.id, entry); }}
             style={{ height: row.size, transform: `translateY(${row.start}px)` }}>
             <span className="file-name" title={entry?.name}>
               {entry && <EntryIcon kind={entry.kind} />}

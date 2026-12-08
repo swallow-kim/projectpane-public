@@ -2,17 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { resolveNavigationPath } from './navigation-path';
 import { desktop } from '../../shared/ipc';
 import { toFaultCode, type FaultCode } from '../../shared/fault';
-import { addTab, closeTab, createPane, currentLocation, emptyPosition, navigateTab, upTarget, rememberPosition, travelTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
+import { addTab, childPath, closeTab, createPane, currentLocation, emptyPosition, isPlainName, navigateTab, upTarget, rememberPosition, travelTab, travelToTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
 import { useListing } from './use-listing';
-import { SETTLE_WAIT_MS } from './listing';
+import { SETTLE_WAIT_MS, type ListingSeed } from './listing';
 import { reopenTab, protectTab, initializePaneRoot } from './navigation';
 import { navigationTiming } from './navigation-timing';
+import type { Entry } from '../../shared/contracts';
 
 // Keep "Opening" readable even when the launch reply comes back at once.
 const OPENING_MIN_MS = 1500;
+/** How many folders' remembered rows a pane keeps for going back and forward. */
+export const MAX_SEEDS = 32;
 
 /** Why an action kept during a background refresh was not run. */
 export type KeptDropReason = 'changed' | 'unsettled';
+/** What the list knows about the entry it asks to open. */
+export type ActivateOptions = { readonly name?: string; readonly kind?: Entry['kind'] };
 
 export function usePaneNavigation(pane: number, initialPath: string | undefined, visible: boolean, restored?: PaneState, projectRoot?: string) {
   const [state, setState] = useState(() => restored ?? createPane(initialPath));
@@ -53,12 +58,41 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     openingRun.current.timer = setTimeout(() => { if (openingRun.current.token === token) setOpening(null); }, remaining);
   };
   useEffect(() => () => clearTimeout(openingRun.current.timer), []);
+  // The rows on screen when each folder was left, per tab, path and view, so
+  // going back or forward can show them while the folder is read again.
+  const seeds = useRef(new Map<string, ListingSeed>());
+  // The path a history move is going to; only that move uses a remembered seed.
+  const seedNext = useRef<string | null>(null);
+  const seedKey = (tabId: string, at: string, tabView: TabView) => JSON.stringify([tabId, at, tabView]);
+  // Must run before the location changes: leaving stops the listing.
+  const rememberRows = () => {
+    if (listing.path !== path || listing.tabId !== id) return;
+    const seed = listing.snapshot();
+    if (!seed) return;
+    const key = seedKey(id, path, view.current);
+    seeds.current.delete(key);
+    seeds.current.set(key, seed);
+    for (const oldest of seeds.current.keys()) {
+      if (seeds.current.size <= MAX_SEEDS) break;
+      seeds.current.delete(oldest);
+    }
+  };
+  // A seed of the same path taken at another scroll position (the folder is in
+  // the history twice) would show the wrong rows; it is dropped.
+  const takeSeed = (): ListingSeed | undefined => {
+    const key = seedKey(id, path, view.current), seed = seeds.current.get(key);
+    seeds.current.delete(key);
+    const { scrollIndex } = currentLocation(current.current.tab).position;
+    return seed && scrollIndex >= seed.first && scrollIndex <= seed.last ? seed : undefined;
+  };
   useEffect(() => {
     setActionError(null);
     setLaunchError(null);
     setKeptDropped(null);
     showOpening(null);
-    if (visible && desktop && source === 'real' && path) listing.navigate(path, id, view.current);
+    const seedPath = seedNext.current;
+    seedNext.current = null;
+    if (visible && desktop && source === 'real' && path) listing.navigate(path, id, view.current, seedPath === path ? takeSeed() : undefined);
     else listing.stop();
     return () => listing.stop();
   }, [listing, visible, source, path, id, refresh]);
@@ -83,6 +117,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     setActionError(null);
     if (nextPath === path) { listing.refresh(path, id, view.current); return false; }
     navigationTiming.begin(pane, startedAt);
+    rememberRows();
     listing.stop();
     update(value => navigateTab(value, nextPath, focusId));
     return true;
@@ -107,14 +142,21 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
       if (code !== 'cancelled' && code !== 'stale_request' && shown()) setActionError(code);
     });
   };
-  const activate = (entryId: string, name?: string) => {
+  const activate = (entryId: string, options: ActivateOptions = {}) => {
     if (!desktop || source !== 'real' || !visible) return;
     const clickedAt = performance.now();
     const request = ++activateRequest.current;
+    // A listed folder whose name Windows keeps as written opens without asking
+    // the app for its path. Links and other names still go through the app.
+    if (options.kind === 'folder' && options.name && isPlainName(options.name)) {
+      showOpening(null);
+      go(childPath(path, options.name), undefined, clickedAt);
+      return;
+    }
     setActionError(null);
     setLaunchError(null);
     setKeptDropped(null);
-    const token = showOpening(name ?? null);
+    const token = showOpening(options.name ?? null);
     const shown = () => generation.current === epoch && current.current.tab.id === id && currentLocation(current.current.tab).path === path && current.current.visible;
     void (async () => {
       if (listing.state.refreshing || listing.state.viewPending) {
@@ -137,21 +179,36 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
       }
     })();
   };
+  // Prepares a move to history entry `cursor`. Only a move to another path loads
+  // a listing, so only that one is timed and may show the target's remembered rows.
+  const leaveFor = (cursor: number): boolean => {
+    const target = tab.history[cursor];
+    if (!target || cursor === tab.cursor) return false;
+    rememberRows();
+    if (target.path !== path) {
+      navigationTiming.begin(pane, performance.now());
+      seedNext.current = target.path;
+    }
+    return true;
+  };
   return {
     state, setState, tab, location, listing, actionError, launchError, keptDropped, opening, update, navigate, changeView, activate,
     dropKept: setKeptDropped,
+    dismissActionError: () => setActionError(null),
+    dismissLaunchError: () => setLaunchError(null),
     generation: epoch,
-    restore: (next: PaneState) => { generation.current += 1; listing.stop(); setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setState(next); setRefresh(value => value + 1); },
+    restore: (next: PaneState) => { generation.current += 1; listing.stop(); seeds.current.clear(); seedNext.current = null; setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setState(next); setRefresh(value => value + 1); },
     add: (path?: string) => setState(value => addTab(value, path ?? projectRoot)),
     initializeRoot: (root: string) => setState(value => initializePaneRoot(value, root)),
     close: (tabId: string) => setState(value => closeTab(value, tabId)),
     reopen: () => setState(reopenTab),
     protect: () => setState(value => protectTab(value, value.activeId)),
     travel: (delta: -1 | 1) => {
-      // Only a jump to a different path loads a listing; anything else is not timed.
-      const target = tab.history[tab.cursor + delta];
-      if (target && target.path !== path) navigationTiming.begin(pane, performance.now());
-      update(value => travelTab(value, delta));
+      if (leaveFor(tab.cursor + delta)) update(value => travelTab(value, delta));
+    },
+    // A jump to any entry of the tab's history (the back and forward menus).
+    travelTo: (cursor: number) => {
+      if (leaveFor(cursor)) update(value => travelToTab(value, cursor));
     },
     up: () => { const target = upTarget(path); if (target) navigate(target.path, target.focusId); },
     // A reload retains the shown rows, so no first-rows paint marks its end; it is not timed.

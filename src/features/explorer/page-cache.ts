@@ -5,7 +5,9 @@ export class PageCache {
   clear() { this.pages.clear(); }
   get size() { return this.pages.size; }
   has(offset: number, length = PAGE_SIZE) { return (this.pages.get(offset)?.length ?? 0) >= length; }
-  put(batch: Batch) {
+  page(offset: number): readonly Entry[] | undefined { return this.pages.get(offset); }
+  // Generic so a whole reply batch can be passed as well as a bare page.
+  put<T extends Pick<Batch, 'offset' | 'entries'>>(batch: T) {
     if (batch.entries.length === 0) return;
     this.pages.delete(batch.offset);
     this.pages.set(batch.offset, batch.entries.length > PAGE_SIZE ? batch.entries.slice(0, PAGE_SIZE) : batch.entries);

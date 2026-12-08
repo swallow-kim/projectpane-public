@@ -10,7 +10,14 @@ export const SETTLE_WAIT_MS = 3000;
 
 type SettleWaiter = { readonly path: string; readonly tabId: string | undefined; readonly resolve: (ready: boolean) => void; timer?: ReturnType<typeof setTimeout> };
 
-export type ListingState = Readonly<{ total: number; revision: number; refreshing?: boolean; viewPending?: boolean; firstBatchMs?: number; elapsedMs?: number } & (
+// How long a folder load runs before its "Reading…" notice appears.
+export const LOADING_NOTICE_DELAY_MS = 150;
+
+/** Rows remembered from a folder, shown again while it is re-read. `first`/`last` are the rows on screen when it was left. */
+export type ListingSeed = Readonly<{ total: number; first: number; last: number; pages: readonly { offset: number; entries: readonly Entry[] }[] }>;
+
+// `seeded` is true only while remembered rows are shown in place of the listing.
+export type ListingState = Readonly<{ total: number; revision: number; refreshing?: boolean; seeded?: boolean; viewPending?: boolean; firstBatchMs?: number; elapsedMs?: number } & (
   { status: 'idle' | 'loading' | 'complete' | 'capped'; error?: never } | { status: 'error'; error: FaultCode }
 )>;
 
@@ -21,12 +28,17 @@ export class ListingController {
   get cache() { return this.displayCache; }
   // Keep at most eight displayed and eight replacement pages while revalidating.
   // Old entries are presentation only; actions are blocked until the swap.
-  private replacement?: { cache: PageCache; reply?: Reply };
+  // `seed` lists the offsets of remembered pages still on display.
+  private replacement?: { cache: PageCache; reply?: Reply; seed?: readonly number[] };
   private viewport = { first: 0, last: 0 };
   state: ListingState = { total: 0, revision: 0, status: 'idle' };
   private current?: Identity;
   get requestId() { return this.current?.requestId; }
   private currentPath = '';
+  /** The path being listed, or '' when stopped. */
+  get path() { return this.currentPath; }
+  /** The tab the current listing belongs to. */
+  get tabId() { return this.current?.tabId; }
   private desired?: { identity: Identity; path: string; view: ListingView };
   private running = false;
   private windows: number[] = [];
@@ -84,8 +96,9 @@ export class ListingController {
     this.checkWaiters();
   }
 
-  navigate(path: string, tabId = `pane-${this.pane}-real`, view: ListingView = DEFAULT_VIEW) {
-    this.begin(path, tabId, view, false);
+  // With a seed, its rows are shown at once and swapped for the listing like a refresh.
+  navigate(path: string, tabId = `pane-${this.pane}-real`, view: ListingView = DEFAULT_VIEW, seed?: ListingSeed) {
+    this.begin(path, tabId, view, false, seed);
   }
 
   refresh(path: string, tabId: string, view: ListingView = DEFAULT_VIEW) {
@@ -95,7 +108,20 @@ export class ListingController {
     this.begin(path, tabId, view, retain);
   }
 
-  private begin(path: string, tabId: string, view: ListingView, retain: boolean) {
+  // The rows on screen of a settled listing, for showing again on a later visit:
+  // the cached pages under the viewport, at most the first two.
+  snapshot(): ListingSeed | null {
+    if (!this.current || this.replacement || this.state.viewPending || !['complete', 'capped'].includes(this.state.status)) return null;
+    const { first, last } = this.viewport;
+    const pages: { offset: number; entries: readonly Entry[] }[] = [];
+    for (let offset = Math.floor(first / PAGE_SIZE) * PAGE_SIZE; offset <= last && pages.length < 2; offset += PAGE_SIZE) {
+      const entries = this.cache.page(offset);
+      if (entries) pages.push({ offset, entries });
+    }
+    return pages.length ? { total: this.state.total, first, last, pages } : null;
+  }
+
+  private begin(path: string, tabId: string, view: ListingView, retain: boolean, seed?: ListingSeed) {
     if (this.disposed) return;
     const identity = parseIdentity({ pane: this.pane, tabId, requestId: crypto.randomUUID(), generation: ++this.generation });
     const previous = this.current;
@@ -105,10 +131,19 @@ export class ListingController {
     this.actions.clear();
     this.viewEpoch++;
     this.windows = [];
-    this.replacement = retain ? { cache: new PageCache() } : undefined;
-    if (!retain) { this.cache.clear(); this.viewport = { first: 0, last: 0 }; }
-    this.state = retain ? { ...this.state, error: undefined, status: 'loading', refreshing: true }
-      : { total: 0, revision: 0, status: 'loading' };
+    if (seed) {
+      this.cache.clear();
+      for (const page of seed.pages) this.cache.put(page);
+      this.replacement = { cache: new PageCache(), seed: seed.pages.map(page => page.offset) };
+      // The seed's own range, not the folder being left.
+      this.viewport = { first: seed.first, last: seed.last };
+      this.state = { total: seed.total, revision: 0, status: 'loading', refreshing: true, seeded: true };
+    } else {
+      this.replacement = retain ? { cache: new PageCache() } : undefined;
+      if (!retain) { this.cache.clear(); this.viewport = { first: 0, last: 0 }; }
+      this.state = retain ? { ...this.state, error: undefined, status: 'loading', refreshing: true }
+        : { total: 0, revision: 0, status: 'loading' };
+    }
     this.notify();
     if (previous) this.cancelDetached(previous);
     void this.run();
@@ -277,7 +312,10 @@ export class ListingController {
 
   private prepareReplacement() {
     const pending = this.replacement, reply = pending?.reply;
-    if (!pending || !reply || !reply.batch.complete) return;
+    if (!pending || !reply) return;
+    // Remembered rows of a folder still being enumerated would block input until
+    // it ends; show its progressive listing instead.
+    if (!reply.batch.complete) { if (pending.seed) this.swap(pending.cache, reply); return; }
     const total = reply.batch.total;
     // Shrinking the scroll extent clamps the whole viewport, not just its last
     // row. Prepare every page that will become visible before swapping caches.
@@ -285,12 +323,23 @@ export class ListingController {
     const first = Math.max(0, Math.min(this.viewport.first, total - span));
     const last = Math.min(first + span - 1, total - 1);
     this.windows = [];
+    const missing = (offset: number) => !pending.cache.has(offset, Math.min(PAGE_SIZE, total - offset)) && !this.windows.includes(offset);
     for (let offset = Math.floor(first / PAGE_SIZE) * PAGE_SIZE; offset <= last; offset += PAGE_SIZE) {
-      if (!pending.cache.has(offset, Math.min(PAGE_SIZE, total - offset))) this.windows.push(offset);
+      if (missing(offset)) this.windows.push(offset);
       if (this.windows.length === CACHE_PAGES) break;
     }
+    // A new list may first report its top rows while the screen is still
+    // scrolled to the remembered ones; prepare those pages as well.
+    for (const offset of pending.seed ?? []) {
+      if (this.windows.length === CACHE_PAGES) break;
+      if (offset < total && missing(offset)) this.windows.push(offset);
+    }
     if (this.windows.length) return;
-    this.displayCache = pending.cache;
+    this.swap(pending.cache, reply);
+  }
+
+  private swap(cache: PageCache, reply: Reply) {
+    this.displayCache = cache;
     this.replacement = undefined;
     // Revisions belong to a request, so reset the old request's revision too.
     this.state = { total: 0, revision: reply.batch.revision, status: 'loading' };

@@ -1,5 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { addTab, closeTab, createPane, currentLocation, moveTab, navigateTab, entryIdForName, upTarget, parentPath, rememberPosition, travelTab, updateTab, protectTab, reopenTab } from './navigation';
+import { addTab, childPath, closeTab, createPane, currentLocation, isPlainName, moveTab, navigateTab, entryIdForName, upTarget, parentPath, rememberPosition, travelTab, travelToTab, updateTab, protectTab, reopenTab, type ExplorerTab } from './navigation';
+
+// A real tab whose history holds `paths`, standing at `cursor`.
+function tabWithHistory(paths: readonly string[], cursor: number): ExplorerTab {
+  const pane = createPane(paths[0]);
+  let tab = pane.tabs.find(value => value.id === pane.activeId);
+  if (!tab) throw new Error('fixture tab missing');
+  for (const path of paths.slice(1)) tab = navigateTab(tab, path);
+  while (tab.cursor > cursor) tab = travelTab(tab, -1);
+  return tab;
+}
+
+describe('direct folder navigation', () => {
+  it('joins a child name to drive, folder and UNC parents', () => {
+    expect(childPath('C:\\', 'a')).toBe('C:\\a');
+    expect(childPath('C:\\a', 'b c')).toBe('C:\\a\\b c');
+    expect(childPath('\\\\srv\\share', 'x')).toBe('\\\\srv\\share\\x');
+    expect(childPath('/fixture', 'child')).toBe('/fixture/child');
+  });
+  it('builds a child path only for names that Windows keeps as written', () => {
+    expect(isPlainName('b c')).toBe(true);
+    expect(isPlainName('.git')).toBe(true);
+    expect(isPlainName('console')).toBe(true);
+    expect(isPlainName('com10')).toBe(true);
+    expect(isPlainName('ends with space ')).toBe(false);
+    expect(isPlainName('ends with dot.')).toBe(false);
+    expect(isPlainName('nul.txt')).toBe(false);
+    expect(isPlainName('NUL')).toBe(false);
+    expect(isPlainName('Com1')).toBe(false);
+    expect(isPlainName('lpt9.log')).toBe(false);
+    expect(isPlainName('a:b')).toBe(false);
+    expect(isPlainName('')).toBe(false);
+  });
+  it('jumps to a history entry and ignores one out of range', () => {
+    expect(travelToTab(tabWithHistory(['C:\\a', 'C:\\b', 'C:\\c'], 2), 0).cursor).toBe(0);
+    expect(travelToTab(tabWithHistory(['C:\\a', 'C:\\b', 'C:\\c'], 2), 0).draft).toBe('C:\\a');
+    expect(travelToTab(tabWithHistory(['C:\\a'], 0), 5).cursor).toBe(0);
+    const tab = tabWithHistory(['C:\\a', 'C:\\b'], 1);
+    expect(travelToTab(tab, -1)).toBe(tab);
+  });
+});
 
 describe('independent navigation state', () => {
   it('protects closing only and reopens fresh state with view, never selection or old history', () => {

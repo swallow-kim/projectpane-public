@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ListingController } from './listing';
+import { ListingController, type ListingSeed } from './listing';
 import { PageCache } from './page-cache';
 import { syntheticRow } from './synthetic';
 import { CACHE_PAGES, PAGE_SIZE, parseIdentity, sameRequest, type Identity, type Reply, type Transport } from '../../shared/contracts';
+import { DEFAULT_VIEW } from '../../shared/listing-view';
 
 const reply = (identity: Identity, name = 'file'): Reply => ({ identity, batch: { offset: 0, entries: [{ id: 'entry', name, kind: 'file', modifiedAtMs: null, sizeBytes: null }], total: 1, complete: true, capped: false, snapshotBytes: 256, capReason: null, revision: 0 } });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -209,5 +210,127 @@ describe('bounded listing state', () => {
     expect(listing.state.status).toBe('idle');
     expect(listing.cache.size).toBe(0);
     expect(api.cancel).toHaveBeenCalledWith(id);
+  });
+});
+
+// One page of a `total`-row folder whose rows are named `${prefix}-${index}`.
+const rows = (identity: Identity, offset: number, total: number, prefix: string, complete = true): Reply => ({ identity, batch: {
+  offset, total, revision: 0, complete, capped: false, capReason: null, snapshotBytes: total * 100,
+  entries: Array.from({ length: Math.min(PAGE_SIZE, Math.max(0, total - offset)) }, (_, index) => ({ id: `${prefix}-${offset + index}`, name: `${prefix}-${offset + index}`, kind: 'file', sizeBytes: 1, modifiedAtMs: null })) } });
+const seedOf = (offsets: readonly number[], total = 200, first = 70, last = 140): ListingSeed => ({ total, first, last,
+  pages: offsets.map(offset => ({ offset, entries: rows(parseIdentity({ pane: 0, tabId: 't', requestId: 'r', generation: 1 }), offset, total, 'seed').batch.entries })) });
+// Holds every start and read until the test answers it.
+function heldListing() {
+  const starts: { identity: Identity; answer: (value: Reply | Error) => void }[] = [];
+  const reads: { identity: Identity; offset: number | null; answer: (value: Reply) => void }[] = [];
+  const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+    start: vi.fn(identity => new Promise<Reply>((resolve, reject) => { starts.push({ identity, answer: value => value instanceof Error ? reject(value) : resolve(value) }); })),
+    read: vi.fn((identity, offset) => new Promise<Reply>(resolve => { reads.push({ identity, offset, answer: resolve }); })) };
+  return { api, starts, reads, listing: new ListingController(0, api, () => {}) };
+}
+
+describe('remembered rows', () => {
+  it('snapshot returns the pages under the viewport', async () => {
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+      start: vi.fn(async identity => rows(identity, 0, 200, 'a')), read: vi.fn(async (identity, offset) => rows(identity, offset ?? 0, 200, 'a')) };
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/a', 'tab'); await settle();
+    listing.window(70, 140); await settle();
+    const seed = listing.snapshot();
+    expect(seed?.pages.map(page => page.offset)).toEqual([64, 128]);
+    expect(seed?.pages[0]?.entries[6]?.id).toBe('a-70');
+    expect(seed).toMatchObject({ total: 200, first: 70, last: 140 });
+    expect(listing.path).toBe('/a');
+    expect(listing.tabId).toBe('tab');
+    listing.stop();
+    expect(listing.path).toBe('');
+    expect(listing.tabId).toBeUndefined();
+  });
+  it('snapshot is null while loading or view pending', async () => {
+    const { listing, starts } = heldListing();
+    listing.navigate('/a', 'tab');
+    expect(listing.snapshot()).toBeNull();
+    starts[0]!.answer(rows(starts[0]!.identity, 0, 50, 'a')); await settle();
+    expect(listing.snapshot()).not.toBeNull();
+    void listing.setView(DEFAULT_VIEW).catch(() => {});
+    expect(listing.snapshot()).toBeNull();
+    listing.dispose();
+  });
+  it('snapshot is null while a refresh waits to swap', async () => {
+    const { listing, starts } = heldListing();
+    listing.navigate('/a', 'tab');
+    starts[0]!.answer(rows(starts[0]!.identity, 0, 50, 'a')); await settle();
+    listing.refresh('/a', 'tab');
+    expect(listing.snapshot()).toBeNull();
+    listing.dispose();
+  });
+  it('a seeded navigation shows seed rows before the first reply', () => {
+    const { listing } = heldListing();
+    listing.navigate('/a', 'tab', DEFAULT_VIEW, seedOf([64, 128]));
+    expect(listing.cache.row(64)?.id).toBe('seed-64');
+    expect(listing.state).toMatchObject({ status: 'loading', total: 200, refreshing: true, seeded: true });
+    listing.dispose();
+  });
+  it('a seeded navigation swaps to the real listing when it completes', async () => {
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+      start: vi.fn(async identity => rows(identity, 0, 200, 'new')), read: vi.fn(async (identity, offset) => rows(identity, offset ?? 0, 200, 'new')) };
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/a', 'tab', DEFAULT_VIEW, seedOf([64, 128])); await settle();
+    expect(listing.cache.row(0)?.id).toBe('new-0');
+    expect(listing.cache.row(64)?.id).toBe('new-64');
+    expect(listing.state).toMatchObject({ status: 'complete', total: 200 });
+    expect(listing.state.refreshing).toBeUndefined();
+    expect(listing.state.seeded).toBeUndefined();
+    listing.dispose();
+  });
+  it('a seeded navigation that fails clears the seed rows', async () => {
+    const { listing, starts } = heldListing();
+    listing.navigate('/a', 'tab', DEFAULT_VIEW, seedOf([64, 128]));
+    starts[0]!.answer(Object.assign(new Error('gone'), { code: 'not_found' })); await settle();
+    expect(listing.cache.row(64)).toBeUndefined();
+    expect(listing.state.status).toBe('error');
+    expect(listing.state.seeded).toBeUndefined();
+    listing.dispose();
+  });
+  it('a seeded navigation swaps only after the seed pages are ready', async () => {
+    const { listing, starts, reads } = heldListing();
+    listing.navigate('/a', 'tab', DEFAULT_VIEW, seedOf([64, 128]));
+    listing.window(0, 20);
+    starts[0]!.answer(rows(starts[0]!.identity, 0, 200, 'new')); await settle();
+    expect(listing.cache.row(64)?.id).toBe('seed-64');
+    expect(listing.state.seeded).toBe(true);
+    expect(reads.map(read => read.offset)).toEqual([64]);
+    reads[0]!.answer(rows(reads[0]!.identity, 64, 200, 'new')); await settle();
+    expect(listing.state.seeded).toBe(true);
+    expect(reads.map(read => read.offset)).toEqual([64, 128]);
+    reads[1]!.answer(rows(reads[1]!.identity, 128, 200, 'new')); await settle();
+    expect(listing.cache.row(64)?.id).toBe('new-64');
+    expect(listing.cache.row(0)?.id).toBe('new-0');
+    expect(listing.state.seeded).toBeUndefined();
+    expect(listing.state.refreshing).toBeUndefined();
+    listing.dispose();
+  });
+  it('a seeded navigation of a shorter folder skips pages past its end', async () => {
+    const { listing, starts, reads } = heldListing();
+    listing.navigate('/a', 'tab', DEFAULT_VIEW, seedOf([64, 128]));
+    starts[0]!.answer(rows(starts[0]!.identity, 0, 70, 'new')); await settle();
+    expect(reads.map(read => read.offset)).toEqual([64]);
+    reads[0]!.answer(rows(reads[0]!.identity, 64, 70, 'new')); await settle();
+    expect(reads.map(read => read.offset)).toEqual([64]);
+    expect(listing.state).toMatchObject({ status: 'complete', total: 70 });
+    expect(listing.state.seeded).toBeUndefined();
+    expect(listing.cache.row(69)?.id).toBe('new-69');
+    listing.dispose();
+  });
+  it('a seeded navigation falls back to progressive loading when the first reply is incomplete', async () => {
+    const { listing, starts } = heldListing();
+    listing.navigate('/a', 'tab', DEFAULT_VIEW, seedOf([64, 128]));
+    starts[0]!.answer(rows(starts[0]!.identity, 0, 64, 'new', false)); await settle();
+    expect(listing.state.seeded).toBeUndefined();
+    expect(listing.state.refreshing).toBeUndefined();
+    expect(listing.state).toMatchObject({ status: 'loading', total: 64 });
+    expect(listing.cache.row(0)?.id).toBe('new-0');
+    expect(listing.cache.row(64)).toBeUndefined();
+    listing.dispose();
   });
 });

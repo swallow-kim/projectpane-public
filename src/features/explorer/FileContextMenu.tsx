@@ -3,8 +3,10 @@ import { useLayoutEffect, useRef } from 'react';
 
 export type FileMenuAction = { readonly label: string; readonly opens?: boolean; readonly description?: string; readonly disabled?: boolean; readonly shortcut?: 'F2' | 'Delete' | 'Alt+Enter'; readonly run: (at?: { x: number; y: number }) => void };
 
-export function FileContextMenu({ x, y, actions, close, run }: {
+export function FileContextMenu({ x, y, actions, close, run, label }: {
   readonly x: number; readonly y: number; readonly actions: readonly FileMenuAction[]; readonly close: () => void;
+  // The menu's accessible name; file actions unless given.
+  readonly label?: string;
   readonly run?: (action: FileMenuAction, at: { x: number; y: number }) => void;
 }) {
   const language = useLanguage();
@@ -22,7 +24,7 @@ export function FileContextMenu({ x, y, actions, close, run }: {
     window.addEventListener('blur', blur);
     return () => { document.removeEventListener('pointerdown', outside, true); window.removeEventListener('blur', blur); };
   }, [x, y, close, language]);
-  return <div ref={menu} className="file-context-menu" role="menu" aria-label={t("파일 작업 메뉴", "File actions")} style={{ left: x, top: y }}
+  return <div ref={menu} className="file-context-menu" role="menu" aria-label={label ?? t("파일 작업 메뉴", "File actions")} style={{ left: x, top: y }}
     onContextMenu={event => event.preventDefault()} onKeyDown={event => {
       event.stopPropagation();
       const buttons = [...(menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
@@ -33,7 +35,7 @@ export function FileContextMenu({ x, y, actions, close, run }: {
         : event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : null;
       if (index !== null) { event.preventDefault(); buttons[index]?.focus(); }
     }}>
-    {actions.map(action => <button role="menuitem" type="button" key={action.label} title={action.description} disabled={action.disabled} aria-keyshortcuts={action.shortcut}
+    {actions.map((action, index) => <button role="menuitem" type="button" key={`${index}:${action.label}`} title={action.description} disabled={action.disabled} aria-keyshortcuts={action.shortcut}
       onClick={() => { close(); if (run) run(action, { x, y }); else action.run({ x, y }); }}><span>{action.label}</span>{action.shortcut && <kbd aria-hidden="true">{action.shortcut}</kbd>}</button>)}
   </div>;
 }

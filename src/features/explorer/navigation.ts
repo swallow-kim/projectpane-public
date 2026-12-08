@@ -64,10 +64,13 @@ export function initializePaneRoot(pane: PaneState, root: string): PaneState {
 export function currentLocation(tab: ExplorerTab): Location {
   return tab.history[tab.cursor] ?? { path: '', position: emptyPosition() };
 }
+/** The last segment of a folder path, or the path itself for a root. */
+export function folderName(path: string): string {
+  return path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || path;
+}
 export function tabLabel(tab: ExplorerTab): string {
   if (tab.source === 'synthetic') return t("10만 항목", "100,000 items");
-  const path = currentLocation(tab).path;
-  return path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || path || t("실제 폴더", "Folder");
+  return folderName(currentLocation(tab).path) || t("실제 폴더", "Folder");
 }
 export function updateTab(pane: PaneState, tab: ExplorerTab): PaneState {
   const tabs = pane.tabs.map(value => value.id === tab.id ? tab : value);
@@ -128,9 +131,28 @@ export function navigateTab(tab: ExplorerTab, path: string, focusId?: string): E
   while (history.length > 1 && (history.length > MAX_HISTORY || bytes(history) > MAX_HISTORY_BYTES)) history = history.slice(1);
   return { ...tab, draft: path, history, cursor: history.length - 1, view: { ...tab.view, filter: '' } };
 }
-export function travelTab(tab: ExplorerTab, delta: -1 | 1): ExplorerTab {
-  const cursor = tab.cursor + delta, location = tab.history[cursor];
+export function travelToTab(tab: ExplorerTab, cursor: number): ExplorerTab {
+  const location = tab.history[cursor];
   return location ? { ...tab, cursor, draft: location.path, view: { ...tab.view, filter: '' } } : tab;
+}
+export function travelTab(tab: ExplorerTab, delta: -1 | 1): ExplorerTab {
+  return travelToTab(tab, tab.cursor + delta);
+}
+
+/** Appends a name from a listing to the folder it was listed in. */
+export function childPath(parent: string, name: string): string {
+  if (/[\\/]$/.test(parent)) return parent + name;
+  return parent + (parent.startsWith('/') && !parent.startsWith('//') ? '/' : '\\') + name;
+}
+// Win32 path parsing drops trailing spaces and dots, reads `:` as a stream or
+// drive separator and turns DOS device names (also with an extension, and with
+// spaces before it) into devices. Superscript digits and CONIN$/CONOUT$ are
+// devices too.
+const DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)$/i;
+/** True when `childPath(parent, name)` names exactly the listed entry, so it can be opened without asking the app. */
+export function isPlainName(name: string): boolean {
+  if (!name || /[ .]$/.test(name) || /[:\\/]/.test(name)) return false;
+  return !DEVICE_NAME.test(name.split('.')[0]!.replace(/ +$/, ''));
 }
 
 export function parentPath(path: string): string | null {

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-type Scenario = 'empty' | 'error' | 'partial-error' | 'loading' | 'partial-loading' | 'capped' | 'invalid';
+// 'held': the first listing completes with one folder; later listings never answer.
+type Scenario = 'empty' | 'error' | 'partial-error' | 'loading' | 'partial-loading' | 'capped' | 'invalid' | 'held';
 
 async function installScenario(page: Page, scenario: Scenario, folders = ['/fixture']) {
   await page.addInitScript(({ scenario, folders }) => {
@@ -12,11 +13,13 @@ async function installScenario(page: Page, scenario: Scenario, folders = ['/fixt
       if (command === 'startup_config') return { folders, error: null, warnings: [] };
       runtime.uiCalls.push(`${command}:${args.identity.pane}:${args.path ?? ''}`);
       if (command === 'cancel_listing') return;
+      if (command === 'activate_entry') throw { code: 'not_found' };
       if (command === 'start_listing') starts++;
       if (scenario === 'loading' || (scenario === 'partial-loading' && command === 'read_listing')) return new Promise(() => {});
+      if (scenario === 'held' && command === 'start_listing' && starts > 1) return new Promise(() => {});
       if ((scenario === 'error' && starts === 1) || (scenario === 'partial-error' && command === 'read_listing')) throw { code: 'timeout' };
       if (scenario === 'invalid') throw { code: 'invalid_path' };
-      const entries = scenario === 'empty' ? [] : [{ id: 'entry-0', name: '보존할 한글.txt', kind: 'file', modifiedAtMs: 0, sizeBytes: 0 }];
+      const entries = scenario === 'empty' ? [] : [{ id: 'entry-0', name: scenario === 'held' ? '하위 폴더' : '보존할 한글.txt', kind: scenario === 'held' ? 'folder' : 'file', modifiedAtMs: 0, sizeBytes: 0 }];
       return { identity: args.identity, batch: { revision: 0, offset: 0, entries, total: entries.length,
         complete: scenario !== 'partial-error' && scenario !== 'partial-loading', capped: scenario === 'capped',
         snapshotBytes: 512, capReason: scenario === 'capped' ? 'entry_limit' : null } };
@@ -116,4 +119,44 @@ test('Escape preserves a completed listing', async ({ page }) => {
   await page.keyboard.press('Escape');
   await expect(pane.getByRole('listbox').getByRole('option')).toHaveCount(1);
   expect(await page.evaluate(() => window.uiCalls.filter(call => call.startsWith('cancel_listing')))).toEqual([]);
+});
+
+test('the loading notice appears only after 150 ms and does not move the list', async ({ page }) => {
+  await installScenario(page, 'held');
+  const pane = page.getByRole('region', { name: '패널 1', exact: true });
+  await expect(pane.locator('footer [role=status]')).toContainText('조회 완료 · 1개');
+  // Measured from the pane's own top: app-wide notices above the panes may appear at any time.
+  const top = () => pane.evaluate(region => region.querySelector('[role=listbox]')!.getBoundingClientRect().top - region.getBoundingClientRect().top);
+  const before = await top();
+  // Time from opening the folder to the notice's first paint, measured in the page.
+  const shownAfter = await page.evaluate(() => new Promise<number>(resolve => {
+    const content = document.querySelector('[data-pane="0"] .pane-content')!;
+    const notice = () => [...content.querySelectorAll('*')].some(element => element.childElementCount === 0 && element.textContent === '읽는 중…');
+    const started = performance.now();
+    const observer = new MutationObserver(() => { if (notice()) { observer.disconnect(); resolve(performance.now() - started); } });
+    observer.observe(content, { subtree: true, childList: true, characterData: true });
+    setTimeout(() => { observer.disconnect(); resolve(-1); }, 5000);
+    content.querySelector('[data-entry-id="entry-0"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  }));
+  expect(shownAfter).toBeGreaterThanOrEqual(150);
+  await expect(pane.getByRole('textbox', { name: '패널 1 주소', exact: true })).toHaveValue('/fixture/하위 폴더');
+  await expect(pane.locator('.pane-content').getByText('읽는 중…', { exact: true })).toBeVisible();
+  expect(await top()).toBe(before);
+});
+
+test('an open failure notice overlays the list', async ({ page }) => {
+  await installScenario(page, 'capped');
+  const pane = page.getByRole('region', { name: '패널 1', exact: true });
+  const list = pane.getByRole('listbox');
+  await expect(list.getByRole('option')).toHaveCount(1);
+  // Measured from the pane's own top: app-wide notices above the panes may appear at any time.
+  const top = () => pane.evaluate(region => region.querySelector('[role=listbox]')!.getBoundingClientRect().top - region.getBoundingClientRect().top);
+  const before = await top();
+  // Dispatched rather than clicked at a point, which such a notice could move.
+  await list.getByRole('option').first().dispatchEvent('dblclick');
+  const alert = pane.getByRole('alert').filter({ hasText: '파일을 찾을 수 없습니다' });
+  await expect(alert).toBeVisible();
+  expect(await top()).toBe(before);
+  await alert.getByRole('button', { name: '알림 닫기', exact: true }).click();
+  await expect(alert).toHaveCount(0);
 });
