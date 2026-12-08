@@ -40,3 +40,9 @@ The development build was started with an isolated data folder, its main window 
 - 하지 않음: clean-machine install, upgrading an installed app through the updater, memory and performance measurements, and Windows 11.
 - The isolated synthetic updater handoff was not rerun. The installer and updater code are unchanged since 1.5.3 apart from the version and the bundled license file name. The packaged smoke above is an exact-package smoke, not an installed-app upgrade test.
 - The results of 1.6.0 (package hashes, signatures, copy measurements) do not apply to 1.6.1 and are not repeated.
+
+## Publication
+
+[Release and downloads](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.6.1).
+
+All four draft assets were downloaded and matched the staged bytes before publication. After publication on 2026-12-08, the tag pointed to the product build commit, and anonymous downloads of the installer, signature, latest.json and SHA256SUMS.txt matched exactly; the latest-release feed points to 1.6.1. The actual updater downloaded the public package and matched the verified local installer (1 passed), without installing it.
