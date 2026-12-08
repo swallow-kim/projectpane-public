@@ -1,5 +1,5 @@
 import { useOperationMessage } from './use-operation-message';
-import { t, useLanguage } from '../../shared/i18n';
+import { locale, t, useLanguage } from '../../shared/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { cancelCopyJob, copyJobActive, listCopyJobs, readCopyOutcomes, type CopyJob, type CopyOutcomeFilter, type CopyOutcomePage } from './copy-job-client';
 import { operationError } from './operation-client';
@@ -71,6 +71,7 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
     finally { pending.current = false; setBusy(false); }
   };
   if (!jobs.length && !error && !pollError) return null;
+  const number = (value: number) => new Intl.NumberFormat(locale()).format(value);
   return <section className="operation-tray" aria-label={t("복사·삭제 작업", "Copy and delete jobs")} onKeyDown={event => event.stopPropagation()}>
     <button onClick={() => setExpanded(true)}>{t("복사·삭제 작업 ", "Copy and delete jobs ")}{jobs.length}{t("개 · 진행 ", " · Active: ")}{jobs.filter(copyJobActive).length}{(error || pollError) && t(" · 확인 필요", " · Needs review")}</button>
     <dialog ref={dialog} className="operation-dialog operation-history" aria-label={t("복사 진행과 결과", "Copy progress and results")} onCancel={event => { event.preventDefault(); setExpanded(false); }}>
@@ -81,8 +82,11 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
       <ol>{jobs.slice().reverse().map(job => <li key={job.id}>
         {job.kind !== 'copy' && <span>{kindLabels[job.kind]} · </span>}<strong>{job.status === 'failed' && job.counts.changed > 0 ? t("일부 완료 · 실패", "Partly completed · Failed") : operationStatusText[job.status]}</strong> {t(" 선택 항목 ", " Selected items: ")}{job.rootsCompleted}/{job.rootsTotal}
         <span>{job.kind === 'copy' ? t("처리 기록: 완료 ", "Results: Copied ") : t("처리 기록: 완료 ", "Results: Done ")}{job.counts.changed} {t(" · 건너뜀 ", " · Skipped ")}{job.counts.skipped} {t(" · 실패 ", " · Failed ")}{job.counts.failed} {t(" · 확인 필요 ", " · Needs review ")}{job.counts.unknown}</span>
-        {job.kind !== 'copy' ? <span>{t("지운 항목 {count}개", "Removed {count} items", { count: job.kind === 'delete' ? job.entriesRemoved : job.rootsCompleted })}</span>
-          : copyJobActive(job) && <span>{byteProgressText(job, samples.current.get(job.id) ?? [])}</span>}
+        {job.kind === 'copy' ? copyJobActive(job) && <span>{byteProgressText(job, samples.current.get(job.id) ?? [])}</span>
+          // After an interruption the stored count is not reliable; the results list stays the evidence.
+          : job.status !== 'interrupted_unknown' && <span>{job.kind === 'recycle'
+            ? t("휴지통으로 보낸 항목 {count}개", "Sent to the Recycle Bin: {count}", { count: number(job.counts.changed) })
+            : t("지운 항목 {count}개", "Items removed: {count}", { count: number(job.entriesRemoved) })}</span>}
         {copyJobActive(job) && (job.kind !== 'copy'
           ? <progress aria-label={t("삭제 진행", "Delete progress")} value={job.rootsCompleted} max={Math.max(1, job.rootsTotal)} />
           : <progress aria-label={t("복사 진행", "Copy progress")} value={job.scanComplete ? Math.min(job.bytesCopied, job.bytesFound) : job.rootsCompleted} max={job.scanComplete ? Math.max(1, job.bytesFound) : Math.max(1, job.rootsTotal)} />)}

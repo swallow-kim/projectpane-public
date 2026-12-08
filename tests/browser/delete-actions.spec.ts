@@ -159,6 +159,28 @@ test('the tray labels a delete job and hides destinations', async ({ page }) => 
   await expect(dialog.getByRole('region', { name: '복사 결과 페이지' })).not.toContainText('→');
 });
 
+test('the tray counts roots sent to the Recycle Bin and entries removed, and no count after an interruption', async ({ page }) => {
+  await installRecycle(page);
+  await page.addInitScript(() => {
+    const job = { projectId: null, outcomeCount: 3, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: true, rootsTotal: 3 };
+    const jobs = Reflect.get(window, 'p4CopyJobs');
+    jobs.set('recycle-refused', { ...job, id: 'recycle-refused', status: 'failed', counts: { changed: 1, skipped: 0, failed: 2, unknown: 0 }, rootsCompleted: 3, kind: 'recycle' });
+    jobs.set('delete-large', { ...job, id: 'delete-large', status: 'succeeded', counts: { changed: 3, skipped: 0, failed: 0, unknown: 0 }, rootsCompleted: 3, kind: 'delete', entriesRemoved: 5000 });
+    jobs.set('delete-interrupted', { ...job, id: 'delete-interrupted', status: 'interrupted_unknown', counts: { changed: 1, skipped: 0, failed: 0, unknown: 2 }, rootsCompleted: 1, kind: 'delete' });
+  });
+  await gotoRecycle(page);
+  await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
+  const rows = page.getByRole('dialog', { name: '복사 진행과 결과', exact: true }).getByRole('listitem');
+  await expect(rows).toHaveCount(3);
+  const recycled = rows.filter({ hasText: '휴지통으로 이동 · 일부 완료 · 실패' });
+  await expect(recycled).toContainText('휴지통으로 보낸 항목 1개');
+  await expect(recycled).not.toContainText('지운 항목');
+  await expect(rows.filter({ hasText: '영구 삭제 · 완료' })).toContainText('지운 항목 5,000개');
+  const interrupted = rows.filter({ hasText: '영구 삭제 · 결과 확인 필요' });
+  await expect(interrupted).toContainText('처리 기록: 완료 1');
+  await expect(interrupted).not.toContainText('지운 항목');
+});
+
 test('the tray explains an incomplete delete record without copy wording', async ({ page }) => {
   await installRecycle(page);
   await seedTrays(page);
