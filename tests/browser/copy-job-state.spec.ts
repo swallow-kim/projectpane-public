@@ -7,7 +7,7 @@ async function start(page: Page) {
   await expect(list).toHaveAttribute('aria-busy', 'false'); await list.press('Control+v');
   await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p4CopyJobs').size)).toBe(1);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
-  return page.getByRole('dialog', { name: '복사 진행과 결과', exact: true });
+  return page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
 }
 
 test('asynchronous partial failure preserves changed results and never auto retries', async ({ page }) => {
@@ -23,7 +23,7 @@ test('asynchronous partial failure preserves changed results and never auto retr
   });
   await expect(dialog).toContainText('완료 1 · 건너뜀 0 · 실패 1 · 확인 필요 0');
   await dialog.getByRole('button', { name: '복사 결과 보기', exact: true }).click();
-  await expect(dialog.getByRole('region', { name: '복사 결과 페이지' }).getByRole('listitem')).toHaveCount(2);
+  await expect(dialog.getByRole('region', { name: '결과 페이지' }).getByRole('listitem')).toHaveCount(2);
   await expect(dialog).toContainText('done.txt'); await expect(dialog).toContainText('collision.txt');
   expect(await page.evaluate(() => Reflect.get(window, 'p4Calls').filter((c: any) => c.command === 'begin_copy_job').length)).toBe(1);
 });
@@ -40,11 +40,11 @@ test('cancellation is explicit, preserves already copied files, and paginates ou
   await expect(dialog).toContainText('완료 17');
   await expect(dialog).toContainText('취소해도 이미 복사한 항목은 유지됩니다');
   await dialog.getByRole('button', { name: '복사 결과 보기', exact: true }).click();
-  const result = dialog.getByRole('region', { name: '복사 결과 페이지' });
+  const result = dialog.getByRole('region', { name: '결과 페이지' });
   await expect(result.getByRole('listitem')).toHaveCount(16);
-  await result.getByRole('button', { name: '다음 복사 결과', exact: true }).click();
+  await result.getByRole('button', { name: '다음 결과', exact: true }).click();
   await expect(result.getByRole('listitem')).toHaveCount(1); await expect(result).toContainText('file-16.txt');
-  await expect(result.getByRole('button', { name: '다음 복사 결과', exact: true })).toBeDisabled();
+  await expect(result.getByRole('button', { name: '다음 결과', exact: true })).toBeDisabled();
   const calls = await page.evaluate(() => Reflect.get(window, 'p4Calls').filter((c: any) => c.command === 'read_copy_job_outcomes'));
   expect(calls.map((c: any) => c.args.request.offset)).toEqual([0, 16]);
   expect(calls.every((c: any) => c.args.request.limit === 16)).toBe(true);
@@ -58,14 +58,14 @@ test('problem filter shows only failed and unknown items and pages by offset', a
     Reflect.set(window, 'p4CopyScanBudget', 16);
   });
   await dialog.getByRole('button', { name: '복사 결과 보기', exact: true }).click();
-  const result = dialog.getByRole('region', { name: '복사 결과 페이지' });
+  const result = dialog.getByRole('region', { name: '결과 페이지' });
   await expect(result.getByRole('listitem')).toHaveCount(16);
   await expect(result.getByRole('button', { name: '전체 결과', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(result.getByRole('button', { name: '문제 항목만', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await result.getByRole('button', { name: '문제 항목만', exact: true }).click();
   await expect(result.getByRole('button', { name: '문제 항목만', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(result.getByRole('listitem')).toHaveCount(1); await expect(result.getByRole('listitem')).toContainText('file-5.txt');
-  await result.getByRole('button', { name: '다음 복사 결과', exact: true }).click();
+  await result.getByRole('button', { name: '다음 결과', exact: true }).click();
   await expect(result.getByRole('listitem')).toHaveCount(1); await expect(result.getByRole('listitem')).toContainText('file-30.txt');
   await expect(result.getByRole('button', { name: '문제 항목만', exact: true })).toHaveAttribute('aria-pressed', 'true');
   const calls = await page.evaluate(() => Reflect.get(window, 'p4Calls').filter((c: any) => c.command === 'read_copy_job_outcomes').map((c: any) => c.args.request));
@@ -76,7 +76,7 @@ test('an active empty result page can refresh without discarding the job', async
   const dialog = await start(page);
   await page.evaluate(() => Reflect.set(window, 'p4CopyPageActive', true));
   await dialog.getByRole('button', { name: '복사 결과 보기', exact: true }).click();
-  const result = dialog.getByRole('region', { name: '복사 결과 페이지' });
+  const result = dialog.getByRole('region', { name: '결과 페이지' });
   await expect(result.getByRole('listitem')).toHaveCount(0);
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await page.evaluate(() => {
@@ -95,7 +95,7 @@ test('an incomplete result journal keeps valid rows and warns without replay', a
     Reflect.set(window, 'p4CopyOutcomes', [{ source: 'C:\\source\\saved.txt', destination: 'D:\\target\\saved.txt', status: 'changed', hresult: 0 }]);
   });
   await dialog.getByRole('button', { name: '복사 결과 보기', exact: true }).click();
-  const result = dialog.getByRole('region', { name: '복사 결과 페이지' });
+  const result = dialog.getByRole('region', { name: '결과 페이지' });
   await expect(result.getByRole('alert')).toContainText('불완전');
   await expect(result.getByRole('alert')).toContainText('자동으로 다시 복사하지 않습니다');
   await expect(result.getByRole('listitem')).toHaveCount(1); await expect(result).toContainText('saved.txt');

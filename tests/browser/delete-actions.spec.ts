@@ -145,18 +145,18 @@ test('the tray labels a delete job and hides destinations', async ({ page }) => 
   await seedTrays(page);
   await gotoRecycle(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
-  const dialog = page.getByRole('dialog', { name: '복사 진행과 결과', exact: true });
+  const dialog = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
   await expect(dialog).toContainText('영구 삭제');
   await expect(dialog).toContainText('지운 항목 7개');
   await expect(dialog).toContainText('삭제를 취소해도 이미 지운 항목은 되돌릴 수 없습니다.');
   await dialog.getByRole('button', { name: '삭제 결과 보기', exact: true }).click();
-  const results = dialog.getByRole('region', { name: '복사 결과 페이지' }).getByRole('listitem');
+  const results = dialog.getByRole('region', { name: '결과 페이지' }).getByRole('listitem');
   await expect(results).toHaveCount(3);
   await expect(results.first()).toContainText('삭제함: C:\\Native\\removed.txt');
   await expect(results.nth(1)).toContainText('선택한 뒤 다른 항목으로 바뀌어 건드리지 않았습니다.');
   await expect(results.nth(2)).toContainText('이 대상은 지원하지 않습니다. 링크, 드라이브 루트, 휴지통 안의 항목은 영구 삭제할 수 없습니다.');
   await expect(results.nth(2)).not.toContainText('휴지통으로 보낼');
-  await expect(dialog.getByRole('region', { name: '복사 결과 페이지' })).not.toContainText('→');
+  await expect(dialog.getByRole('region', { name: '결과 페이지' })).not.toContainText('→');
 });
 
 test('the tray counts roots sent to the Recycle Bin and entries removed, and no count after an interruption', async ({ page }) => {
@@ -170,7 +170,7 @@ test('the tray counts roots sent to the Recycle Bin and entries removed, and no 
   });
   await gotoRecycle(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
-  const rows = page.getByRole('dialog', { name: '복사 진행과 결과', exact: true }).getByRole('listitem');
+  const rows = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true }).getByRole('listitem');
   await expect(rows).toHaveCount(3);
   const recycled = rows.filter({ hasText: '휴지통으로 이동 · 일부 완료 · 실패' });
   await expect(recycled).toContainText('휴지통으로 보낸 항목 1개');
@@ -181,15 +181,41 @@ test('the tray counts roots sent to the Recycle Bin and entries removed, and no 
   await expect(interrupted).not.toContainText('지운 항목');
 });
 
+test('the tray words a delete failure in delete terms and adds nothing to a cancelled job', async ({ page }) => {
+  await installRecycle(page);
+  await page.addInitScript(() => {
+    const job = { projectId: null, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: true, rootsTotal: 1, rootsCompleted: 0, counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 } };
+    const jobs = Reflect.get(window, 'p4CopyJobs');
+    jobs.set('delete-failed', { ...job, id: 'delete-failed', status: 'failed', failure: { code: 'not_found' }, kind: 'delete' });
+    jobs.set('recycle-cancelled', { ...job, id: 'recycle-cancelled', status: 'cancelled', failure: { code: 'cancelled' }, kind: 'recycle' });
+    jobs.set('copy-cancelled', { ...job, id: 'copy-cancelled', status: 'cancelled', failure: { code: 'cancelled' } });
+  });
+  await gotoRecycle(page);
+  await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
+  const dialog = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
+  await expect(dialog.getByRole('heading', { name: '작업 진행과 결과', exact: true })).toBeVisible();
+  const rows = dialog.getByRole('listitem');
+  await expect(rows).toHaveCount(3);
+  const failed = rows.filter({ hasText: '영구 삭제 · 실패' });
+  await expect(failed).toContainText('삭제를 시작하지 못했습니다.');
+  await expect(failed).not.toContainText('원본이나 대상 폴더');
+  const cancelled = rows.filter({ hasText: '취소됨' });
+  await expect(cancelled).toHaveCount(2);
+  for (const row of [cancelled.first(), cancelled.last()]) {
+    await expect(row).not.toContainText('작업을 처리하지 못했습니다');
+    await expect(row).not.toContainText('삭제를 시작하지 못했습니다');
+  }
+});
+
 test('the tray explains an incomplete delete record without copy wording', async ({ page }) => {
   await installRecycle(page);
   await seedTrays(page);
   await page.addInitScript(() => Reflect.set(window, 'p4CopyPageFault', 'invalid_state'));
   await gotoRecycle(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
-  const dialog = page.getByRole('dialog', { name: '복사 진행과 결과', exact: true });
+  const dialog = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
   await dialog.getByRole('button', { name: '삭제 결과 보기', exact: true }).click();
-  const page_ = dialog.getByRole('region', { name: '복사 결과 페이지' });
+  const page_ = dialog.getByRole('region', { name: '결과 페이지' });
   await expect(page_.getByRole('alert')).toHaveText('기록이 끝나지 않았습니다. 원본 폴더에 남은 항목을 확인하세요. 삭제는 자동으로 다시 시작하지 않습니다.');
   await expect(page_.getByRole('alert')).not.toContainText('복사');
 });

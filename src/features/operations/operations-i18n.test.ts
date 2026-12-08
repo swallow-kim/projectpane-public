@@ -4,7 +4,7 @@ import { fileActionText, operationStatusText } from '../../shared/operations';
 import { operationError } from './operation-client';
 import { copyFallbackNotice } from './cut-fallback';
 import { nativeResultCode, nativeResultReason } from './native-result';
-import { deleteErrorText } from './DeleteDialog';
+import { deleteErrorText } from './delete-error';
 
 afterEach(() => setLanguage('ko'));
 describe('file operation localization', () => {
