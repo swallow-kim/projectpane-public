@@ -47,7 +47,7 @@ describe('file operation localization', () => {
     for (const language of ['ko', 'en'] as const) {
       setLanguage(language);
       const texts = codes.map(code => deleteErrorText({ code }));
-      expect(new Set(texts).size).toBe(4);
+      expect(new Set(texts).size).toBe(5);
       for (const text of texts) {
         expect(text).toMatch(language === 'ko' ? /[가-힣]/ : /^[^가-힣]+$/);
         expect(text).not.toMatch(/작업 기록|operation log|operation records|File operations/);

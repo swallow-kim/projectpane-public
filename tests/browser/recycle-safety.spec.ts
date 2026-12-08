@@ -19,7 +19,7 @@ test('pending staging cancellation discards the eventual capture', async ({ page
 // The delete flow's own guidance: its limits are open selections and jobs, its results live in the job tray.
 const refusals = {
   invalid_request: '선택한 항목을 삭제할 수 없습니다. 링크나 드라이브 루트가 들어 있거나 목록이 바뀌었을 수 있습니다. 목록을 새로 고친 뒤 다시 선택하세요.',
-  stale_request: '삭제를 시작하지 못했습니다. 위쪽의 복사·삭제 작업에서 상태를 확인하세요.',
+  stale_request: '선택한 항목이 바뀌었습니다. 목록을 새로 고친 뒤 다시 선택하세요.',
   resource_limit: '대기 중인 선택이나 작업이 너무 많습니다. 다른 복사·삭제 창을 닫거나 진행 중인 작업이 끝난 뒤 다시 시도하세요.',
   access_denied: '삭제를 시작하지 못했습니다. 위쪽의 복사·삭제 작업에서 상태를 확인하세요.',
 };
@@ -57,7 +57,7 @@ test('stale source at confirmation shows refusal without recording success', asy
   await expect(confirmRecycle(page)).toBeEnabled();
   await page.evaluate(() => { window.recycle.startError = 'stale_request'; });
   await confirmRecycle(page).click();
-  await expect(recycleDialog(page).getByRole('alert')).toHaveText('삭제를 시작하지 못했습니다. 위쪽의 복사·삭제 작업에서 상태를 확인하세요.');
+  await expect(recycleDialog(page).getByRole('alert')).toContainText('선택한 항목이 바뀌었습니다');
   expect(await page.evaluate(() => Reflect.get(window, 'p4Operations').size)).toBe(0);
   expect(await page.evaluate(() => Reflect.get(window, 'p4CopyJobs').size)).toBe(0);
 });
