@@ -136,6 +136,14 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
     const frame = requestAnimationFrame(() => navigationTiming.firstRows(pane));
     return () => cancelAnimationFrame(frame);
   }, [synthetic, hasFirstRow, pane]);
+  // A load that ends without ever showing a row (empty folder, error) must not
+  // leave its start for a later, unrelated paint. Runs after the first-rows frame.
+  const loadEnded = !synthetic && ['complete', 'capped', 'error'].includes(listing.state.status);
+  useEffect(() => {
+    if (!loadEnded) return;
+    const frame = requestAnimationFrame(() => navigationTiming.cancel(pane));
+    return () => cancelAnimationFrame(frame);
+  }, [loadEnded, pane, listing.state.revision]);
   const loadedAnchor = synthetic ? undefined : listing.cache.row(position.scrollIndex)?.id;
   useEffect(() => {
     // Scroll events already persist offsets. Only fill a missing anchor when

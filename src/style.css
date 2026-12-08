@@ -35,7 +35,6 @@ input::placeholder { color: var(--muted); }
 .kind, .modified { color: var(--muted); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .modified { font-variant-numeric: tabular-nums; }
 footer { display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; color: var(--muted); border-top: 1px solid var(--border); font-size: 10px; }
-@media (max-width: 700px) { footer span:last-child { display: none; } }
 .listing-feedback { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--border); }
 [hidden] { display: none !important; }
 select { font: inherit; color: var(--text); background: var(--input-bg); border: 1px solid var(--input-border); border-radius: 4px; padding: 4px; }

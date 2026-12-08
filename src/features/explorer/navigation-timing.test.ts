@@ -33,4 +33,26 @@ describe('navigation timing', () => {
     expect(calls).toBe(1);
     off();
   });
+  it('a cancelled start cannot be consumed by a later unrelated paint', () => {
+    let time = 0;
+    const timing = createNavigationTiming(() => time);
+    timing.begin(0); time = 4; timing.firstRows(0);
+    timing.begin(0); // a no-op or failed navigation
+    timing.cancel(0);
+    time = 9000; timing.firstRows(0);
+    expect(timing.last(0)).toBe(4);
+  });
+  it('cancel only touches its own pane and is harmless without a start', () => {
+    let time = 0;
+    const timing = createNavigationTiming(() => time);
+    timing.cancel(0);
+    timing.begin(1); timing.cancel(0); time = 6; timing.firstRows(1);
+    expect(timing.last(1)).toBe(6);
+  });
+  it('counts from an explicit start such as the click of an open', () => {
+    let time = 100;
+    const timing = createNavigationTiming(() => time);
+    timing.begin(0, 80); time = 130; timing.firstRows(0);
+    expect(timing.last(0)).toBe(50);
+  });
 });

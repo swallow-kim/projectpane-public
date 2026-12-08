@@ -68,21 +68,24 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     return active ? updateTab(value, change(active)) : value;
   });
   const navigate = (nextPath: string, focusId?: string) => {
-    navigationTiming.begin(pane);
-    go(nextPath, focusId);
+    go(nextPath, focusId, performance.now());
   };
-  // The shared body of navigate; activate has already started its own clock.
-  const go = (nextPath: string, focusId?: string) => {
-    if (!desktop || source !== 'real' || !nextPath) return;
+  // The shared body of navigate. The clock starts (at `startedAt`, which for an
+  // open is the click) only when a new location load really begins, so a no-op
+  // never leaves a pending start behind.
+  const go = (nextPath: string, focusId: string | undefined, startedAt: number): boolean => {
+    if (!desktop || source !== 'real' || !nextPath) return false;
     // Every outcome replaces older launch alerts so two alerts never stack.
     setLaunchError(null);
     setKeptDropped(null);
     try { nextPath = resolveNavigationPath(nextPath, projectRoot); }
-    catch { setActionError('invalid_path'); return; }
+    catch { setActionError('invalid_path'); return false; }
     setActionError(null);
-    if (nextPath === path) { listing.refresh(path, id, view.current); return; }
+    if (nextPath === path) { listing.refresh(path, id, view.current); return false; }
+    navigationTiming.begin(pane, startedAt);
     listing.stop();
     update(value => navigateTab(value, nextPath, focusId));
+    return true;
   };
   const viewRequest = useRef(0);
   const changeView = (next: TabView) => {
@@ -106,7 +109,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   };
   const activate = (entryId: string, name?: string) => {
     if (!desktop || source !== 'real' || !visible) return;
-    navigationTiming.begin(pane);
+    const clickedAt = performance.now();
     const request = ++activateRequest.current;
     setActionError(null);
     setLaunchError(null);
@@ -126,8 +129,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
       try {
         const result = await listing.activate(entryId);
         finishOpening(token, result.kind === 'folder');
-        if (!shown()) return;
-        if (result.kind === 'folder' && result.path !== null) go(result.path);
+        if (shown() && result.kind === 'folder' && result.path !== null) go(result.path, undefined, clickedAt);
       } catch (error: unknown) {
         finishOpening(token, false);
         const code = toFaultCode(error);
@@ -145,8 +147,14 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     close: (tabId: string) => setState(value => closeTab(value, tabId)),
     reopen: () => setState(reopenTab),
     protect: () => setState(value => protectTab(value, value.activeId)),
-    travel: (delta: -1 | 1) => { navigationTiming.begin(pane); update(value => travelTab(value, delta)); },
+    travel: (delta: -1 | 1) => {
+      // Only a jump to a different path loads a listing; anything else is not timed.
+      const target = tab.history[tab.cursor + delta];
+      if (target && target.path !== path) navigationTiming.begin(pane, performance.now());
+      update(value => travelTab(value, delta));
+    },
     up: () => { const target = upTarget(path); if (target) navigate(target.path, target.focusId); },
-    reload: () => { navigationTiming.begin(pane); if (desktop && source === 'real' && path && visible) listing.refresh(path, id, view.current); },
+    // A reload retains the shown rows, so no first-rows paint marks its end; it is not timed.
+    reload: () => { if (desktop && source === 'real' && path && visible) listing.refresh(path, id, view.current); },
   };
 }
