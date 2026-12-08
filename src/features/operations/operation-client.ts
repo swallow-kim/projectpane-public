@@ -115,16 +115,12 @@ export function operationError(error: unknown, kind?: FileActionKind | 'copy_as'
       ? t("기존 파일 건너뛰기는 고정 드라이브의 일반 파일만 지원합니다. 폴더·링크·원본과 같은 대상은 지원하지 않습니다.", "Skipping existing files supports ordinary files on fixed drives only. Folders, links, and destinations identical to the source are not supported.")
       : kind === 'copy_as'
       ? t("새 이름으로 복사는 고정 드라이브의 일반 파일 하나만 지원합니다. 이름에는 경로 구분자를 넣을 수 없습니다. 원본과 대상 경로·파일명을 확인하세요.", "Copying with a new name supports one ordinary file on a fixed drive. The name cannot contain path separators. Check the source, destination, and filename.")
-      : kind === 'recycle'
-      ? t("선택한 항목을 휴지통으로 보낼 수 없습니다. 고정 드라이브의 일반 파일·폴더만 지원합니다. 링크가 포함된 폴더·휴지통 안의 항목·이동식 및 네트워크 드라이브는 삭제하지 않습니다.", "These items cannot be sent to the Recycle Bin. Only ordinary files and folders on fixed drives are supported. Folders containing links, items already in the Recycle Bin, and removable or network drives are not deleted.")
       : kind === 'compress' || kind === 'extract' ? t("기본 ZIP은 일반 파일·폴더, UTF-8 이름, 최대 2,048항목·1GiB를 지원합니다. 암호화·ZIP64·링크·중복 이름·잘못된 경로는 지원하지 않습니다. 설치된 압축 앱을 선택할 수 있습니다.", "Built-in ZIP supports ordinary files and folders, UTF-8 names, and up to 2,048 items / 1 GiB. Encryption, ZIP64, links, duplicate names, and invalid paths are not supported. You can choose an installed archive app instead.")
       : t("경로·연결 상태·권한을 확인하세요. 링크와 자기 안으로 복사는 지원하지 않습니다. 다른 드라이브 폴더 이동은 링크·암호화·폴더 추가 데이터가 없는 로컬 NTFS 폴더만 지원합니다. WSL 이동은 같은 배포판·볼륨 안에서만 지원합니다. Windows↔WSL·다른 배포판·일반 네트워크 사이는 복사를 사용하세요.", "Check paths, connections, and permissions. Links and copying a folder into itself are not supported. Cross-drive folder moves require local NTFS folders without links, encryption, or alternate data streams on folders. WSL moves must stay within the same distribution and volume. Use copy between Windows and WSL, different distributions, or general network storage.");
     case 'access_denied': return t("이 항목을 변경할 권한이 없거나 다른 앱이 사용 중입니다.", "You do not have permission to change this item, or another app is using it.");
     case 'not_found': return t("원본이나 대상 폴더를 찾을 수 없습니다. 목록을 새로 고친 뒤 경로를 확인하세요.", "The source or destination folder was not found. Refresh the list and check the path.");
     case 'worker_unavailable': case 'invalid_state': return t("파일 작업 실행 상태를 확인할 수 없습니다. 원본과 대상 폴더를 확인한 뒤 앱을 다시 실행하세요.", "The file operation status could not be confirmed. Check the source and destination folders, then restart the app.");
-    case 'resource_limit': case 'payload_limit': return kind === 'recycle'
-      ? t("작업 한도에 도달했습니다. 선택한 파일·폴더와 하위 항목 수·경로 길이·결과 기록 용량을 확인하고, 나누어 선택하거나 작업 기록을 정리하세요.", "An operation limit was reached. Check the number of selected and nested items, path lengths, and result log capacity. Select fewer items or clear completed operation records.")
-      : t("작업 한도에 도달했습니다. 폴더 안의 항목도 포함되므로 나누어 선택하거나 작업 기록을 확인하세요.", "An operation limit was reached. Items inside folders count too. Select fewer items or check the operation log.");
+    case 'resource_limit': case 'payload_limit': return t("작업 한도에 도달했습니다. 폴더 안의 항목도 포함되므로 나누어 선택하거나 작업 기록을 확인하세요.", "An operation limit was reached. Items inside folders count too. Select fewer items or check the operation log.");
     default: return t("작업을 처리하지 못했습니다. 접수한 작업은 상단 파일 작업 버튼의 결과에서 확인하세요.", "The operation could not be processed. Check results for accepted operations using File operations at the top.");
   }
 }

@@ -16,6 +16,7 @@ async function seedTrays(page: Page) {
     Reflect.set(window, 'p4CopyOutcomes', [
       { source: 'C:\\Native\\removed.txt', destination: null, status: 'changed', hresult: 0 },
       { source: 'C:\\Native\\changed.txt', destination: null, status: 'skipped', hresult: 0x800703ee | 0 },
+      { source: 'C:\\Native\\root-link.lnk', destination: null, status: 'failed', hresult: 0x80070032 | 0 },
     ]);
   });
 }
@@ -150,8 +151,37 @@ test('the tray labels a delete job and hides destinations', async ({ page }) => 
   await expect(dialog).toContainText('삭제를 취소해도 이미 지운 항목은 되돌릴 수 없습니다.');
   await dialog.getByRole('button', { name: '삭제 결과 보기', exact: true }).click();
   const results = dialog.getByRole('region', { name: '복사 결과 페이지' }).getByRole('listitem');
-  await expect(results).toHaveCount(2);
+  await expect(results).toHaveCount(3);
   await expect(results.first()).toContainText('삭제함: C:\\Native\\removed.txt');
   await expect(results.nth(1)).toContainText('선택한 뒤 다른 항목으로 바뀌어 건드리지 않았습니다.');
+  await expect(results.nth(2)).toContainText('이 대상은 지원하지 않습니다. 링크, 드라이브 루트, 휴지통 안의 항목은 영구 삭제할 수 없습니다.');
+  await expect(results.nth(2)).not.toContainText('휴지통으로 보낼');
   await expect(dialog.getByRole('region', { name: '복사 결과 페이지' })).not.toContainText('→');
+});
+
+test('the tray explains an incomplete delete record without copy wording', async ({ page }) => {
+  await installRecycle(page);
+  await seedTrays(page);
+  await page.addInitScript(() => Reflect.set(window, 'p4CopyPageFault', 'invalid_state'));
+  await gotoRecycle(page);
+  await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
+  const dialog = page.getByRole('dialog', { name: '복사 진행과 결과', exact: true });
+  await dialog.getByRole('button', { name: '삭제 결과 보기', exact: true }).click();
+  const page_ = dialog.getByRole('region', { name: '복사 결과 페이지' });
+  await expect(page_.getByRole('alert')).toHaveText('기록이 끝나지 않았습니다. 원본 폴더에 남은 항목을 확인하세요. 삭제는 자동으로 다시 시작하지 않습니다.');
+  await expect(page_.getByRole('alert')).not.toContainText('복사');
+});
+
+test('a failing capture summary explains that the delete did not start', async ({ page }) => {
+  await installRecycle(page);
+  await page.addInitScript(() => { window.recycle.describeError = 'io_error'; });
+  await selectFirst(page);
+  await list(page).press('Shift+Delete');
+  await expect(deleteDialog(page).getByRole('alert')).toHaveText('삭제를 시작하지 못했습니다. 위쪽의 복사·삭제 작업에서 상태를 확인하세요.');
+  await expect(confirmDelete(page)).toBeDisabled();
+  expect(await recycleCallCount(page, 'describe_copy_capture')).toBe(1);
+  expect(await recycleCallCount(page, 'discard_copy_capture')).toBe(0);
+  await deleteDialog(page).getByRole('button', { name: '취소', exact: true }).click();
+  await expect.poll(() => recycleCallCount(page, 'discard_copy_capture')).toBe(1);
+  expect(await recycleCallCount(page, 'begin_delete_job')).toBe(0);
 });

@@ -90,7 +90,7 @@ test('full history does not block recycle; a service limit refuses without clean
   await expect(recycleDialog(page)).toHaveCount(0);
   await page.evaluate(() => { window.recycle.stageError = 'resource_limit'; });
   await recycleButton(page).click();
-  await expect(recycleDialog(page).getByRole('alert')).toContainText('작업 한도');
+  await expect(recycleDialog(page).getByRole('alert')).toHaveText('대기 중인 선택이나 작업이 너무 많습니다. 다른 복사·삭제 창을 닫거나 진행 중인 작업이 끝난 뒤 다시 시도하세요.');
   await expect(confirmRecycle(page)).toBeDisabled();
   expect(await recycleCallCount(page, 'begin_delete_job')).toBe(0);
   expect(await recycleCallCount(page, 'forget_operation')).toBe(0);

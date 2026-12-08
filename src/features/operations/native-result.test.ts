@@ -32,6 +32,16 @@ it('delete reasons have their own text', () => {
   expect(nativeResultReason(0x800704c7 | 0)).toBe('취소되어 처리하지 않았습니다.');
 });
 
+it('a permanent delete names no Recycle Bin when an item is not supported', () => {
+  const permanent = nativeResultReason(0x80070032 | 0, 'delete');
+  expect(permanent).toBe('이 대상은 지원하지 않습니다. 링크, 드라이브 루트, 휴지통 안의 항목은 영구 삭제할 수 없습니다.');
+  expect(permanent).not.toContain('휴지통으로 보낼');
+  expect(nativeResultReason(0x80070032 | 0, 'recycle')).toBe(nativeResultReason(0x80070032 | 0));
+  expect(nativeResultReason(0x80070032 | 0, 'recycle')).toContain('휴지통으로 보낼 수 없습니다');
+  // Every other reason is the same whatever the job kind.
+  expect(nativeResultReason(0x800703ee | 0, 'delete')).toBe(nativeResultReason(0x800703ee | 0));
+});
+
 it('keeps unknown codes visible without inventing a failure reason or cancellation', () => {
   for (const code of [0, 0x270005, -2144927744]) {
     expect(nativeResultReason(code)).toBeNull();

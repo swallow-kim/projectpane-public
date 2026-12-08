@@ -4,6 +4,7 @@ import { fileActionText, operationStatusText } from '../../shared/operations';
 import { operationError } from './operation-client';
 import { copyFallbackNotice } from './cut-fallback';
 import { nativeResultCode, nativeResultReason } from './native-result';
+import { deleteErrorText } from './DeleteDialog';
 
 afterEach(() => setLanguage('ko'));
 describe('file operation localization', () => {
@@ -30,7 +31,7 @@ describe('file operation localization', () => {
     setLanguage('ko');
     expect(operationError({ code })).toMatch(/[가-힣]/);
   });
-  it.each(['copy_skip_existing', 'copy_as', 'recycle', 'delete', 'compress', 'extract', 'move'] as const)('localizes action-specific guidance for %s', kind => {
+  it.each(['copy_skip_existing', 'copy_as', 'compress', 'extract', 'move'] as const)('localizes action-specific guidance for %s', kind => {
     setLanguage('en');
     expect(operationError({ code: 'invalid_request' }, kind)).not.toMatch(/[가-힣]/);
   });
@@ -40,6 +41,26 @@ describe('file operation localization', () => {
     expect(copyFallbackNotice({ code })).toContain('The originals will remain');
     setLanguage('ko');
     expect(copyFallbackNotice({ code })).toContain('원본은 그대로 남습니다');
+  });
+  it('the delete dialog guidance has its own text and never points at the operation log', () => {
+    const codes = ['busy', 'resource_limit', 'payload_limit', 'invalid_request', 'invalid_path', 'stale_request', 'access_denied', 'not_found', 'io_error'] as const;
+    for (const language of ['ko', 'en'] as const) {
+      setLanguage(language);
+      const texts = codes.map(code => deleteErrorText({ code }));
+      expect(new Set(texts).size).toBe(4);
+      for (const text of texts) {
+        expect(text).toMatch(language === 'ko' ? /[가-힣]/ : /^[^가-힣]+$/);
+        expect(text).not.toMatch(/작업 기록|operation log|operation records|File operations/);
+      }
+    }
+    setLanguage('ko');
+    expect(deleteErrorText({ code: 'resource_limit' })).toBe(deleteErrorText({ code: 'payload_limit' }));
+    expect(deleteErrorText({ code: 'invalid_path' })).toBe(deleteErrorText({ code: 'invalid_request' }));
+    expect(deleteErrorText({ code: 'io_error' })).toBe('삭제를 시작하지 못했습니다. 위쪽의 복사·삭제 작업에서 상태를 확인하세요.');
+  });
+  it('localizes the permanent delete reason for an unsupported item', () => {
+    setLanguage('en');
+    expect(nativeResultReason(0x80070032, 'delete')).toBe('This item is not supported. Links, drive roots and items inside the Recycle Bin cannot be deleted permanently.');
   });
   it.each([0x80070070, 0x80070027, 0x80070005, 0x80070020, 0x80070021, 0x80270027, 0x80270028, 0x80270021, 0x80270022, 0x80270023, 0x80270024, 0x80270032, 0x80270033, 0x8027000d, 0x8027003f, 0x80004005, 0x80004004, 0x80000000, 0x8000000c, 0x80070050, 0x800700b7, 0x800704d3, 0x80070002, 0x80070003, 0x800700ce, 0x8007007b, 0x80070004, 0x800705aa, 0x80070032, 0x800703ee, 0x800704c7, 0x80070091])('localizes HRESULT %s without changing the diagnostic code', code => {
     const before = nativeResultCode(code);

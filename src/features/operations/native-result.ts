@@ -1,7 +1,8 @@
 import { t } from '../../shared/i18n';
 // Exact Shell COPYENGINE HRESULT values and the delete engine's own outcomes;
 // retain the original code in the report.
-export function nativeResultReason(hresult: number): string | null {
+/** `kind` is the delete job's kind, when the outcome comes from one; a permanent delete never involves the Recycle Bin. */
+export function nativeResultReason(hresult: number, kind?: 'copy' | 'recycle' | 'delete'): string | null {
   switch (hresult >>> 0) {
     case 0x80070070: case 0x80070027: return t("대상 저장 장치의 여유 공간이 부족합니다. 공간을 확보한 뒤 원본과 대상의 부분 결과를 확인하세요.", "The destination storage is full. Free up space, then check the source and any partial output.");
     case 0x80070005: return t("파일이나 폴더에 접근할 권한이 없습니다. 원본과 대상의 접근 권한을 확인하세요.", "Access to the file or folder was denied. Check source and destination permissions.");
@@ -25,7 +26,9 @@ export function nativeResultReason(hresult: number): string | null {
     case 0x800700ce: return t("경로나 이름이 너무 깁니다. 대상 경로를 짧게 하거나 이름을 줄인 뒤 다시 시도하세요.", "The path or name is too long. Shorten the destination path or the name, then try again.");
     case 0x8007007b: return t("이름이나 경로 형식이 대상에서 허용되지 않습니다. 이름을 확인하세요.", "The destination does not allow this name or path format. Check the name.");
     case 0x80070004: case 0x800705aa: return t("열린 파일 수나 시스템 자원이 부족합니다. 다른 작업을 정리하거나 나누어 복사하세요.", "Too many open files or not enough system resources. Close other work or copy in smaller parts.");
-    case 0x80070032: return t("이 대상은 지원하지 않습니다. 링크, 드라이브 루트, 휴지통 안의 항목, 휴지통이 없는 드라이브, 링크가 든 폴더는 휴지통으로 보낼 수 없습니다.", "This item is not supported. Links, drive roots, items inside the Recycle Bin, drives without a Recycle Bin and folders that contain links cannot be sent to the Recycle Bin.");
+    case 0x80070032: return kind === 'delete'
+      ? t("이 대상은 지원하지 않습니다. 링크, 드라이브 루트, 휴지통 안의 항목은 영구 삭제할 수 없습니다.", "This item is not supported. Links, drive roots and items inside the Recycle Bin cannot be deleted permanently.")
+      : t("이 대상은 지원하지 않습니다. 링크, 드라이브 루트, 휴지통 안의 항목, 휴지통이 없는 드라이브, 링크가 든 폴더는 휴지통으로 보낼 수 없습니다.", "This item is not supported. Links, drive roots, items inside the Recycle Bin, drives without a Recycle Bin and folders that contain links cannot be sent to the Recycle Bin.");
     case 0x800703ee: return t("선택한 뒤 다른 항목으로 바뀌어 건드리지 않았습니다.", "The item changed after it was selected, so it was left alone.");
     case 0x800704c7: return t("취소되어 처리하지 않았습니다.", "Cancelled before this item was processed.");
     case 0x80070091: return t("안에 지우지 못한 항목이 남아 폴더를 지우지 않았습니다.", "The folder was kept because some items inside could not be deleted.");
