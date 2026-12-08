@@ -1,5 +1,5 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
-import { useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { desktop } from '../../shared/ipc';
 import { faultMessage, launchFaultMessage } from '../../shared/fault';
 import { FileList, type MenuWait } from './FileList';
@@ -14,6 +14,8 @@ import { usePaneNavigation } from './use-pane-navigation';
 import { PaneFileActions } from '../operations/PaneFileActions';
 import type { FileActionDraft, FileActionKind } from '../../shared/operations';
 import type { FileTransfer } from '../operations/use-file-transfer';
+import { navigationTiming } from './navigation-timing';
+import { usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchTarget } from './watch-refresh';
 
 export type PaneHandle = {
@@ -50,6 +52,10 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   const nav = usePaneNavigation(pane, initialPath, visible, restored, projectRoot);
   useEffect(() => { onWorkspaceChange?.(); }, [nav.state, onWorkspaceChange]);
   const { tab, location, listing } = nav;
+  const diagnostics = usePreference('diagnostics');
+  const navigationMs = useSyncExternalStore(navigationTiming.subscribe, () => navigationTiming.last(pane));
+  const diagnosticsText = t('이동 {nav}ms · 첫 배치 {batch}ms · 조회 {starts}회', 'Navigate {nav}ms · First batch {batch}ms · Reads {starts}', {
+    nav: navigationMs === null ? '–' : navigationMs.toFixed(1), batch: listing.state.firstBatchMs === undefined ? '–' : listing.state.firstBatchMs.toFixed(1), starts: listing.starts });
   const watchKey = JSON.stringify([nav.generation, tab.id, location.path]);
   const [unavailableWatch, setUnavailableWatch] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
@@ -278,6 +284,6 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
         })} onActivate={nav.activate} />
     </div>
     <footer><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
-        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span><span>{synthetic ? t("가상 목록", "Virtual list") : listing.state.firstBatchMs !== undefined ? t('첫 배치 {ms}ms', 'First batch {ms}ms', { ms: listing.state.firstBatchMs.toFixed(1) }) : t("읽기 전용", "Read only")}</span></footer>
+        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span><span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></footer>
   </section>;
 }

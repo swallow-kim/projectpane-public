@@ -6,6 +6,7 @@ import { addTab, closeTab, createPane, currentLocation, emptyPosition, navigateT
 import { useListing } from './use-listing';
 import { SETTLE_WAIT_MS } from './listing';
 import { reopenTab, protectTab, initializePaneRoot } from './navigation';
+import { navigationTiming } from './navigation-timing';
 
 // Keep "Opening" readable even when the launch reply comes back at once.
 const OPENING_MIN_MS = 1500;
@@ -67,6 +68,11 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     return active ? updateTab(value, change(active)) : value;
   });
   const navigate = (nextPath: string, focusId?: string) => {
+    navigationTiming.begin(pane);
+    go(nextPath, focusId);
+  };
+  // The shared body of navigate; activate has already started its own clock.
+  const go = (nextPath: string, focusId?: string) => {
     if (!desktop || source !== 'real' || !nextPath) return;
     // Every outcome replaces older launch alerts so two alerts never stack.
     setLaunchError(null);
@@ -100,6 +106,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   };
   const activate = (entryId: string, name?: string) => {
     if (!desktop || source !== 'real' || !visible) return;
+    navigationTiming.begin(pane);
     const request = ++activateRequest.current;
     setActionError(null);
     setLaunchError(null);
@@ -120,7 +127,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
         const result = await listing.activate(entryId);
         finishOpening(token, result.kind === 'folder');
         if (!shown()) return;
-        if (result.kind === 'folder' && result.path !== null) navigate(result.path);
+        if (result.kind === 'folder' && result.path !== null) go(result.path);
       } catch (error: unknown) {
         finishOpening(token, false);
         const code = toFaultCode(error);
@@ -138,8 +145,8 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     close: (tabId: string) => setState(value => closeTab(value, tabId)),
     reopen: () => setState(reopenTab),
     protect: () => setState(value => protectTab(value, value.activeId)),
-    travel: (delta: -1 | 1) => update(value => travelTab(value, delta)),
+    travel: (delta: -1 | 1) => { navigationTiming.begin(pane); update(value => travelTab(value, delta)); },
     up: () => { const target = upTarget(path); if (target) navigate(target.path, target.focusId); },
-    reload: () => { if (desktop && source === 'real' && path && visible) listing.refresh(path, id, view.current); },
+    reload: () => { navigationTiming.begin(pane); if (desktop && source === 'real' && path && visible) listing.refresh(path, id, view.current); },
   };
 }

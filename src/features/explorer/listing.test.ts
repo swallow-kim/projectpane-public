@@ -7,6 +7,15 @@ import { CACHE_PAGES, PAGE_SIZE, parseIdentity, sameRequest, type Identity, type
 const reply = (identity: Identity, name = 'file'): Reply => ({ identity, batch: { offset: 0, entries: [{ id: 'entry', name, kind: 'file', modifiedAtMs: null, sizeBytes: null }], total: 1, complete: true, capped: false, snapshotBytes: 256, capReason: null, revision: 0 } });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 describe('bounded listing state', () => {
+  it('counts how many times the pane called api.start', async () => {
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const listing = new ListingController(0, api, () => {});
+    expect(listing.starts).toBe(0);
+    listing.navigate('/one', 'tab-1'); await settle();
+    listing.refresh('/one', 'tab-1'); await settle();
+    expect(listing.starts).toBe(2);
+    listing.dispose();
+  });
   it('only captures file operation identity for the settled current tab and path', async () => {
     const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});

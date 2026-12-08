@@ -17,6 +17,7 @@ import './marquee.css';
 import { filterTypingKey } from './filter-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
 import type { KeptDropReason } from './use-pane-navigation';
+import { navigationTiming } from './navigation-timing';
 
 /** A menu item chosen during a refresh and waiting for the swap. `name` is set for "Open". */
 export type MenuWait = { readonly label: string; readonly name?: string };
@@ -128,6 +129,13 @@ export function FileList({ pane, visible, synthetic, listing, composing, positio
     revision: synthetic ? 0 : listing.state.revision, count, selected: position.selected,
     cancelSelection: selection.cancel, commit: selection.marquee });
   const firstEntry = synthetic ? syntheticRow(0) : listing.cache.row(0);
+  const hasFirstRow = firstEntry !== undefined;
+  // The first painted rows end the navigation clock begun by use-pane-navigation.
+  useEffect(() => {
+    if (synthetic || !hasFirstRow) return;
+    const frame = requestAnimationFrame(() => navigationTiming.firstRows(pane));
+    return () => cancelAnimationFrame(frame);
+  }, [synthetic, hasFirstRow, pane]);
   const loadedAnchor = synthetic ? undefined : listing.cache.row(position.scrollIndex)?.id;
   useEffect(() => {
     // Scroll events already persist offsets. Only fill a missing anchor when

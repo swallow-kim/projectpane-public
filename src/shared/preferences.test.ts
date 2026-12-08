@@ -1,0 +1,60 @@
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_PREFERENCES, readPreference, subscribePreferences, usePreference, writePreference } from './preferences';
+
+const store = new Map<string, string>();
+beforeEach(() => {
+  store.clear();
+  vi.stubGlobal('localStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('preferences', () => {
+  it('returns the defaults when nothing is stored', () => {
+    for (const key of Object.keys(DEFAULT_PREFERENCES) as (keyof typeof DEFAULT_PREFERENCES)[]) expect(readPreference(key)).toBe(DEFAULT_PREFERENCES[key]);
+  });
+  it('writes JSON under the pref key and reads it back', () => {
+    expect(writePreference('contextMenu', 'windows')).toBe(true);
+    expect(store.get('projectpane.pref.contextMenu')).toBe('"windows"');
+    expect(readPreference('contextMenu')).toBe('windows');
+    writePreference('diagnostics', true);
+    expect(readPreference('diagnostics')).toBe(true);
+  });
+  it('falls back to the default for a stored value of the wrong shape', () => {
+    store.set('projectpane.pref.diagnostics', 'x');
+    store.set('projectpane.pref.typing', '"other"');
+    store.set('projectpane.pref.shellMenuUsed', '"true"');
+    expect(readPreference('diagnostics')).toBe(false);
+    expect(readPreference('typing')).toBe('filter');
+    expect(readPreference('shellMenuUsed')).toBe(false);
+  });
+  it('reports false when storage throws', () => {
+    vi.stubGlobal('localStorage', { getItem: () => { throw new Error('unavailable'); }, setItem: () => { throw new Error('unavailable'); } });
+    expect(writePreference('diagnostics', true)).toBe(false);
+    expect(readPreference('diagnostics')).toBe(false);
+  });
+  // No DOM environment is available, so the re-render is checked at its two
+  // seams: the subscription useSyncExternalStore relies on, and a render that
+  // reads the stored value after the write.
+  it('notifies subscribers in the same window so usePreference re-renders', () => {
+    const Probe = () => createElement('span', null, String(usePreference('diagnostics')));
+    const listener = vi.fn();
+    const unsubscribe = subscribePreferences(listener);
+    expect(renderToString(createElement(Probe))).toContain('false');
+    writePreference('diagnostics', true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(renderToString(createElement(Probe))).toContain('true');
+    unsubscribe();
+    writePreference('diagnostics', false);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+  it('does not notify when the write failed', () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribePreferences(listener);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('full'); } });
+    writePreference('diagnostics', true);
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+});

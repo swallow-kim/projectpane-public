@@ -61,7 +61,7 @@ main { padding: 4px 6px; gap: 4px; }
 svg.file, svg.folder { width: 15px; height: 15px; margin-right: 7px; }
 .file { color: #b9bdc4; } .folder { color: #e1be74; }
 .pane > footer { padding: 4px 7px; font-size: 11px; }
-.pane > footer > span:last-child { display: none; }
+.pane > footer > .listing-first-batch:not(.shown) { display: none; }
 .listing-feedback { padding: 5px 8px; }
 .operation-tray { border: 0; background: transparent; padding: 0; font-size: 12px; flex-shrink: 0; }
 .operation-tray__toggle { font-size: 12px; min-height: 26px; padding: 3px 7px; }

@@ -32,6 +32,9 @@ export class ListingController {
   private windows: number[] = [];
   private generation = Date.now();
   private started = 0;
+  private startCount = 0;
+  // How many times this pane has called api.start.
+  get starts() { return this.startCount; }
   private disposed = false;
   private latestCancellation?: Identity;
   private cancelling = false;
@@ -306,6 +309,7 @@ export class ListingController {
             const next = this.desired;
             this.desired = undefined;
             this.started = performance.now();
+            this.startCount++;
             const reply = await this.api.start(next.identity, next.path, next.view);
             if (!this.accept(reply, true)) this.cancelDetached(next.identity);
           } else if (action) {
