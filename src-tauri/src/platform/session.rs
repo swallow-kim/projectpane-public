@@ -313,27 +313,36 @@ impl Session {
             _ = cancel.changed() => Err(Fault::new(FaultCode::Cancelled).into()),
             result = timeout(deadline, io) => result.unwrap_or_else(|_| Err(Fault::new(FaultCode::Timeout).into())),
         };
-        match &result {
+        self.settle(pipes, &result).await;
+        result
+    }
+
+    /// After an exchange: notes a complete listing, keeps the worker after a
+    /// fault that leaves its pipe framed, and kills it after any other failure.
+    async fn settle(&self, pipes: &mut Pipes, result: &Result<WorkerResponse, Failed>) {
+        match result {
             Ok(WorkerResponse::Batch(batch)) => pipes.complete = batch.complete,
             Ok(_) => {}
             // A payload limit leaves the pipe framed: the request was refused
             // before writing, or the worker answered with its own fault line.
+            // A transport failure never does, whatever its code: a pipe I/O
+            // error of kind NotFound or PermissionDenied carries one of these.
             Err(failed)
-                if matches!(
-                    failed.fault.code,
-                    FaultCode::InvalidRequest
-                        | FaultCode::InvalidPath
-                        | FaultCode::NotFound
-                        | FaultCode::AccessDenied
-                        | FaultCode::PayloadLimit
-                ) => {}
+                if !failed.transport
+                    && matches!(
+                        failed.fault.code,
+                        FaultCode::InvalidRequest
+                            | FaultCode::InvalidPath
+                            | FaultCode::NotFound
+                            | FaultCode::AccessDenied
+                            | FaultCode::PayloadLimit
+                    ) => {}
             Err(_) => {
                 self.cancelled.send_replace(true);
                 let _ = pipes.child.kill().await;
                 let _ = pipes.child.wait().await;
             }
         }
-        result
     }
 }
 

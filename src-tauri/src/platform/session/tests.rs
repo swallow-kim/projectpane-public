@@ -140,6 +140,36 @@ async fn a_payload_limit_keeps_the_worker_for_the_next_request() {
     session.stop().await;
 }
 
+#[tokio::test]
+async fn a_broken_pipe_kills_the_worker_even_with_a_code_that_keeps_it() {
+    let (session, _reply_file) = fixture(PROGRESS_REPLY).await;
+    let current = identity("test-1");
+    {
+        let mut pipes = session.pipes.lock().await;
+        pipes.complete = true;
+        // The worker's own NotFound fault line leaves the pipe framed.
+        let answered = Err(Failed::from(Fault::new(FaultCode::NotFound)));
+        session.settle(&mut pipes, &answered).await;
+        assert!(pipes.child.try_wait().unwrap().is_none());
+        assert!(!*session.cancelled.borrow());
+        // A pipe that failed with an I/O error of kind NotFound may be mid-frame.
+        let lost = Failed::lost(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(lost.transport);
+        assert_eq!(lost.fault.code, FaultCode::NotFound);
+        session.settle(&mut pipes, &Err(lost)).await;
+        assert_eq!(pipes.child.id(), None);
+        assert!(pipes.child.try_wait().unwrap().is_some());
+    }
+    assert!(*session.cancelled.borrow());
+    // Neither parked for the next folder nor claimed by it.
+    assert_eq!(session.park(&current), None);
+    assert!(
+        session
+            .try_claim(identity("test-2"), NEXT_PATH.into())
+            .is_none()
+    );
+}
+
 /// The folder the fixture session was opened for.
 const FIXTURE_PATH: &str = r"C:\fixture";
 
