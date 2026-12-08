@@ -78,3 +78,9 @@ All of these were not done.
 - 하지 않음: the three hands-on checks of 1.6.1 that its record left open and that were not repeated here: the mouse with physical back and forward buttons, opening files (`.ttf`, an unknown extension, a path longer than 260 characters, a second launch while the "Open with" dialog is open, cancelling that dialog, and the number of dialogs), and Shift+right-click with Ctrl+Shift+F10 and the Menu key, including during a refresh. Their steps are in the [1.6.1 record](release-1.6.1-validation.md).
 - 하지 않음: clean-machine install, upgrading an installed app through the updater, memory and performance measurements of the installed app, and Windows 11.
 - The isolated synthetic updater handoff was not rerun. The installer and updater code are unchanged since 1.5.3 apart from the version and the bundled license file name. The packaged smoke above is an exact-package smoke, not an installed-app upgrade test.
+
+## Publication
+
+[Release and downloads](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.0).
+
+All four draft assets were downloaded and matched the staged bytes before publication. After publication on 2026-12-08, the tag pointed to the product build commit, and anonymous downloads of the installer, signature, latest.json and SHA256SUMS.txt matched exactly; the latest-release feed points to 1.7.0. The actual updater downloaded the public package and matched the verified local installer (1 passed), without installing it.
