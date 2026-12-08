@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from 'vitest';
+import { buildPaneMenu, staticVerbKey, type PaneMenuContext } from './pane-menu';
+import { findMenuAction, type FileMenuAction } from './FileContextMenu';
+
+const context = (overrides: Partial<PaneMenuContext> = {}): PaneMenuContext => ({
+  selected: 1, focused: { name: 'a.txt', kind: 'file', selected: true }, steady: true,
+  transfer: { available: true, busy: false, clipboard: false }, path: 'C:\\Work', recycleEligible: true,
+  run: { open: vi.fn(), native: vi.fn(), windowsMenu: vi.fn(), transfer: vi.fn(), file: vi.fn(), staticVerb: vi.fn(), refresh: vi.fn() },
+  ...overrides,
+});
+const labels = (actions: readonly FileMenuAction[]) => actions.map(action => action.label);
+const item = (actions: readonly FileMenuAction[], label: string) => actions.find(action => action.label === label);
+
+describe('pane menu', () => {
+  it('groups appear in the fixed order', () => {
+    const groups = buildPaneMenu(context()).map(action => action.group);
+    expect(groups.filter((group, index) => group !== groups[index - 1])).toEqual(['open', 'clipboard', 'organize', 'create', 'info']);
+  });
+
+  it('open with shows for exactly one file', () => {
+    expect(labels(buildPaneMenu(context()))).toContain('연결 프로그램…');
+    expect(labels(buildPaneMenu(context({ focused: { name: 'dir', kind: 'folder', selected: true } })))).not.toContain('연결 프로그램…');
+    expect(labels(buildPaneMenu(context({ selected: 2 })))).not.toContain('연결 프로그램…');
+  });
+
+  it('run as administrator shows for exe, bat, cmd and msi only', () => {
+    for (const name of ['a.exe', 'A.BAT', 'a.cmd', 'a.msi']) {
+      expect(labels(buildPaneMenu(context({ focused: { name, kind: 'file', selected: true } })))).toContain('관리자 권한으로 실행');
+    }
+    for (const name of ['a.txt', 'exe', 'a.exe.txt']) {
+      expect(labels(buildPaneMenu(context({ focused: { name, kind: 'file', selected: true } })))).not.toContain('관리자 권한으로 실행');
+    }
+  });
+
+  it('the empty-space menu is short', () => {
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['앱에 붙여넣기', 'Windows에서 붙여넣기', '새 폴더', '새로 고침']);
+  });
+
+  it('shortcuts keep their actions', () => {
+    const menu = context();
+    const actions = buildPaneMenu(menu);
+    const shortcut = (key: FileMenuAction['shortcut']) => actions.find(action => action.shortcut === key);
+    expect(shortcut('F2')?.label).toBe('이름 변경');
+    expect(shortcut('Delete')?.label).toBe('휴지통으로 이동');
+    expect(shortcut('Alt+Enter')?.label).toBe('Windows 속성');
+    shortcut('F2')?.run(); shortcut('Delete')?.run(); shortcut('Alt+Enter')?.run();
+    expect(menu.run.file).toHaveBeenNthCalledWith(1, 'rename');
+    expect(menu.run.file).toHaveBeenNthCalledWith(2, 'recycle');
+    expect(menu.run.native).toHaveBeenCalledWith('properties');
+  });
+
+  it('open, open with and run as administrator pass their launch verb', () => {
+    const menu = context({ focused: { name: 'setup.exe', kind: 'file', selected: true } });
+    const actions = buildPaneMenu(menu);
+    item(actions, '열기')?.run(); item(actions, '연결 프로그램…')?.run(); item(actions, '관리자 권한으로 실행')?.run();
+    expect(vi.mocked(menu.run.open).mock.calls).toEqual([[], ['open_with'], ['run_as']]);
+  });
+
+  it('other commands appear only with registered verbs and run them by id', () => {
+    expect(labels(buildPaneMenu(context({ staticVerbs: [] })))).not.toContain('다른 명령');
+    const menu = context({ staticVerbs: [{ id: 'file|code', label: 'Code로 열기' }, { id: 'file|scan', label: 'Scan' }] });
+    const actions = buildPaneMenu(menu);
+    expect(labels(actions).slice(0, 3)).toEqual(['열기', '연결 프로그램…', '다른 명령']);
+    const other = item(actions, '다른 명령');
+    expect(other?.group).toBe('open');
+    expect(other?.description).toContain('Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.');
+    expect(other?.children?.map(child => child.label)).toEqual(['Code로 열기', 'Scan']);
+    other?.children?.[0]?.run();
+    expect(menu.run.staticVerb).toHaveBeenCalledWith('file|code');
+  });
+
+  it('the empty-space menu offers the folder background commands first', () => {
+    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|terminal', label: 'Terminal' }] }));
+    expect(labels(actions)).toEqual(['다른 명령', '앱에 붙여넣기', 'Windows에서 붙여넣기', '새 폴더', '새로 고침']);
+  });
+
+  it('every action has a unique id and a child is found by its id path', () => {
+    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, staticVerbs: [{ id: 'file|code', label: 'Code' }] }));
+    const ids = actions.flatMap(action => [action.id, ...(action.children ?? []).map(child => child.id)]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(findMenuAction(actions, 'other/file|code')?.label).toBe('Code');
+    expect(findMenuAction(actions, 'rename')?.label).toBe('이름 변경');
+    expect(findMenuAction(actions, 'other/file|missing')).toBeUndefined();
+  });
+});
+
+describe('static verb key', () => {
+  it('names the folder background, a folder, or a file extension', () => {
+    expect(staticVerbKey(0, undefined)).toBe('background');
+    expect(staticVerbKey(1, { name: 'dir', kind: 'folder', selected: true })).toBe('folder');
+    expect(staticVerbKey(1, { name: 'A.TXT', kind: 'file', selected: true })).toBe('file:txt');
+    expect(staticVerbKey(1, { name: '.gitignore', kind: 'file', selected: true })).toBe('file:gitignore');
+    expect(staticVerbKey(1, { name: 'README', kind: 'file', selected: true })).toBe('file:');
+  });
+  it('has no key for several items, links or an unselected focus', () => {
+    expect(staticVerbKey(2, { name: 'a.txt', kind: 'file', selected: true })).toBeNull();
+    expect(staticVerbKey(1, { name: 'a.lnk', kind: 'link', selected: true })).toBeNull();
+    expect(staticVerbKey(1, { name: 'a.txt', kind: 'file', selected: false })).toBeNull();
+    expect(staticVerbKey(1, undefined)).toBeNull();
+  });
+});

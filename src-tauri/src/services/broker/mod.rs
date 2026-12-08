@@ -111,10 +111,10 @@ impl Broker {
             slot.session.take()
         };
         if let Some(old) = old {
-            match old.try_claim(identity.clone()) {
+            match old.try_claim(identity.clone(), path.clone()) {
                 Some(claim) => {
                     self.put(identity.pane, &old)?;
-                    match claim.open(path.clone(), view.clone(), self.deadline).await {
+                    match claim.open(view.clone(), self.deadline).await {
                         // The idle worker died between listings: replace it once.
                         Err(failed) if failed.transport => {
                             old.stop().await;
@@ -134,7 +134,8 @@ impl Broker {
                 None => old.stop().await,
             }
         }
-        let session = Arc::new(Session::spawn(&self.executable, identity.clone()).await?);
+        let session =
+            Arc::new(Session::spawn(&self.executable, identity.clone(), path.clone()).await?);
         self.spawned.fetch_add(1, Ordering::Relaxed);
         self.put(identity.pane, &session)?;
         let result = session
@@ -175,6 +176,13 @@ impl Broker {
             .as_ref()
             .filter(|session| session.identity().as_ref() == Some(identity))
             .cloned()
+            .ok_or_else(|| Fault::new(FaultCode::StaleRequest))
+    }
+
+    /// The folder the current listing of `identity` opened.
+    pub fn listing_path(&self, identity: &Identity) -> Result<String, Fault> {
+        self.get(identity)?
+            .listing_path(identity)
             .ok_or_else(|| Fault::new(FaultCode::StaleRequest))
     }
 

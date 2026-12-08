@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { parseActivation, parseIdentity, parseLocated, parseOffset, parsePath, parseReply, type Identity, type Transport } from './contracts';
+import { launchVerbSchema, parseActivation, parseIdentity, parseLocated, parseOffset, parsePath, parseReply, parseStaticVerbs, parseVerbId, type Identity, type StaticVerb, type Transport } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 import { beginIpcObservation, type IpcCommand } from './ipc-observation';
 import { DEFAULT_VIEW, parseEntryId, parseView } from './listing-view';
@@ -38,8 +38,30 @@ export const transport: Transport = {
     const expected = parseIdentity(identity);
     return parseLocated(await request('locate_entry', { identity: expected, entryId: parseEntryId(entryId) }), expected);
   },
-  async activate(identity, entryId) {
+  async activate(identity, entryId, verb = 'default') {
     const expected = parseIdentity(identity);
-    return parseActivation(await request('activate_entry', { identity: expected, entryId: parseEntryId(entryId) }), expected);
+    if (!launchVerbSchema.safeParse(verb).success) throw new IpcFault('invalid_request');
+    // The default verb is left out, as before "Open with" existed.
+    const args = verb === 'default' ? { identity: expected, entryId: parseEntryId(entryId) } : { identity: expected, entryId: parseEntryId(entryId), verb };
+    return parseActivation(await request('activate_entry', args), expected);
   },
 };
+
+async function verbRequest(command: 'list_static_verbs' | 'run_static_verb', args: Readonly<Record<string, unknown>>): Promise<unknown> {
+  try {
+    return await invoke<unknown>(command, args);
+  } catch (error) {
+    throw new IpcFault(toFaultCode(error));
+  }
+}
+
+/** The commands Windows registers for an entry, or for the folder's empty space when `entryId` is null. */
+export async function listStaticVerbs(identity: Identity, entryId: string | null): Promise<readonly StaticVerb[]> {
+  return parseStaticVerbs(await verbRequest('list_static_verbs', { identity: parseIdentity(identity), entryId: entryId === null ? null : parseEntryId(entryId) }));
+}
+
+/** Runs a command `listStaticVerbs` returned for the same entry or empty space. */
+export async function runStaticVerb(identity: Identity, entryId: string | null, verbId: string): Promise<void> {
+  const result = await verbRequest('run_static_verb', { identity: parseIdentity(identity), entryId: entryId === null ? null : parseEntryId(entryId), verbId: parseVerbId(verbId) });
+  if (result !== null && result !== undefined) throw new IpcFault('protocol_error');
+}

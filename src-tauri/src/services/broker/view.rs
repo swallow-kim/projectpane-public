@@ -71,10 +71,15 @@ impl Broker {
         &self,
         identity: Identity,
         entry_id: String,
+        verb: LaunchVerb,
         owner: Option<isize>,
     ) -> Result<ActivationReply, Fault> {
         let target = self.resolve_activation(&identity, entry_id).await?;
         match target.kind {
+            // "Open with" and "Run as administrator" are for files only.
+            ActivationKind::Folder if verb != LaunchVerb::Default => {
+                return Err(Fault::new(FaultCode::InvalidRequest));
+            }
             ActivationKind::Folder => {
                 return Ok(ActivationReply {
                     identity,
@@ -84,6 +89,26 @@ impl Broker {
             }
             ActivationKind::File => {}
         }
+        let reply = ActivationReply {
+            identity: identity.clone(),
+            kind: target.kind,
+            path: None,
+        };
+        self.launch(identity, move || {
+            activation::open_file(&target.path, verb, owner)
+        })
+        .await?;
+        Ok(reply)
+    }
+
+    /// Runs a native launch for the listing of `identity` once it leaves the
+    /// launch queue, if that listing is still current then.
+    pub async fn launch<T, F>(&self, identity: Identity, job: F) -> Result<T, Fault>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, Fault> + Send + 'static,
+    {
+        identity.validate()?;
         let slots = self.slots.clone();
         let deadline = self.deadline;
         // A launch that waited behind another gets the full activation time
@@ -104,15 +129,10 @@ impl Broker {
                 if admitted.elapsed() >= deadline {
                     return Err(Fault::new(FaultCode::Timeout));
                 }
-                // Activation is accepted against the current snapshot here. Release
+                // The launch is accepted against the current snapshot here. Release
                 // the slot lock before native dispatch so a slow shell cannot block listings.
                 drop(slots);
-                activation::open_file(&target.path, owner)?;
-                Ok(ActivationReply {
-                    identity,
-                    kind: target.kind,
-                    path: None,
-                })
+                job()
             })
             .await
     }

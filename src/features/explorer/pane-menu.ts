@@ -1,0 +1,104 @@
+import { t } from '../../shared/i18n';
+import type { Entry, LaunchVerb, StaticVerb } from '../../shared/contracts';
+import type { FileMenuAction } from './FileContextMenu';
+
+/** What the menu knows about the focused row. */
+export type PaneMenuEntry = { readonly name: string; readonly kind: Entry['kind']; readonly selected: boolean };
+export type NativeMenuAction = 'reveal' | 'properties' | 'clipboard' | 'absolute_path' | 'relative_path' | 'system-paste';
+export type PaneMenuContext = {
+  /** How many rows are selected; none means the folder's empty space. */
+  readonly selected: number;
+  readonly focused?: PaneMenuEntry;
+  /** Items stay enabled over retained rows; the list runs a chosen item after the swap. */
+  readonly steady: boolean;
+  readonly transfer: { readonly available: boolean; readonly busy: boolean; readonly clipboard: boolean };
+  readonly path: string;
+  readonly projectRoot?: string;
+  readonly recycleEligible: boolean;
+  /** The commands Windows lists for this menu, once they have arrived. */
+  readonly staticVerbs?: readonly StaticVerb[];
+  readonly run: {
+    readonly open: (verb?: Exclude<LaunchVerb, 'default'>) => void;
+    readonly native: (action: NativeMenuAction) => void;
+    readonly windowsMenu: (at?: { x: number; y: number }) => void;
+    readonly transfer: (action: 'copy' | 'move' | 'paste') => void;
+    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'new_folder') => void;
+    readonly staticVerb: (id: string) => void;
+    readonly refresh: () => void;
+  };
+};
+
+// What the menu of the folder's empty space keeps.
+const EMPTY_SPACE = new Set(['other', 'paste', 'windows-paste', 'new-folder', 'refresh']);
+const ARCHIVE = /\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i;
+const ELEVATABLE = /\.(exe|bat|cmd|msi)$/i;
+// Shell actions and path copies take at most this many items at once.
+const MAX_NATIVE_ITEMS = 128;
+const MAX_FILE_ACTION_ITEMS = 1024;
+
+/** The pane's file menu, grouped and ordered as the menu draws it. */
+export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction[] {
+  const { selected, focused, steady, transfer, run } = context;
+  const empty = selected === 0;
+  const one = selected === 1;
+  const nativeLimit = !selected || selected > MAX_NATIVE_ITEMS;
+  const oneFile = one && focused?.kind === 'file' && focused.selected;
+  const verbs = context.staticVerbs ?? [];
+  // Top to bottom as drawn; a separator falls between neighbouring groups.
+  const items: FileMenuAction[] = [
+    { id: 'open', group: 'open', label: t("열기", "Open"), opens: true, disabled: !steady || !one, run: () => run.open() },
+    ...(oneFile ? [{ id: 'open-with', group: 'open' as const, label: t("연결 프로그램…", "Open with…"), opens: true, disabled: !steady, run: () => run.open('open_with') }] : []),
+    ...(oneFile && ELEVATABLE.test(focused.name) ? [{ id: 'run-as', group: 'open' as const, label: t("관리자 권한으로 실행", "Run as administrator"), opens: true, disabled: !steady, run: () => run.open('run_as') }] : []),
+    ...(verbs.length ? [{
+      id: 'other', group: 'open' as const, label: t("다른 명령", "More commands"),
+      description: t("Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Commands registered in Windows. App operation history and recovery do not apply."),
+      disabled: !steady, run: () => {},
+      children: verbs.map(verb => ({ id: `other/${verb.id}`, group: 'open' as const, label: verb.label, disabled: !steady, run: () => run.staticVerb(verb.id) })),
+    }] : []),
+    { id: 'reveal', group: 'open', label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !steady || nativeLimit, run: () => run.native('reveal') },
+    { id: 'windows-menu', group: 'open', label: t("Windows 메뉴", "Windows menu"),
+      description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly."),
+      disabled: !steady || transfer.busy || nativeLimit, run: at => run.windowsMenu(at) },
+    { id: 'copy', group: 'clipboard', label: t("복사 담기", "Copy"), disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('copy') },
+    { id: 'cut', group: 'clipboard', label: t("잘라내기", "Cut"), disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('move') },
+    { id: 'paste', group: 'clipboard', label: t("앱에 붙여넣기", "Paste in app"), disabled: !steady || !transfer.clipboard || transfer.busy, run: () => run.transfer('paste') },
+    { id: 'windows-copy', group: 'clipboard', label: t("Windows에 복사", "Copy to Windows clipboard"), disabled: !steady || !selected, run: () => run.native('clipboard') },
+    { id: 'windows-paste', group: 'clipboard', label: t("Windows에서 붙여넣기", "Paste from Windows clipboard"), disabled: !steady, run: () => run.native('system-paste') },
+    { id: 'absolute-path', group: 'clipboard', label: t("절대경로 복사", "Copy absolute path"),
+      description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."),
+      disabled: !steady || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('absolute_path') },
+    { id: 'relative-path', group: 'clipboard',
+      label: context.projectRoot ? t("상대경로 복사 (프로젝트 루트 기준)", "Copy relative path (project root)") : t("상대경로 복사 (현재 폴더 기준)", "Copy relative path (current folder)"),
+      description: t('{base} 기준: {path} · 여러 항목은 한 줄씩 복사합니다.', 'Relative to {base}: {path} · One item per line.', { base: context.projectRoot ? t('프로젝트 루트', 'project root') : t('현재 패널 폴더', 'current pane folder'), path: context.projectRoot ?? context.path }),
+      disabled: !steady || !context.path || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('relative_path') },
+    { id: 'rename', group: 'organize', label: t("이름 변경", "Rename"), shortcut: 'F2', disabled: !steady || !one, run: () => run.file('rename') },
+    { id: 'recycle', group: 'organize', label: t("휴지통으로 이동", "Move to Recycle Bin"), shortcut: 'Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('recycle') },
+    { id: 'compress', group: 'organize', label: t("압축하기…", "Compress…"), disabled: !steady || !selected || selected > MAX_FILE_ACTION_ITEMS, run: () => run.file('compress') },
+    ...(one && ARCHIVE.test(focused?.name ?? '') ? [{ id: 'extract', group: 'organize' as const, label: t("압축 해제…", "Extract…"), disabled: !steady, run: () => run.file('extract') }] : []),
+    { id: 'new-folder', group: 'create', label: t("새 폴더", "New folder"), disabled: !steady, run: () => run.file('new_folder') },
+    { id: 'properties', group: 'info', label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !steady || !one, run: () => run.native('properties') },
+    { id: 'refresh', group: 'info', label: t("새로 고침", "Refresh"), run: () => run.refresh() },
+  ];
+  return empty ? items.filter(item => EMPTY_SPACE.has(item.id)) : items;
+}
+
+/**
+ * Which registered commands a menu shows: the folder background's with nothing
+ * selected, the folders' or one extension's for a single selected item, and
+ * none for several items or a link.
+ */
+export function staticVerbKey(selected: number, focused: PaneMenuEntry | undefined): string | null {
+  if (selected === 0) return 'background';
+  if (selected !== 1 || !focused?.selected) return null;
+  if (focused.kind === 'folder') return 'folder';
+  if (focused.kind !== 'file') return null;
+  const dot = focused.name.lastIndexOf('.');
+  return `file:${dot < 0 ? '' : focused.name.slice(dot + 1).toLowerCase()}`;
+}
+
+// Registered commands rarely change while the app runs; ask Windows once per
+// extension, for folders and for the folder background in each session.
+const staticVerbCache = new Map<string, readonly StaticVerb[]>();
+export const cachedStaticVerbs = (key: string) => staticVerbCache.get(key);
+export const rememberStaticVerbs = (key: string, verbs: readonly StaticVerb[]) => { staticVerbCache.set(key, verbs); };
+export const forgetStaticVerbs = (key: string) => { staticVerbCache.delete(key); };

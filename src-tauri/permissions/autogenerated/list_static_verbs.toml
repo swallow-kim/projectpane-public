@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-static-verbs"
+description = "Enables the list_static_verbs command without any pre-configured scope."
+commands.allow = ["list_static_verbs"]
+
+[[permission]]
+identifier = "deny-list-static-verbs"
+description = "Denies the list_static_verbs command without any pre-configured scope."
+commands.deny = ["list_static_verbs"]

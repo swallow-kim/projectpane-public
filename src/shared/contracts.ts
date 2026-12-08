@@ -73,6 +73,30 @@ export function parseActivation(value: unknown, expected: Identity): Activation 
   return parsed.data;
 }
 
+/** How Windows is asked to open a file: its program, the "Open with" dialog, or elevated. */
+export const launchVerbSchema = z.enum(['default', 'open_with', 'run_as']);
+export type LaunchVerb = z.infer<typeof launchVerbSchema>;
+
+export const MAX_STATIC_VERBS = 16;
+/** `<file|folder|background>|<registry verb name>`; a key name has no backslash. */
+const verbIdSchema = z.string().max(300).regex(/^(?:file|folder|background)\|[^\\]+$/);
+/** A command Windows registers for a file type, folders or the folder background. */
+const staticVerbSchema = z.strictObject({
+  id: verbIdSchema,
+  label: z.string().min(1).max(512),
+}).readonly();
+export type StaticVerb = z.infer<typeof staticVerbSchema>;
+export function parseStaticVerbs(value: unknown): readonly StaticVerb[] {
+  const parsed = z.array(staticVerbSchema).max(MAX_STATIC_VERBS).readonly().safeParse(value);
+  if (!parsed.success || new Set(parsed.data.map(verb => verb.id)).size !== parsed.data.length) throw new IpcFault('protocol_error');
+  return parsed.data;
+}
+export function parseVerbId(value: unknown): string {
+  const parsed = verbIdSchema.safeParse(value);
+  if (!parsed.success) throw new IpcFault('invalid_request');
+  return parsed.data;
+}
+
 export function parseReply(value: unknown, expected: Identity): Reply {
   const parsed = replySchema.safeParse(value);
   if (!parsed.success || bytes(JSON.stringify(parsed.data)) >= MAX_FRAME) throw new IpcFault('protocol_error');
@@ -107,5 +131,5 @@ export interface Transport {
   cancel(identity: Identity): Promise<void>;
   setView(identity: Identity, view: ListingView): Promise<Reply>;
   locate(identity: Identity, entryId: string): Promise<LocatedEntry>;
-  activate(identity: Identity, entryId: string): Promise<Activation>;
+  activate(identity: Identity, entryId: string, verb?: LaunchVerb): Promise<Activation>;
 }

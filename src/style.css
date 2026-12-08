@@ -95,6 +95,11 @@ svg.file, svg.folder { width: 16px; height: 16px; vertical-align: middle; flex-s
 .file-context-menu button { display: flex; justify-content: space-between; align-items: center; gap: 24px; text-align: left; border: 0; margin: 0; background: transparent; }
 .shell-menu-pending { position: fixed; z-index: 101; pointer-events: none; padding: 4px 10px; color: var(--text); font-size: 11px; background: var(--surface); border: 1px solid var(--input-border); border-radius: 6px; box-shadow: 0 6px 20px #0008; }
 .file-context-menu kbd { font: inherit; font-size: 11px; opacity: .65; }
+.file-context-menu-separator { flex: none; height: 1px; margin: 4px 6px; background: var(--input-border); }
+.file-context-menu-arrow { opacity: .65; }
+.preferences-group { display: grid; gap: 6px; margin: 0 0 12px; border: 1px solid var(--input-border); border-radius: 6px; }
+.preferences-group p { margin: 0; opacity: .8; font-size: 12px; }
+.preferences-check { display: flex; gap: 6px; align-items: center; }
 .file-context-menu button:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--selected); }
 .file-pointer-drag, .file-pointer-drag * { cursor: copy !important; user-select: none !important; }
 .file-pointer-drag[data-drag-effect=move], .file-pointer-drag[data-drag-effect=move] * { cursor: move !important; }

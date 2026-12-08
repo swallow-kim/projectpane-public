@@ -29,6 +29,7 @@ import { pollWatch } from '../shared/watch-ipc';
 import { listen } from '@tauri-apps/api/event';
 import { FavoritesContext, useFavoritesStore } from '../features/favorites/use-favorites';
 import { FavoritesDialog } from '../features/favorites/FavoritesDialog';
+import { PreferencesDialog } from './PreferencesDialog';
 import { QuickPalette } from '../features/navigation/QuickPalette';
 import { paletteItems, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
 import { UpdateControl } from '../features/updates/UpdateControl';
@@ -44,6 +45,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   useLanguage();
   const favorites = useFavoritesStore();
   const [showFavorites, setShowFavorites] = useState(false);
+  const [showPreferences, setShowPreferences] = useState(false);
   const [updatePreparing, setUpdatePreparing] = useState(false);
   const [shellMenuPending, setShellMenuPending] = useState<{ x: number; y: number } | null>(null);
   const shellMenuBusySeen = useRef(false);
@@ -233,9 +235,11 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {shellMenuPending && <div className="shell-menu-pending" role="status" style={{ left: shellMenuPending.x, top: shellMenuPending.y }}>{t("Windows 메뉴 준비 중…", "Preparing the Windows menu…")}</div>}
     {desktop && <OperationCloseDialog updating={updatePreparing} />}
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
+    {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} />}
     {palette && <QuickPalette items={palette} dismiss={() => setPalette(null)} run={runPalette} />}
     <header className="app-header"><h1>ProjectPane</h1>
       <LanguageControl />
+      <button className="favorites-manage" onClick={() => setShowPreferences(true)}>{t("설정", "Settings")}</button>
       {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing} />}
       {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} />}
       {desktop && <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} />}

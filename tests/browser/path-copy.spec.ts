@@ -60,7 +60,9 @@ test('copying path text clears an earlier internal cut and keyboard menus remain
 
 test('background context menu cannot copy paths without a selected target', async ({ page }) => {
   await page.locator('[data-pane="0"] .file-list').dispatchEvent('contextmenu', { clientX: 100, clientY: 220 });
-  await expect(page.getByRole('menuitem', { name: '절대경로 복사', exact: true })).toBeDisabled();
-  await expect(page.getByRole('menuitem', { name: '상대경로 복사 (현재 폴더 기준)', exact: true })).toBeDisabled();
+  // The empty-space menu leaves out every item that needs a selection.
+  await expect(page.getByRole('menuitem', { name: '새 폴더', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: '절대경로 복사', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: '상대경로 복사 (현재 폴더 기준)', exact: true })).toHaveCount(0);
   expect(await exports(page)).toHaveLength(0);
 });

@@ -45,6 +45,7 @@ pub(super) async fn fixture(reply: &str) -> (Session, tempfile::NamedTempFile) {
     let session = Session {
         binding: Mutex::new(Binding {
             identity: Some(identity("test-1")),
+            path: Some(FIXTURE_PATH.into()),
             parked: 0,
         }),
         pid: child.id(),
@@ -87,6 +88,12 @@ async fn malformed_replies_are_protocol_errors_and_reaped_before_return() {
     }
 }
 
+/// The folder the fixture session was opened for.
+const FIXTURE_PATH: &str = r"C:\fixture";
+
+/// The folder a claim in these tests opens.
+const NEXT_PATH: &str = r"C:\next";
+
 const PROGRESS_REPLY: &str = r#"{"Ok":{"revision":1,"offset":0,"entries":[],"total":0,"complete":true,"capped":false,"snapshotBytes":0,"capReason":null}}"#;
 
 pub(super) fn identity(request_id: &str) -> Identity {
@@ -102,7 +109,7 @@ pub(super) fn identity(request_id: &str) -> Identity {
 async fn exchange_for_a_replaced_identity_is_stale_and_keeps_the_worker() {
     let (session, _reply_file) = fixture(PROGRESS_REPLY).await;
     let (a, b) = (identity("test-1"), identity("test-2"));
-    drop(session.try_claim(b.clone()).unwrap());
+    drop(session.try_claim(b.clone(), NEXT_PATH.into()).unwrap());
     assert_eq!(
         session
             .exchange(&a, Request::Progress, Duration::from_secs(8))
@@ -124,7 +131,7 @@ async fn exchange_for_a_replaced_identity_is_stale_and_keeps_the_worker() {
 async fn cancel_of_a_replaced_identity_leaves_the_claimed_session_alone() {
     let (session, _reply_file) = fixture(PROGRESS_REPLY).await;
     let (a, b) = (identity("test-1"), identity("test-2"));
-    let claim = session.try_claim(b.clone()).unwrap();
+    let claim = session.try_claim(b.clone(), NEXT_PATH.into()).unwrap();
     assert_eq!(session.park(&a), None);
     // A wrong stop would wait for the claim's pipe lock; fail instead of hanging.
     assert!(
@@ -141,5 +148,27 @@ async fn cancel_of_a_replaced_identity_leaves_the_claimed_session_alone() {
         .await
         .unwrap();
     assert!(session.stop_if(&b).await);
-    assert!(session.try_claim(identity("test-3")).is_none());
+    assert!(
+        session
+            .try_claim(identity("test-3"), r"C:\c".into())
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_claim_reports_the_folder_it_opens_and_a_park_forgets_it() {
+    let (session, _reply_file) = fixture(PROGRESS_REPLY).await;
+    let (a, b) = (identity("test-1"), identity("test-2"));
+    assert_eq!(session.listing_path(&a).as_deref(), Some(FIXTURE_PATH));
+    drop(session.try_claim(b.clone(), NEXT_PATH.into()).unwrap());
+    // The reused worker never reports the folder of the listing it served before.
+    assert_eq!(session.listing_path(&a), None);
+    assert_eq!(session.listing_path(&b).as_deref(), Some(NEXT_PATH));
+    session
+        .exchange(&b, Request::Progress, Duration::from_secs(8))
+        .await
+        .unwrap();
+    assert!(session.park(&b).is_some());
+    assert_eq!(session.listing_path(&b), None);
+    session.stop().await;
 }

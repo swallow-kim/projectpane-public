@@ -3,7 +3,7 @@ use super::{
     startup::{StartupResponse, StartupState},
 };
 use projectpane_core::{
-    domain::{ActivationReply, Fault, Identity, ListingView, LocateReply, Reply},
+    domain::{ActivationReply, Fault, Identity, LaunchVerb, ListingView, LocateReply, Reply},
     persistence::{EventKind, LogEvent},
     services::Broker,
 };
@@ -61,10 +61,13 @@ pub async fn activate_entry(
     broker: tauri::State<'_, Broker>,
     identity: Identity,
     entry_id: String,
+    verb: Option<LaunchVerb>,
 ) -> Result<ActivationReply, Fault> {
     // The window owns any prompt Windows shows while opening the file.
     let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
-    broker.activate(identity, entry_id, owner).await
+    broker
+        .activate(identity, entry_id, verb.unwrap_or_default(), owner)
+        .await
 }
 
 #[tauri::command]

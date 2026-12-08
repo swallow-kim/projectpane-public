@@ -7,7 +7,7 @@ import { useListing } from './use-listing';
 import { SETTLE_WAIT_MS, type ListingSeed } from './listing';
 import { reopenTab, protectTab, initializePaneRoot } from './navigation';
 import { navigationTiming } from './navigation-timing';
-import type { Entry } from '../../shared/contracts';
+import type { Entry, LaunchVerb } from '../../shared/contracts';
 
 // Keep "Opening" readable even when the launch reply comes back at once.
 const OPENING_MIN_MS = 1500;
@@ -16,8 +16,8 @@ export const MAX_SEEDS = 32;
 
 /** Why an action kept during a background refresh was not run. */
 export type KeptDropReason = 'changed' | 'unsettled';
-/** What the list knows about the entry it asks to open. */
-export type ActivateOptions = { readonly name?: string; readonly kind?: Entry['kind'] };
+/** What the list knows about the entry it asks to open, and how Windows should open a file. */
+export type ActivateOptions = { readonly name?: string; readonly kind?: Entry['kind']; readonly verb?: LaunchVerb };
 
 export function usePaneNavigation(pane: number, initialPath: string | undefined, visible: boolean, restored?: PaneState, projectRoot?: string) {
   const [state, setState] = useState(() => restored ?? createPane(initialPath));
@@ -148,7 +148,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     const request = ++activateRequest.current;
     // A listed folder whose name Windows keeps as written opens without asking
     // the app for its path. Links and other names still go through the app.
-    if (options.kind === 'folder' && options.name && isPlainName(options.name)) {
+    if (options.kind === 'folder' && options.name && isPlainName(options.name) && (options.verb ?? 'default') === 'default') {
       showOpening(null);
       go(childPath(path, options.name), undefined, clickedAt);
       return;
@@ -169,7 +169,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
         }
       }
       try {
-        const result = await listing.activate(entryId);
+        const result = await listing.activate(entryId, options.verb);
         finishOpening(token, result.kind === 'folder');
         if (shown() && result.kind === 'folder' && result.path !== null) go(result.path, undefined, clickedAt);
       } catch (error: unknown) {

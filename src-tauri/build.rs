@@ -21,6 +21,8 @@ fn main() {
             "export_to_explorer",
             "import_from_explorer",
             "clipboard_sequence",
+            "list_static_verbs",
+            "run_static_verb",
             "list_projects",
             "classify_project_roots",
             "reorder_projects",

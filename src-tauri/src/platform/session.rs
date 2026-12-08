@@ -27,6 +27,8 @@ pub(crate) struct Pipes {
 struct Binding {
     /// `None` while the worker is parked between listings.
     identity: Option<Identity>,
+    /// The folder the bound listing opened; `None` while parked.
+    path: Option<String>,
     /// Counts parks, so a late retirement cannot end a later park.
     parked: u64,
 }
@@ -70,18 +72,23 @@ pub(crate) struct Claim<'a> {
     session: &'a Session,
     pipes: AsyncMutexGuard<'a, Pipes>,
     identity: Identity,
+    path: String,
 }
 
 impl Claim<'_> {
+    /// Opens the folder the worker was claimed for.
     pub(crate) async fn open(
         mut self,
-        path: String,
         view: ListingView,
         deadline: Duration,
     ) -> Result<Reply, Failed> {
+        let request = Request::Open {
+            path: self.path,
+            view,
+        };
         match self
             .session
-            .transact(&mut self.pipes, Request::Open { path, view }, deadline)
+            .transact(&mut self.pipes, request, deadline)
             .await?
         {
             WorkerResponse::Batch(batch) => Ok(Reply {
@@ -106,6 +113,15 @@ impl Session {
 
     pub(crate) fn identity(&self) -> Option<Identity> {
         self.binding().identity.clone()
+    }
+
+    /// The folder the listing of `expected` opened, while the worker serves it.
+    pub(crate) fn listing_path(&self, expected: &Identity) -> Option<String> {
+        let binding = self.binding();
+        if binding.identity.as_ref() != Some(expected) {
+            return None;
+        }
+        binding.path.clone()
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {
@@ -148,8 +164,8 @@ impl Session {
         true
     }
 
-    /// Rebinds an idle, live worker to `identity`.
-    pub(crate) fn try_claim(&self, identity: Identity) -> Option<Claim<'_>> {
+    /// Rebinds an idle, live worker to `identity`, which opens `path`.
+    pub(crate) fn try_claim(&self, identity: Identity, path: String) -> Option<Claim<'_>> {
         let mut pipes = self.pipes.try_lock().ok()?;
         if !matches!(pipes.child.try_wait(), Ok(None)) {
             return None;
@@ -159,13 +175,17 @@ impl Session {
             if *self.cancelled.borrow() {
                 return None;
             }
+            // Under the same lock, so the new identity never reports the
+            // folder of the listing this worker served before.
             binding.identity = Some(identity.clone());
+            binding.path = Some(path.clone());
         }
         pipes.complete = false;
         Some(Claim {
             session: self,
             pipes,
             identity,
+            path,
         })
     }
 
@@ -184,6 +204,7 @@ impl Session {
             return None;
         }
         binding.identity = None;
+        binding.path = None;
         binding.parked += 1;
         Some(binding.parked)
     }
@@ -319,7 +340,12 @@ mod contract_tests;
 mod tests;
 
 impl Session {
-    pub(crate) async fn spawn(executable: &Path, identity: Identity) -> Result<Self, Fault> {
+    /// Starts a worker bound to `identity`, whose listing opens `path`.
+    pub(crate) async fn spawn(
+        executable: &Path,
+        identity: Identity,
+        path: String,
+    ) -> Result<Self, Fault> {
         let mut command = Command::new(executable);
         command
             .stdin(Stdio::piped())
@@ -351,6 +377,7 @@ impl Session {
         Ok(Self {
             binding: Mutex::new(Binding {
                 identity: Some(identity),
+                path: Some(path),
                 parked: 0,
             }),
             pid: child.id(),

@@ -1,34 +1,47 @@
-use crate::domain::{AbsolutePath, Fault, FaultCode};
+use crate::domain::{AbsolutePath, Fault, FaultCode, LaunchVerb};
 
-/// Opens a file with its default verb, running in the file's own folder.
-pub(crate) fn open_file(path: &str, owner: Option<isize>) -> Result<(), Fault> {
+/// Opens a file with its default program, the "Open with" dialog or its
+/// default program elevated, running in the file's own folder.
+pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> Result<(), Fault> {
     let path = AbsolutePath::new(path.to_owned())?;
     #[cfg(windows)]
     {
         let _apartment = StaApartment::initialize()?;
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::ERROR_NO_ASSOCIATION;
-        let wide =
-            |value: &std::ffi::OsStr| -> Vec<u16> { value.encode_wide().chain(Some(0)).collect() };
         let file = wide(path.as_path().as_os_str());
         let directory = working_directory(path.as_path()).map(|parent| wide(parent.as_os_str()));
-        match shell_execute(std::ptr::null(), &file, directory.as_deref(), owner) {
+        let shell_verb = verb
+            .shell_verb()
+            .map(|name| wide(std::ffi::OsStr::new(name)));
+        match shell_execute(
+            shell_verb.as_deref(),
+            &file,
+            directory.as_deref(),
+            None,
+            owner,
+        ) {
             Ok(()) => Ok(()),
-            Err(ERROR_NO_ASSOCIATION) => shell_execute(
-                windows_sys::w!("openas"),
-                &file,
-                directory.as_deref(),
-                owner,
-            )
-            .map_err(|_| Fault::new(FaultCode::NoAssociation)),
+            // A file with no program offers the "Open with" dialog instead.
+            Err(ERROR_NO_ASSOCIATION) if verb == LaunchVerb::Default => {
+                let open_with = wide(std::ffi::OsStr::new("openas"));
+                shell_execute(Some(&open_with), &file, directory.as_deref(), None, owner)
+                    .map_err(|error| Fault::new(open_with_fault(error)))
+            }
             Err(error) => Err(Fault::new(launch_fault(error))),
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = (path, owner);
+        let _ = (path, verb, owner);
         Err(Fault::new(FaultCode::InvalidState))
     }
+}
+
+/// A NUL-terminated UTF-16 copy of `value`.
+#[cfg(windows)]
+pub(crate) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    value.encode_wide().chain(Some(0)).collect()
 }
 
 #[cfg(windows)]
@@ -37,7 +50,7 @@ fn working_directory(path: &std::path::Path) -> Option<&std::path::Path> {
 }
 
 #[cfg(windows)]
-fn launch_fault(win32: u32) -> FaultCode {
+pub(crate) fn launch_fault(win32: u32) -> FaultCode {
     match win32 {
         2 | 3 => FaultCode::NotFound,
         5 => FaultCode::AccessDenied,
@@ -47,18 +60,30 @@ fn launch_fault(win32: u32) -> FaultCode {
     }
 }
 
-/// Runs one `ShellExecuteExW` call; a null verb selects the file's default verb.
+/// The fault of the "Open with" retry for a file with no program: closing the
+/// dialog is a cancellation, anything else leaves the file without a program.
 #[cfg(windows)]
-fn shell_execute(
-    verb: *const u16,
+fn open_with_fault(win32: u32) -> FaultCode {
+    match win32 {
+        1223 => FaultCode::LaunchCancelled,
+        _ => FaultCode::NoAssociation,
+    }
+}
+
+/// Runs one `ShellExecuteExW` call. No verb selects the file's default verb;
+/// a class key makes Windows look the verb up under that open registry key.
+#[cfg(windows)]
+pub(crate) fn shell_execute(
+    verb: Option<&[u16]>,
     file: &[u16],
     directory: Option<&[u16]>,
+    class_key: Option<windows_sys::Win32::System::Registry::HKEY>,
     owner: Option<isize>,
 ) -> Result<(), u32> {
     use windows_sys::Win32::{
         Foundation::GetLastError,
         UI::{
-            Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+            Shell::{SEE_MASK_CLASSKEY, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     };
@@ -67,17 +92,19 @@ fn shell_execute(
         cbSize: info_size,
         // No SEE_MASK_FLAG_NO_UI: Windows keeps its own prompts, such as the
         // security warning for downloaded programs.
-        fMask: SEE_MASK_NOASYNC,
+        fMask: SEE_MASK_NOASYNC | class_key.map_or(0, |_| SEE_MASK_CLASSKEY),
         hwnd: owner.map_or(std::ptr::null_mut(), |handle| handle as _),
-        lpVerb: verb,
+        lpVerb: verb.map_or(std::ptr::null(), <[u16]>::as_ptr),
         lpFile: file.as_ptr(),
         lpDirectory: directory.map_or(std::ptr::null(), <[u16]>::as_ptr),
         nShow: SW_SHOWNORMAL,
+        hkeyClass: class_key.unwrap_or(std::ptr::null_mut()),
         ..Default::default()
     };
-    // SAFETY: `info` is sized and initialized for this call; the verb is null or
-    // a static NUL-terminated literal, and the file and directory buffers are
-    // NUL-terminated and outlive the call. The owner handle is only passed through.
+    // SAFETY: `info` is sized and initialized for this call; the verb, file and
+    // directory buffers are null or NUL-terminated and outlive the call, and
+    // SEE_MASK_CLASSKEY is set only with a class key the caller keeps open for
+    // the call. The owner handle is only passed through.
     if unsafe { ShellExecuteExW(&mut info) } != 0 {
         return Ok(());
     }
@@ -86,11 +113,11 @@ fn shell_execute(
 }
 
 #[cfg(windows)]
-struct StaApartment(std::marker::PhantomData<std::rc::Rc<()>>);
+pub(crate) struct StaApartment(std::marker::PhantomData<std::rc::Rc<()>>);
 
 #[cfg(windows)]
 impl StaApartment {
-    fn initialize() -> Result<Self, Fault> {
+    pub(crate) fn initialize() -> Result<Self, Fault> {
         use windows_sys::Win32::System::Com::{
             COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
         };
@@ -166,7 +193,7 @@ fn default_verb_runs_a_cmd_fixture_in_its_own_folder() {
     )
     .unwrap();
     let marker = folder.join("cwd.txt");
-    let result = open_file(script.to_str().unwrap(), None);
+    let result = open_file(script.to_str().unwrap(), LaunchVerb::Default, None);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut written = None;
     while written.is_none() && std::time::Instant::now() < deadline {
@@ -184,4 +211,15 @@ fn default_verb_runs_a_cmd_fixture_in_its_own_folder() {
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(written.as_deref().map(str::trim), Some("ok"));
     assert!(removed);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn cancelling_open_with_is_not_a_missing_association() {
+    // The "Open with" retry after the default verb found no program.
+    assert_eq!(open_with_fault(1223), FaultCode::LaunchCancelled);
+    assert_eq!(open_with_fault(1155), FaultCode::NoAssociation);
+    assert_eq!(open_with_fault(1260), FaultCode::NoAssociation);
+    // An asked-for "Open with" or "Run as administrator" reports its own failure.
+    assert_eq!(launch_fault(1223), FaultCode::LaunchCancelled);
 }

@@ -1,4 +1,4 @@
-import { CACHE_PAGES, PAGE_SIZE, parseIdentity, sameRequest, type Entry, type Identity, type Reply, type Transport } from '../../shared/contracts';
+import { CACHE_PAGES, PAGE_SIZE, parseIdentity, sameRequest, type Entry, type Identity, type LaunchVerb, type Reply, type Transport } from '../../shared/contracts';
 import { IpcFault, toFaultCode, type FaultCode } from '../../shared/fault';
 import { DEFAULT_VIEW, type ListingView } from '../../shared/listing-view';
 import { PageCache } from './page-cache';
@@ -203,10 +203,10 @@ export class ListingController {
       return result.index;
     });
   }
-  async activate(entryId: string) {
+  async activate(entryId: string, verb?: LaunchVerb) {
     if (this.state.viewPending || this.replacement) throw new IpcFault('busy');
     const identity = this.identity();
-    return this.actions.enqueue(identity, () => this.api.activate(identity, entryId), 'activate');
+    return this.actions.enqueue(identity, () => verb === undefined ? this.api.activate(identity, entryId) : this.api.activate(identity, entryId, verb), 'activate');
   }
   cachedEntryAt(index: number): Entry | undefined {
     if (this.state.viewPending || this.replacement) throw new IpcFault('busy');

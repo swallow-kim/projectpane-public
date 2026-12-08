@@ -1,7 +1,7 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
-import { desktop } from '../../shared/ipc';
-import { faultMessage, launchFaultMessage } from '../../shared/fault';
+import { desktop, listStaticVerbs, runStaticVerb } from '../../shared/ipc';
+import { faultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { currentLocation, folderName, moveTab, parentPath, rememberPosition, updateTab, type PaneState } from './navigation';
@@ -18,6 +18,8 @@ import { navigationTiming } from './navigation-timing';
 import { usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchTarget } from './watch-refresh';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
+import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
+import type { Identity } from '../../shared/contracts';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
@@ -69,11 +71,17 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   const [selectionPending, setSelectionPending] = useState(false);
   const [tabNotice, setTabNotice] = useState<readonly [string, string] | null>(null);
   const [menuWait, setMenuWait] = useState<MenuWait | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  // Counts arrivals of registered Windows commands, so an open menu redraws with them.
+  const [, setVerbsArrived] = useState(0);
+  const verbRequests = useRef(new Set<string>());
+  const [verbError, setVerbError] = useState<FaultCode | null>(null);
   // The back and forward buttons' history menu, and the button that opened it.
   const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
   const historyOpener = useRef<HTMLButtonElement | null>(null);
   const closeHistory = useCallback(() => { setHistoryMenu(null); historyOpener.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => { setTabNotice(null); setHistoryMenu(null); }, [tab.id, nav.generation]);
+  useEffect(() => { setVerbError(null); }, [tab.id, nav.generation, location.path]);
   useEffect(() => {
     if (!tabNotice) return;
     const timer = setTimeout(() => setTabNotice(null), STATUS_NOTICE_MS);
@@ -208,14 +216,51 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     setHistoryMenu({ x: event.clientX, y: event.clientY });
   };
   // Newest first; the current entry is shown but cannot be chosen.
-  const historyActions: FileMenuAction[] = tab.history.map((entry, index) => ({
+  const historyActions: FileMenuAction[] = tab.history.map((entry, index) => ({ id: `history-${index}`, group: 'open' as const,
     label: folderName(entry.path), description: entry.path, disabled: index === tab.cursor, run: () => nav.travelTo(index) })).reverse();
+  const menuEntry: PaneMenuEntry | undefined = focusedEntry && { name: focusedEntry.name, kind: focusedEntry.kind, selected: location.position.selected.has(focusedEntry.id) };
+  const verbKey = canNavigate ? staticVerbKey(location.position.selected.size, menuEntry) : null;
+  // The entry a registered command applies to; none for the folder's empty space.
+  const verbTarget = (key: string): { readonly identity: Identity; readonly entryId: string | null } | null => {
+    const entryId = key === 'background' ? null : location.position.focusedId;
+    if (key !== 'background' && entryId === null) return null;
+    try { return { identity: listing.operationIdentity(tab.id, location.path), entryId }; }
+    catch { return null; }
+  };
+  // Ask Windows for its registered commands when the menu opens; they join the
+  // open menu when they arrive. A failed answer is not kept, so the next menu asks again.
+  useEffect(() => {
+    if (!menuOpen || !desktop || verbKey === null || !filesReady || cachedStaticVerbs(verbKey) !== undefined || verbRequests.current.has(verbKey)) return;
+    const target = verbTarget(verbKey);
+    if (!target) return;
+    const key = verbKey;
+    verbRequests.current.add(key);
+    void listStaticVerbs(target.identity, target.entryId)
+      .then(verbs => { rememberStaticVerbs(key, verbs); setVerbsArrived(value => value + 1); }, () => {})
+      .finally(() => verbRequests.current.delete(key));
+  }, [menuOpen, verbKey, filesReady]);
+  const runRegisteredVerb = (verbId: string) => {
+    if (!filesReady || composition.current || verbKey === null) return;
+    const key = verbKey;
+    const target = verbTarget(key);
+    if (!target) { setTabNotice(["선택 항목을 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "Could not verify the selection. Refresh the list and select the items again."]); return; }
+    setVerbError(null);
+    void runStaticVerb(target.identity, target.entryId, verbId).catch((error: unknown) => {
+      const code = toFaultCode(error);
+      // Windows no longer lists the command: ask again next time.
+      if (code === 'invalid_request') forgetStaticVerbs(key);
+      if (code !== 'cancelled' && code !== 'stale_request') setVerbError(code);
+    });
+  };
   // An alert stays until it is closed or replaced; a status goes away by itself.
   const alertNotice = (text: string, close: () => void) => <div className="listing-feedback" role="alert"><span>{text}</span>
     <button type="button" className="notice-close" aria-label={t("알림 닫기", "Dismiss")} title={t("알림 닫기", "Dismiss")} onClick={close}><X size={12} aria-hidden="true" /></button></div>;
   const notices = [
     nav.actionError && alertNotice(faultMessage(nav.actionError), nav.dismissActionError),
     nav.launchError && alertNotice(launchFaultMessage(nav.launchError), nav.dismissLaunchError),
+    verbError && alertNotice(verbError === 'invalid_request'
+      ? t("이 명령은 더 이상 Windows에 등록되어 있지 않습니다. 메뉴를 다시 여세요.", "This command is no longer registered in Windows. Open the menu again.")
+      : launchFaultMessage(verbError), () => setVerbError(null)),
     nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
       ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
       : t("새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the requested action was not run. Try again shortly."), () => nav.dropKept(null)),
@@ -287,26 +332,21 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       {!synthetic && <ListingFeedback state={listing.state} retry={nav.reload} />}
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
-        menuActions={canNavigate ? [
-          { label: t("열기", "Open"), opens: true, disabled: !filesSteady || location.position.selected.size !== 1, run: () => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind }); } },
-          { label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !filesSteady || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('reveal') },
-          { label: t("Windows 메뉴", "Windows menu"), description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly."), disabled: !filesSteady || transfer?.busy || !location.position.selected.size || location.position.selected.size > 128, run: at => { openNativeMenu(at ?? focusedRowPoint()); } },
-          { label: t("절대경로 복사", "Copy absolute path"), description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('absolute_path') },
-          { label: projectRoot ? t("상대경로 복사 (프로젝트 루트 기준)", "Copy relative path (project root)") : t("상대경로 복사 (현재 폴더 기준)", "Copy relative path (current folder)"), description: t('{base} 기준: {path} · 여러 항목은 한 줄씩 복사합니다.', 'Relative to {base}: {path} · One item per line.', { base: projectRoot ? t('프로젝트 루트', 'project root') : t('현재 패널 폴더', 'current pane folder'), path: projectRoot ?? location.path }), disabled: !filesSteady || !location.path || !transfer || transfer.busy || !location.position.selected.size || location.position.selected.size > 128, run: () => nativeAction('relative_path') },
-          { label: t("Windows에 복사", "Copy to Windows clipboard"), disabled: !filesSteady || !location.position.selected.size, run: () => nativeAction('clipboard') },
-          { label: t("Windows에서 붙여넣기", "Paste from Windows clipboard"), disabled: !filesSteady, run: () => nativeAction('system-paste') },
-          { label: t("복사 담기", "Copy"), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size, run: () => transferAction('copy') },
-          { label: t("잘라내기", "Cut"), disabled: !filesSteady || !transfer || transfer.busy || !location.position.selected.size, run: () => transferAction('move') },
-          { label: t("앱에 붙여넣기", "Paste in app"), disabled: !filesSteady || !transfer?.clipboard || transfer.busy, run: () => transferAction('paste') },
-          { label: t("압축하기…", "Compress…"), disabled: !filesSteady || !location.position.selected.size || location.position.selected.size > 1024, run: () => requestFileAction('compress') },
-          ...(/\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i.test(focusedEntry?.name ?? '') && location.position.selected.size === 1 ? [{ label: t("압축 해제…", "Extract…"), disabled: !filesSteady, run: () => requestFileAction('extract') }] : []),
-          { label: t("이름 변경", "Rename"), shortcut: 'F2', disabled: !filesSteady || location.position.selected.size !== 1, run: () => requestFileAction('rename') },
-          { label: t("휴지통으로 이동", "Move to Recycle Bin"), shortcut: 'Delete', disabled: !filesSteady || !recycleEligible || !location.position.selected.size, run: () => requestFileAction('recycle') },
-          { label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !filesSteady || location.position.selected.size !== 1, run: () => nativeAction('properties') },
-          { label: t("새 폴더", "New folder"), disabled: !filesSteady, run: () => requestFileAction('new_folder') },
-          { label: t("새로 고침", "Refresh"), run: nav.reload },
-        ] : undefined}
-        onSelectionPending={changeSelectionPending} onMenuWait={wait => { setMenuWait(wait); if (wait) nav.dropKept(null); }} onMenuDropped={nav.dropKept}
+        menuActions={canNavigate ? buildPaneMenu({
+          selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
+          transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy), clipboard: Boolean(transfer?.clipboard) },
+          staticVerbs: verbKey === null ? undefined : cachedStaticVerbs(verbKey),
+          run: {
+            open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },
+            native: (action: NativeMenuAction) => nativeAction(action),
+            windowsMenu: at => { openNativeMenu(at ?? focusedRowPoint()); },
+            transfer: transferAction,
+            file: requestFileAction,
+            staticVerb: runRegisteredVerb,
+            refresh: nav.reload,
+          },
+        }) : undefined}
+        onSelectionPending={changeSelectionPending} onMenuWait={wait => { setMenuWait(wait); if (wait) nav.dropKept(null); }} onMenuDropped={nav.dropKept} onMenuOpenChange={setMenuOpen}
         cancelTransfer={transfer?.clear}
         transfer={filesReady ? transferAction : undefined}
         nativeTransfer={filesReady ? nativeAction : undefined}

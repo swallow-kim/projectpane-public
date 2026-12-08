@@ -54,6 +54,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             explorer::export_to_explorer,
             explorer::import_from_explorer,
             explorer::clipboard_sequence,
+            explorer::list_static_verbs,
+            explorer::run_static_verb,
             projects::list_projects,
             project_roots::classify_project_roots,
             projects::reorder_projects,

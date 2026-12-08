@@ -1,10 +1,38 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 
-test.beforeEach(async ({ page }) => { await installOperations(page, 3); await page.goto('/'); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled(); });
+const ready = (page: Page) => expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+test.beforeEach(async ({ page }) => { await installOperations(page, 3); await page.goto('/'); await ready(page); });
+
+const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
+const fileMenu = (page: Page) => page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
+// The visible labels, without the shortcut hints.
+const labels = (page: Page) => fileMenu(page).locator(':scope > [role="menuitem"]').evaluateAll(items => items.map(item => item.querySelector('span')?.textContent));
+const calls = (page: Page, command: string) => page.evaluate(command => (Reflect.get(window, 'p3Calls') as { command: string; args: unknown }[]).filter(call => call.command === command).map(call => call.args), command);
+const exports = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p4Calls') as { command: string; args: unknown }[]).filter(call => call.command === 'export_to_explorer').map(call => call.args));
+
+// Answers list_static_verbs with the verbs registered for each entry id (or
+// `background`) and records both static verb commands.
+async function registerStaticVerbs(page: Page, verbs: Record<string, readonly { id: string; label: string }[]>) {
+  await page.addInitScript(verbs => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+    const previous = bridge.invoke;
+    const calls: { command: string; args: unknown }[] = [];
+    Reflect.set(window, 'verbCalls', calls);
+    bridge.invoke = async (command, args) => {
+      if (command !== 'list_static_verbs' && command !== 'run_static_verb') return previous(command, args);
+      calls.push({ command, args: structuredClone(args) });
+      if (command === 'run_static_verb') return null;
+      return verbs[(args as { entryId: string | null }).entryId ?? 'background'] ?? [];
+    };
+  }, verbs);
+  await page.reload();
+  await ready(page);
+}
+const verbCalls = (page: Page, command: string) => page.evaluate(command => (Reflect.get(window, 'verbCalls') as { command: string; args: unknown }[]).filter(call => call.command === command).map(call => call.args), command);
 
 test('right-click an unselected row selects it before rename', async ({ page }) => {
-  const rows = page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true }).getByRole('option');
+  const rows = list(page).getByRole('option');
   await rows.nth(1).click({ button: 'right' });
   await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
   await expect(rows.first()).toHaveAttribute('aria-selected', 'false');
@@ -12,40 +40,125 @@ test('right-click an unselected row selects it before rename', async ({ page }) 
   await expect(page.getByRole('dialog', { name: '이름 변경', exact: true })).toBeVisible();
 });
 test('right-click a selected row preserves multi-selection for internal copy', async ({ page }) => {
-  const rows = page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true }).getByRole('option');
+  const rows = list(page).getByRole('option');
   await rows.nth(1).click({ modifiers: ['Control'] });
   await rows.first().click({ button: 'right' });
   await expect(rows.first()).toHaveAttribute('aria-selected', 'true');
   await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('menuitem', { name: '이름 변경', exact: true })).toBeDisabled();
+  await expect(page.getByRole('menuitem', { name: '연결 프로그램…', exact: true })).toHaveCount(0);
   await page.getByRole('menuitem', { name: '복사 담기', exact: true }).click();
   await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p4Calls').filter((call: { command: string }) => call.command === 'append_copy_capture').at(-1)?.args.request.selection.entryIds)).toEqual(['entry-0', 'entry-1']);
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
 test('keyboard menu supports navigation, escape and focus restoration', async ({ page }) => {
-  const list = page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
-  await list.focus(); await page.keyboard.press('Shift+F10');
+  await list(page).focus(); await page.keyboard.press('Shift+F10');
   await expect(page.getByRole('menu')).toBeVisible();
   await expect(page.getByRole('menuitem', { name: '열기', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitem', { name: '탐색기에서 선택 항목 보기', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitem', { name: 'Windows 메뉴', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitem', { name: '절대경로 복사', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitem', { name: '상대경로 복사 (현재 폴더 기준)', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitem', { name: 'Windows에 복사', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitem', { name: 'Windows에서 붙여넣기', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitem', { name: '복사 담기', exact: true })).toBeFocused();
-  await page.keyboard.press('Escape'); await expect(list).toBeFocused(); await expect(page.getByRole('menu')).toHaveCount(0);
+  // "Paste in app" is disabled without app clipboard contents and is skipped.
+  for (const name of ['연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴', '복사 담기', '잘라내기', 'Windows에 복사', 'Windows에서 붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)', '이름 변경']) {
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name, exact: true })).toBeFocused();
+  }
+  await page.keyboard.press('Escape'); await expect(list(page)).toBeFocused(); await expect(page.getByRole('menu')).toHaveCount(0);
 });
 test('outside click dismisses menu without stealing the destination focus', async ({ page }) => {
-  const list = page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
-  await list.getByRole('option').first().click({ button: 'right' });
+  await list(page).getByRole('option').first().click({ button: 'right' });
   const address = page.getByRole('textbox', { name: '패널 1 주소', exact: true });
   await address.click(); await expect(page.getByRole('menu')).toHaveCount(0); await expect(address).toBeFocused();
+});
+
+test('the file menu shows its five groups in order with four separators', async ({ page }) => {
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await expect(fileMenu(page).getByRole('separator')).toHaveCount(4);
+  expect(await labels(page)).toEqual(['열기', '연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴',
+    '복사 담기', '잘라내기', '앱에 붙여넣기', 'Windows에 복사', 'Windows에서 붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)',
+    '이름 변경', '휴지통으로 이동', '압축하기…', '새 폴더', 'Windows 속성', '새로 고침']);
+  // Not an executable: no "Run as administrator".
+  await expect(page.getByRole('menuitem', { name: '관리자 권한으로 실행', exact: true })).toHaveCount(0);
+});
+
+test('the empty-space menu has four items', async ({ page }) => {
+  await list(page).getByRole('option').first().click();
+  await list(page).dispatchEvent('contextmenu', { clientX: 200, clientY: 400 });
+  await expect(fileMenu(page)).toBeVisible();
+  expect(await labels(page)).toEqual(['앱에 붙여넣기', 'Windows에서 붙여넣기', '새 폴더', '새로 고침']);
+  await expect(fileMenu(page).getByRole('separator')).toHaveCount(2);
+  await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
+});
+
+test('open with asks Windows for the open-with verb of the file', async ({ page }) => {
+  await list(page).getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '연결 프로그램…', exact: true }).click();
+  await expect.poll(() => calls(page, 'activate_entry')).toHaveLength(1);
+  expect((await calls(page, 'activate_entry'))[0]).toMatchObject({ entryId: 'entry-1', verb: 'open_with' });
+});
+
+test('other commands open a submenu of the commands Windows lists for the file', async ({ page }) => {
+  await registerStaticVerbs(page, { 'entry-0': [{ id: 'file|code', label: 'Code로 열기' }, { id: 'file|scan', label: '검사' }] });
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  const other = fileMenu(page).getByRole('menuitem', { name: '다른 명령', exact: true });
+  await expect(other).toHaveAttribute('title', /Windows에 등록된 명령입니다\. 앱 작업 기록과 복구 기능은 적용되지 않습니다\./);
+  await expect(other).toHaveAttribute('aria-haspopup', 'menu');
+  expect((await labels(page)).slice(0, 3)).toEqual(['열기', '연결 프로그램…', '다른 명령']);
+  await other.focus(); await page.keyboard.press('ArrowRight');
+  const submenu = page.getByRole('menu', { name: '다른 명령', exact: true });
+  await expect(submenu.getByRole('menuitem', { name: 'Code로 열기', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(submenu.getByRole('menuitem', { name: '검사', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(submenu).toHaveCount(0);
+  await expect(other).toBeFocused();
+  await other.click();
+  await page.keyboard.press('Escape');
+  await expect(submenu).toHaveCount(0);
+  await expect(fileMenu(page)).toBeVisible();
+  await other.click();
+  await submenu.getByRole('menuitem', { name: 'Code로 열기', exact: true }).click();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
+  expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: 'entry-0', verbId: 'file|code' });
+  // The answer is kept per extension: another text file does not ask again.
+  await list(page).getByRole('option').nth(1).click({ button: 'right' });
+  await expect(other).toBeVisible();
+  expect(await verbCalls(page, 'list_static_verbs')).toHaveLength(1);
+});
+
+test('the empty-space menu offers the folder background commands', async ({ page }) => {
+  await registerStaticVerbs(page, { background: [{ id: 'background|terminal', label: '터미널에서 열기' }] });
+  await list(page).dispatchEvent('contextmenu', { clientX: 200, clientY: 400 });
+  await expect(fileMenu(page).getByRole('menuitem', { name: '다른 명령', exact: true })).toBeVisible();
+  expect(await labels(page)).toEqual(['다른 명령', '앱에 붙여넣기', 'Windows에서 붙여넣기', '새 폴더', '새로 고침']);
+  await fileMenu(page).getByRole('menuitem', { name: '다른 명령', exact: true }).click();
+  await page.getByRole('menuitem', { name: '터미널에서 열기', exact: true }).click();
+  await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
+  expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: null, verbId: 'background|terminal' });
+});
+
+test('settings make a plain right-click open the Windows menu without a reload', async ({ page }) => {
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  await expect(dialog.getByRole('radio', { name: 'ProjectPane', exact: true })).toBeChecked();
+  await dialog.getByRole('radio', { name: 'Windows', exact: true }).check();
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await list(page).getByRole('option').nth(1).click({ button: 'right' });
+  await expect.poll(() => exports(page)).toHaveLength(1);
+  expect((await exports(page))[0]).toMatchObject({ action: 'context_menu', selection: { entryIds: ['entry-1'] } });
+  await expect(fileMenu(page)).toHaveCount(0);
+  // Shift+right-click now opens the app menu.
+  await list(page).getByRole('option').nth(2).click({ button: 'right', modifiers: ['Shift'] });
+  await expect(fileMenu(page)).toBeVisible();
+  expect(await exports(page)).toHaveLength(1);
+});
+
+test('settings turn the diagnostics readout on without a reload', async ({ page }) => {
+  const readout = page.locator('[data-pane="0"] .listing-first-batch');
+  await expect(readout).not.toHaveClass(/shown/);
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  await dialog.getByRole('checkbox', { name: '상태 표시줄에 탐색 시간 표시 (진단)', exact: true }).check();
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await expect(readout).toHaveClass(/shown/);
+  await expect(readout).toContainText('이동');
 });

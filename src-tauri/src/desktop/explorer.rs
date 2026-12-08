@@ -1,10 +1,13 @@
 use super::operation_runtime::{DesktopOperations, main_window};
 use projectpane_core::{
     domain::{
-        Fault, FaultCode,
+        ActivationKind, Fault, FaultCode, Identity, StaticVerb,
         operations::{OperationSelection, OperationStatus, TransferPreview},
     },
-    platform::explorer,
+    platform::explorer::{
+        self,
+        static_verbs::{self, VerbScope},
+    },
     services::{Broker, operations::OperationCloseState},
 };
 use serde::Deserialize;
@@ -178,4 +181,68 @@ pub async fn import_from_explorer(
     };
     // Uses the same native capture, identity revalidation, preview and collision rules as internal transfer.
     state.service().await?.capture_external(paths).await
+}
+
+/// The longest verb id the frontend can send back: a scope, `|` and a key name.
+const MAX_VERB_ID: usize = 300;
+
+/// The item a static verb applies to: an entry of the listing, or with no entry
+/// the empty space of the folder the listing opened.
+async fn verb_target(
+    broker: &Broker,
+    identity: &Identity,
+    entry_id: Option<String>,
+) -> Result<(String, Option<ActivationKind>), Fault> {
+    match entry_id {
+        Some(entry_id) => {
+            let target = broker.resolve_activation(identity, entry_id).await?;
+            Ok((target.path, Some(target.kind)))
+        }
+        None => Ok((broker.listing_path(identity)?, None)),
+    }
+}
+
+fn verb_scope(path: &str, kind: Option<ActivationKind>) -> VerbScope<'_> {
+    kind.map_or(VerbScope::Background, |kind| {
+        VerbScope::of_entry(kind, path)
+    })
+}
+
+/// Lists the static commands Windows registers for an entry, or for the
+/// current folder's empty space when `entry_id` is `None`.
+#[tauri::command]
+pub async fn list_static_verbs(
+    window: WebviewWindow,
+    broker: tauri::State<'_, Broker>,
+    identity: Identity,
+    entry_id: Option<String>,
+) -> Result<Vec<StaticVerb>, Fault> {
+    main_window(&window)?;
+    let (path, kind) = verb_target(&broker, &identity, entry_id).await?;
+    tokio::task::spawn_blocking(move || static_verbs::registered(verb_scope(&path, kind)))
+        .await
+        .map_err(|_| Fault::new(FaultCode::IoError))
+}
+
+/// Runs a static command listed by `list_static_verbs` for the same item.
+#[tauri::command]
+pub async fn run_static_verb(
+    window: WebviewWindow,
+    broker: tauri::State<'_, Broker>,
+    identity: Identity,
+    entry_id: Option<String>,
+    verb_id: String,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    if verb_id.is_empty() || verb_id.len() > MAX_VERB_ID || verb_id.contains('\0') {
+        return Err(Fault::new(FaultCode::InvalidRequest));
+    }
+    let (path, kind) = verb_target(&broker, &identity, entry_id).await?;
+    // The window owns any prompt Windows shows while running the command.
+    let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
+    broker
+        .launch(identity, move || {
+            static_verbs::run(&path, verb_scope(&path, kind), &verb_id, owner)
+        })
+        .await
 }

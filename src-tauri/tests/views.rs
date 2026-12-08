@@ -170,7 +170,21 @@ async fn native_worker_commands_reject_stale_unknown_and_removed_activation() {
         .unwrap();
     assert_eq!(file.kind, ActivationKind::File);
     assert_eq!(file.path, root.path().join("file.txt").to_str().unwrap());
-    let folder = broker.activate(id.clone(), folder_id, None).await.unwrap();
+    // "Open with" and "Run as administrator" are for files only.
+    for verb in [LaunchVerb::OpenWith, LaunchVerb::RunAs] {
+        assert_eq!(
+            broker
+                .activate(id.clone(), folder_id.clone(), verb, None)
+                .await
+                .unwrap_err()
+                .code,
+            FaultCode::InvalidRequest
+        );
+    }
+    let folder = broker
+        .activate(id.clone(), folder_id, LaunchVerb::Default, None)
+        .await
+        .unwrap();
     assert_eq!(folder.kind, ActivationKind::Folder);
     assert_eq!(folder.path.as_deref(), root.path().join("folder").to_str());
     let reverse = broker
@@ -237,7 +251,11 @@ async fn native_worker_commands_reject_stale_unknown_and_removed_activation() {
         FaultCode::StaleRequest
     );
     assert_eq!(
-        broker.activate(id, file_id, None).await.unwrap_err().code,
+        broker
+            .activate(id, file_id, LaunchVerb::Default, None)
+            .await
+            .unwrap_err()
+            .code,
         FaultCode::StaleRequest
     );
     broker.cancel(&replacement).await.unwrap();

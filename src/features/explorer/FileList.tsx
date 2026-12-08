@@ -12,7 +12,8 @@ import { EntryIcon } from './EntryIcon';
 import { ROW_HEIGHT } from './fixed-list';
 import { INTERNAL_TRANSFER } from '../operations/use-file-transfer';
 import type { TransferMode } from '../../shared/operations';
-import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
+import { FileContextMenu, findMenuAction, type FileMenuAction } from './FileContextMenu';
+import { usePreference } from '../../shared/preferences';
 import { useMarquee } from './use-marquee';
 import './marquee.css';
 import { filterTypingKey } from './filter-typing';
@@ -23,13 +24,15 @@ import { navigationTiming } from './navigation-timing';
 /** A menu item chosen during a refresh and waiting for the swap. `name` is set for "Open". */
 export type MenuWait = { readonly label: string; readonly name?: string };
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange }: {
   // The folder and tab shown here. Until the pane's listing is for both, it is
   // still the one being left and this list neither reads nor shows it.
   readonly path: string;
   readonly tabId: string;
   readonly onMenuWait?: (wait: MenuWait | null) => void;
-  readonly onMenuDropped?: (reason: KeptDropReason) => void;
+  /** Reports a kept item that was not run; `null` clears that report when an item runs. */
+  readonly onMenuDropped?: (reason: KeptDropReason | null) => void;
+  readonly onMenuOpenChange?: (open: boolean) => void;
   readonly typeFilter?: (key: string) => boolean;
   readonly onNativeMenu?: (at: { x: number; y: number }, entryId?: string) => boolean;
   readonly onBack?: () => void;
@@ -61,18 +64,29 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const menuReady = visible && !synthetic && !composing() && !listing.state.viewPending
     && (['complete', 'capped'].includes(listing.state.status) || listing.state.refreshing === true);
   useEffect(() => { if (!menuReady) setMenu(null); }, [menuReady]);
+  const menuOpen = menu !== null && menuReady;
+  useEffect(() => { onMenuOpenChange?.(menuOpen); }, [menuOpen]);
+  useEffect(() => () => onMenuOpenChange?.(false), []);
+  // With the Windows menu as the default, a plain right-click on a row asks
+  // Windows first and Shift+right-click opens this app's menu.
+  const contextMenu = usePreference('contextMenu');
   const latestMenuActions = useRef(menuActions);
   latestMenuActions.current = menuActions;
   const latestPosition = useRef(position);
   latestPosition.current = position;
   // A menu item chosen over retained rows is bound to the selection and focused
   // entry of that moment. After the swap it runs only if both are unchanged and
-  // still listed, as the item of the same label in the menu rebuilt from the
+  // still listed, as the item of the same id in the menu rebuilt from the
   // fresh snapshot, once the focused index points at the focused entry again.
   const menuRun = useRef(0);
-  const [queuedMenu, setQueuedMenu] = useState<{ readonly token: number; readonly label: string; readonly at: { x: number; y: number }; readonly focusedIndex: number; readonly unchanged: () => boolean } | null>(null);
+  const [queuedMenu, setQueuedMenu] = useState<{ readonly token: number; readonly id: string; readonly at: { x: number; y: number }; readonly focusedIndex: number; readonly unchanged: () => boolean } | null>(null);
   const runMenuAction = (action: FileMenuAction, at: { x: number; y: number }) => {
-    if (!listing.state.refreshing) { action.run(at); return; }
+    if (!listing.state.refreshing) {
+      // A new item replaces the report of an earlier one that was not run.
+      onMenuDropped?.(null);
+      action.run(at);
+      return;
+    }
     const token = ++menuRun.current;
     const chosen = latestPosition.current;
     const focusedId = chosen.focusedId;
@@ -104,7 +118,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
       } catch { drop('changed'); return; }
       if (!unchanged()) { drop('changed'); return; }
       onPosition(current => current.focusedId === focusedId && current.focusedIndex !== focusedIndex ? { ...current, focusedIndex } : current);
-      setQueuedMenu({ token, label: action.label, at, focusedIndex, unchanged });
+      setQueuedMenu({ token, id: action.id, at, focusedIndex, unchanged });
     })();
   };
   // Runs after the focused index update above has been rendered, so the
@@ -115,7 +129,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     const runnable = queuedMenu.unchanged() && (!position.focusedId || position.focusedIndex === queuedMenu.focusedIndex);
     menuRun.current++;
     onMenuWait?.(null);
-    const latest = latestMenuActions.current?.find(item => item.label === queuedMenu.label);
+    const latest = findMenuAction(latestMenuActions.current, queuedMenu.id);
     if (!runnable || !latest || latest.disabled || listing.state.refreshing) { onMenuDropped?.('changed'); return; }
     latest.run(queuedMenu.at);
   }, [queuedMenu]);
@@ -304,7 +318,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
               onPosition(current => ({ ...current, selected: current.selected.has(entry.id) ? current.selected : new Set([entry.id]),
                 focusedId: entry.id, focusedIndex: row.index, anchorId: current.selected.has(entry.id) ? current.anchorId : entry.id }));
               const at = { x: event.clientX, y: event.clientY };
-              if (event.shiftKey && onNativeMenu?.(at, entry.id)) return;
+              if (event.shiftKey !== (contextMenu === 'windows') && onNativeMenu?.(at, entry.id)) return;
               setMenu(at);
             }}
             aria-posinset={row.index + 1} aria-setsize={count} className="file-row" key={row.key}

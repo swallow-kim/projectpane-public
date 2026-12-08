@@ -26,6 +26,8 @@
     "allow-export-to-explorer",
     "allow-import-from-explorer",
     "allow-clipboard-sequence",
+    "allow-list-static-verbs",
+    "allow-run-static-verb",
     "allow-list-projects",
     "allow-classify-project-roots",
     "allow-reorder-projects",

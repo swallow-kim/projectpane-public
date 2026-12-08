@@ -10,9 +10,13 @@ async fn cancellation_keeps_slot_occupied_until_reaping_finishes() {
         generation: 1,
     };
     let session = Arc::new(
-        Session::spawn(std::path::Path::new("/bin/cat"), identity.clone())
-            .await
-            .unwrap(),
+        Session::spawn(
+            std::path::Path::new("/bin/cat"),
+            identity.clone(),
+            "/fixture".into(),
+        )
+        .await
+        .unwrap(),
     );
     let broker = Arc::new(Broker::new("/bin/sleep".into(), Duration::from_secs(1)));
     broker.slots.lock().unwrap()[0] = Slot {

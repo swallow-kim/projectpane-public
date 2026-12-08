@@ -7,6 +7,7 @@ const config = readJson('../src-tauri/tauri.conf.json');
 const p2Commands = [
   'list_archive_tools', 'launch_archive_tool', 'startup_config', 'start_listing', 'read_listing', 'cancel_listing',
   'set_listing_view', 'locate_entry', 'activate_entry', 'export_to_explorer', 'import_from_explorer', 'clipboard_sequence',
+  'list_static_verbs', 'run_static_verb',
 ];
 const projectCommands = [
   'list_favorites', 'save_favorites',

@@ -375,3 +375,46 @@ test('the Opening status stays for 1.5 seconds after a quick launch and then cle
   await page.clock.runFor(1);
   await expect(opening).toHaveCount(0);
 });
+
+test('a menu action run at once clears the alert of an earlier action that was not run', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await chooseDuringRefresh(page, pane, list, 1, '복사 담기');
+  await releaseWith(page, [['entry-0', '한글.txt'], ['entry-2', '파일-2.txt']]);
+  const alert = pane.getByRole('alert').filter({ hasText: CHANGED });
+  await expect(alert).toBeVisible();
+  await expect(list).toHaveAttribute('aria-busy', 'false');
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menu', { name: '파일 작업 메뉴', exact: true }).getByRole('menuitem', { name: 'Windows에 복사', exact: true }).click();
+  await expect(alert).toHaveCount(0);
+});
+
+test('a Windows command chosen from the submenu during refresh runs after the swap', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
+    const previous = bridge.invoke;
+    const runs: unknown[] = [];
+    Reflect.set(window, 'verbRuns', runs);
+    bridge.invoke = async (command: string, args: unknown) => {
+      if (command === 'list_static_verbs') return [{ id: 'file|code', label: 'Code로 열기' }];
+      if (command === 'run_static_verb') { runs.push(structuredClone(args)); return null; }
+      return previous(command, args);
+    };
+  });
+  const runs = () => page.evaluate(() => Reflect.get(window, 'verbRuns') as unknown[]);
+  const menu = page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
+  // The first menu asks Windows for the commands; the one during the refresh reuses them.
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  await expect(menu.getByRole('menuitem', { name: '다른 명령', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await startHeldRefresh(page, pane, list);
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: '다른 명령', exact: true }).click();
+  await page.getByRole('menu', { name: '다른 명령', exact: true }).getByRole('menuitem', { name: 'Code로 열기', exact: true }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(pane.locator('footer').getByText('실행 대기 중: Code로 열기', { exact: true })).toBeVisible();
+  expect(await runs()).toEqual([]);
+  await release(page);
+  await expect.poll(runs).toHaveLength(1);
+  expect((await runs())[0]).toMatchObject({ entryId: 'entry-1', verbId: 'file|code' });
+});

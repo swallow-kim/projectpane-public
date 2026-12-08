@@ -116,6 +116,23 @@ async fn stale_identity_cannot_read_after_rebind() {
     broker.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_reused_worker_reports_the_folder_it_opened() {
+    let root = fixture();
+    let broker = broker();
+    let (a, b) = (identity(1), identity(2));
+    broker.start(a.clone(), path(&root, "a")).await.unwrap();
+    assert_eq!(broker.listing_path(&a).unwrap(), path(&root, "a"));
+    broker.start(b.clone(), path(&root, "b")).await.unwrap();
+    assert_eq!(broker.worker_counters(), (1, 1));
+    assert_eq!(broker.listing_path(&b).unwrap(), path(&root, "b"));
+    assert_eq!(
+        broker.listing_path(&a).unwrap_err().code,
+        FaultCode::StaleRequest
+    );
+    broker.shutdown().await.unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn reuse_after_worker_death_respawns_once() {
