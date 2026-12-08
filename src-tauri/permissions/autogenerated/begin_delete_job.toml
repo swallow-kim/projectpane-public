@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-begin-delete-job"
+description = "Enables the begin_delete_job command without any pre-configured scope."
+commands.allow = ["begin_delete_job"]
+
+[[permission]]
+identifier = "deny-begin-delete-job"
+description = "Denies the begin_delete_job command without any pre-configured scope."
+commands.deny = ["begin_delete_job"]

@@ -82,6 +82,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             copy_jobs::list_copy_jobs,
             copy_jobs::cancel_copy_job,
             copy_jobs::read_copy_job_outcomes,
+            copy_jobs::begin_delete_job,
+            copy_jobs::describe_copy_capture,
             operations::get_operation_state,
             operations::prepare_operation,
             operations::capture_transfer,

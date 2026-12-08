@@ -49,6 +49,8 @@ fn main() {
             "list_copy_jobs",
             "cancel_copy_job",
             "read_copy_job_outcomes",
+            "begin_delete_job",
+            "describe_copy_capture",
             "get_operation_state",
             "prepare_operation",
             "capture_transfer",

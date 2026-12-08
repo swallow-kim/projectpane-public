@@ -1,7 +1,8 @@
 use super::*;
-use crate::platform::file_operations::copy_root;
+use crate::platform::file_operations::{HR_CANCELLED, copy_root};
 use std::{
     io::Write,
+    os::windows::fs::OpenOptionsExt,
     time::{Duration, Instant},
 };
 fn fixture() -> (tempfile::TempDir, Arc<CopyJobs>, PathBuf, PathBuf) {
@@ -162,10 +163,11 @@ fn recovery_reports_unmatched_intent_without_replaying() {
             count: 1,
             sealed: true,
         },
-        destination: capture_source(target.to_str().unwrap()).unwrap(),
+        destination: Some(capture_source(target.to_str().unwrap()).unwrap()),
         project_id: None,
         conflict_policy: ConflictPolicy::Fail,
         name: None,
+        delete: None,
     };
     let mut head = open_file(&jobs.directory.join(format!("{id}.header")), true).unwrap();
     write_record(&mut head, &header).unwrap();
@@ -202,10 +204,11 @@ fn corrupt_terminal_page_fails_instead_of_looping() {
             count: 1,
             sealed: true,
         },
-        destination: capture_source(target.to_str().unwrap()).unwrap(),
+        destination: Some(capture_source(target.to_str().unwrap()).unwrap()),
         project_id: None,
         conflict_policy: ConflictPolicy::Fail,
         name: None,
+        delete: None,
     };
     let mut journal = open_file(&jobs.directory.join("torn.journal"), true).unwrap();
     journal.write_all(b"{\"event\":").unwrap();
@@ -354,10 +357,11 @@ fn active_pages_exclude_staged_outcomes_and_failure_prefix_keeps_unknown() {
             count: 2,
             sealed: true,
         },
-        destination: capture_source(target.to_str().unwrap()).unwrap(),
+        destination: Some(capture_source(target.to_str().unwrap()).unwrap()),
         project_id: None,
         conflict_policy: ConflictPolicy::Fail,
         name: None,
+        delete: None,
     };
     let mut file = open_file(&jobs.directory.join("watermark.journal"), true).unwrap();
     let mut log = writer::JobLog::new(&mut file, false).unwrap();
@@ -437,10 +441,11 @@ fn finished_cannot_claim_success_for_failed_or_incomplete_evidence() {
             count: 1,
             sealed: true,
         },
-        destination: capture_source(target.to_str().unwrap()).unwrap(),
+        destination: Some(capture_source(target.to_str().unwrap()).unwrap()),
         project_id: None,
         conflict_policy: ConflictPolicy::Fail,
         name: None,
+        delete: None,
     };
     let mut file = open_file(&jobs.directory.join("contradiction.journal"), true).unwrap();
     write_record(
@@ -480,10 +485,11 @@ fn unsafe_numeric_header_is_isolated_before_listing() {
             count: 9_007_199_254_740_992,
             sealed: true,
         },
-        destination: capture_source(target.to_str().unwrap()).unwrap(),
+        destination: Some(capture_source(target.to_str().unwrap()).unwrap()),
         project_id: None,
         conflict_policy: ConflictPolicy::Fail,
         name: None,
+        delete: None,
     };
     publish_header(&jobs.directory, &header).unwrap();
     drop(jobs);
@@ -503,15 +509,16 @@ fn schema_2_header(id: &str, capture: &str, count: u64, target: &Path) -> Header
             count,
             sealed: true,
         },
-        destination: capture_source(target.to_str().unwrap()).unwrap(),
+        destination: Some(capture_source(target.to_str().unwrap()).unwrap()),
         project_id: None,
         conflict_policy: ConflictPolicy::Fail,
         name: None,
+        delete: None,
     }
 }
 /// An intent destination built exactly as `copy_root` builds a root target.
 fn destination(header: &Header, leaf: &str) -> String {
-    Path::new(&header.destination.path)
+    Path::new(&header.destination.as_ref().unwrap().path)
         .join(leaf)
         .to_str()
         .unwrap()
@@ -1330,6 +1337,8 @@ fn covered_intent_barrier_publishes_no_undurable_counts() {
             bytes_copied: 0,
             bytes_found: 0,
             scan_complete: false,
+            kind: JobKind::Copy,
+            entries_removed: 0,
         }),
         progress: &ByteProgress::default(),
         between: Mutex::new(Some(other_workers as fn(&JobSink<'_>))),
@@ -1604,4 +1613,560 @@ fn copy_panic_stops_the_size_scan() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+/// Characterization test: pins the bytes 1.6.x writes for a copy job, so the
+/// delete job's additions cannot change them. It pins three records:
+///
+/// - the `.header` record of a schema-2 copy job (`Header`);
+/// - a succeeded copy `Snapshot`, as the IPC answer and the journal carry it;
+/// - the journal's `Finished` line that wraps that snapshot.
+///
+/// The expected strings were captured from the code before the delete job
+/// existed. If this test fails, the copy job's journal format changed.
+#[test]
+fn copy_header_and_finished_snapshot_bytes_are_unchanged() {
+    let header = Header {
+        schema: 2,
+        id: "pinned-job".into(),
+        capture: Capture {
+            id: "pinned-capture".into(),
+            count: 3,
+            sealed: true,
+        },
+        destination: Some(OperationSource {
+            path: r"C:\pinned\target".into(),
+            kind: EntryKind::Folder,
+            volume: 0x1234_5678,
+            file_index: 0x0001_0000_0000_002A,
+        }),
+        project_id: Some("pinned-project".into()),
+        conflict_policy: ConflictPolicy::Skip,
+        name: None,
+        delete: None,
+    };
+    let snapshot = Snapshot {
+        id: "pinned-job".into(),
+        project_id: Some("pinned-project".into()),
+        status: CopyStatus::Succeeded,
+        counts: Counts {
+            changed: 3,
+            ..Counts::default()
+        },
+        roots_total: 3,
+        roots_completed: 3,
+        outcome_count: 3,
+        journal_saved: true,
+        failure: None,
+        bytes_copied: 300,
+        bytes_found: 300,
+        scan_complete: true,
+        kind: JobKind::Copy,
+        entries_removed: 0,
+    };
+    let finished = record_bytes(&Event::Finished {
+        snapshot: snapshot.clone(),
+    })
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&header).unwrap(),
+        r#"{"schema":2,"id":"pinned-job","capture":{"id":"pinned-capture","count":3,"sealed":true},"destination":{"path":"C:\\pinned\\target","kind":"folder","volume":305419896,"fileIndex":281474976710698},"projectId":"pinned-project","conflictPolicy":"skip","name":null}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap(),
+        r#"{"id":"pinned-job","projectId":"pinned-project","status":"succeeded","counts":{"changed":3,"skipped":0,"failed":0,"unknown":0},"rootsTotal":3,"rootsCompleted":3,"outcomeCount":3,"journalSaved":true,"bytesCopied":300,"bytesFound":300,"scanComplete":true}"#
+    );
+    assert_eq!(
+        String::from_utf8(finished).unwrap(),
+        concat!(
+            r#"{"event":"finished","snapshot":{"id":"pinned-job","projectId":"pinned-project","status":"succeeded","counts":{"changed":3,"skipped":0,"failed":0,"unknown":0},"rootsTotal":3,"rootsCompleted":3,"outcomeCount":3,"journalSaved":true,"bytesCopied":300,"bytesFound":300,"scanComplete":true}}"#,
+            "\n"
+        )
+    );
+}
+/// A delete job's header, built as `begin_delete` builds one.
+fn delete_header(id: &str, capture: &str, count: u64, mode: DeleteMode) -> Header {
+    Header {
+        schema: 3,
+        id: id.into(),
+        capture: Capture {
+            id: capture.into(),
+            count,
+            sealed: true,
+        },
+        destination: None,
+        project_id: None,
+        conflict_policy: ConflictPolicy::Fail,
+        name: None,
+        delete: Some(mode),
+    }
+}
+/// Captures `paths`, `CHUNK_ITEMS` at a time, and seals the capture.
+fn sealed_capture(jobs: &CopyJobs, paths: &[String]) -> Capture {
+    let capture = jobs.begin_capture().unwrap();
+    for chunk in paths.chunks(CHUNK_ITEMS) {
+        jobs.append(&capture.id, chunk.to_vec()).unwrap();
+    }
+    jobs.seal(&capture.id).unwrap()
+}
+fn delete_request(capture: &Capture, mode: DeleteMode) -> BeginDelete {
+    BeginDelete {
+        capture_id: capture.id.clone(),
+        mode,
+        project_id: None,
+    }
+}
+/// Captures `paths` and begins a delete job of them.
+fn begin_delete_of(jobs: &Arc<CopyJobs>, paths: &[String], mode: DeleteMode) -> Snapshot {
+    let capture = sealed_capture(jobs, paths);
+    let started = jobs
+        .begin_delete(delete_request(&capture, mode), 0)
+        .unwrap();
+    jobs.discard_capture(&capture.id).unwrap();
+    started
+}
+/// Writes `count` files named `item-NNNN.txt` into `folder`.
+fn numbered_files(folder: &Path, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|n| {
+            let path = folder.join(format!("item-{n:04}.txt"));
+            fs::write(&path, b"owned synthetic bytes").unwrap();
+            path.to_str().unwrap().to_owned()
+        })
+        .collect()
+}
+/// Permanently deletes `count` new files in `folder` as one job, to its end.
+fn delete_files(jobs: &Arc<CopyJobs>, folder: &Path, count: usize) -> Snapshot {
+    let paths = numbered_files(folder, count);
+    let started = begin_delete_of(jobs, &paths, DeleteMode::Permanent);
+    assert_eq!(started.kind, JobKind::Delete);
+    wait(jobs, &started.id)
+}
+/// Every outcome of a finished job, read page by page.
+fn all_outcomes(jobs: &CopyJobs, id: &str, filter: OutcomeFilter) -> Vec<ItemOutcome> {
+    let mut offset = 0;
+    let mut items = Vec::new();
+    loop {
+        let page = jobs.outcomes(id, offset, 128, filter).unwrap();
+        assert!(page.failure.is_none(), "{:?}", page.failure);
+        assert!(page.items.len() <= 128);
+        assert!(page.next_offset > offset || page.done);
+        offset = page.next_offset;
+        items.extend(page.items);
+        if page.done {
+            return items;
+        }
+    }
+}
+fn leaf(path: &str) -> &str {
+    Path::new(path).file_name().unwrap().to_str().unwrap()
+}
+/// Journal and header files in the service's folder.
+fn job_files(jobs: &CopyJobs) -> Vec<String> {
+    fs::read_dir(&jobs.directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".journal") || name.ends_with(".header"))
+        .collect()
+}
+#[test]
+fn delete_job_removes_more_roots_than_the_old_limits() {
+    let (_temp, jobs, source, _) = fixture();
+    let complete = delete_files(&jobs, &source, 1500);
+    assert_eq!(
+        complete.status,
+        CopyStatus::Succeeded,
+        "{:?}",
+        complete.failure
+    );
+    assert_eq!(complete.kind, JobKind::Delete);
+    assert_eq!(complete.counts.changed, 1500);
+    assert_eq!(complete.roots_completed, 1500);
+    assert_eq!(complete.entries_removed, 1500);
+    assert_eq!(fs::read_dir(&source).unwrap().count(), 0);
+}
+#[test]
+fn delete_job_outcomes_are_paged() {
+    let (_temp, jobs, source, _) = fixture();
+    let complete = delete_files(&jobs, &source, 1500);
+    assert_eq!(complete.status, CopyStatus::Succeeded);
+    let items = all_outcomes(&jobs, &complete.id, OutcomeFilter::All);
+    assert_eq!(items.len(), 1500);
+    for (n, item) in items.iter().enumerate() {
+        assert_eq!(item.status, ItemStatus::Changed);
+        assert_eq!(leaf(&item.source), format!("item-{n:04}.txt"));
+        assert_eq!(item.destination.as_deref(), Some(item.source.as_str()));
+    }
+}
+#[test]
+fn delete_job_is_the_same_after_reopen() {
+    let (temp, jobs, source, _) = fixture();
+    let complete = delete_files(&jobs, &source, 1500);
+    assert_eq!(complete.status, CopyStatus::Succeeded);
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let replayed = reopened.snapshot(&complete.id).unwrap();
+    assert!(replayed.journal_saved);
+    assert_eq!(
+        (
+            replayed.kind,
+            replayed.status,
+            replayed.counts,
+            replayed.roots_total,
+            replayed.roots_completed,
+            replayed.outcome_count,
+            replayed.entries_removed,
+        ),
+        (
+            complete.kind,
+            complete.status,
+            complete.counts,
+            complete.roots_total,
+            complete.roots_completed,
+            complete.outcome_count,
+            complete.entries_removed,
+        )
+    );
+}
+#[test]
+fn interrupted_delete_job_is_unknown_after_reopen() {
+    let (temp, jobs, source, _) = fixture();
+    let path = source.join("one.txt");
+    fs::write(&path, b"kept").unwrap();
+    let root = capture_source(path.to_str().unwrap()).unwrap();
+    let header = delete_header("interrupted-delete", "capture", 1, DeleteMode::Permanent);
+    write_job(&jobs.directory, &header, &[intent(&root.path, &root.path)]);
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let snapshot = reopened.snapshot("interrupted-delete").unwrap();
+    assert_eq!(snapshot.kind, JobKind::Delete);
+    assert_eq!(snapshot.status, CopyStatus::InterruptedUnknown);
+    assert_eq!(snapshot.counts.unknown, 1);
+    assert!(snapshot.journal_saved);
+    let page = reopened
+        .outcomes("interrupted-delete", 0, 128, OutcomeFilter::All)
+        .unwrap();
+    assert_eq!(
+        statuses(&page.items),
+        [(ItemStatus::Unknown, Some(root.path.as_str()))]
+    );
+    // Nothing is replayed.
+    assert_eq!(fs::read(&path).unwrap(), b"kept");
+}
+#[test]
+fn a_delete_job_is_busy_while_a_copy_runs() {
+    static HELD: AtomicBool = AtomicBool::new(false);
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+    /// Holds the job before its engine until the test releases it.
+    fn hold(_: &CopyJobs, _: &str) {
+        HELD.store(true, Ordering::Release);
+        let start = Instant::now();
+        while !RELEASE.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn await_held() {
+        let start = Instant::now();
+        while !HELD.load(Ordering::Acquire) {
+            assert!(start.elapsed() < Duration::from_secs(60), "never held");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let (_temp, jobs, source, target) = fixture();
+    let copied = source.join("copied.txt");
+    fs::write(&copied, b"copied").unwrap();
+    let doomed = source.join("doomed.txt");
+    fs::write(&doomed, b"doomed").unwrap();
+    let doomed_capture = sealed_capture(&jobs, &[doomed.to_str().unwrap().to_owned()]);
+
+    // A copy held before its engine: a delete is refused.
+    *jobs.before_copy.lock().unwrap() = Some(hold);
+    let copy = begin_job(&jobs, &[&copied], &target, false);
+    await_held();
+    let refused = jobs.begin_delete(delete_request(&doomed_capture, DeleteMode::Permanent), 0);
+    assert_eq!(refused.unwrap_err().code, FaultCode::Busy);
+    assert!(doomed.exists());
+    RELEASE.store(true, Ordering::Release);
+    assert_eq!(wait(&jobs, &copy.id).status, CopyStatus::Succeeded);
+
+    // A delete held before its engine: a copy is refused.
+    HELD.store(false, Ordering::Release);
+    RELEASE.store(false, Ordering::Release);
+    *jobs.before_copy.lock().unwrap() = Some(hold);
+    let delete = jobs
+        .begin_delete(delete_request(&doomed_capture, DeleteMode::Permanent), 0)
+        .unwrap();
+    await_held();
+    let second = target.join("second");
+    fs::create_dir(&second).unwrap();
+    let copy_capture = sealed_capture(&jobs, &[copied.to_str().unwrap().to_owned()]);
+    let refused = jobs.begin(BeginJob {
+        capture_id: copy_capture.id.clone(),
+        destination: second.to_str().unwrap().into(),
+        project_id: None,
+        conflict_policy: ConflictPolicy::Fail,
+        name: None,
+    });
+    assert_eq!(refused.unwrap_err().code, FaultCode::Busy);
+    assert!(!second.join("copied.txt").exists());
+    assert!(doomed.exists());
+    RELEASE.store(true, Ordering::Release);
+    assert_eq!(wait(&jobs, &delete.id).status, CopyStatus::Succeeded);
+    assert!(!doomed.exists());
+}
+/// The job is cancelled from its sink once the first root is done: that root
+/// is gone, and every other root of the window stays, recorded as skipped by
+/// the cancel.
+#[test]
+fn cancelled_delete_job_keeps_the_rest() {
+    let (temp, jobs, source, _) = fixture();
+    let paths = numbered_files(&source, 10);
+    *jobs.after_root_done.lock().unwrap() = Some(cancel_job);
+    let started = begin_delete_of(&jobs, &paths, DeleteMode::Permanent);
+    let complete = wait(&jobs, &started.id);
+    assert_eq!(complete.status, CopyStatus::Cancelled);
+    assert_eq!(complete.roots_completed, 1);
+    assert_eq!(complete.entries_removed, 1);
+    assert_eq!(
+        complete.counts,
+        Counts {
+            changed: 1,
+            skipped: 9,
+            ..Counts::default()
+        }
+    );
+    let kept: Vec<bool> = paths.iter().map(|path| Path::new(path).exists()).collect();
+    assert_eq!(kept, [[false].as_slice(), &[true; 9]].concat());
+    let items = all_outcomes(&jobs, &started.id, OutcomeFilter::All);
+    assert_eq!(items.len(), 10);
+    assert_eq!(leaf(&items[0].source), "item-0000.txt");
+    assert_eq!(
+        (items[0].status, items[0].hresult),
+        (ItemStatus::Changed, 0)
+    );
+    for (n, item) in items.iter().enumerate().skip(1) {
+        assert_eq!(leaf(&item.source), format!("item-{n:04}.txt"));
+        assert_eq!(
+            (item.status, item.hresult),
+            (ItemStatus::Skipped, HR_CANCELLED)
+        );
+    }
+    // The cancelled journal replays to the same state.
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let replayed = reopened.snapshot(&started.id).unwrap();
+    assert!(replayed.journal_saved);
+    assert_eq!(
+        (replayed.status, replayed.roots_completed, replayed.counts),
+        (CopyStatus::Cancelled, 1, complete.counts)
+    );
+}
+#[test]
+fn delete_job_reports_failed_items() {
+    let (temp, jobs, source, _) = fixture();
+    let root = source.join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("free.txt"), b"free").unwrap();
+    let locked_path = root.join("locked.txt");
+    fs::write(&locked_path, b"locked").unwrap();
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&locked_path)
+        .unwrap();
+    let started = begin_delete_of(
+        &jobs,
+        &[root.to_str().unwrap().to_owned()],
+        DeleteMode::Permanent,
+    );
+    let complete = wait(&jobs, &started.id);
+    drop(locked);
+    assert_eq!(complete.status, CopyStatus::Failed);
+    assert_eq!(complete.counts.failed, 2);
+    assert_eq!(complete.entries_removed, 1);
+    let problems = all_outcomes(&jobs, &started.id, OutcomeFilter::Problems);
+    let failed: Vec<(&str, ItemStatus, bool)> = problems
+        .iter()
+        .map(|item| (leaf(&item.source), item.status, item.destination.is_some()))
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            ("locked.txt", ItemStatus::Failed, false),
+            ("root", ItemStatus::Failed, true),
+        ]
+    );
+    assert!(locked_path.exists());
+    assert!(!root.join("free.txt").exists());
+    // The failed journal replays to the same state.
+    drop(jobs);
+    let reopened = CopyJobs::open(&temp.path().join("data"), None).unwrap();
+    let replayed = reopened.snapshot(&started.id).unwrap();
+    assert!(replayed.journal_saved);
+    assert_eq!(
+        (
+            replayed.status,
+            replayed.roots_completed,
+            replayed.counts,
+            replayed.entries_removed
+        ),
+        (CopyStatus::Failed, 1, complete.counts, 1)
+    );
+}
+#[test]
+fn describe_capture_counts_kinds_and_samples() {
+    let (_temp, jobs, source, _) = fixture();
+    let mut paths = Vec::new();
+    for n in 0..2 {
+        let folder = source.join(format!("folder-{n}"));
+        fs::create_dir(&folder).unwrap();
+        paths.push(folder.to_str().unwrap().to_owned());
+    }
+    for n in 0..20 {
+        let file = source.join(format!("file-{n:02}.txt"));
+        fs::write(&file, b"file").unwrap();
+        paths.push(file.to_str().unwrap().to_owned());
+    }
+    let capture = jobs.begin_capture().unwrap();
+    jobs.append(&capture.id, paths.clone()).unwrap();
+    assert_eq!(
+        jobs.describe_capture(&capture.id).unwrap_err().code,
+        FaultCode::StaleRequest
+    );
+    assert_eq!(
+        jobs.describe_capture("no-such-capture").unwrap_err().code,
+        FaultCode::StaleRequest
+    );
+    jobs.seal(&capture.id).unwrap();
+    // The summary reads the capture only, not the items.
+    fs::remove_file(&paths[21]).unwrap();
+    let summary = jobs.describe_capture(&capture.id).unwrap();
+    assert_eq!((summary.count, summary.folders, summary.files), (22, 2, 20));
+    assert_eq!(summary.sample.len(), 16);
+    assert_eq!(SUMMARY_SAMPLE, 16);
+    let names: Vec<&str> = summary.sample.iter().map(|path| leaf(path)).collect();
+    let expected: Vec<String> = paths[..16]
+        .iter()
+        .map(|path| leaf(path).to_owned())
+        .collect();
+    assert_eq!(names, expected);
+    assert_eq!(
+        summary.fixed_local,
+        is_fixed_local(source.to_str().unwrap())
+    );
+}
+#[test]
+fn header_schema_and_delete_fields_must_agree() {
+    let (_temp, _jobs, _source, target) = fixture();
+    let copy = schema_2_header("agree", "capture", 1, &target);
+    assert!(valid_header(&copy, "agree"));
+    // Schema 3 with a destination.
+    let mut three = copy.clone();
+    three.schema = 3;
+    assert!(!valid_header(&three, "agree"));
+    three.delete = Some(DeleteMode::Permanent);
+    assert!(!valid_header(&three, "agree"));
+    // Schema 2 with a delete.
+    let mut two = copy.clone();
+    two.delete = Some(DeleteMode::Recycle);
+    assert!(!valid_header(&two, "agree"));
+    // Schema 3 with a delete and no destination.
+    let delete = delete_header("agree", "capture", 1, DeleteMode::Recycle);
+    assert!(valid_header(&delete, "agree"));
+    let mut named = delete.clone();
+    named.name = Some("renamed.txt".into());
+    assert!(!valid_header(&named, "agree"));
+    let mut bare = delete.clone();
+    bare.delete = None;
+    assert!(!valid_header(&bare, "agree"));
+    let mut old = delete.clone();
+    old.schema = 2;
+    assert!(!valid_header(&old, "agree"));
+    // The header decides the job's kind.
+    assert_eq!(copy.kind(), JobKind::Copy);
+    assert_eq!(delete.kind(), JobKind::Recycle);
+    assert_eq!(
+        delete_header("agree", "capture", 1, DeleteMode::Permanent).kind(),
+        JobKind::Delete
+    );
+}
+/// A Finished record whose kind is not the header's is rejected.
+#[test]
+fn finished_kind_must_match_the_header() {
+    let (_temp, jobs, source, _) = fixture();
+    let path = source.join("one.txt");
+    fs::write(&path, b"one").unwrap();
+    let root = capture_source(path.to_str().unwrap()).unwrap();
+    for (id, kind, saved) in [
+        ("kind-delete", JobKind::Delete, true),
+        ("kind-copy", JobKind::Copy, false),
+        ("kind-recycle", JobKind::Recycle, false),
+    ] {
+        let header = delete_header(id, "capture", 1, DeleteMode::Permanent);
+        let mut finished = initial(&header);
+        finished.status = CopyStatus::Succeeded;
+        finished.counts.changed = 1;
+        finished.outcome_count = 1;
+        finished.roots_completed = 1;
+        finished.entries_removed = 1;
+        finished.kind = kind;
+        write_job(
+            &jobs.directory,
+            &header,
+            &[
+                intent(&root.path, &root.path),
+                outcome(&root.path, Some(&root.path), ItemStatus::Changed),
+                Event::RootDone,
+                Event::Finished { snapshot: finished },
+            ],
+        );
+        let recovered = recover(&jobs.directory, &header).unwrap();
+        assert_eq!(recovered.journal_saved, saved, "{id}");
+        assert_eq!(recovered.kind, JobKind::Delete, "{id}");
+        let status = if saved {
+            CopyStatus::Succeeded
+        } else {
+            CopyStatus::InterruptedUnknown
+        };
+        assert_eq!(recovered.status, status, "{id}");
+    }
+}
+#[test]
+fn begin_delete_refuses_duplicate_or_scattered_roots() {
+    let (_temp, jobs, source, target) = fixture();
+    let twice = source.join("twice.txt");
+    fs::write(&twice, b"twice").unwrap();
+    let here = source.join("here.txt");
+    fs::write(&here, b"here").unwrap();
+    let there = target.join("there.txt");
+    fs::write(&there, b"there").unwrap();
+    // The same file appended twice.
+    let duplicate = sealed_capture(
+        &jobs,
+        &[
+            twice.to_str().unwrap().to_owned(),
+            twice.to_str().unwrap().to_owned(),
+        ],
+    );
+    assert_eq!(duplicate.count, 2);
+    let refused = jobs.begin_delete(delete_request(&duplicate, DeleteMode::Permanent), 0);
+    assert_eq!(refused.unwrap_err().code, FaultCode::InvalidRequest);
+    // Two files from different folders.
+    let scattered = sealed_capture(
+        &jobs,
+        &[
+            here.to_str().unwrap().to_owned(),
+            there.to_str().unwrap().to_owned(),
+        ],
+    );
+    let refused = jobs.begin_delete(delete_request(&scattered, DeleteMode::Permanent), 0);
+    assert_eq!(refused.unwrap_err().code, FaultCode::InvalidRequest);
+    for (path, bytes) in [
+        (&twice, b"twice".as_slice()),
+        (&here, b"here"),
+        (&there, b"there"),
+    ] {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert_eq!(job_files(&jobs), Vec::<String>::new());
+    assert!(jobs.list().unwrap().is_empty());
 }

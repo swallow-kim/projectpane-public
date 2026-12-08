@@ -72,6 +72,12 @@ pub fn capture_source(path: &str) -> Result<OperationSource, Fault> {
     })
 }
 
+/// Whether `path` is on a fixed local drive (a drive letter whose root
+/// `GetDriveTypeW` reports as `DRIVE_FIXED`). Reads no item.
+pub fn is_fixed_local(path: &str) -> bool {
+    fixed_local(path)
+}
+
 pub(super) fn fixed_local(path: &str) -> bool {
     let b = path.as_bytes();
     if b.len() < 3 || b[1] != b':' || b[2] != b'\\' || !b[0].is_ascii_alphabetic() {

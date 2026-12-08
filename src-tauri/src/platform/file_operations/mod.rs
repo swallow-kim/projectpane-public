@@ -33,7 +33,7 @@ mod wsl_move;
 mod zip_directory;
 
 pub use folder_recycle::FolderRecycleSnapshot;
-pub use identity::capture_source;
+pub use identity::{capture_source, is_fixed_local};
 pub use lane::NativeFileOperationLane;
 pub use preflight::check_plan;
 pub use progress::{NativeProgress, NativeProgressSnapshot};
@@ -88,7 +88,7 @@ mod stream_copy;
 #[cfg(test)]
 pub(crate) use copy_scheduler::plan_summary;
 pub use copy_scheduler::{CopySink, copy_roots};
-pub use delete_tree::{DeleteMode, delete_roots};
+pub use delete_tree::{DeleteMode, HR_CANCELLED, delete_roots};
 pub use size_scan::scan_sizes;
 pub use stream_copy::copy_root;
 

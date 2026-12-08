@@ -283,7 +283,8 @@ impl Pairing {
         (unknown, self.evidence)
     }
 }
-/// Names each root's target from `<capture>.sources`, read lazily and in order.
+/// Names each root's target from `<capture>.sources`, read lazily and in
+/// order. A delete job's target is the root itself.
 struct RootTargets<'a> {
     directory: &'a Path,
     header: &'a Header,
@@ -307,12 +308,15 @@ impl RootTargets<'_> {
             self.read += 1;
         }
         let source = source?;
+        if self.header.delete.is_some() {
+            return Some(source.path);
+        }
         let leaf = match self.header.name.as_deref() {
             Some(name) => name,
             None => Path::new(&source.path).file_name()?.to_str()?,
         };
         Some(
-            Path::new(&self.header.destination.path)
+            Path::new(&self.header.destination.as_ref()?.path)
                 .join(leaf)
                 .to_str()?
                 .to_owned(),
@@ -357,6 +361,7 @@ pub(super) fn replay(
                 snapshot.counts.unknown += unknown;
                 snapshot.outcome_count += unknown;
                 if finished.id == header.id
+                    && finished.kind == header.kind()
                     && finished.project_id == header.project_id
                     && finished.roots_total == header.capture.count
                     && finished.roots_completed == snapshot.roots_completed

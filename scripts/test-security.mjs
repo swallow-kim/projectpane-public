@@ -16,7 +16,7 @@ const projectCommands = [
   'save_project_session', 'project_close_ready',
 ];
 const operationCommands = ['get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'cancel_operation', 'discard_operation', 'get_operation_report', 'forget_operation', 'operation_close_choice'];
-const copyCommands = ['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'get_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes'];
+const copyCommands = ['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'get_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'begin_delete_job', 'describe_copy_capture'];
 const updateCommands = ['update_status', 'check_update', 'download_update', 'cancel_update_download', 'install_update', 'open_update_page'];
 const rootCommands = ['classify_project_roots'];
 const appCommands = [...p2Commands, ...projectCommands, ...rootCommands, ...operationCommands, ...copyCommands, ...updateCommands, 'poll_watch'].sort();

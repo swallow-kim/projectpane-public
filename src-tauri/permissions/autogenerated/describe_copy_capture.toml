@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-describe-copy-capture"
+description = "Enables the describe_copy_capture command without any pre-configured scope."
+commands.allow = ["describe_copy_capture"]
+
+[[permission]]
+identifier = "deny-describe-copy-capture"
+description = "Denies the describe_copy_capture command without any pre-configured scope."
+commands.deny = ["describe_copy_capture"]

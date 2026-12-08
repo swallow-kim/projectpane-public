@@ -150,6 +150,33 @@ pub async fn begin_copy_job(
     let jobs = ready(&state).await?;
     blocking(move || jobs.begin(request)).await
 }
+/// Starts a recycle or permanent delete of a sealed capture's roots, owned by
+/// the calling window.
+#[tauri::command]
+pub async fn begin_delete_job(
+    window: WebviewWindow,
+    state: tauri::State<'_, DesktopOperations>,
+    request: BeginDelete,
+) -> Result<Snapshot, Fault> {
+    main_window(&window)?;
+    let owner = window
+        .hwnd()
+        .map(|handle| handle.0 as usize)
+        .map_err(|_| Fault::new(FaultCode::InvalidState))?;
+    let jobs = ready(&state).await?;
+    blocking(move || jobs.begin_delete(request, owner)).await
+}
+/// Summarizes a sealed capture from its manifest; reads no item.
+#[tauri::command]
+pub async fn describe_copy_capture(
+    window: WebviewWindow,
+    state: tauri::State<'_, DesktopOperations>,
+    request: Id,
+) -> Result<CaptureSummary, Fault> {
+    main_window(&window)?;
+    let jobs = copies(&state).await?;
+    blocking(move || jobs.describe_capture(&request.id)).await
+}
 #[tauri::command]
 pub async fn get_copy_job(
     window: WebviewWindow,

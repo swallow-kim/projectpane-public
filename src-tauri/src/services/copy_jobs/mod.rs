@@ -1,4 +1,4 @@
-//! Copy-only durable, bounded-record jobs. Never replay an interrupted mutation.
+//! Durable, bounded-record copy and delete jobs. Never replay an interrupted mutation.
 #[cfg(test)]
 mod benchmark_tests;
 mod storage;
@@ -11,12 +11,13 @@ use crate::{
         operations::{ItemOutcome, ItemStatus, OperationSource, valid_token, validate_leaf_name},
     },
     platform::file_operations::{
-        CopySink, capture_source, copy_roots, phase_probe::timed, scan_sizes,
+        CopySink, DeleteMode, capture_source, copy_roots, delete_roots, is_fixed_local,
+        phase_probe::timed, scan_sizes,
     },
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsStr,
     fs::{self, File},
     io::BufReader,
@@ -28,8 +29,12 @@ use std::{
 };
 use storage::*;
 pub const CHUNK_ITEMS: usize = 128;
-/// Header schema of new jobs. Schema 2 journals may hold several pending intents.
+/// Header schema of new copy jobs. Schema 2 journals may hold several pending intents.
 const JOURNAL_SCHEMA: u32 = 2;
+/// Header schema of delete jobs: `delete` is set, `destination` and `name` are not.
+const DELETE_SCHEMA: u32 = 3;
+/// Paths `describe_capture` returns, from the start of the capture.
+pub const SUMMARY_SAMPLE: usize = 16;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Capture {
@@ -96,6 +101,51 @@ pub struct Snapshot {
     /// The size scan saw every root.
     #[serde(default)]
     pub scan_complete: bool,
+    /// What the job does. Not written for a copy job, so its records keep
+    /// their bytes.
+    #[serde(default, skip_serializing_if = "JobKind::is_copy")]
+    pub kind: JobKind,
+    /// Entries a delete job removed so far, its roots and everything inside
+    /// them. Not written while zero, so a copy job's records keep their bytes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub entries_removed: u64,
+}
+/// What a job does. The header decides it: no `delete` is a copy, `Recycle`
+/// a recycle, `Permanent` a delete.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    #[default]
+    Copy,
+    Recycle,
+    Delete,
+}
+impl JobKind {
+    pub fn is_copy(&self) -> bool {
+        *self == Self::Copy
+    }
+}
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BeginDelete {
+    pub capture_id: String,
+    pub mode: DeleteMode,
+    pub project_id: Option<String>,
+}
+/// What a sealed capture holds, read from its manifest alone.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSummary {
+    pub count: u64,
+    pub folders: u64,
+    pub files: u64,
+    /// The first `SUMMARY_SAMPLE` paths, in capture order.
+    pub sample: Vec<String>,
+    /// Every root is on a fixed local drive.
+    pub fixed_local: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -112,16 +162,31 @@ pub struct BeginJob {
     pub conflict_policy: ConflictPolicy,
     pub name: Option<String>,
 }
+/// A job's `.header` record. A copy job (schema 1 or 2) has `destination`
+/// and no `delete`; a delete job (schema 3) has `delete` and neither
+/// `destination` nor `name`, and its `conflict_policy` is `Fail`, unused.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Header {
     schema: u32,
     id: String,
     capture: Capture,
-    destination: OperationSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<OperationSource>,
     project_id: Option<String>,
     conflict_policy: ConflictPolicy,
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delete: Option<DeleteMode>,
+}
+impl Header {
+    fn kind(&self) -> JobKind {
+        match self.delete {
+            None => JobKind::Copy,
+            Some(DeleteMode::Recycle) => JobKind::Recycle,
+            Some(DeleteMode::Permanent) => JobKind::Delete,
+        }
+    }
 }
 struct Job {
     snapshot: Snapshot,
@@ -132,12 +197,15 @@ struct Job {
     /// Live byte progress; `view` shows it while the job is active.
     progress: Arc<ByteProgress>,
 }
-/// A running job's byte progress. The copy workers add to `copied`, the size
-/// scan to `found`; neither is journaled until the Finished snapshot.
+/// A running job's progress. The copy workers add to `copied`, the size
+/// scan to `found`, the delete engine to `removed`; none is journaled until
+/// the Finished snapshot.
 #[derive(Default)]
 struct ByteProgress {
     copied: AtomicU64,
     found: AtomicU64,
+    /// Entries a delete job removed.
+    removed: AtomicU64,
     /// Set once the scan saw every root, after its last addition to `found`.
     scan_complete: AtomicBool,
     /// Stops the size scan. The job's cancel sets it at any time, and `run()`
@@ -164,7 +232,7 @@ impl Drop for ScanStopper<'_> {
         self.0.store(true, Ordering::Release);
     }
 }
-/// The job's snapshot, with the live byte progress while it is active.
+/// The job's snapshot, with the live progress while it is active.
 fn view(job: &Job) -> Snapshot {
     let mut snapshot = job.snapshot.clone();
     if snapshot.status.active() {
@@ -172,6 +240,7 @@ fn view(job: &Job) -> Snapshot {
         snapshot.scan_complete = job.progress.scan_complete.load(Ordering::Acquire);
         snapshot.bytes_found = job.progress.found.load(Ordering::Relaxed);
         snapshot.bytes_copied = job.progress.copied.load(Ordering::Relaxed);
+        snapshot.entries_removed = job.progress.removed.load(Ordering::Relaxed);
     }
     snapshot
 }
@@ -191,11 +260,15 @@ pub struct CopyJobs {
     #[cfg(test)]
     published: Mutex<Vec<(u64, u64)>>,
     /// Run once by the next job's `run()`, just before and just after its
-    /// copy, with the job's id: a test cancels or panics there.
+    /// copy or its delete, with the job's id: a test cancels or panics there.
     #[cfg(test)]
     before_copy: CopyHook,
     #[cfg(test)]
     after_copy: CopyHook,
+    /// Run once by the next job's sink, after the first root it records as
+    /// done, with the job's id: a test cancels there.
+    #[cfg(test)]
+    after_root_done: CopyHook,
     /// Run by the next job's size scan before it takes each root, with the
     /// root's index and the scan's stop flag: a test holds the scan there as
     /// a long walk would, polling the flag.
@@ -289,6 +362,8 @@ impl CopyJobs {
             before_copy: Mutex::new(None),
             #[cfg(test)]
             after_copy: Mutex::new(None),
+            #[cfg(test)]
+            after_root_done: Mutex::new(None),
             #[cfg(test)]
             scan_gate: Mutex::new(None),
             directory,
@@ -462,6 +537,44 @@ impl CopyJobs {
         }
         Ok(paths)
     }
+    /// Summarizes a sealed capture from its manifest alone: how many roots,
+    /// how many are folders and files, the first `SUMMARY_SAMPLE` paths, and
+    /// whether every root is on a fixed local drive. The roots themselves are
+    /// not opened. `StaleRequest` unless the capture is sealed.
+    pub fn describe_capture(&self, id: &str) -> Result<CaptureSummary, Fault> {
+        let capture = self
+            .lock()?
+            .captures
+            .get(id)
+            .filter(|c| c.sealed)
+            .cloned()
+            .ok_or_else(|| Fault::new(FaultCode::StaleRequest))?;
+        let mut reader = BufReader::new(read_file(&self.directory.join(format!("{id}.sources")))?);
+        let mut summary = CaptureSummary {
+            count: capture.count,
+            folders: 0,
+            files: 0,
+            sample: Vec::new(),
+            fixed_local: true,
+        };
+        for _ in 0..capture.count {
+            let source: OperationSource =
+                read_record(&mut reader)?.ok_or_else(|| Fault::new(FaultCode::InvalidState))?;
+            match source.kind {
+                EntryKind::Folder => summary.folders += 1,
+                EntryKind::File => summary.files += 1,
+                // `capture_source` records only files and folders.
+                EntryKind::Link | EntryKind::Unknown => {
+                    return Err(Fault::new(FaultCode::InvalidState));
+                }
+            }
+            summary.fixed_local = summary.fixed_local && is_fixed_local(&source.path);
+            if summary.sample.len() < SUMMARY_SAMPLE {
+                summary.sample.push(source.path);
+            }
+        }
+        Ok(summary)
+    }
     pub fn list(&self) -> Result<Vec<Snapshot>, Fault> {
         Ok(self.lock()?.jobs.values().map(view).collect())
     }
@@ -549,6 +662,95 @@ impl CopyJobs {
                 Err(error) => return Err(error.into()),
             }
         }
+        let (state, capture) = self.admit(&request.capture_id)?;
+        if request.name.is_some() && capture.count != 1 {
+            return Err(Fault::new(FaultCode::InvalidRequest));
+        }
+        let header = Header {
+            schema: JOURNAL_SCHEMA,
+            id: crate::services::id::new_id().map_err(Fault::from)?,
+            capture,
+            destination: Some(destination),
+            project_id: request.project_id,
+            conflict_policy: request.conflict_policy,
+            name: request.name,
+            delete: None,
+        };
+        self.launch(state, header, "projectpane-copy-job", 0)
+    }
+    /// Starts a job that deletes the capture's roots with `request.mode`,
+    /// after the same checks as `begin`, in the same order. In place of the
+    /// destination checks, the roots must be distinct items directly inside
+    /// one folder. `owner` is the window that owns a Recycle request.
+    pub fn begin_delete(
+        self: &Arc<Self>,
+        request: BeginDelete,
+        owner: usize,
+    ) -> Result<Snapshot, Fault> {
+        if request.project_id.as_ref().is_some_and(|s| !valid_token(s)) {
+            return Err(Fault::new(FaultCode::InvalidRequest));
+        }
+        let captured = self
+            .lock()?
+            .captures
+            .get(&request.capture_id)
+            .filter(|c| c.sealed && c.count > 0)
+            .cloned()
+            .ok_or_else(|| Fault::new(FaultCode::StaleRequest))?;
+        self.check_siblings(&captured)?;
+        let (state, capture) = self.admit(&request.capture_id)?;
+        let header = Header {
+            schema: DELETE_SCHEMA,
+            id: crate::services::id::new_id().map_err(Fault::from)?,
+            capture,
+            destination: None,
+            project_id: request.project_id,
+            conflict_policy: ConflictPolicy::Fail,
+            name: None,
+            delete: Some(request.mode),
+        };
+        self.launch(state, header, "projectpane-delete-job", owner)
+    }
+    /// Reads the capture's roots once and checks that they are distinct
+    /// items (paths compared without case) directly inside one folder; else
+    /// `InvalidRequest`. `append` keeps duplicates, and the journal reader
+    /// rejects two intents for one target and a root inside another root, so
+    /// such a capture must not start a delete. A selection from one folder's
+    /// listing always passes.
+    fn check_siblings(&self, capture: &Capture) -> Result<(), Fault> {
+        let mut reader = BufReader::new(read_file(
+            &self.directory.join(format!("{}.sources", capture.id)),
+        )?);
+        let mut folder: Option<String> = None;
+        let mut seen = HashSet::new();
+        for _ in 0..capture.count {
+            let source: OperationSource =
+                read_record(&mut reader)?.ok_or_else(|| Fault::new(FaultCode::InvalidState))?;
+            let path = Path::new(&source.path);
+            // A drive root has no name and no parent: it is inside no folder.
+            let parent = path
+                .file_name()
+                .and(path.parent())
+                .and_then(Path::to_str)
+                .ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?
+                .to_lowercase();
+            if !seen.insert(source.path.to_lowercase()) {
+                return Err(Fault::new(FaultCode::InvalidRequest));
+            }
+            match &folder {
+                None => folder = Some(parent),
+                Some(first) if *first == parent => {}
+                Some(_) => return Err(Fault::new(FaultCode::InvalidRequest)),
+            }
+        }
+        Ok(())
+    }
+    /// Admits a new job: the service is not closing and no job is active
+    /// (`Busy`), one of the 256 kept jobs gives way to it (`ResourceLimit`
+    /// when none is saved), and the capture is still sealed and not empty
+    /// (`StaleRequest`). Returns the locked job table, for `launch`, and the
+    /// capture.
+    fn admit(&self, capture_id: &str) -> Result<(MutexGuard<'_, State>, Capture), Fault> {
         let mut state = self.lock()?;
         if state.closing || state.jobs.values().any(|j| j.snapshot.status.active()) {
             return Err(Fault::new(FaultCode::Busy));
@@ -564,23 +766,22 @@ impl CopyJobs {
         }
         let capture = state
             .captures
-            .get(&request.capture_id)
+            .get(capture_id)
             .filter(|c| c.sealed && c.count > 0)
             .ok_or_else(|| Fault::new(FaultCode::StaleRequest))?
             .clone();
-        if request.name.is_some() && capture.count != 1 {
-            return Err(Fault::new(FaultCode::InvalidRequest));
-        }
-        let id = crate::services::id::new_id().map_err(Fault::from)?;
-        let header = Header {
-            schema: JOURNAL_SCHEMA,
-            id: id.clone(),
-            capture,
-            destination,
-            project_id: request.project_id,
-            conflict_policy: request.conflict_policy,
-            name: request.name,
-        };
+        Ok((state, capture))
+    }
+    /// Writes an admitted job's journal and header, enters it in the job
+    /// table, and runs it on a new thread named `thread`.
+    fn launch(
+        self: &Arc<Self>,
+        mut state: MutexGuard<'_, State>,
+        header: Header,
+        thread: &str,
+        owner: usize,
+    ) -> Result<Snapshot, Fault> {
+        let id = header.id.clone();
         let snapshot = initial(&header);
         let mut journal = open_file(&self.directory.join(format!("{id}.journal")), true)?;
         journal.sync_all().map_err(Fault::from)?;
@@ -601,8 +802,8 @@ impl CopyJobs {
         drop(state);
         let service = self.clone();
         if std::thread::Builder::new()
-            .name("projectpane-copy-job".into())
-            .spawn(move || service.run(header, &mut journal, &cancel, &progress))
+            .name(thread.into())
+            .spawn(move || service.run(header, &mut journal, &cancel, &progress, owner))
             .is_err()
         {
             let mut failed = snapshot.clone();
@@ -627,12 +828,15 @@ impl CopyJobs {
         }
         Ok(snapshot)
     }
+    /// Runs the job's copy or delete, then decides its state and journals the
+    /// Finished snapshot, the same way for both.
     fn run(
         &self,
         header: Header,
         journal: &mut File,
         cancel: &AtomicBool,
         progress: &ByteProgress,
+        owner: usize,
     ) {
         #[cfg(test)]
         let legacy = self.legacy_sync.load(Ordering::Acquire);
@@ -653,43 +857,37 @@ impl CopyJobs {
             #[cfg(test)]
             between: Mutex::new(None),
         };
-        // The size scan runs beside the copy over its own reader of the
-        // sources, and never fails the copy. The job's cancel stops it at any
-        // time, and so does the copy's return, whether `Ok`, `Err`, cancelled
-        // or a panic. The Finished snapshot keeps whatever `found` and
-        // `scan_complete` the scan reached by then.
-        let result = std::thread::scope(|scope| {
-            let scan = std::thread::Builder::new()
-                .name("projectpane-copy-scan".into())
-                .spawn_scoped(scope, || {
-                    if self
-                        .scan(&header, &progress.scan_stop, &progress.found)
-                        .is_ok()
-                    {
-                        progress.scan_complete.store(true, Ordering::Release);
-                    }
-                });
-            let stopper = ScanStopper(&progress.scan_stop);
-            #[cfg(test)]
-            {
-                if let Some(hook) = take_hook(&self.before_copy) {
-                    hook(self, &header.id);
+        let result = match header.delete {
+            // A delete runs no size scan.
+            Some(mode) => self.engine(&header.id, || {
+                self.delete(&header, mode, owner, cancel, &sink)
+            }),
+            // The size scan runs beside the copy over its own reader of the
+            // sources, and never fails the copy. The job's cancel stops it at
+            // any time, and so does the copy's return, whether `Ok`, `Err`,
+            // cancelled or a panic. The Finished snapshot keeps whatever
+            // `found` and `scan_complete` the scan reached by then.
+            None => std::thread::scope(|scope| {
+                let scan = std::thread::Builder::new()
+                    .name("projectpane-copy-scan".into())
+                    .spawn_scoped(scope, || {
+                        if self
+                            .scan(&header, &progress.scan_stop, &progress.found)
+                            .is_ok()
+                        {
+                            progress.scan_complete.store(true, Ordering::Release);
+                        }
+                    });
+                let stopper = ScanStopper(&progress.scan_stop);
+                let result = self.engine(&header.id, || self.copy(&header, cancel, &sink));
+                drop(stopper);
+                // A scan that could not start leaves `scan_complete` false.
+                if let Ok(scan) = scan {
+                    let _ = scan.join();
                 }
-            }
-            let result = self.copy(&header, cancel, &sink);
-            #[cfg(test)]
-            {
-                if let Some(hook) = take_hook(&self.after_copy) {
-                    hook(self, &header.id);
-                }
-            }
-            drop(stopper);
-            // A scan that could not start leaves `scan_complete` false.
-            if let Ok(scan) = scan {
-                let _ = scan.join();
-            }
-            result
-        });
+                result
+            }),
+        };
         let JobSink { log, snapshot, .. } = sink;
         let mut log = log.into_inner().unwrap_or_else(PoisonError::into_inner);
         let mut snapshot = snapshot
@@ -706,6 +904,7 @@ impl CopyJobs {
         snapshot.bytes_copied = progress.copied.load(Ordering::Acquire);
         snapshot.bytes_found = progress.found.load(Ordering::Acquire);
         snapshot.scan_complete = progress.scan_complete.load(Ordering::Acquire);
+        snapshot.entries_removed = progress.removed.load(Ordering::Acquire);
         // Reading the OS cache cannot turn a failed barrier into durable evidence.
         // A poisoned writer never appends Finished onto a possibly torn tail.
         let completion = if log.poisoned() {
@@ -729,22 +928,61 @@ impl CopyJobs {
                 unknown.bytes_copied = snapshot.bytes_copied;
                 unknown.bytes_found = snapshot.bytes_found;
                 unknown.scan_complete = snapshot.scan_complete;
+                unknown.entries_removed = snapshot.entries_removed;
                 self.publish(&unknown, log.durable_end());
             }
         }
     }
+    /// Runs a job's copy or delete, `work`, between the test hooks
+    /// `before_copy` and `after_copy`.
+    #[cfg_attr(not(test), allow(unused_variables))] // `id` goes only to the test hooks
+    fn engine(&self, id: &str, work: impl FnOnce() -> Result<(), Fault>) -> Result<(), Fault> {
+        #[cfg(test)]
+        {
+            if let Some(hook) = take_hook(&self.before_copy) {
+                hook(self, id);
+            }
+        }
+        let result = work();
+        #[cfg(test)]
+        {
+            if let Some(hook) = take_hook(&self.after_copy) {
+                hook(self, id);
+            }
+        }
+        result
+    }
     /// Copies the capture's roots into the destination, reading the sources
     /// in capture order.
     fn copy(&self, header: &Header, cancel: &AtomicBool, sink: &JobSink) -> Result<(), Fault> {
+        // A copy header always has a destination; `valid_header` and `begin`
+        // see to it.
+        let destination = header
+            .destination
+            .as_ref()
+            .ok_or_else(|| Fault::new(FaultCode::InvalidState))?;
         let mut sources = self.sources(header)?;
         copy_roots(
             &mut sources,
-            &header.destination,
+            destination,
             header.name.as_deref(),
             matches!(header.conflict_policy, ConflictPolicy::Skip),
             cancel,
             sink,
         )
+    }
+    /// Deletes the capture's roots with `mode`, reading the sources in
+    /// capture order. Runs on the job's own thread, as a Recycle needs.
+    fn delete(
+        &self,
+        header: &Header,
+        mode: DeleteMode,
+        owner: usize,
+        cancel: &AtomicBool,
+        sink: &JobSink,
+    ) -> Result<(), Fault> {
+        let mut sources = self.sources(header)?;
+        delete_roots(&mut sources, mode, owner, cancel, sink)
     }
     /// Sums the sizes under the capture's roots into `found` with a second
     /// reader of the sources. Read only.
@@ -941,10 +1179,21 @@ impl CopySink for JobSink<'_> {
         if committed {
             self.jobs.publish(&snapshot, log.durable_end());
         }
+        #[cfg(test)]
+        {
+            let id = snapshot.id.clone();
+            drop((snapshot, log));
+            if let Some(hook) = take_hook(&self.jobs.after_root_done) {
+                hook(self.jobs, &id);
+            }
+        }
         Ok(())
     }
     fn copied(&self, bytes: u64) {
         self.progress.copied.fetch_add(bytes, Ordering::Relaxed);
+    }
+    fn removed(&self, entries: u64) {
+        self.progress.removed.fetch_add(entries, Ordering::Relaxed);
     }
 }
 fn initial(header: &Header) -> Snapshot {
@@ -961,24 +1210,41 @@ fn initial(header: &Header) -> Snapshot {
         bytes_copied: 0,
         bytes_found: 0,
         scan_complete: false,
+        kind: header.kind(),
+        entries_removed: 0,
     }
 }
 
+/// A copy header (schema 1 or 2) has no `delete` and a folder destination;
+/// a delete header (schema 3) has `delete` and neither `destination` nor
+/// `name`.
 fn valid_header(header: &Header, id: &str) -> bool {
-    (header.schema == 1 || header.schema == 2)
+    let shape = match header.schema {
+        1 | 2 => {
+            header.delete.is_none()
+                && header.destination.as_ref().is_some_and(|destination| {
+                    destination.kind == EntryKind::Folder
+                        && destination.file_index != 0
+                        && crate::domain::projects::normalize_absolute_path(&destination.path)
+                            .is_ok()
+                })
+                && header
+                    .name
+                    .as_ref()
+                    .is_none_or(|name| validate_leaf_name(name).is_ok())
+        }
+        DELETE_SCHEMA => {
+            header.delete.is_some() && header.destination.is_none() && header.name.is_none()
+        }
+        _ => false,
+    };
+    shape
         && header.id == id
         && valid_token(&header.capture.id)
         && header.capture.count > 0
         && header.capture.count <= 9_007_199_254_740_991
         && header.capture.sealed
-        && header.destination.kind == EntryKind::Folder
-        && header.destination.file_index != 0
-        && crate::domain::projects::normalize_absolute_path(&header.destination.path).is_ok()
         && header.project_id.as_ref().is_none_or(|id| valid_token(id))
-        && header
-            .name
-            .as_ref()
-            .is_none_or(|name| validate_leaf_name(name).is_ok())
 }
 fn damaged(id: &str, header: Option<&Header>, error: Fault) -> Snapshot {
     Snapshot {
@@ -997,5 +1263,7 @@ fn damaged(id: &str, header: Option<&Header>, error: Fault) -> Snapshot {
         bytes_copied: 0,
         bytes_found: 0,
         scan_complete: false,
+        kind: header.map_or(JobKind::Copy, Header::kind),
+        entries_removed: 0,
     }
 }

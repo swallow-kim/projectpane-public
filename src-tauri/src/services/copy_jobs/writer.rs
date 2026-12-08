@@ -231,6 +231,8 @@ mod tests {
             bytes_copied: 0,
             bytes_found: 0,
             scan_complete: false,
+            kind: super::super::JobKind::Copy,
+            entries_removed: 0,
         }
     }
     #[test]
