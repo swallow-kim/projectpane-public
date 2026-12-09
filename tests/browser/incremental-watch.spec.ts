@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { WATCH_BUSY_REFRESH_MS, WATCH_QUIET_MS, WATCH_SYNC_BUSY_MS } from '../../src/features/explorer/watch-refresh';
 
 const ROW = 26;
 const calls = (page: Page, command: string) => page.evaluate(name => (Reflect.get(window, 'p3Calls') as { command: string }[]).filter(call => call.command === name).length, command);
@@ -47,10 +48,14 @@ const afterInsert = (at: number) => at === 1 ? 'Aaa-new' : oldName(at - 2);
 const afterRemove = (at: number) => oldName(at);
 const original = (at: number) => oldName(at - 1);
 const polls = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p3Calls') as { command: string; args: { paths?: string[] } }[]).filter(call => call.command === 'poll_watch' && call.args.paths?.length).length);
-// Waits until the watch binding has answered two more asks, so a read that a change would still cause has started.
-async function watchQuiet(page: Page) {
-  const before = await polls(page);
-  for (let step = 0; step < 2; step++) { await page.evaluate(() => Reflect.get(window, 'p3Emit')('projectpane-watch', null)); await expect.poll(() => polls(page)).toBeGreaterThan(before + step); }
+// Holds for the longest time a late read could still be due: `interval` (the busy interval in force) plus the quiet
+// wait and a margin, counted from now, which is not earlier than the last read. The watch is poked every 250 ms
+// meanwhile, so a pending change would be read inside the window. Real time, not the clock API, because the pane's
+// timers and the mock's answers all run in the page's own clock.
+const MARGIN_MS = 500;
+async function watchQuiet(page: Page, interval: number) {
+  const start = Date.now(), floor = interval + WATCH_QUIET_MS + MARGIN_MS;
+  await expect.poll(async () => { await page.evaluate(() => Reflect.get(window, 'p3Emit')('projectpane-watch', null)); return Date.now() - start >= floor; }, { intervals: [250], timeout: floor + 10_000 }).toBe(true);
 }
 
 // An applied sync: one sync_listing, no further start_listing, the selected file stays selected and focused.
@@ -77,7 +82,7 @@ for (const [label, hook, size, place, expected] of [
   await expect(list).toHaveAttribute('aria-busy', 'false');
   expect(Math.abs(await list.evaluate(element => element.scrollTop) - scrolled)).toBeLessThanOrEqual(ROW);
   await expectOneRevision(list, expected);
-  await watchQuiet(page);
+  await watchQuiet(page, WATCH_SYNC_BUSY_MS);
   expect(await calls(page, 'start_listing')).toBe(starts);
   expect(await calls(page, 'sync_listing')).toBe(1);
 });
@@ -101,7 +106,7 @@ test('two changes in a row are each applied by their own sync', async ({ page })
   await expect(selected).toHaveAttribute('aria-posinset', '311');
   // The inserted row was removed again: the folder is back to its first revision's rows.
   await expectOneRevision(list, original);
-  await watchQuiet(page);
+  await watchQuiet(page, WATCH_SYNC_BUSY_MS);
   expect(await calls(page, 'start_listing')).toBe(starts);
   expect(await calls(page, 'sync_listing')).toBe(2);
 });
@@ -120,9 +125,28 @@ test('a sync with a full reason falls back to one full read and keeps the select
   await expectOneRevision(list, afterInsert);
   // No second read follows.
   await expect.poll(() => calls(page, 'sync_listing')).toBe(1);
-  await watchQuiet(page);
+  await watchQuiet(page, WATCH_BUSY_REFRESH_MS);
   expect(await calls(page, 'start_listing')).toBe(starts + 1);
   expect(await calls(page, 'sync_listing')).toBe(1);
+});
+
+test('a listing the backend does not track is read in full once, then the next change is applied by a sync', async ({ page }) => {
+  const { list } = await open(page, true);
+  await scrollAndSelect(page, list);
+  const starts = await calls(page, 'start_listing');
+  await page.evaluate(() => { Reflect.set(window, 'p3NotTrackedOnce', true); Reflect.set(window, 'p3Sync', { insertAt: 0, name: 'Aaa-new' }); });
+  await change(page);
+  await expect.poll(() => calls(page, 'start_listing')).toBe(starts + 1);
+  await expect(list).toHaveAttribute('aria-busy', 'false');
+  expect(await calls(page, 'sync_listing')).toBe(1);
+  await expectOneRevision(list, afterInsert);
+  // After a full answer the next read is due one long busy interval later.
+  await page.evaluate(() => Reflect.set(window, 'p3Sync', { removeAt: 0 }));
+  await change(page);
+  await expect.poll(() => calls(page, 'sync_listing'), { timeout: 15_000 }).toBe(2);
+  await expect(list.getByRole('option').first()).toHaveAttribute('aria-setsize', '600');
+  await expect(list.locator('[role="option"][aria-selected="true"]')).toContainText(oldName(310));
+  expect(await calls(page, 'start_listing')).toBe(starts + 1);
 });
 
 test('with the setting off a watch change reads the folder in full and never syncs', async ({ page }) => {
@@ -136,7 +160,7 @@ test('with the setting off a watch change reads the folder in full and never syn
   await expect(list).toHaveAttribute('aria-busy', 'false');
   await expect(list.locator('[role="option"][aria-selected="true"]')).toContainText(oldName(310));
   await expectOneRevision(list, afterInsert);
-  await watchQuiet(page);
+  await watchQuiet(page, WATCH_BUSY_REFRESH_MS);
   expect(await calls(page, 'sync_listing')).toBe(0);
   expect(await calls(page, 'start_listing')).toBe(starts + 1);
 });

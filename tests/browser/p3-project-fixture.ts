@@ -30,7 +30,7 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
     type Hook = { insertAt?: number; name?: string; removeAt?: number; fullReason?: string };
     const rows = Array.from({ length: entryCount }, (_, index) => ({ id: `entry-${index}`, name: index === 0 ? '한글.txt' : `파일-${index}.txt`, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 }));
     let revision = 0;
-    let tracked = false;
+    const tracked = new Set<string>();
     let pendingChange: Change | null = null;
     const changeOf = (hook: Hook): Change | null => hook.removeAt !== undefined ? { removeAt: hook.removeAt } : hook.insertAt !== undefined ? { insertAt: hook.insertAt, name: hook.name ?? 'inserted' } : null;
     const applyChange = (change: Change) => {
@@ -150,9 +150,11 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
         // Opt-in incremental sync: a spec sets window.p3Sync = { insertAt, name } or { removeAt } (answered by sync_listing as
         // one applied change) or { fullReason, insertAt?, name?, removeAt? } (sync_listing says to read the folder in full).
         // A change not yet applied by a sync reaches the rows with the next start_listing. Each hook answers once; with
-        // none set sync_listing reports nothing changed. A listing started without trackChanges is "not_tracked".
+        // none set sync_listing reports nothing changed. A listing started without trackChanges, or one answered after
+        // window.p3NotTrackedOnce was set, is "not_tracked".
         if (command === 'sync_listing') {
-          if (!tracked) return { identity: args.identity, revision, total: rows.length, applied: 0, fullReason: 'not_tracked' };
+          const untracked = Reflect.get(window, 'p3NotTrackedOnce'); Reflect.deleteProperty(window, 'p3NotTrackedOnce');
+          if (untracked || !tracked.has(JSON.stringify(args.identity))) return { identity: args.identity, revision, total: rows.length, applied: 0, fullReason: 'not_tracked' };
           const hook = Reflect.get(window, 'p3Sync') as Hook | undefined;
           if (!hook) return { identity: args.identity, revision, total: rows.length, applied: 0, fullReason: null };
           Reflect.deleteProperty(window, 'p3Sync');
@@ -162,7 +164,7 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
           return { identity: args.identity, revision, total: rows.length, applied: change ? 1 : 0, fullReason: null };
         }
         if (command === 'start_listing' && !args.path?.endsWith('missing')) {
-          tracked = (args as { trackChanges?: boolean }).trackChanges === true;
+          if ((args as { trackChanges?: boolean }).trackChanges === true) tracked.add(JSON.stringify(args.identity)); else tracked.delete(JSON.stringify(args.identity));
           const hook = Reflect.get(window, 'p3Sync') as Hook | undefined;
           if (hook && !hook.fullReason && changeOf(hook)) { Reflect.deleteProperty(window, 'p3Sync'); pendingChange = changeOf(hook); }
           if (pendingChange) { applyChange(pendingChange); pendingChange = null; }
