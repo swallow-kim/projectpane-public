@@ -420,6 +420,22 @@ describe('syncing a watched listing', () => {
     expect(second.api.sync).not.toHaveBeenCalled();
     second.listing.dispose();
   });
+  it('an errored listing is read again by sync and a replacement in progress stays busy', async () => {
+    const { api, listing } = syncing();
+    api.start.mockImplementationOnce(async () => { throw new IpcFault('ipc_error'); });
+    listing.navigate(path, tab); await settle();
+    expect(listing.state.status).toBe('error');
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('full');
+    expect(api.start).toHaveBeenCalledTimes(2);
+    expect(api.sync).not.toHaveBeenCalled();
+    await settle();
+    expect(listing.state.status).toBe('complete');
+    api.start.mockImplementationOnce(() => new Promise<Reply>(() => {}));
+    listing.refresh(path, tab);
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('busy');
+    expect(api.start).toHaveBeenCalledTimes(3);
+    listing.dispose();
+  });
   it('an answer for another request is busy and a failed sync falls back to a refresh', async () => {
     const stale = syncing(identity => ({ identity: parseIdentity({ ...identity, requestId: crypto.randomUUID() }) }));
     stale.listing.navigate(path, tab); await settle();

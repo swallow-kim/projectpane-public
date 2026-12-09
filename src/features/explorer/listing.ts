@@ -116,7 +116,8 @@ export class ListingController {
    * revision replaces the rows through the same retained replacement as a
    * refresh, so the old rows stay until the visible pages are ready.
    * 'busy' is returned when the listing is not settled for this path and tab
-   * (loading, replacing, view change pending, stopped), when a sync of it is
+   * (loading, replacing, view change pending, stopped; an errored listing is
+   * read again and answers 'full'), when a sync of it is
    * already in flight, or when the listing changed while the answer was on its
    * way. The caller should try again later. A call that returns 'busy' after
    * reaching the backend may have been told to read the folder in full; that is
@@ -125,7 +126,12 @@ export class ListingController {
   async sync(path: string, tabId: string, view: ListingView = DEFAULT_VIEW): Promise<SyncResult> {
     const ready = () => !this.disposed && !!this.current && this.currentPath === path && this.current.tabId === tabId
       && !this.replacement && !this.state.viewPending && ['complete', 'capped'].includes(this.state.status);
-    if (!ready()) return 'busy';
+    if (!ready()) {
+      // An errored listing is read again, as `reload` does with the setting off. A load, view change
+      // or replacement in flight is left to finish.
+      const same = !this.disposed && !!this.current && this.currentPath === path && this.current.tabId === tabId && !this.replacement;
+      return same && this.state.status === 'error' && this.refresh(path, tabId, view) ? 'full' : 'busy';
+    }
     const identity = this.identity(), epoch = this.viewEpoch, revision = this.state.revision;
     if (this.syncing && sameRequest(this.syncing, identity)) return 'busy';
     if (this.fullNeeded && sameRequest(this.fullNeeded, identity)) return this.refresh(path, tabId, view) ? 'full' : 'busy';
