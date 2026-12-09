@@ -209,9 +209,10 @@ fn skipped_at_create(source: &OperationSource, target_path: &str) -> Applied {
 }
 
 /// The post-intent body. Call it only once `entry`'s intent is durable. A file
-/// of at least `COPYFILE2_MIN_BYTES` (64 KiB) whose volume pair allows it is
-/// copied with CopyFile2; everything else takes the byte loop. Either way
-/// `copied` hears of each increase of the unnamed stream's copied bytes.
+/// of at least `COPYFILE2_MIN_BYTES` (64 KiB) whose volume pair allows it, and
+/// whose streams are not dropped, is copied with CopyFile2; everything else
+/// takes the byte loop. Either way `copied` hears of each increase of the
+/// unnamed stream's copied bytes.
 pub(super) fn apply_entry(
     entry: Prepared,
     cancel: &AtomicBool,
@@ -410,7 +411,12 @@ fn apply_bytes(
             volume: info.dwVolumeSerialNumber,
             file_index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
         };
-        // Dropped streams: a target that got one anyway fails closed.
+        // With dropped streams the target must list none. This check is
+        // narrow: on a volume without `FILE_NAMED_STREAMS` the inventory lists
+        // nothing, so it cannot see a 9P `name:stream` side file, which is a
+        // separate file. What keeps side files away is that a dropped-streams
+        // entry never calls `create_stream` (no `copy_named_streams` above)
+        // and never takes CopyFile2 (`prepare_entry`).
         let expected: &[NamedStream] = if drop_streams { &[] } else { &streams };
         timed!(
             StreamVerify,
@@ -485,3 +491,7 @@ pub(super) fn finalize_folder(folder: &CreatedFolder) -> (ItemOutcome, Option<Fa
 pub(super) fn aborted(source: &OperationSource, target_path: &str) -> ItemOutcome {
     outcome(source, target_path, ItemStatus::Failed, E_ABORT)
 }
+
+#[cfg(test)]
+#[path = "copy_batch_drop_tests.rs"]
+mod tests;

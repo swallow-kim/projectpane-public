@@ -861,6 +861,7 @@ mod tests {
 
     /// A real provider is required: faking a capability does not prove native
     /// no-stream behavior. Neither fixture root may contain user data to mutate.
+    ///
     /// A destination that cannot store named streams gets the child without
     /// them: the copy finishes, the source keeps its streams, and no
     /// `name:stream` side file appears on the destination.
