@@ -1,7 +1,7 @@
 use crate::domain::{Entry, EntryKind};
 use std::{
     ffi::OsStr,
-    fs::DirEntry,
+    fs::{DirEntry, FileType, Metadata},
     io,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -20,25 +20,42 @@ pub(super) struct StoredEntry {
 }
 impl StoredEntry {
     pub(super) fn from_dir_entry(item: &DirEntry) -> Self {
-        let kind = match item.file_type() {
+        // DirEntry metadata does not follow links and is cached on Windows.
+        Self::from_parts(
+            item.file_name().into_boxed_os_str(),
+            item.file_type(),
+            item.metadata().as_ref().ok(),
+        )
+    }
+
+    /// The values a listing read gives, from the `symlink_metadata` of one
+    /// name checked again after a change notification.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used once sync is wired"))]
+    pub(super) fn from_metadata(name: &OsStr, metadata: &Metadata) -> Self {
+        Self::from_parts(name.into(), Ok(metadata.file_type()), Some(metadata))
+    }
+
+    fn from_parts(
+        name: Box<OsStr>,
+        file_type: io::Result<FileType>,
+        metadata: Option<&Metadata>,
+    ) -> Self {
+        let kind = match file_type {
             Ok(t) if t.is_symlink() => EntryKind::Link,
             Ok(t) if t.is_dir() => EntryKind::Folder,
             Ok(t) if t.is_file() => EntryKind::File,
             Ok(_) | Err(_) => EntryKind::Unknown,
         };
-        let metadata = item.metadata();
         let size_bytes = metadata
-            .as_ref()
-            .ok()
             .filter(|m| kind == EntryKind::File && m.is_file())
-            .map(|m| m.len())
+            .map(Metadata::len)
             .filter(|size| *size <= 9_007_199_254_740_991)
             .unwrap_or(u64::MAX);
         Self {
-            name: item.file_name().into_boxed_os_str(),
+            name,
             kind,
-            // DirEntry metadata does not follow links and is cached on Windows.
-            modified_at_ms: modified_at_ms(metadata.and_then(|m| m.modified()))
+            modified_at_ms: metadata
+                .and_then(|m| modified_at_ms(m.modified()))
                 .unwrap_or(UNKNOWN_MODIFIED_AT_MS),
             size_bytes,
         }

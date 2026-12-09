@@ -8,6 +8,7 @@ use std::{
 };
 
 mod activation;
+mod changes;
 mod entry;
 mod native_id;
 mod view;
@@ -88,26 +89,42 @@ impl Listing {
             })
     }
 
+    /// Whether one entry stays within the per-row id and wire budget.
+    fn fits_wire(entry: &StoredEntry) -> Result<bool, Fault> {
+        let display = entry.display();
+        let encoded = serde_json::to_vec(&display)
+            .map_err(|_| Fault::new(FaultCode::ProtocolError))?
+            .len();
+        Ok(display.id.len() <= MAX_ENTRY_ID && encoded <= MAX_ENTRY_WIRE_BYTES)
+    }
+
+    /// What one retained name adds to `name_bytes`.
+    fn name_cost(entry: &StoredEntry) -> usize {
+        entry.name.len() + ALLOCATION_OVERHEAD
+    }
+
+    /// The entry capacity that holds `len` entries, doubling as `retain` does.
+    /// `len` must not exceed `MAX_ENTRIES`.
+    fn grown_capacity(&self, len: usize) -> usize {
+        let mut capacity = self.entries.capacity();
+        while capacity < len {
+            capacity = (capacity * 2).clamp(BATCH_SIZE, MAX_ENTRIES);
+        }
+        capacity
+    }
+
     fn retain(&mut self, entry: StoredEntry) -> Result<bool, Fault> {
         if self.entries.len() == MAX_ENTRIES {
             self.cap_reason = Some("entry_limit");
             return Ok(false);
         }
-        let display = entry.display();
-        let encoded = serde_json::to_vec(&display)
-            .map_err(|_| Fault::new(FaultCode::ProtocolError))?
-            .len();
-        if display.id.len() > MAX_ENTRY_ID || encoded > MAX_ENTRY_WIRE_BYTES {
+        if !Self::fits_wire(&entry)? {
             self.cap_reason = Some("payload_budget");
             return Ok(false);
         }
         let capacity = self.entries.capacity();
-        let next_capacity = if self.entries.len() == capacity {
-            (capacity * 2).clamp(BATCH_SIZE, MAX_ENTRIES)
-        } else {
-            capacity
-        };
-        let cost = entry.name.len() + ALLOCATION_OVERHEAD;
+        let next_capacity = self.grown_capacity(self.entries.len() + 1);
+        let cost = Self::name_cost(&entry);
         let index_growth = next_capacity.saturating_sub(self.visible.capacity());
         if self.snapshot_bytes()
             + (next_capacity - capacity) * size_of::<StoredEntry>()

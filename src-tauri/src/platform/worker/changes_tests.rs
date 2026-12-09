@@ -1,0 +1,803 @@
+use super::*;
+use crate::platform::worker::ALLOCATION_OVERHEAD;
+use crate::platform::worker::entry::UNKNOWN_MODIFIED_AT_MS;
+use std::collections::BTreeMap;
+
+impl Listing {
+    fn revision(&self) -> u64 {
+        self.revision.max(1)
+    }
+}
+
+fn file(name: &str, size: u64) -> StoredEntry {
+    StoredEntry {
+        name: OsStr::new(name).into(),
+        kind: EntryKind::File,
+        modified_at_ms: 1_700_000_000_000,
+        size_bytes: size,
+    }
+}
+
+fn build(entries: Vec<StoredEntry>, view: ListingView) -> Listing {
+    let mut listing = Listing {
+        view,
+        revision: 1,
+        ..Listing::default()
+    };
+    for entry in entries {
+        assert!(listing.retain(entry).unwrap());
+    }
+    listing.rebuild_view();
+    listing
+}
+
+fn listing(names: &[(&str, u64)], view: ListingView) -> Listing {
+    build(names.iter().map(|(n, s)| file(n, *s)).collect(), view)
+}
+
+fn pending(names: &[&str]) -> PendingChanges {
+    let mut pending = PendingChanges::default();
+    for name in names {
+        pending.record(OsStr::new(name));
+    }
+    pending
+}
+
+fn present(rows: &[(&str, u64)]) -> impl FnMut(&OsStr) -> Recheck + use<> {
+    let rows: Vec<(String, u64)> = rows.iter().map(|(n, s)| (n.to_string(), *s)).collect();
+    move |name: &OsStr| {
+        rows.iter()
+            .find(|(n, _)| OsStr::new(n) == name)
+            .map_or(Recheck::Absent, |(n, s)| Recheck::Present(file(n, *s)))
+    }
+}
+
+fn absent() -> impl FnMut(&OsStr) -> Recheck {
+    |_: &OsStr| Recheck::Absent
+}
+
+fn visible_names(listing: &Listing) -> Vec<String> {
+    listing
+        .visible
+        .iter()
+        .map(|i| listing.entries[*i].name.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn name_asc() -> ListingView {
+    ListingView {
+        sort: SortColumn::Name,
+        direction: SortDirection::Asc,
+        folders_first: false,
+        filter: String::new(),
+    }
+}
+
+fn size_asc() -> ListingView {
+    ListingView {
+        sort: SortColumn::Size,
+        ..name_asc()
+    }
+}
+
+fn filtered(filter: &str) -> ListingView {
+    ListingView {
+        filter: filter.into(),
+        ..name_asc()
+    }
+}
+
+fn assert_consistent(listing: &Listing) {
+    let view = &listing.view;
+    for pair in listing.visible.windows(2) {
+        assert!(pair[0] < listing.entries.len() && pair[1] < listing.entries.len());
+        assert_eq!(
+            compare(&listing.entries[pair[0]], &listing.entries[pair[1]], view),
+            std::cmp::Ordering::Less
+        );
+    }
+    let expected: usize = listing
+        .entries
+        .iter()
+        .map(|e| e.name.len() + ALLOCATION_OVERHEAD)
+        .sum();
+    assert_eq!(listing.name_bytes, expected);
+}
+
+#[test]
+fn an_added_name_is_inserted_in_sort_order() {
+    let mut l = listing(&[("a.txt", 1), ("c.txt", 1)], name_asc());
+    let before = l.revision();
+    let out = l.apply_changes(pending(&["b.txt"]), true, &mut present(&[("b.txt", 1)]));
+    assert_eq!(
+        out,
+        SyncOutcome {
+            revision: before + 1,
+            total: 3,
+            applied: 1,
+            full_reason: None
+        }
+    );
+    assert_eq!(visible_names(&l), ["a.txt", "b.txt", "c.txt"]);
+    assert_consistent(&l);
+}
+
+#[test]
+fn a_removed_name_leaves_the_view_and_the_snapshot_shrinks() {
+    let mut l = listing(&[("a.txt", 1), ("b.txt", 1)], name_asc());
+    let before = l.snapshot_bytes();
+    let out = l.apply_changes(pending(&["a.txt"]), true, &mut absent());
+    assert_eq!((out.total, out.applied, out.full_reason), (1, 1, None));
+    assert_eq!(visible_names(&l), ["b.txt"]);
+    assert!(l.snapshot_bytes() < before);
+    assert_consistent(&l);
+}
+
+#[test]
+fn a_rename_is_old_absent_and_new_present() {
+    let mut l = listing(&[("a.txt", 1), ("b.txt", 1)], name_asc());
+    let before = l.revision();
+    let out = l.apply_changes(
+        pending(&["a.txt", "z.txt"]),
+        true,
+        &mut present(&[("z.txt", 1)]),
+    );
+    assert_eq!(
+        out,
+        SyncOutcome {
+            revision: before + 1,
+            total: 2,
+            applied: 2,
+            full_reason: None
+        }
+    );
+    assert_eq!(visible_names(&l), ["b.txt", "z.txt"]);
+    assert_consistent(&l);
+}
+
+#[test]
+fn duplicate_and_reordered_names_give_the_same_listing() {
+    let rows = [("a", 1), ("b", 2), ("c", 3), ("d", 4)];
+    let after = [("b", 9), ("e", 1), ("f", 5)];
+    let mut first = listing(&rows, name_asc());
+    let mut second = listing(&rows, name_asc());
+    let before = first.revision();
+    let p1 = pending(&["a", "b", "e", "f", "a", "b"]);
+    let p2 = pending(&["f", "f", "e", "b", "a"]);
+    assert_eq!(p1.len(), 4);
+    assert_eq!(p2.len(), 4);
+    first.apply_changes(p1, true, &mut present(&after));
+    second.apply_changes(p2, true, &mut present(&after));
+    assert_eq!(visible_names(&first), visible_names(&second));
+    assert_eq!(visible_names(&first), ["b", "c", "d", "e", "f"]);
+    assert_eq!(first.revision(), before + 1);
+    assert_eq!(second.revision(), before + 1);
+    // The same changes again find nothing new: no revision bump.
+    let again = first.apply_changes(pending(&["e", "a", "b", "f"]), true, &mut present(&after));
+    assert_eq!((again.applied, again.revision), (0, before + 1));
+    assert_eq!(visible_names(&first), ["b", "c", "d", "e", "f"]);
+    assert_consistent(&first);
+}
+
+#[test]
+fn rename_out_of_the_filter_hides_the_row() {
+    let mut l = listing(&[("b.txt", 1)], filtered("b"));
+    assert_eq!(visible_names(&l), ["b.txt"]);
+    let out = l.apply_changes(
+        pending(&["b.txt", "z.txt"]),
+        true,
+        &mut present(&[("z.txt", 1)]),
+    );
+    assert_eq!(visible_names(&l), Vec::<String>::new());
+    assert_eq!((out.total, out.full_reason), (0, None));
+    assert_eq!(l.entries.len(), 1);
+    assert_consistent(&l);
+}
+
+#[test]
+fn rename_into_the_filter_shows_the_row() {
+    let mut l = listing(&[("a.txt", 1)], filtered("b"));
+    assert!(visible_names(&l).is_empty());
+    let out = l.apply_changes(
+        pending(&["a.txt", "b2.txt"]),
+        true,
+        &mut present(&[("b2.txt", 1)]),
+    );
+    assert_eq!(visible_names(&l), ["b2.txt"]);
+    assert_eq!((out.total, out.full_reason), (1, None));
+    assert_consistent(&l);
+}
+
+#[test]
+fn a_size_change_moves_the_row_when_sorted_by_size() {
+    let mut l = listing(&[("a", 1), ("b", 2), ("c", 3)], size_asc());
+    l.apply_changes(pending(&["a"]), true, &mut present(&[("a", 10)]));
+    assert_eq!(visible_names(&l), ["b", "c", "a"]);
+    assert_consistent(&l);
+}
+
+#[test]
+fn removing_many_keeps_every_visible_index_valid() {
+    let names: Vec<String> = (0..1_000).map(|i| format!("f{i:04}")).collect();
+    let rows: Vec<(&str, u64)> = names.iter().map(|n| (n.as_str(), 1)).collect();
+    let mut l = listing(&rows, name_asc());
+    let even: Vec<&str> = names.iter().step_by(2).map(String::as_str).collect();
+    let out = l.apply_changes(pending(&even), true, &mut absent());
+    assert_eq!((out.applied, out.total), (500, 500));
+    assert_eq!(l.visible.len(), 500);
+    assert_eq!(l.entries.len(), 500);
+    assert!(l.visible.iter().all(|i| *i < l.entries.len()));
+    let expected: Vec<String> = names.iter().skip(1).step_by(2).cloned().collect();
+    assert_eq!(visible_names(&l), expected);
+    assert_consistent(&l);
+}
+
+#[test]
+fn overflow_discards_names_and_requires_full() {
+    let mut l = listing(&[("a", 1)], name_asc());
+    let before = l.revision();
+    let mut p = pending(&["b"]);
+    p.mark_overflow();
+    assert_eq!(p.len(), 0);
+    assert!(!p.is_empty());
+    let out = l.apply_changes(p, true, &mut present(&[("b", 1)]));
+    assert_eq!(
+        (out.applied, out.full_reason, out.revision),
+        (0, Some(FullReason::Overflow), before)
+    );
+    assert_eq!(visible_names(&l), ["a"]);
+}
+
+#[test]
+fn pending_over_4096_names_requires_full() {
+    let mut p = PendingChanges::default();
+    for i in 0..4_097 {
+        p.record(OsStr::new(&format!("f{i:05}")));
+    }
+    assert_eq!(p.len(), 0);
+    assert!(!p.is_empty());
+    // Later names are ignored once the limit is reached.
+    p.record(OsStr::new("late"));
+    assert_eq!(p.len(), 0);
+    let out = listing(&[], name_asc()).apply_changes(p, true, &mut absent());
+    assert_eq!(out.full_reason, Some(FullReason::PendingLimit));
+}
+
+#[test]
+fn exactly_4096_names_stay_pending() {
+    let mut p = PendingChanges::default();
+    for i in 0..4_096 {
+        p.record(OsStr::new(&format!("f{i:05}")));
+    }
+    assert_eq!(p.len(), 4_096);
+    let out = listing(&[], name_asc()).apply_changes(p, true, &mut absent());
+    assert_eq!(out.full_reason, Some(FullReason::TooMany));
+}
+
+#[test]
+fn pending_over_1_mib_requires_full() {
+    let mut p = PendingChanges::default();
+    let stem = "가".repeat(250);
+    for i in 0..1_400 {
+        let name = format!("{stem}{i:05}");
+        assert_eq!(name.chars().count(), 255);
+        p.record(OsStr::new(&name));
+    }
+    assert_eq!(p.len(), 0);
+    assert!(!p.is_empty());
+    let out = listing(&[], name_asc()).apply_changes(p, true, &mut absent());
+    assert_eq!(out.full_reason, Some(FullReason::PendingLimit));
+}
+
+#[test]
+fn a_failed_recheck_applies_nothing() {
+    let mut l = listing(&[("a", 1), ("b", 1)], name_asc());
+    let before = l.revision();
+    let mut recheck = |name: &OsStr| {
+        if name == "b" {
+            Recheck::Failed
+        } else {
+            Recheck::Absent
+        }
+    };
+    let out = l.apply_changes(pending(&["a", "b"]), true, &mut recheck);
+    assert_eq!(
+        (out.applied, out.full_reason, out.revision, out.total),
+        (0, Some(FullReason::TrackerFailed), before, 2)
+    );
+    assert_eq!(visible_names(&l), ["a", "b"]);
+}
+
+#[test]
+fn more_than_2000_changes_require_full() {
+    let mut p = PendingChanges::default();
+    for i in 0..2_001 {
+        p.record(OsStr::new(&format!("f{i:05}")));
+    }
+    let mut called = false;
+    let out = listing(&[], name_asc()).apply_changes(p, true, &mut |_: &OsStr| {
+        called = true;
+        Recheck::Absent
+    });
+    assert_eq!(out.full_reason, Some(FullReason::TooMany));
+    assert!(!called, "too many changes are refused before any recheck");
+}
+
+#[test]
+fn exactly_2000_changes_are_applied() {
+    let names: Vec<String> = (0..2_000).map(|i| format!("f{i:05}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut l = listing(&[], name_asc());
+    let out = l.apply_changes(pending(&refs), true, &mut |name: &OsStr| {
+        Recheck::Present(file(&name.to_string_lossy(), 1))
+    });
+    assert_eq!(
+        (out.applied, out.total, out.full_reason),
+        (2_000, 2_000, None)
+    );
+    assert_eq!(visible_names(&l), names);
+    assert_consistent(&l);
+}
+
+#[test]
+fn capped_listing_requires_full() {
+    let mut l = listing(&[("a", 1)], name_asc());
+    l.cap_reason = Some("entry_limit");
+    let before = l.revision();
+    let out = l.apply_changes(pending(&["b"]), true, &mut present(&[("b", 1)]));
+    assert_eq!(
+        (out.applied, out.full_reason, out.revision),
+        (0, Some(FullReason::Capped), before)
+    );
+    assert_eq!(visible_names(&l), ["a"]);
+}
+
+#[test]
+fn root_change_applies_nothing() {
+    let mut l = listing(&[("a", 1), ("b", 1)], name_asc());
+    let before = l.revision();
+    let mut called = false;
+    let out = l.apply_changes(pending(&["a", "b"]), false, &mut |_: &OsStr| {
+        called = true;
+        Recheck::Absent
+    });
+    assert_eq!(
+        (out.applied, out.full_reason, out.revision, out.total),
+        (0, Some(FullReason::RootChanged), before, 2)
+    );
+    assert!(!called);
+    assert_eq!(visible_names(&l), ["a", "b"]);
+}
+
+#[test]
+fn root_change_wins_over_overflow() {
+    let mut l = listing(&[("a", 1)], name_asc());
+    let mut p = PendingChanges::default();
+    p.mark_overflow();
+    let out = l.apply_changes(p, false, &mut absent());
+    assert_eq!(out.full_reason, Some(FullReason::RootChanged));
+}
+
+#[test]
+fn a_short_name_alias_requires_full() {
+    let mut l = listing(&[("a.txt", 1)], name_asc());
+    let before = l.revision();
+    let out = l.apply_changes(
+        pending(&["LONGNA~1.TXT"]),
+        true,
+        &mut present(&[("LONGNA~1.TXT", 1)]),
+    );
+    assert_eq!(
+        (out.applied, out.full_reason, out.revision),
+        (0, Some(FullReason::ShortName), before)
+    );
+    assert_eq!(visible_names(&l), ["a.txt"]);
+}
+
+#[test]
+fn a_long_new_name_with_a_tilde_is_applied() {
+    let mut l = listing(&[("a.txt", 1)], name_asc());
+    let out = l.apply_changes(
+        pending(&["notes~backup.txt"]),
+        true,
+        &mut present(&[("notes~backup.txt", 1)]),
+    );
+    assert_eq!((out.applied, out.full_reason), (1, None));
+    assert_eq!(visible_names(&l), ["a.txt", "notes~backup.txt"]);
+}
+
+#[test]
+fn a_known_name_with_a_tilde_is_applied() {
+    let mut l = listing(&[("a~1.txt", 1), ("b.txt", 1)], size_asc());
+    let out = l.apply_changes(pending(&["a~1.txt"]), true, &mut present(&[("a~1.txt", 5)]));
+    assert_eq!((out.applied, out.full_reason), (1, None));
+    assert_eq!(visible_names(&l), ["b.txt", "a~1.txt"]);
+    let out = l.apply_changes(pending(&["a~1.txt"]), true, &mut absent());
+    assert_eq!((out.applied, out.full_reason), (1, None));
+    assert_eq!(visible_names(&l), ["b.txt"]);
+}
+
+#[test]
+fn adding_past_max_entries_requires_full() {
+    let names: Vec<String> = (0..MAX_ENTRIES).map(|i| format!("{i:06}")).collect();
+    let mut l = build(names.iter().map(|n| file(n, 1)).collect(), name_asc());
+    assert_eq!(l.entries.len(), MAX_ENTRIES);
+    let before = l.revision();
+    let out = l.apply_changes(pending(&["new"]), true, &mut present(&[("new", 1)]));
+    assert_eq!(
+        (out.applied, out.full_reason, out.revision, out.total),
+        (0, Some(FullReason::Capped), before, MAX_ENTRIES)
+    );
+    assert_eq!(l.visible.len(), MAX_ENTRIES);
+    // Removing one and adding one in the same sync stays within the limit.
+    let out = l.apply_changes(
+        pending(&["000000", "new"]),
+        true,
+        &mut present(&[("new", 1)]),
+    );
+    assert_eq!((out.applied, out.full_reason), (2, None));
+    assert_eq!(l.entries.len(), MAX_ENTRIES);
+    assert_eq!(
+        l.visible.last().map(|i| &*l.entries[*i].name),
+        Some(OsStr::new("new"))
+    );
+}
+
+#[test]
+fn a_change_whose_entry_exceeds_the_wire_budget_requires_full() {
+    let mut l = listing(&[("a", 1)], name_asc());
+    let long = "x".repeat(MAX_ENTRY_ID);
+    let out = l.apply_changes(pending(&[&long]), true, &mut present(&[(&long, 1)]));
+    assert_eq!(out.full_reason, Some(FullReason::Capped));
+    assert_eq!(visible_names(&l), ["a"]);
+}
+
+fn notification(next: u32, action: u32, name: &str) -> Vec<u8> {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let mut record = Vec::new();
+    record.extend_from_slice(&next.to_le_bytes());
+    record.extend_from_slice(&action.to_le_bytes());
+    record.extend_from_slice(&u32::try_from(units.len() * 2).unwrap().to_le_bytes());
+    for unit in units {
+        record.extend_from_slice(&unit.to_le_bytes());
+    }
+    record
+}
+
+fn chain(records: &[(u32, &str)]) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    for (index, (action, name)) in records.iter().enumerate() {
+        let mut record = notification(0, *action, name);
+        while !record.len().is_multiple_of(4) {
+            record.push(0);
+        }
+        if index + 1 < records.len() {
+            let next = u32::try_from(record.len()).unwrap();
+            record[..4].copy_from_slice(&next.to_le_bytes());
+        }
+        buffer.extend_from_slice(&record);
+    }
+    buffer
+}
+
+fn pending_names(pending: &PendingChanges) -> Vec<String> {
+    let mut names: Vec<String> = pending
+        .names
+        .iter()
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn notifications_parse_names_and_both_rename_halves() {
+    // FILE_ACTION_ADDED = 1, RENAMED_OLD_NAME = 4, RENAMED_NEW_NAME = 5.
+    let buffer = chain(&[(1, "a"), (4, "b"), (5, "c"), (3, "한글.txt")]);
+    let mut p = PendingChanges::default();
+    parse_notifications(&buffer, &mut p);
+    assert!(!p.overflow && !p.limit);
+    assert_eq!(pending_names(&p), ["a", "b", "c", "한글.txt"]);
+    assert_eq!(p.bytes, 3 + "한글.txt".len());
+}
+
+#[test]
+fn zero_byte_completion_marks_overflow() {
+    let mut p = PendingChanges::default();
+    parse_notifications(&[], &mut p);
+    assert!(!p.is_empty());
+    assert!(p.overflow);
+}
+
+#[test]
+fn a_truncated_record_marks_overflow() {
+    let mut buffer = chain(&[(1, "a"), (1, "b")]);
+    // Point the first record's next offset past the buffer end.
+    buffer[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut p = PendingChanges::default();
+    parse_notifications(&buffer, &mut p);
+    assert!(p.overflow);
+    assert_eq!(p.len(), 0);
+
+    // Records of 16 and 12 + 6 bytes: every cut before the second name ends.
+    let whole = chain(&[(1, "a"), (1, "bcd")]);
+    for cut in 1..34 {
+        let mut p = PendingChanges::default();
+        parse_notifications(&whole[..cut], &mut p);
+        assert!(p.overflow, "cut at {cut}");
+    }
+    let mut p = PendingChanges::default();
+    parse_notifications(&whole[..34], &mut p);
+    assert_eq!(
+        (p.overflow, pending_names(&p)),
+        (false, vec!["a".into(), "bcd".into()])
+    );
+
+    // A name length running past the end, an odd length and a path separator.
+    for bad in [
+        {
+            let mut r = notification(0, 1, "a");
+            r[8..12].copy_from_slice(&100_u32.to_le_bytes());
+            r
+        },
+        {
+            let mut r = notification(0, 1, "ab");
+            r[8..12].copy_from_slice(&3_u32.to_le_bytes());
+            r
+        },
+        notification(0, 1, ""),
+        notification(0, 1, "sub\\x"),
+        notification(0, 1, "sub/x"),
+    ] {
+        let mut p = PendingChanges::default();
+        parse_notifications(&bad, &mut p);
+        assert!(p.overflow);
+    }
+}
+
+#[test]
+fn overflow_and_limit_ignore_later_names() {
+    let mut p = pending(&["a"]);
+    p.mark_overflow();
+    p.record(OsStr::new("b"));
+    assert_eq!(p.len(), 0);
+    assert!(p.overflow);
+    let empty = PendingChanges::default();
+    assert!(empty.is_empty());
+    assert!(!pending(&["a"]).is_empty());
+}
+
+#[test]
+fn from_metadata_matches_the_directory_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file.txt"), b"hello").unwrap();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    for item in std::fs::read_dir(dir.path()).unwrap() {
+        let item = item.unwrap();
+        let listed = StoredEntry::from_dir_entry(&item);
+        let metadata = std::fs::symlink_metadata(item.path()).unwrap();
+        let rechecked = StoredEntry::from_metadata(&item.file_name(), &metadata);
+        assert_eq!(listed.name, rechecked.name);
+        assert_eq!(listed.kind, rechecked.kind);
+        assert_eq!(listed.size_bytes, rechecked.size_bytes);
+        assert_eq!(listed.modified_at_ms, rechecked.modified_at_ms);
+    }
+}
+
+// --- Property check: incremental application equals a fresh build. ---
+
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Row {
+    kind: EntryKind,
+    size: u64,
+    modified: i64,
+}
+
+const POOL: &[&str] = &[
+    "a",
+    "A2",
+    "a10",
+    "b.txt",
+    "B.TXT.bak",
+    "c.rs",
+    "file1",
+    "file01",
+    "file2",
+    "file10",
+    "zeta",
+    "Ünïcode",
+    "é1",
+    "É2",
+    "한글",
+    "한글2.txt",
+    "readme.md",
+    "Makefile",
+    ".hidden",
+    "data_1.csv",
+    "data_10.csv",
+    "photo.JPG",
+    "photo.jpg2",
+    "noext",
+    "Z",
+    "1",
+    "01",
+    "001x",
+    "ab1cd",
+    "AB1CD2",
+    "mixed.Tar.GZ",
+];
+
+fn row_entry(name: &str, row: Row) -> StoredEntry {
+    StoredEntry {
+        name: OsStr::new(name).into(),
+        kind: row.kind,
+        modified_at_ms: row.modified,
+        size_bytes: row.size,
+    }
+}
+
+fn random_row(rng: &mut Lcg) -> Row {
+    let kind = match rng.below(5) {
+        0 => EntryKind::Folder,
+        1 => EntryKind::Link,
+        _ => EntryKind::File,
+    };
+    let size = if kind == EntryKind::File && rng.below(6) != 0 {
+        rng.below(8)
+    } else {
+        u64::MAX
+    };
+    let modified = if rng.below(6) == 0 {
+        UNKNOWN_MODIFIED_AT_MS
+    } else {
+        i64::try_from(rng.below(5)).unwrap()
+    };
+    Row {
+        kind,
+        size,
+        modified,
+    }
+}
+
+fn fresh(state: &BTreeMap<&'static str, Row>, view: &ListingView) -> Listing {
+    build(
+        state.iter().map(|(n, r)| row_entry(n, *r)).collect(),
+        view.clone(),
+    )
+}
+
+#[test]
+fn applying_changes_matches_a_fresh_listing() {
+    let views = [
+        name_asc(),
+        ListingView {
+            direction: SortDirection::Desc,
+            ..name_asc()
+        },
+        size_asc(),
+        ListingView {
+            sort: SortColumn::Size,
+            direction: SortDirection::Desc,
+            folders_first: true,
+            filter: String::new(),
+        },
+        ListingView {
+            sort: SortColumn::Modified,
+            ..name_asc()
+        },
+        ListingView {
+            sort: SortColumn::Type,
+            folders_first: true,
+            ..name_asc()
+        },
+        filtered("a"),
+        filtered("1"),
+        ListingView {
+            sort: SortColumn::Size,
+            filter: "é".into(),
+            ..name_asc()
+        },
+        ListingView {
+            direction: SortDirection::Desc,
+            filter: "TXT".into(),
+            ..name_asc()
+        },
+    ];
+    let mut rng = Lcg(0x5eed_1234_abcd_0042);
+    for round in 0..300 {
+        let view = &views[round % views.len()];
+        let mut state: BTreeMap<&'static str, Row> = BTreeMap::new();
+        for name in POOL {
+            if rng.below(2) == 0 {
+                state.insert(name, random_row(&mut rng));
+            }
+        }
+        let mut listing = fresh(&state, view);
+        for step in 0..4 {
+            let mut touched: Vec<&'static str> = Vec::new();
+            for _ in 0..rng.below(9) {
+                let name = POOL[usize::try_from(rng.below(POOL.len() as u64)).unwrap()];
+                match rng.below(4) {
+                    // add or replace
+                    0 => {
+                        state.insert(name, random_row(&mut rng));
+                        touched.push(name);
+                    }
+                    // remove
+                    1 => {
+                        state.remove(name);
+                        touched.push(name);
+                    }
+                    // rename to another pool name
+                    2 => {
+                        let to = POOL[usize::try_from(rng.below(POOL.len() as u64)).unwrap()];
+                        if let Some(row) = state.remove(name) {
+                            state.insert(to, row);
+                        }
+                        touched.push(name);
+                        touched.push(to);
+                    }
+                    // size or time change in place
+                    _ => {
+                        if let Some(row) = state.get_mut(name) {
+                            if row.kind == EntryKind::File {
+                                row.size = rng.below(8);
+                            }
+                            row.modified = i64::try_from(rng.below(5)).unwrap();
+                        }
+                        touched.push(name);
+                    }
+                }
+            }
+            // Some notifications name a file whose final state is unchanged.
+            if rng.below(3) == 0 {
+                touched.push(POOL[usize::try_from(rng.below(POOL.len() as u64)).unwrap()]);
+            }
+            let before_names = visible_names(&listing);
+            let before_revision = listing.revision();
+            let mut pending = PendingChanges::default();
+            for name in &touched {
+                pending.record(OsStr::new(name));
+            }
+            let snapshot = state.clone();
+            let out = listing.apply_changes(pending, true, &mut |name: &OsStr| {
+                let name = name.to_str().unwrap();
+                snapshot
+                    .get_key_value(name)
+                    .map_or(Recheck::Absent, |(n, r)| Recheck::Present(row_entry(n, *r)))
+            });
+            let expected = fresh(&state, view);
+            let context = format!("round {round} step {step} view {view:?} touched {touched:?}");
+            assert_eq!(out.full_reason, None, "{context}");
+            assert_eq!(
+                visible_names(&listing),
+                visible_names(&expected),
+                "{context}"
+            );
+            assert_eq!(out.total, expected.visible.len(), "{context}");
+            assert_eq!(listing.name_bytes, expected.name_bytes, "{context}");
+            assert_eq!(listing.entries.len(), expected.entries.len(), "{context}");
+            assert_consistent(&listing);
+            if out.applied == 0 {
+                assert_eq!(out.revision, before_revision, "{context}");
+                assert_eq!(visible_names(&listing), before_names, "{context}");
+            } else {
+                assert_eq!(out.revision, before_revision + 1, "{context}");
+            }
+        }
+    }
+}

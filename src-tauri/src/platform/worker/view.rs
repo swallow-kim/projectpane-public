@@ -60,7 +60,7 @@ impl Listing {
     }
 }
 
-fn compare(a: &StoredEntry, b: &StoredEntry, view: &ListingView) -> Ordering {
+pub(super) fn compare(a: &StoredEntry, b: &StoredEntry, view: &ListingView) -> Ordering {
     if view.folders_first {
         let folders = (b.kind == EntryKind::Folder).cmp(&(a.kind == EntryKind::Folder));
         if folders != Ordering::Equal {
