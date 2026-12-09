@@ -11,6 +11,8 @@ mod activation;
 mod changes;
 mod entry;
 mod native_id;
+#[cfg(windows)]
+mod tracker;
 mod view;
 mod wire;
 use entry::StoredEntry;
