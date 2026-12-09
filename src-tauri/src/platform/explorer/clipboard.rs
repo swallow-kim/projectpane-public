@@ -186,6 +186,7 @@ fn current_sequence() -> Result<u32, Fault> {
     sequence_or_denied(unsafe { GetClipboardSequenceNumber() })
 }
 
+// The number can still advance after this returns (observed); it is not the final clipboard number.
 fn publish(paths: &[String], marker: &str, intent: DropIntent) -> Result<u32, Fault> {
     if !valid_marker(marker) {
         return Err(Fault::new(FaultCode::InvalidRequest));
@@ -396,32 +397,28 @@ mod tests {
     #[test]
     #[ignore = "real clipboard: controller only"]
     fn real_clipboard_copy_round_trip_reports_marker_files_and_copy_intent() {
+        // The number can advance after a publish returns, so only its order is checked.
+        fn check(label: &str, published: u32, files: bool, intent: DropIntent) {
+            let state = read_state().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let settled = read_state().unwrap();
+            println!(
+                "{label}: published={published} read={} after_300ms={}",
+                state.sequence, settled.sequence
+            );
+            assert_eq!(state.marker.as_deref(), Some(MARKER));
+            assert_eq!(state.files, files);
+            assert_eq!(state.intent, intent);
+            assert!(state.sequence >= published);
+        }
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.txt");
         std::fs::write(&file, b"x").unwrap();
-        let sequence = publish_copy(vec![file.to_string_lossy().into_owned()], MARKER).unwrap();
-        let state = read_state().unwrap();
-        assert_eq!(
-            state,
-            ClipboardState {
-                sequence,
-                marker: Some(MARKER.to_owned()),
-                files: true,
-                intent: DropIntent::Copy,
-            }
-        );
+        let published = publish_copy(vec![file.to_string_lossy().into_owned()], MARKER).unwrap();
+        check("copy", published, true, DropIntent::Copy);
 
-        let sequence = publish_cut_marker(MARKER).unwrap();
-        let state = read_state().unwrap();
-        assert_eq!(
-            state,
-            ClipboardState {
-                sequence,
-                marker: Some(MARKER.to_owned()),
-                files: false,
-                intent: DropIntent::Unspecified,
-            }
-        );
+        let published = publish_cut_marker(MARKER).unwrap();
+        check("cut", published, false, DropIntent::Unspecified);
     }
 
     #[test]
