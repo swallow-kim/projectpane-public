@@ -180,8 +180,9 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         if (sequenceBefore === null) return;
         copyCount.current = copied.count;
         const transfer = { token: copied.id, mode: 'copy' as const, count: copied.count };
-        keepRecord({ transfer, marker: newClipboardMarker(), windows: { kind: 'not_written', sequenceBefore } }, copied.id);
-        open({ kind: 'copy', root: '', destination: '', selection: null, transfer, copyFallbackCode: toFaultCode(failure) });
+        const fallbackCode = toFaultCode(failure);
+        keepRecord({ transfer, fallbackCode, marker: newClipboardMarker(), windows: { kind: 'not_written', sequenceBefore } }, copied.id);
+        open({ kind: 'copy', root: '', destination: '', selection: null, transfer, copyFallbackCode: fallbackCode });
         return;
       }
       const { result, copyFallback } = collected;
@@ -305,6 +306,8 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         if (record.transfer.mode === 'move') open({ kind: 'move', root, selection: null, transfer: record.transfer, copyFallback: record.copyFallback });
         else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root); }
       } else if (source === 'cut_expired') {
+        // A cut that was switched to a copy is confirmed every time it is pasted.
+        else if (record.fallbackCode) open({ kind: 'copy', root, destination: root, selection: null, transfer: record.transfer, copyFallbackCode: record.fallbackCode });
         dropRecord();
         setError(() => t("Windows 클립보드가 바뀌어 앱 잘라내기를 취소했습니다. Ctrl+V를 다시 누르면 Windows에서 붙여넣습니다.", "The Windows clipboard changed, so the in-app cut was cancelled. Press Ctrl+V again to paste from Windows."));
       } else if (source === 'windows_copy' || source === 'windows_cut') {

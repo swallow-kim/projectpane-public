@@ -7,6 +7,8 @@ export type WindowsWrite =
 export type ClipboardRecord = {
   readonly transfer: TransferPreview;
   readonly copyFallback?: TransferPreview;
+  /** Set when a cut was switched to a copy: pasting it always asks first. */
+  readonly fallbackCode?: string;
   readonly marker: string;
   readonly windows: WindowsWrite;
 };

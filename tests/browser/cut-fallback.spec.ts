@@ -31,6 +31,24 @@ test('large cut opens an explicit copy dialog, never moves, and can cancel witho
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
 });
 
+test('a large cut that became a copy asks again on paste after the dialog was cancelled', async ({ page }) => {
+  await setup(page, 1025);
+  await list(page).press('Control+a');
+  await expect(page.locator('[data-pane="0"] .selection-status')).toContainText('1,025');
+  await list(page).press('Control+x');
+  const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
+  await expect(dialog.getByRole('alert')).toContainText('원본은 그대로 남습니다');
+  await dialog.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await list(page).press('Control+v');
+  await expect(dialog.getByRole('alert')).toContainText('원본은 그대로 남습니다');
+  expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
+  await dialog.getByRole('button', { name: '복사', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(await calls(page, 'begin_copy_job')).toHaveLength(1);
+  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
+});
+
 test('unsupported cut capture switches to copy with reason and chosen destination', async ({ page }) => {
   await setup(page);
   await page.evaluate(() => { Reflect.set(window, 'cutFailureCommand', 'capture_transfer'); Reflect.set(window, 'cutFailureCode', 'unsupported_provider'); });
