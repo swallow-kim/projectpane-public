@@ -276,11 +276,23 @@ pub(crate) fn read_intent(object: &IDataObject) -> Result<DropIntent, Fault> {
     let bytes: [u8; 4] = bytes
         .try_into()
         .map_err(|_| Fault::new(FaultCode::InvalidRequest))?;
-    match u32::from_le_bytes(bytes) {
-        1 => Ok(DropIntent::Copy),
-        2 => Ok(DropIntent::Move),
-        4 => Ok(DropIntent::Link),
-        _ => Err(Fault::new(FaultCode::InvalidRequest)),
+    intent_from_effect(u32::from_le_bytes(bytes))
+}
+
+/// Reads the effect as DROPEFFECT flags: File Explorer's copy offers COPY|LINK.
+/// A source that allows copy is copied; the app never signals a move back.
+fn intent_from_effect(effect: u32) -> Result<DropIntent, Fault> {
+    const COPY: u32 = 1;
+    const MOVE: u32 = 2;
+    const LINK: u32 = 4;
+    if effect == 0 || effect & !(COPY | MOVE | LINK) != 0 {
+        Err(Fault::new(FaultCode::InvalidRequest))
+    } else if effect & COPY != 0 {
+        Ok(DropIntent::Copy)
+    } else if effect & MOVE != 0 {
+        Ok(DropIntent::Move)
+    } else {
+        Ok(DropIntent::Link)
     }
 }
 
@@ -472,11 +484,43 @@ mod tests {
     fn read_intent_rejects_a_short_or_unknown_effect() {
         let _ole = OleApartment::new().unwrap();
         let effect = preferred_drop_effect().unwrap();
-        for bytes in [&[1u8, 0][..], &3u32.to_le_bytes()[..]] {
+        for bytes in [
+            &[1u8, 0][..],
+            &0u32.to_le_bytes()[..],
+            &8u32.to_le_bytes()[..],
+        ] {
             let object = transfer_object(&[], MARKER, DropIntent::Unspecified).unwrap();
             set_bytes(&object, effect, bytes).unwrap();
             assert_eq!(
                 read_intent(&object).unwrap_err().code,
+                FaultCode::InvalidRequest
+            );
+        }
+    }
+
+    #[test]
+    fn read_intent_reads_the_effect_as_flags() {
+        let _ole = OleApartment::new().unwrap();
+        let effect = preferred_drop_effect().unwrap();
+        for (value, intent) in [
+            (5u32, DropIntent::Copy),
+            (3, DropIntent::Copy),
+            (7, DropIntent::Copy),
+            (6, DropIntent::Move),
+            (2, DropIntent::Move),
+            (4, DropIntent::Link),
+        ] {
+            let object = transfer_object(&[], MARKER, DropIntent::Unspecified).unwrap();
+            set_bytes(&object, effect, &value.to_le_bytes()).unwrap();
+            assert_eq!(read_intent(&object).unwrap(), intent, "effect {value}");
+        }
+    }
+
+    #[test]
+    fn intent_from_effect_rejects_zero_and_unknown_bits() {
+        for value in [0u32, 8, 9, 0x8000_0001] {
+            assert_eq!(
+                intent_from_effect(value).unwrap_err().code,
                 FaultCode::InvalidRequest
             );
         }
