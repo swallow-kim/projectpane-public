@@ -288,6 +288,8 @@ fn take_prepared(key: Option<u64>, paths: &[String]) -> Option<Parked> {
 
 /// `prepare` on the host thread. A show asked for after this job was queued
 /// runs right behind it and builds its own menu, so this one builds nothing.
+/// A fresh menu kept for the same key and paths stays as it is: building it
+/// again would only run the Shell extensions again.
 fn prepare_here(
     showing: &AtomicUsize,
     key: u64,
@@ -296,6 +298,14 @@ fn prepare_here(
 ) -> Result<(), Fault> {
     if showing.load(Ordering::Acquire) > 0 {
         return Err(Fault::new(FaultCode::Busy));
+    }
+    let kept = PREPARED.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|prepared| {
+            prepared.key == key && prepared.paths == paths && Instant::now() < prepared.expires
+        })
+    });
+    if kept {
+        return Ok(());
     }
     discard_prepared();
     let menu = context_menu::prepare(&paths)?;
@@ -589,6 +599,28 @@ mod tests {
         assert_eq!(busy.unwrap_err().code, FaultCode::Busy);
         assert_eq!(builds(&host), 1);
         assert!(take(&host, KEY, &[path]));
+    }
+
+    #[test]
+    fn a_second_prepare_for_the_same_selection_keeps_the_fresh_menu() {
+        let (root, first) = fixture();
+        let second = sibling(&root);
+        let host = ShellMenuHost::new();
+        host.prepare(KEY, vec![first.clone()]).unwrap();
+        // The same key and paths while it is fresh: kept, no extension runs again.
+        host.prepare(KEY, vec![first.clone()]).unwrap();
+        assert_eq!(builds(&host), 1);
+        assert!(take(&host, KEY, std::slice::from_ref(&first)));
+        // Another key builds again.
+        host.prepare(KEY, vec![first.clone()]).unwrap();
+        host.prepare(OTHER_KEY, vec![first.clone()]).unwrap();
+        assert_eq!(builds(&host), 3);
+        assert!(take(&host, OTHER_KEY, std::slice::from_ref(&first)));
+        // So does the same key with other paths.
+        host.prepare(KEY, vec![first]).unwrap();
+        host.prepare(KEY, vec![second.clone()]).unwrap();
+        assert_eq!(builds(&host), 5);
+        assert!(take(&host, KEY, &[second]));
     }
 
     #[test]
