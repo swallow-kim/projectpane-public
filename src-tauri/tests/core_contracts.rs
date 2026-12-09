@@ -179,6 +179,7 @@ async fn invalid_inputs_are_rejected_before_worker_spawn_or_filesystem_access() 
         assert_eq!(
             Listing::default()
                 .handle(Request::Open {
+                    track_changes: false,
                     path,
                     view: Default::default()
                 })

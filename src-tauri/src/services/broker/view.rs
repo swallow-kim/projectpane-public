@@ -34,7 +34,8 @@ impl Broker {
             WorkerResponse::Batch(_)
             | WorkerResponse::Target(_)
             | WorkerResponse::Targets(_)
-            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError)),
+            | WorkerResponse::Found(_)
+            | WorkerResponse::Synced(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 
@@ -96,7 +97,8 @@ impl Broker {
             WorkerResponse::Batch(_)
             | WorkerResponse::Located(_)
             | WorkerResponse::Targets(_)
-            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError)),
+            | WorkerResponse::Found(_)
+            | WorkerResponse::Synced(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 

@@ -43,7 +43,8 @@ pub fn run() {
             | Request::Locate { .. }
             | Request::FindPrefix { .. }
             | Request::Activate { .. }
-            | Request::ActivateMany { .. } => panic!("unexpected fixture request"),
+            | Request::ActivateMany { .. }
+            | Request::Sync => panic!("unexpected fixture request"),
         };
         let batch: Result<Batch, Fault> = Ok(Batch {
             revision: 1,

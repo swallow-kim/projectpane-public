@@ -7,6 +7,9 @@ pub const BATCH_SIZE: usize = 256;
 pub const DISPLAY_PAGE_SIZE: usize = 64;
 pub const MAX_ENTRY_WIRE_BYTES: usize = (MAX_FRAME - 4096) / DISPLAY_PAGE_SIZE;
 pub const MAX_ENTRIES: usize = 100_000;
+pub const MAX_SYNC_CHANGES: usize = 2_000;
+pub const MAX_PENDING_NAMES: usize = 4_096;
+pub const MAX_PENDING_NAME_BYTES: usize = 1024 * 1024;
 pub const MAX_FRAME: usize = 256 * 1024;
 pub const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 
@@ -92,7 +95,8 @@ impl Batch {
             Request::Locate { .. }
             | Request::FindPrefix { .. }
             | Request::Activate { .. }
-            | Request::ActivateMany { .. } => false,
+            | Request::ActivateMany { .. }
+            | Request::Sync => false,
             Request::Advance => true,
             Request::Progress => self.entries.is_empty(),
             Request::Window { offset, limit } => {
@@ -140,7 +144,11 @@ pub enum Request {
         path: String,
         #[serde(default)]
         view: ListingView,
+        #[serde(default, rename = "trackChanges")]
+        track_changes: bool,
     },
+    /// Applies the changes the worker has gathered since the last sync.
+    Sync,
     SetView {
         view: ListingView,
     },

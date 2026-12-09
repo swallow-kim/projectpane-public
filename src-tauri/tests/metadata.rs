@@ -16,6 +16,7 @@ fn native_file_timestamp_is_serialized_in_milliseconds() {
     // When the worker enumerates it.
     let batch = Listing::default()
         .handle(Request::Open {
+            track_changes: false,
             view: Default::default(),
             path: root.path().to_string_lossy().into_owned(),
         })
@@ -53,6 +54,7 @@ fn native_folder_timestamp_keeps_folder_kind() {
 
     let batch = Listing::default()
         .handle(Request::Open {
+            track_changes: false,
             view: Default::default(),
             path: root.path().to_string_lossy().into_owned(),
         })
@@ -73,6 +75,7 @@ fn window_keeps_captured_timestamp_after_file_changes() {
         .unwrap();
     let mut listing = Listing::default();
     let open = || Request::Open {
+        track_changes: false,
         view: Default::default(),
         path: root.path().to_string_lossy().into_owned(),
     };
@@ -132,6 +135,7 @@ fn worker_wire_reports_native_timestamp() {
     serde_json::to_writer(
         &mut input,
         &Request::Open {
+            track_changes: false,
             view: Default::default(),
             path: root.path().to_string_lossy().into_owned(),
         },

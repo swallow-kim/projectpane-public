@@ -9,6 +9,7 @@ pub enum WorkerResponse {
     Target(ActivationTarget),
     Targets(Vec<ActivationTarget>),
     Found(PrefixMatch),
+    Synced(SyncOutcome),
 }
 
 impl WorkerResponse {
@@ -46,6 +47,14 @@ impl WorkerResponse {
                 }
                 Ok(())
             }
+            (Self::Synced(outcome), Request::Sync)
+                if outcome.revision > 0
+                    && outcome.revision <= 9_007_199_254_740_991
+                    && outcome.total <= MAX_ENTRIES
+                    && outcome.applied <= MAX_PENDING_NAMES =>
+            {
+                Ok(())
+            }
             _ => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
@@ -63,6 +72,84 @@ mod tests {
             prefix: "a".into(),
             after: None,
         }
+    }
+
+    #[test]
+    fn open_without_track_changes_defaults_to_false() {
+        let request: Request = serde_json::from_str(r#"{"kind":"open","path":"C:\\x"}"#).unwrap();
+        assert!(matches!(
+            request,
+            Request::Open {
+                track_changes: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn sync_outcome_survives_the_untagged_wire() {
+        let sent: Result<WorkerResponse, Fault> = Ok(WorkerResponse::Synced(SyncOutcome {
+            revision: 7,
+            total: 3,
+            applied: 2,
+            full_reason: None,
+        }));
+        assert!(matches!(
+            wire(&sent),
+            Ok(WorkerResponse::Synced(SyncOutcome {
+                revision: 7,
+                total: 3,
+                applied: 2,
+                full_reason: None
+            }))
+        ));
+        let full = Ok(WorkerResponse::Synced(SyncOutcome {
+            revision: 7,
+            total: 3,
+            applied: 0,
+            full_reason: Some(FullReason::RootChanged),
+        }));
+        assert!(matches!(
+            wire(&full),
+            Ok(WorkerResponse::Synced(SyncOutcome {
+                full_reason: Some(FullReason::RootChanged),
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn synced_is_valid_only_for_a_sync_request() {
+        let outcome = WorkerResponse::Synced(SyncOutcome {
+            revision: 1,
+            total: 0,
+            applied: 0,
+            full_reason: None,
+        });
+        assert!(outcome.validate(&Request::Sync).is_ok());
+        assert!(outcome.validate(&Request::Progress).is_err());
+        let zero = WorkerResponse::Synced(SyncOutcome {
+            revision: 0,
+            total: 0,
+            applied: 0,
+            full_reason: None,
+        });
+        assert!(zero.validate(&Request::Sync).is_err());
+        let over = WorkerResponse::Synced(SyncOutcome {
+            revision: 1,
+            total: MAX_ENTRIES + 1,
+            applied: 0,
+            full_reason: None,
+        });
+        assert!(over.validate(&Request::Sync).is_err());
+    }
+
+    #[test]
+    fn sync_limits_are_the_approved_values() {
+        assert_eq!(
+            (MAX_SYNC_CHANGES, MAX_PENDING_NAMES, MAX_PENDING_NAME_BYTES),
+            (2_000, 4_096, 1_048_576)
+        );
     }
 
     #[test]

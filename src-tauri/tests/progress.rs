@@ -19,6 +19,7 @@ fn progress_omits_discarded_entries_but_preserves_all_window_data() {
     let mut listing = Listing::default();
     let first = listing
         .handle(Request::Open {
+            track_changes: false,
             view: Default::default(),
             path: directory.path().to_string_lossy().into_owned(),
         })

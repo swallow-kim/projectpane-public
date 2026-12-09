@@ -39,7 +39,7 @@ pub struct Listing {
 impl Listing {
     pub fn handle(&mut self, request: Request) -> Result<Batch, Fault> {
         match request {
-            Request::Open { path, view } => {
+            Request::Open { path, view, .. } => {
                 view.validate()?;
                 let path = AbsolutePath::new(path)?;
                 *self = Self::default();
@@ -67,7 +67,8 @@ impl Listing {
             Request::Locate { .. }
             | Request::FindPrefix { .. }
             | Request::Activate { .. }
-            | Request::ActivateMany { .. } => Err(Fault::new(FaultCode::InvalidRequest)),
+            | Request::ActivateMany { .. }
+            | Request::Sync => Err(Fault::new(FaultCode::InvalidRequest)),
             Request::Window { offset, limit } => {
                 if limit == 0 || limit > BATCH_SIZE || offset > self.visible.len() {
                     return Err(Fault::new(FaultCode::InvalidRequest));

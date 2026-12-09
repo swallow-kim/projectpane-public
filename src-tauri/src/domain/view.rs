@@ -33,6 +33,42 @@ impl ListingView {
         Ok(())
     }
 }
+/// Why a sync could not apply the changes and the listing must be read again.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FullReason {
+    NotTracked,
+    Overflow,
+    PendingLimit,
+    TooMany,
+    Capped,
+    RootChanged,
+    ShortName,
+    TrackerFailed,
+}
+
+/// The worker's answer to a sync request.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncOutcome {
+    pub revision: u64,
+    pub total: usize,
+    pub applied: usize,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub full_reason: Option<FullReason>,
+}
+
+/// What the webview learns from a sync.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReply {
+    pub identity: Identity,
+    pub revision: u64,
+    pub total: usize,
+    pub applied: usize,
+    pub full_reason: Option<FullReason>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum SortColumn {

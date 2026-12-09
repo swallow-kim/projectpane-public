@@ -12,6 +12,7 @@ fn activation_batch_preserves_order_duplicates_first_error_and_snapshot() {
         .handle(Request::Open {
             path: root.path().to_str().unwrap().into(),
             view: ListingView::default(),
+            track_changes: false,
         })
         .unwrap();
     let ids: Vec<_> = open

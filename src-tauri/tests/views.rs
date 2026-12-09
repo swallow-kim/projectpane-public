@@ -11,6 +11,7 @@ fn view(sort: SortColumn, direction: SortDirection) -> ListingView {
 fn open(listing: &mut Listing, root: &std::path::Path) -> Batch {
     listing
         .handle(Request::Open {
+            track_changes: false,
             path: root.to_str().unwrap().into(),
             view: ListingView::default(),
         })

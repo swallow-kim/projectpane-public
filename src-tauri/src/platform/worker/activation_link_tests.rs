@@ -23,6 +23,7 @@ fn listed(root: &Path, name: &str) -> (Listing, String) {
         .handle(Request::Open {
             path: root.to_str().unwrap().into(),
             view: ListingView::default(),
+            track_changes: false,
         })
         .unwrap();
     assert!(batch.complete);

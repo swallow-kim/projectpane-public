@@ -49,6 +49,7 @@ fn changed_file_kind_and_links_are_not_dispatched_as_snapshot_files() {
     let mut listing = Listing::default();
     let open = listing
         .handle(Request::Open {
+            track_changes: false,
             path: root.path().to_str().unwrap().into(),
             view: ListingView::default(),
         })

@@ -133,6 +133,7 @@ async fn replies_must_match_progress_open_and_window_requests() {
         Request::Open {
             view: Default::default(),
             path: "unused".into(),
+            track_changes: false,
         },
     )
     .await;

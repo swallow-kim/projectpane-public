@@ -80,11 +80,13 @@ impl Claim<'_> {
     pub(crate) async fn open(
         mut self,
         view: ListingView,
+        track_changes: bool,
         deadline: Duration,
     ) -> Result<Reply, Failed> {
         let request = Request::Open {
             path: self.path,
             view,
+            track_changes,
         };
         match self
             .session
@@ -98,7 +100,8 @@ impl Claim<'_> {
             WorkerResponse::Located(_)
             | WorkerResponse::Target(_)
             | WorkerResponse::Targets(_)
-            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError).into()),
+            | WorkerResponse::Found(_)
+            | WorkerResponse::Synced(_) => Err(Fault::new(FaultCode::ProtocolError).into()),
         }
     }
 }
@@ -248,7 +251,8 @@ impl Session {
             WorkerResponse::Located(_)
             | WorkerResponse::Target(_)
             | WorkerResponse::Targets(_)
-            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError)),
+            | WorkerResponse::Found(_)
+            | WorkerResponse::Synced(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 

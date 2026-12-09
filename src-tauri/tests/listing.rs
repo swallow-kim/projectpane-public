@@ -325,6 +325,7 @@ fn find_prefix_follows_the_sorted_and_filtered_view() {
     let mut listing = Listing::default();
     let opened = listing
         .handle(Request::Open {
+            track_changes: false,
             path: dir.path().to_string_lossy().into(),
             view: ListingView {
                 sort: SortColumn::Name,
@@ -417,6 +418,7 @@ fn long_root_lists_100k_and_overflow_is_explicit() {
         }
         let mut batch = listing
             .handle(Request::Open {
+                track_changes: false,
                 view: Default::default(),
                 path: root.to_string_lossy().into(),
             })

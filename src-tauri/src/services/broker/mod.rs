@@ -114,7 +114,7 @@ impl Broker {
             match old.try_claim(identity.clone(), path.clone()) {
                 Some(claim) => {
                     self.put(identity.pane, &old)?;
-                    match claim.open(view.clone(), self.deadline).await {
+                    match claim.open(view.clone(), false, self.deadline).await {
                         // The idle worker died between listings: replace it once.
                         Err(failed) if failed.transport => {
                             old.stop().await;
@@ -139,7 +139,15 @@ impl Broker {
         self.spawned.fetch_add(1, Ordering::Relaxed);
         self.put(identity.pane, &session)?;
         let result = session
-            .exchange(&identity, Request::Open { path, view }, self.deadline)
+            .exchange(
+                &identity,
+                Request::Open {
+                    path,
+                    view,
+                    track_changes: false,
+                },
+                self.deadline,
+            )
             .await;
         self.settle(&identity, result).await
     }
