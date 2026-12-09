@@ -4,7 +4,7 @@
 
 Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝트별 폴더와 화면 구성을 저장하고 여러 폴더에서 기본 파일 작업을 수행합니다.
 
-현재 소스 버전은 **1.7.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 2026-12-08 게시한 [1.7.0 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.0)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
+현재 소스 버전은 **1.7.1**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. 1.7.1 릴리스를 게시하기 전까지 Windows x64 설치 파일과 SHA256은 2026-12-08 게시한 [1.7.0 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.0)에서 받습니다. 1.7.0의 서명·최종 패키지·공개 다운로드와 업데이트 feed는 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
 
 ## 기능
 
@@ -19,6 +19,12 @@ Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝�
 - 업데이트 버튼과 시작 후 하루 한 번 확인. 설치형은 사용자 선택으로 다운로드·서명 검증·설치·재시작하며, ZIP은 다운로드 안내만 제공합니다.
 
 자세한 동작과 단축키는 [사용·복구 안내](docs/user-guide.md), 기능별 변경은 [변경 내역](CHANGELOG.md)을 참고하세요.
+
+## 1.7.1 WSL로 다운로드 파일 복사
+
+ADS가 있는 파일·폴더를 ADS를 저장할 수 없는 대상(WSL 폴더, FAT32·exFAT 드라이브 등)으로 복사하면 멈추지 않고 ADS 없이 복사합니다. 인터넷에서 받은 파일에는 이런 스트림(Zone.Identifier)이 붙어 있어 지금까지 WSL로 복사할 수 없었습니다. 원본의 ADS는 그대로 두며 별도 파일을 만들지 않습니다.
+
+[1.7.1 검증 기록](docs/release-1.7.1-validation.md) (설치 파일·서명·업데이트 확인은 포함하지 않습니다).
 
 ## 1.7.0 삭제와 메뉴·탐색 개선
 
@@ -119,6 +125,6 @@ Windows 산출 경로는 src-tauri/target/release/bundle/nsis/입니다. 빌드�
 - [사용·복구 안내](docs/user-guide.md)
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
-- [의존성 목록](docs/dependency-licenses-1.7.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
+- [의존성 목록](docs/dependency-licenses-1.7.1.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
 ProjectPane 소유 코드·문서는 MIT입니다. 제3자 코드·아이콘·SDK·설치 도구에는 각각의 원래 조건이 적용됩니다.

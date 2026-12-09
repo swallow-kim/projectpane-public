@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current version is **1.7.0**. Download the Windows x64 installer and SHA256 checksums from the [1.7.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.0), published on December 8, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current source version is **1.7.1**. Until the 1.7.1 release is published, download the Windows x64 installer and SHA256 checksums from the [1.7.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.0), published on December 8, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
@@ -20,6 +20,12 @@ The current version is **1.7.0**. Download the Windows x64 installer and SHA256 
 - Korean and English interface options, switchable immediately from the header with a saved preference.
 
 See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts, and the [changelog](CHANGELOG.md) for version history. Most detailed guides are currently in Korean; the English README summarizes the main behavior and limitations.
+
+## 1.7.1: copying downloads to WSL
+
+Copying a file or folder with alternate data streams to a destination that cannot store them, such as a WSL folder or a FAT32/exFAT drive, copies it without the streams instead of stopping. Files downloaded from the internet carry such a stream (Zone.Identifier), so they could not be copied into WSL before. The source keeps its streams and no side files are created.
+
+[1.7.1 validation record](docs/release-1.7.1-validation.md) (the installer, signing and updater checks are not part of it).
 
 ## 1.7.0: deleting, menus and navigation
 
@@ -120,6 +126,6 @@ Creating a signed installer with `npm run desktop:build` requires a separately s
 - [User and recovery guide](docs/user-guide.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-1.7.0.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-1.7.1.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons, SDKs and installer tools retain their respective licenses.

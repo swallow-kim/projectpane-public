@@ -1,5 +1,9 @@
 # 변경 내역
 
+## 1.7.1 — 2026-12-09
+
+- Copying a file or folder that has alternate data streams (ADS) to a destination that cannot store them, such as a WSL folder or a FAT32/exFAT drive, now copies it without the streams instead of stopping the copy with an unknown error. This includes files downloaded from the internet, which carry the Zone.Identifier mark that Windows adds. The source keeps its streams, and no "name:stream" side files are created at the destination. Destinations that support streams keep them as before.
+
 ## 1.7.0 — 2026-12-08
 
 - Deleting is built into ProjectPane. Delete sends the selection to the Recycle Bin and Shift+Delete deletes it permanently (the menu has a "Delete permanently" item). Both ask for confirmation, showing the number of folders and files, and there is no longer a limit on the number of selected items or on the items inside folders. Delete and recycle jobs run in the background, show in the job tray, and can be cancelled; items already deleted are not restored when a delete is cancelled. A delete or recycle job does not start while a copy job is running, and a copy does not start while a delete runs; the dialog says so, and the job can be started again when the other one has finished.
