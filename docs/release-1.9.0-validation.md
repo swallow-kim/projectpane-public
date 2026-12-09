@@ -2,7 +2,27 @@
 
 This release unifies Copy, Cut and Paste. Ctrl+C copies to the app and to the Windows clipboard, so the files also paste in File Explorer. Ctrl+X cuts inside the app only: Windows gets a marker but no file list, so File Explorer cannot paste a cut, and the status line says so. Ctrl+V uses the app's own record when the Windows clipboard still carries the app's marker (a copy starts a copy job, a cut opens the move confirmation) and otherwise copies the files on the Windows clipboard. Items cut in another program are never moved: a confirmation dialog offers a copy and the originals stay. Files copied in File Explorer now paste with Ctrl+V; Explorer marks its copies as "copy or link" and earlier versions accepted only a plain "copy" mark. If the Windows clipboard cannot be read, nothing is pasted. Copy and cut read only the clipboard's change number, so they do not depend on what another program left on the clipboard; if only the Windows write fails, the copy stays usable inside the app with a warning. A cut that was switched to a copy asks again every time it is pasted. The pane menu has Copy, Cut and Paste (plus the two path copies), the toolbar has three buttons, Ctrl+Shift+C copies the absolute path, and Ctrl+Shift+V works like Ctrl+V in this version and will be removed in the next. The changes are listed in the [changelog](../CHANGELOG.md).
 
-Product commit of the checks below: `1ca43d8`, the last code commit of the final-review fixes, made after the release preparation commit that raised the version to 1.9.0. Nothing here was measured on the desktop except the two clipboard round-trip tests under "Not done"; the figures below are automated checks only, and none of the desktop checks listed there was done. No installer was built, signed or published for this record.
+Product commit of the checks below: `1ca43d8`, the last code commit of the final-review fixes, made after the release preparation commit that raised the version to 1.9.0. Nothing here was measured on the desktop except the two clipboard round-trip tests under "Not done"; the figures below are automated checks only, and none of the desktop checks listed there was done.
+
+Product build commit: `1e1e298772569f340c34ab7c90af1e181853cc41`. Built from a fresh clone of clean committed source on 2026-12-10. It differs from the source of the automated checks below (`1ca43d8`) by the release-notes commit and by one later change: after Esc, the message mentions the Windows clipboard only when the copy is on it. After that change the typecheck, the production build, Vitest (774 passed), the Node scripts (27 passed) and the full Playwright suite (429 passed) were run again; the Rust checks were not rerun because no Rust file changed. The desktop checks under "Not done" were not done before the release.
+
+## Exact package
+
+- Installer SHA256: `6ff4296548952c8b941c1c9188c10107bc06426bf0daf7ac06f196c4874251ec`.
+- Extracted app SHA256: `158855d2dec4f1d7d218fddf2e373229e28e01ab6d06b3dedf419866bf9e6c70`.
+- Worker SHA256: `e20d4200bb32df693b664b1e0a29adc992be163276ee1eed597eaf55bc3056c7`.
+
+The build used a target folder outside the checkout and remapped the checkout, user profile and target paths, as 1.8.0 did. The extracted NSIS payload matched the compiled binaries, allowing only Tauri's exact bundle marker. All 14 notice resources passed; no duplicate destinations or local build paths were found. The actual updater plugin verified the signed package and rejected a tampered package and a wrong version (1 passed).
+
+## Exact packaged native smoke
+
+The app extracted from the final installer ran with its own data folder and an isolated WebView2 profile. It opened its window and responded, and its main window title was `ProjectPane 1.9.0 · 2026-12-10`. It created its data folders and log, and closed normally with exit code 0. No ProjectPane or WebView2 process remained after 1.5 seconds, and the app log had no error lines. The clipboard features were not exercised in this smoke.
+
+## Publication
+
+[Release and downloads](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.9.0).
+
+After publication on 2026-12-10, the tag pointed to the product build commit, and anonymous downloads of the installer, signature and latest.json matched SHA256SUMS.txt; the latest-release feed points to 1.9.0. The actual updater download test against the published feed matched the verified local package (1 passed). No installed app was upgraded through the updater.
 
 ## Automated checks
 
@@ -33,4 +53,4 @@ Everything under this heading is 하지 않음 and is the owner's desktop checkl
 - 10. `real_clipboard_*` 테스트: the two tests were run by hand on Windows 10. The flush test read the clipboard sequence number three times, `s1=87 s2=89 s3=89`, so the marker survives the flush. The copy round trip read `published=136 read=137 after_300ms=137` and the cut round trip `143/143/143`. The number the write returns can differ from the number read afterwards, which is why a written record is matched by its marker and not by the number. File Explorer's own drop-effect values were measured as Copy = 5 and Cut = 2.
 - 하지 않음: 11. 탐색기에서 파일 복사 → 앱 Ctrl+V로 복사됨 (탐색기의 복사 표시 값 5 처리 확인).
 - 하지 않음: 12. 1,024개 초과 잘라내기 → 복사 전환 창 취소 → Ctrl+V: 복사 확인 창이 다시 뜸.
-- 하지 않음: installing the 1.9.0 package, clean-machine install, upgrading through the updater, and memory and performance measurements of the installed app. No 1.9.0 package was built for this record.
+- 하지 않음: installing the 1.9.0 package, clean-machine install, upgrading through the updater, and memory and performance measurements of the installed app. Only the exact packaged native smoke above ran.

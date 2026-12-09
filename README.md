@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current source version is **1.9.0**. Until the 1.9.0 release is published, download the Windows x64 installer and SHA256 checksums from the [1.8.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.8.0), published on December 9, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current version is **1.9.0**. Download the Windows x64 installer and SHA256 checksums from the [1.9.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.9.0), published on December 10, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
@@ -25,7 +25,7 @@ See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts
 
 Copy, Cut and Paste are now one set in the menu, the toolbar and the shortcuts. Ctrl+C copies to the app and to the Windows clipboard, so the files also paste in File Explorer. Ctrl+X cuts inside the app only; File Explorer cannot paste a cut. Ctrl+V uses the app's own record when the Windows clipboard still carries the app's marker, and otherwise copies the files on the Windows clipboard. Items cut in another program are never moved: a confirmation dialog offers a copy and the originals stay. Files copied in File Explorer now paste with Ctrl+V; earlier versions refused them. If the Windows clipboard cannot be read, nothing is pasted. Ctrl+Shift+C now copies the absolute path; Ctrl+Shift+V works like Ctrl+V in 1.9.0 and will be removed in the next version.
 
-[1.9.0 validation record](docs/release-1.9.0-validation.md) (automated checks only; the desktop checks are listed there as not done).
+[1.9.0 package and release validation](docs/release-1.9.0-validation.md) (the desktop checks are listed there as not done).
 
 ## 1.8.0: icons, sorting and calmer idle
 

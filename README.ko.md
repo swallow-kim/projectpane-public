@@ -4,7 +4,7 @@
 
 Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝트별 폴더와 화면 구성을 저장하고 여러 폴더에서 기본 파일 작업을 수행합니다.
 
-현재 소스 버전은 **1.9.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 1.9.0 릴리스를 게시하기 전까지 2026-12-09 게시한 [1.8.0 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.8.0)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
+현재 버전은 **1.9.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 2026-12-10 게시한 [1.9.0 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.9.0)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
 
 ## 기능
 
@@ -24,7 +24,7 @@ Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝�
 
 복사·잘라내기·붙여넣기가 메뉴, 도구 막대, 단축키에서 한 벌이 되었습니다. Ctrl+C는 앱과 Windows 클립보드에 함께 복사하므로 탐색기에서도 붙여넣을 수 있습니다. Ctrl+X는 앱 안에서만 잘라내며 탐색기는 붙여넣을 수 없습니다. Ctrl+V는 Windows 클립보드에 앱의 표식이 그대로 있으면 앱의 기록을, 아니면 Windows 클립보드의 파일을 복사합니다. 다른 프로그램에서 잘라낸 항목은 이동하지 않고 확인창에서 복사를 권하며 원본은 남습니다. 탐색기에서 복사한 파일이 Ctrl+V로 붙여넣어지지 않던 문제를 고쳤습니다. Windows 클립보드를 읽을 수 없으면 아무것도 붙여넣지 않습니다. Ctrl+Shift+C는 절대경로 복사가 되었고, Ctrl+Shift+V는 1.9.0 동안 Ctrl+V와 같으며 다음 버전에서 없어집니다.
 
-[1.9.0 검증 기록](docs/release-1.9.0-validation.md)(자동 검사만 포함하며 데스크톱 점검은 하지 않음으로 적혀 있습니다).
+[1.9.0 패키지·배포 검증](docs/release-1.9.0-validation.md)(데스크톱 점검은 하지 않음으로 적혀 있습니다).
 
 ## 1.8.0 아이콘·정렬과 조용한 대기
 
