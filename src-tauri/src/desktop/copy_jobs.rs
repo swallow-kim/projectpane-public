@@ -127,7 +127,7 @@ pub async fn capture_copy_clipboard(
     let jobs = ready(&state).await?;
     blocking(move || {
         let capture = jobs.begin_capture()?;
-        let result = explorer::visit_clipboard_paths(|path| {
+        let result = explorer::visit_clipboard_paths(false, |path| {
             jobs.append(&capture.id, vec![path]).map(|_| ())
         });
         match result {

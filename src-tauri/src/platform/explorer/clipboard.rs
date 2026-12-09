@@ -1,18 +1,20 @@
 //! Clipboard transfer objects carrying a ProjectPane marker format.
-// Not yet called outside tests; the clipboard commands that use it remove this.
-#![cfg_attr(not(test), allow(dead_code))]
 
-use super::{ShellSelection, format, native_error};
+use super::{
+    OleApartment, ShellSelection, current_clipboard_object, format, get_clipboard_object,
+    native_error, same_clipboard_sequence, set_and_flush_clipboard,
+};
 use crate::domain::{Fault, FaultCode};
 use serde::Serialize;
+use std::cell::Cell;
 use windows::{
     Win32::{
         Foundation::{DV_E_CLIPFORMAT, DV_E_FORMATETC, DV_E_TYMED, S_OK},
         System::{
             Com::{IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL},
-            DataExchange::RegisterClipboardFormatW,
+            DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-            Ole::ReleaseStgMedium,
+            Ole::{OleFlushClipboard, OleSetClipboard, ReleaseStgMedium},
         },
         UI::Shell::SHCreateDataObject,
     },
@@ -20,6 +22,7 @@ use windows::{
 };
 
 pub const MARKER_FORMAT: PCWSTR = w!("ProjectPane.Transfer");
+const CF_HDROP: u16 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,6 +155,86 @@ pub(crate) fn transfer_object(
     Ok(object)
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardState {
+    pub sequence: u32,
+    pub marker: Option<String>,
+    pub files: bool,
+    pub intent: DropIntent,
+}
+
+// Moves are taken only from a cut this app asked for; links are never followed.
+pub fn intent_gate(intent: DropIntent, accept_cut: bool) -> Result<(), Fault> {
+    match intent {
+        DropIntent::Unspecified | DropIntent::Copy => Ok(()),
+        DropIntent::Move if accept_cut => Ok(()),
+        DropIntent::Move | DropIntent::Link => Err(Fault::new(FaultCode::InvalidRequest)),
+    }
+}
+
+// A zero sequence number means this window station denies clipboard access.
+pub fn sequence_or_denied(sequence: u32) -> Result<u32, Fault> {
+    match sequence {
+        0 => Err(Fault::new(FaultCode::AccessDenied)),
+        sequence => Ok(sequence),
+    }
+}
+
+fn current_sequence() -> Result<u32, Fault> {
+    // SAFETY: reading the sequence number has no preconditions.
+    sequence_or_denied(unsafe { GetClipboardSequenceNumber() })
+}
+
+fn publish(paths: &[String], marker: &str, intent: DropIntent) -> Result<u32, Fault> {
+    if !valid_marker(marker) {
+        return Err(Fault::new(FaultCode::InvalidRequest));
+    }
+    let _ole = OleApartment::new()?;
+    let object = transfer_object(paths, marker, intent)?;
+    let sequence = Cell::new(0);
+    // Flush renders formats before this thread and its data object go away.
+    set_and_flush_clipboard(
+        || {
+            // SAFETY: the data object is alive and owned by this OLE apartment.
+            unsafe { OleSetClipboard(&object) }?;
+            // SAFETY: reading the sequence number has no preconditions.
+            sequence.set(unsafe { GetClipboardSequenceNumber() });
+            Ok(())
+        },
+        // SAFETY: this thread set the clipboard object inside the live apartment.
+        || unsafe { OleFlushClipboard() },
+        || current_clipboard_object(&object),
+        // SAFETY: reading the sequence number has no preconditions.
+        || same_clipboard_sequence(sequence.get(), unsafe { GetClipboardSequenceNumber() }),
+        std::thread::sleep,
+    )
+    .map_err(native_error)?;
+    // The flush itself advances the number; report the one that stays.
+    current_sequence()
+}
+
+pub fn publish_copy(paths: Vec<String>, marker: &str) -> Result<u32, Fault> {
+    publish(&paths, marker, DropIntent::Copy)
+}
+
+pub fn publish_cut_marker(marker: &str) -> Result<u32, Fault> {
+    publish(&[], marker, DropIntent::Unspecified)
+}
+
+// Reads the marker, the effect and whether files are offered; never the file list.
+pub fn read_state() -> Result<ClipboardState, Fault> {
+    let sequence = current_sequence()?;
+    let _ole = OleApartment::new()?;
+    let object = get_clipboard_object()?;
+    Ok(ClipboardState {
+        sequence,
+        marker: read_marker(&object)?,
+        files: offers(&object, CF_HDROP),
+        intent: read_intent(&object)?,
+    })
+}
+
 // Shell data objects answer S_FALSE for formats they lack, so only S_OK means offered.
 pub(crate) fn offers(object: &IDataObject, format_id: u16) -> bool {
     // SAFETY: the object is alive and the FORMATETC is fully initialized.
@@ -190,11 +273,7 @@ pub(crate) fn read_intent(object: &IDataObject) -> Result<DropIntent, Fault> {
 mod tests {
     use super::*;
     use crate::platform::explorer::OleApartment;
-    use windows::Win32::System::{
-        DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW},
-        Ole::{OleFlushClipboard, OleGetClipboard, OleSetClipboard},
-    };
-    use windows::core::w;
+    use windows::Win32::System::Ole::OleGetClipboard;
 
     const MARKER: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
@@ -222,9 +301,127 @@ mod tests {
         assert_eq!(read_marker(&object).unwrap().as_deref(), Some(MARKER));
         assert_eq!(read_intent(&object).unwrap(), DropIntent::Unspecified);
         assert!(!offers(&object, 15));
-        // SAFETY: the format name is a static NUL-terminated string.
-        let idlist = unsafe { RegisterClipboardFormatW(w!("Shell IDList Array")) } as u16;
+        let idlist = register(w!("Shell IDList Array")).unwrap();
         assert!(!offers(&object, idlist));
+    }
+
+    #[test]
+    fn move_and_link_intents_round_trip_through_the_transfer_object() {
+        let _ole = OleApartment::new().unwrap();
+        for intent in [DropIntent::Move, DropIntent::Link] {
+            let object = transfer_object(&[], MARKER, intent).unwrap();
+            assert_eq!(read_intent(&object).unwrap(), intent);
+        }
+    }
+
+    #[test]
+    fn read_intent_rejects_a_short_or_unknown_effect() {
+        let _ole = OleApartment::new().unwrap();
+        let effect = preferred_drop_effect().unwrap();
+        for bytes in [&[1u8, 0][..], &3u32.to_le_bytes()[..]] {
+            let object = transfer_object(&[], MARKER, DropIntent::Unspecified).unwrap();
+            set_bytes(&object, effect, bytes).unwrap();
+            assert_eq!(
+                read_intent(&object).unwrap_err().code,
+                FaultCode::InvalidRequest
+            );
+        }
+    }
+
+    #[test]
+    fn transfer_object_rejects_an_invalid_marker() {
+        let _ole = OleApartment::new().unwrap();
+        let fault = transfer_object(&[], "not-a-uuid", DropIntent::Copy).unwrap_err();
+        assert_eq!(fault.code, FaultCode::InvalidRequest);
+    }
+
+    #[test]
+    fn intent_gate_accepts_copy_and_unspecified() {
+        assert!(intent_gate(DropIntent::Unspecified, false).is_ok());
+        assert!(intent_gate(DropIntent::Copy, false).is_ok());
+    }
+
+    #[test]
+    fn intent_gate_rejects_move_unless_cut_accepted() {
+        assert_eq!(
+            intent_gate(DropIntent::Move, false).unwrap_err().code,
+            FaultCode::InvalidRequest
+        );
+        assert!(intent_gate(DropIntent::Move, true).is_ok());
+    }
+
+    #[test]
+    fn intent_gate_rejects_link_always() {
+        assert_eq!(
+            intent_gate(DropIntent::Link, true).unwrap_err().code,
+            FaultCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn zero_sequence_is_access_denied() {
+        assert_eq!(
+            sequence_or_denied(0).unwrap_err().code,
+            FaultCode::AccessDenied
+        );
+        assert_eq!(sequence_or_denied(7).unwrap(), 7);
+    }
+
+    #[test]
+    fn publish_rejects_a_malformed_marker_before_touching_the_clipboard() {
+        assert_eq!(
+            publish_cut_marker("not-a-uuid").unwrap_err().code,
+            FaultCode::InvalidRequest
+        );
+        assert_eq!(
+            publish_copy(vec![], "X").unwrap_err().code,
+            FaultCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn clipboard_state_serializes_in_camel_case() {
+        let state = ClipboardState {
+            sequence: 5,
+            marker: None,
+            files: true,
+            intent: DropIntent::Move,
+        };
+        assert_eq!(
+            serde_json::to_string(&state).unwrap(),
+            r#"{"sequence":5,"marker":null,"files":true,"intent":"move"}"#
+        );
+    }
+
+    #[test]
+    #[ignore = "real clipboard: controller only"]
+    fn real_clipboard_copy_round_trip_reports_marker_files_and_copy_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let sequence = publish_copy(vec![file.to_string_lossy().into_owned()], MARKER).unwrap();
+        let state = read_state().unwrap();
+        assert_eq!(
+            state,
+            ClipboardState {
+                sequence,
+                marker: Some(MARKER.to_owned()),
+                files: true,
+                intent: DropIntent::Copy,
+            }
+        );
+
+        let sequence = publish_cut_marker(MARKER).unwrap();
+        let state = read_state().unwrap();
+        assert_eq!(
+            state,
+            ClipboardState {
+                sequence,
+                marker: Some(MARKER.to_owned()),
+                files: false,
+                intent: DropIntent::Unspecified,
+            }
+        );
     }
 
     #[test]

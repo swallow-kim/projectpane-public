@@ -426,29 +426,22 @@ fn read_file_paths(object: &IDataObject) -> Result<Vec<String>, Fault> {
 }
 
 /// Stream native CF_HDROP names into a bounded capture manifest.
-pub fn visit_clipboard_paths(visit: impl FnMut(String) -> Result<(), Fault>) -> Result<(), Fault> {
+/// A move preference is accepted only when the caller vouches for its own cut.
+pub fn visit_clipboard_paths(
+    accept_cut: bool,
+    visit: impl FnMut(String) -> Result<(), Fault>,
+) -> Result<(), Fault> {
     let _ole = OleApartment::new()?;
     let object = get_clipboard_object()?;
-    visit_object_paths(&object, visit)
+    visit_object_paths(&object, accept_cut, visit)
 }
 
 fn visit_object_paths(
     object: &IDataObject,
+    accept_cut: bool,
     mut visit: impl FnMut(String) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
-    let effect_format = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
-    if effect_format == 0 {
-        return Err(Fault::new(FaultCode::IoError));
-    }
-    match unsafe { object.GetData(&format(effect_format as u16)) } {
-        Ok(mut effect) => {
-            let result = require_copy_effect(&effect);
-            unsafe { ReleaseStgMedium(&mut effect) };
-            result?;
-        }
-        Err(error) if error.code() == DV_E_FORMATETC => {}
-        Err(error) => return Err(native_error(error)),
-    }
+    clipboard::intent_gate(clipboard::read_intent(object)?, accept_cut)?;
     let mut data = unsafe { object.GetData(&format(15)) }.map_err(native_error)?;
     let result = (|| {
         if data.tymed != TYMED_HGLOBAL.0 as u32 {
@@ -929,7 +922,7 @@ mod tests {
                 let object = shell_object(&paths).unwrap();
                 assert_eq!(read_paths(&object).unwrap(), paths);
                 let mut streamed = Vec::new();
-                visit_object_paths(&object, |path| {
+                visit_object_paths(&object, false, |path| {
                     streamed.push(path);
                     Ok(())
                 })
