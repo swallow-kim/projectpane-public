@@ -2,7 +2,7 @@ import { useOperationMessage } from './use-operation-message';
 import { locale, t, useLanguage } from '../../shared/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { cancelCopyJob, copyJobActive, listCopyJobs, readCopyOutcomes, type CopyJob, type CopyOutcomeFilter, type CopyOutcomePage } from './copy-job-client';
+import { cancelCopyJob, copyJobActive, jobFinishes, listCopyJobs, readCopyOutcomes, type CopyJob, type CopyOutcomeFilter, type CopyOutcomePage } from './copy-job-client';
 import { operationError } from './operation-client';
 import { deleteErrorText } from './delete-error';
 import { nativeResultReason } from './native-result';
@@ -46,9 +46,10 @@ export function CopyJobTray({ revision, refresh, push = false }: { readonly revi
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  const previous = useRef(new Map<string, string>());
   const samples = useRef(new Map<string, RateSample[]>());
   const refreshRef = useRef(refresh); refreshRef.current = refresh;
+  // `refresh` (the app reads the changed panes at once) runs once a job reaches a finished state.
+  const [finishes] = useState(() => jobFinishes(() => refreshRef.current()));
   const read = useRef<(() => void) | null>(null);
   const readRevision = useRef(revision);
   useEffect(() => { if (expanded) dialog.current?.showModal(); else dialog.current?.close(); }, [expanded]);
@@ -65,8 +66,7 @@ export function CopyJobTray({ revision, refresh, push = false }: { readonly revi
         const version = actionRevision.current;
         const next = await listCopyJobs();
         if (disposed) return;
-        if (next.some(job => !copyJobActive(job) && previous.current.get(job.id) !== job.status)) refreshRef.current();
-        previous.current = new Map(next.map(job => [job.id, job.status]));
+        finishes(next);
         const now = Date.now();
         const kept = new Map<string, RateSample[]>();
         for (const job of next) kept.set(job.id, [...(samples.current.get(job.id) ?? []), { at: now, bytes: job.bytesCopied }].filter(sample => now - sample.at <= RATE_WINDOW_MS));

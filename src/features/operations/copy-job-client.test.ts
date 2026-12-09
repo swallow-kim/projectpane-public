@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { OperationSelection } from '../../shared/operations';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 afterEach(() => vi.resetAllMocks());
-import { beginDeleteJob, copyChunks, copyJobSchema, describeCapture, stageCopy, readCopyOutcomes } from './copy-job-client';
+import { beginDeleteJob, copyChunks, copyJobSchema, describeCapture, jobFinishes, stageCopy, readCopyOutcomes, type CopyJob } from './copy-job-client';
 import { nativeDrop } from './native-drop';
 describe('bounded large copy packets', () => {
   it.each([129, 1025, 10001])('retains all %i roots without imposing an operation cap', count => {
@@ -62,6 +62,48 @@ describe('copy job snapshots', () => {
     expect(job.kind).toBe('delete');
     expect(job.entriesRemoved).toBe(7);
     expect(copyJobSchema.safeParse({ ...base, bytesCopied: 0, bytesFound: 0, scanComplete: false, kind: 'move' }).success).toBe(false);
+  });
+});
+
+describe('finished jobs', () => {
+  const job = (id: string, status: CopyJob['status'], kind: CopyJob['kind'] = 'copy', bytesCopied = 0): CopyJob => copyJobSchema.parse({ id, projectId: null, status,
+    counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 }, rootsTotal: 2, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied, bytesFound: 100, scanComplete: true, kind });
+  it('expedites once when a job reaches a finished state, and not for progress', () => {
+    const expedite = vi.fn();
+    const read = jobFinishes(expedite);
+    read([job('copy', 'running')]);
+    read([job('copy', 'running', 'copy', 40)]);
+    read([job('copy', 'running', 'copy', 80)]);
+    expect(expedite).not.toHaveBeenCalled();
+    read([job('copy', 'succeeded', 'copy', 100)]);
+    expect(expedite).toHaveBeenCalledTimes(1);
+    read([job('copy', 'succeeded', 'copy', 100)]);
+    expect(expedite).toHaveBeenCalledTimes(1);
+  });
+  it('does not expedite for jobs already finished at the first read', () => {
+    const expedite = vi.fn();
+    const read = jobFinishes(expedite);
+    const earlier = [job('copy', 'succeeded'), job('recycle', 'failed', 'recycle'), job('delete', 'interrupted_unknown', 'delete')];
+    read(earlier);
+    read(earlier);
+    expect(expedite).not.toHaveBeenCalled();
+    read([...earlier, job('later', 'running', 'delete')]);
+    expect(expedite).not.toHaveBeenCalled();
+    read([...earlier, job('later', 'succeeded', 'delete')]);
+    expect(expedite).toHaveBeenCalledTimes(1);
+  });
+  it('expedites once for every finished state, a cancel request is not one, and several jobs at once count once', () => {
+    const expedite = vi.fn();
+    const read = jobFinishes(expedite);
+    read([]);
+    // Started and finished between two reads.
+    read([job('quick', 'failed')]);
+    expect(expedite).toHaveBeenCalledTimes(1);
+    read([job('quick', 'failed'), job('a', 'running'), job('b', 'running', 'recycle')]);
+    read([job('quick', 'failed'), job('a', 'cancel_requested'), job('b', 'running', 'recycle')]);
+    expect(expedite).toHaveBeenCalledTimes(1);
+    read([job('quick', 'failed'), job('a', 'cancelled'), job('b', 'succeeded', 'recycle')]);
+    expect(expedite).toHaveBeenCalledTimes(2);
   });
 });
 

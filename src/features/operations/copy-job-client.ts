@@ -107,3 +107,16 @@ export async function readCopyOutcomes(id: string, offset: number, filter: CopyO
   }
 }
 export const copyJobActive = (job: CopyJob) => job.status === 'running' || job.status === 'cancel_requested';
+/**
+ * Follows the job lists as they are read and calls `finished` once for a read in
+ * which a copy, recycle or delete job reached a finished state. The first read is
+ * the baseline: jobs already finished then, such as before the window loaded, are not reported.
+ */
+export function jobFinishes(finished: () => void): (jobs: readonly CopyJob[]) => void {
+  let previous: ReadonlyMap<string, CopyJob['status']> | null = null;
+  return jobs => {
+    const last = previous;
+    previous = new Map(jobs.map(job => [job.id, job.status]));
+    if (last && jobs.some(job => !copyJobActive(job) && last.get(job.id) !== job.status)) finished();
+  };
+}
