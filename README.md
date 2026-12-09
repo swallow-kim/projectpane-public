@@ -25,7 +25,7 @@ See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts
 
 Copying a file or folder with alternate data streams to a destination that cannot store them, such as a WSL folder or a FAT32/exFAT drive, copies it without the streams instead of stopping. Files downloaded from the internet carry such a stream (Zone.Identifier), so they could not be copied into WSL before. The source keeps its streams and no side files are created.
 
-[1.7.1 validation record](docs/release-1.7.1-validation.md) (the installer, signing and updater checks are not part of it).
+[1.7.1 package and release validation](docs/release-1.7.1-validation.md).
 
 ## 1.7.0: deleting, menus and navigation
 
