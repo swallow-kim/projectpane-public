@@ -90,10 +90,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     if (fileActionOpen.current) { pendingRefresh.current = pendingRefresh.current === 'all' ? 'all' : scope; return; }
     pendingRefresh.current = null;
     focusRefresh.current?.acknowledge();
-    if (scope === 'all') panes.current.forEach(pane => pane?.refreshFiles?.());
-    else unwatchedPanes(panes.current, !watchFailedRef.current).forEach(index => panes.current[index]?.refreshFiles?.());
+    // With the item-by-item setting on a read may answer 'busy' (with it off, `reload` answers nothing): the binding retries it.
+    const read = (index: number) => watchBinding.current?.track(index, panes.current[index]?.refreshFiles?.());
+    if (scope === 'all') panes.current.forEach((_, index) => read(index));
+    else unwatchedPanes(panes.current, !watchFailedRef.current).forEach(read);
   }, []);
   const operationDone = useCallback(() => { watchBinding.current?.expedite(); refreshFiles('unwatched'); }, [refreshFiles]);
+  const paneWatchRead = useCallback((pane: number, result: Parameters<NonNullable<typeof watchBinding.current>['track']>[1]) => { watchBinding.current?.track(pane, result); }, []);
   const paneReloaded = useCallback((pane: number) => { watchBinding.current?.reloaded(pane); }, []);
   const changeFileAction = useCallback((draft: FileActionDraft | null) => {
     fileActionOpen.current = draft !== null;
@@ -331,7 +334,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     <div className="explorer-workspace" id="project-workspace" role={desktop && projects.available ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
     <div inert={projects.busy} className={`panes layout-${layout}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) 0px minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout === 4 ? `minmax(min-content, ${rows}fr) 0px minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath}
-        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded}
+        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { active.current = pane; projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}
       {layout === 4 && <Splitter axis="rows" value={rows} change={setRows} />}

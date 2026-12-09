@@ -43,10 +43,12 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead }: {
   readonly onShellMenuPending?: (at: { x: number; y: number } | null) => void;
   /** The user reloaded this pane (F5 or its refresh button, menu item or retry). */
   readonly onReload?: (pane: number) => void;
+  /** The pane started a watch-style read itself and gives its answer to the watch binding. */
+  readonly onWatchRead?: (pane: number, result: ReturnType<NonNullable<WatchPane['refreshFiles']>>) => void;
   readonly onListingComplete?: () => void;
   readonly transfer?: FileTransfer;
   readonly fileActionsAvailable?: boolean;
@@ -112,10 +114,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     setUnavailableWatch(unavailable ? key : null);
     setChangedWatch(dirty && !unavailable ? key : null);
   };
-  // The latest report, so a sync that ends after the pane moved on is dropped by the key check.
-  const reportWatchLatest = useRef(reportWatch); reportWatchLatest.current = reportWatch;
   // A watch change: item by item when the setting is on, else a full read. The answer goes to the watch
-  // binding, which tries again later when the listing was busy.
+  // binding (`refreshFiles` returns it, `onWatchRead` takes it), which tries again later when the listing was busy.
   const watchRead = (): ReturnType<NonNullable<WatchPane['refreshFiles']>> => {
     if (!incrementalWatch) { nav.reload(); return; }
     return nav.sync() || undefined;
@@ -126,9 +126,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     // Automatic revalidation must not cancel a keyboard selection's page read.
     // Resume after its position update commits, and never on a different folder.
     pendingRefresh.current = null;
-    // The binding is not waiting for this read's answer, so a busy one only keeps the notice.
-    const key = watchKey, started = watchRead();
-    if (started instanceof Promise) void started.then(result => { if (result === 'busy') reportWatchLatest.current(key, false, true); }, () => { /* The listing reports its own failures. */ });
+    // The binding did not start this read; it takes the answer so a busy one is retried.
+    onWatchRead?.(pane, watchRead());
   }, [selectionPending, watchKey, visible]);
   // A reload the user asked for reads the folder now; a watch read still waiting for it is dropped.
   const reload = () => {

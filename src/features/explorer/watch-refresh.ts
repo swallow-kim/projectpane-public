@@ -101,7 +101,7 @@ export function bindWatchRefresh(
       else if (value === 'applied' || value === 'unchanged') slow.delete(index);
       else if (value === 'busy') {
         // Only for the same folder, and not after the user reloaded the pane.
-        if ((epoch.get(index) ?? 0) !== generation || pending.has(index) || panes()[index]?.watchTarget?.()?.key !== key) return;
+        if ((epoch.get(index) ?? 0) !== generation || pending.has(index) || capture()[index]?.key !== key) return;
         const now = Date.now();
         lastRead.set(index, now);
         pending.set(index, { key, markedAt: now, changedAt: now, admission: false, retry: true });
@@ -212,6 +212,12 @@ export function bindWatchRefresh(
     dispose() { disposed = true; clearTimeout(timer); clearTimeout(safety); unlisten?.(); unlisten = undefined; pending.clear(); },
     // Push mode: the watch targets may have changed (navigation, tab, layout or enabled state).
     check,
+    // A read the binding did not start (a read after a keyboard selection, a refresh after an operation or on focus)
+    // answered `result`: a busy answer is retried like one of the binding's own reads.
+    track(index: number, result: void | WatchReadResult | Promise<WatchReadResult | void>) {
+      const key = capture()[index]?.key;
+      if (key !== undefined) outcome(index, key, result);
+    },
     // The user reloaded pane `index`: its waiting read is no longer needed, nor its notice.
     reloaded(index: number) {
       epoch.set(index, (epoch.get(index) ?? 0) + 1);

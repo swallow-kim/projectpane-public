@@ -192,9 +192,9 @@ it('a reload drops a first-bit read that waits for the pane', async () => {
 });
 
 // Push mode: the service polls and sends an event; the binding asks only when told.
-function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchUpdate | null>, busyRefreshMs?: number, read?: () => unknown) {
+function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchUpdate | null>, busyRefreshMs?: number) {
   let target: WatchTarget | null = { key: 'a', path: 'C:\\a', ready: true };
-  const refreshFiles = vi.fn<NonNullable<WatchPane['refreshFiles']>>(read as NonNullable<WatchPane['refreshFiles']> | undefined);
+  const refreshFiles = vi.fn<NonNullable<WatchPane['refreshFiles']>>();
   const failed = vi.fn();
   const watchStatus = vi.fn();
   const unlisten = vi.fn();
@@ -356,7 +356,7 @@ it('the default timing is unchanged: a burst is read at 3000 ms and then again 3
 async function busyRetry(answers: unknown[], busyRefreshMs?: number) {
   const queue = [...answers];
   const poll = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValue(0);
-  const f = pushFixture(poll, busyRefreshMs, () => queue.shift());
+  const f = pushFixture(poll, busyRefreshMs);
   const times: number[] = []; const start = Date.now();
   f.refreshFiles.mockImplementation(() => { times.push(Date.now() - start); return queue.shift() as never; });
   await settle(); f.emit(); await settle();
@@ -408,4 +408,35 @@ it('a pane keeps the default busy interval after a full read until a read is app
   expect(times[0]).toBe(1000);
   expect(times[1] - times[0]).toBeGreaterThanOrEqual(3000);
   expect(times[2] - times[1]).toBeLessThan(1500);
+});
+
+// A read the binding did not start (the pane or an operation began it) answers busy.
+it('a busy answer to a read the binding did not start is retried without a new change bit and keeps the notice', async () => {
+  const { f, times } = await busyRetry(['applied', 'applied']); // the first read, then the retry
+  await vi.advanceTimersByTimeAsync(WATCH_QUIET_MS);
+  f.watchStatus.mockClear(); f.binding.track(0, 'busy');
+  expect(f.watchStatus).toHaveBeenCalledWith('a', false, true);
+  await vi.advanceTimersByTimeAsync(WATCH_BUSY_REFRESH_MS - 1); expect(times.length).toBe(1);
+  await vi.advanceTimersByTimeAsync(1); expect(times.length).toBe(2);
+  expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
+});
+
+it('a busy answer from an outside read is dropped when the folder changes', async () => {
+  const { f, times } = await busyRetry(['applied']);
+  await vi.advanceTimersByTimeAsync(WATCH_QUIET_MS);
+  f.binding.track(0, new Promise(resolve => setTimeout(() => resolve('busy'), 100)));
+  f.target({ key: 'b', path: 'C:\b', ready: true }); f.binding.check();
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(times.length).toBe(1); f.binding.dispose();
+});
+
+it('a busy answer that arrives after watching was disabled neither re-arms nor marks the pane', async () => {
+  let enabled = true;
+  const refreshFiles = vi.fn<NonNullable<WatchPane['refreshFiles']>>(); const watchStatus = vi.fn();
+  const binding = bindWatchRefresh(() => [{ watchTarget: () => ({ key: 'a', path: 'C:\a', ready: true }), refreshFiles, watchStatus }], () => enabled, () => true,
+    async () => ({ changed: 0, unavailable: 0 }), vi.fn(), { mode: 'push', listen: async () => () => {} });
+  await settle(); watchStatus.mockClear();
+  binding.track(0, new Promise(resolve => setTimeout(() => resolve('busy'), 100)));
+  enabled = false; await vi.advanceTimersByTimeAsync(6000);
+  expect(refreshFiles).not.toHaveBeenCalled(); expect(watchStatus).not.toHaveBeenCalledWith('a', false, true); binding.dispose();
 });
