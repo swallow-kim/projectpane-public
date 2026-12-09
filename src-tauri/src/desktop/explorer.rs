@@ -6,6 +6,7 @@ use projectpane_core::{
     },
     platform::explorer::{
         self,
+        icons::{self, FileIcon},
         static_verbs::{self, VerbScope},
     },
     services::{Broker, operations::OperationCloseState},
@@ -193,6 +194,18 @@ fn warm_failure_line(warmed: &Result<(), Fault>) -> Option<String> {
             fault.code.as_str()
         )),
     }
+}
+
+/// Windows' small icon and type name for file extensions (`.txt`) and for
+/// folders (`folder`). The Shell answers from the key alone; nothing is read
+/// from disk.
+#[tauri::command]
+pub async fn file_icons(window: WebviewWindow, keys: Vec<String>) -> Result<Vec<FileIcon>, Fault> {
+    main_window(&window)?;
+    icons::validate_keys(&keys)?;
+    tokio::task::spawn_blocking(move || icons::file_icons(&keys))
+        .await
+        .map_err(|_| Fault::new(FaultCode::IoError))?
 }
 
 #[tauri::command]

@@ -1,4 +1,4 @@
-import { t, locale } from '../../shared/i18n';
+import { t, locale, getLanguage } from '../../shared/i18n';
 const knownTypes: Readonly<Record<string, readonly [string, string]>> = {
   txt: ['텍스트 문서', 'Text document'], md: ['Markdown 문서', 'Markdown document'], pdf: ['PDF 문서', 'PDF document'],
   doc: ['Word 문서', 'Word document'], docx: ['Word 문서', 'Word document'], xls: ['Excel 문서', 'Excel workbook'], xlsx: ['Excel 문서', 'Excel workbook'],
@@ -7,13 +7,26 @@ const knownTypes: Readonly<Record<string, readonly [string, string]>> = {
   zip: ['ZIP 압축 파일', 'ZIP archive'], exe: ['응용 프로그램', 'Application'], lnk: ['바로 가기', 'Shortcut'],
 };
 
-export function typeLabel(kind: string, name: string): string {
+/** The lower-cased text after a name's last dot; `null` for `README`, `.gitignore` and `name.`. */
+export function extensionOf(name: string): string | null {
+  const dot = name.lastIndexOf('.');
+  return dot <= 0 || dot === name.length - 1 ? null : name.slice(dot + 1).toLowerCase();
+}
+
+/** Windows' type names follow the Windows display language, which the webview reports. */
+function windowsLanguageShown(): boolean {
+  const reported: unknown = globalThis.navigator?.language;
+  return typeof reported === 'string' && reported.slice(0, 2).toLowerCase() === getLanguage();
+}
+
+/** `windowsName` is Windows' own name for the type, used while the app shows Windows' language. */
+export function typeLabel(kind: string, name: string, windowsName?: string): string {
+  if (windowsName && (kind === 'file' || kind === 'folder') && windowsLanguageShown()) return windowsName;
   if (kind === 'folder') return t('폴더', 'Folder');
   if (kind === 'link') return t('링크', 'Link');
   if (kind !== 'file') return t('확인 불가', 'Unknown');
-  const dot = name.lastIndexOf('.');
-  if (dot <= 0 || dot === name.length - 1) return t('파일', 'File');
-  const extension = name.slice(dot + 1).toLowerCase();
+  const extension = extensionOf(name);
+  if (extension === null) return t('파일', 'File');
   const label = Object.hasOwn(knownTypes, extension) ? knownTypes[extension] : undefined;
   return label ? t(...label) : t('{extension} 파일', '{extension} file', { extension: extension.toUpperCase() });
 }

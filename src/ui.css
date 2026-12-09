@@ -59,6 +59,8 @@ main { padding: 4px 6px; gap: 4px; }
 .file-row[aria-selected=true] { background: var(--selected); color: var(--text); box-shadow: inset 2px 0 var(--accent); }
 .file-row[aria-selected=true] :is(.kind, .modified, .size, .file, .folder) { color: var(--text); }
 svg.file, svg.folder { width: 15px; height: 15px; margin-right: 7px; }
+/* Windows icons keep the name where the drawn icons put it (15 + 7 = 16 + 6). */
+img.entry-icon { width: 16px; height: 16px; margin-right: 6px; vertical-align: middle; flex-shrink: 0; }
 .file { color: #b9bdc4; } .folder { color: #e1be74; }
 .pane > footer { padding: 4px 7px; font-size: 11px; }
 .pane > footer > .listing-first-batch:not(.shown) { display: none; }

@@ -1,5 +1,41 @@
-import { describe, expect, it } from 'vitest';
-import { formatModifiedAt, formatSize, typeLabel } from './metadata';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setLanguage } from '../../shared/i18n';
+import { extensionOf, formatModifiedAt, formatSize, typeLabel } from './metadata';
+
+afterEach(() => { vi.unstubAllGlobals(); setLanguage('ko'); });
+
+describe('Windows type names', () => {
+  it('typeLabel prefers the Windows name when languages match', () => {
+    vi.stubGlobal('navigator', { language: 'ko-KR' });
+    expect(typeLabel('file', 'notes.txt', '텍스트 문서')).toBe('텍스트 문서');
+    expect(typeLabel('file', 'custom.xyz', 'XYZ 파일')).toBe('XYZ 파일');
+    expect(typeLabel('file', 'custom.md', '메모 문서')).toBe('메모 문서');
+    expect(typeLabel('folder', '자료', '파일 폴더')).toBe('파일 폴더');
+    setLanguage('en');
+    expect(typeLabel('file', 'notes.txt', '텍스트 문서')).toBe('Text document');
+    expect(typeLabel('folder', '자료', '파일 폴더')).toBe('Folder');
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    expect(typeLabel('file', 'notes.txt', 'Text Document')).toBe('Text Document');
+    setLanguage('ko');
+    expect(typeLabel('file', 'notes.txt', 'Text Document')).toBe('텍스트 문서');
+  });
+  it('keeps the current label without a usable Windows name', () => {
+    vi.stubGlobal('navigator', { language: 'ko-KR' });
+    expect(typeLabel('file', 'notes.txt')).toBe('텍스트 문서');
+    expect(typeLabel('file', 'notes.txt', '')).toBe('텍스트 문서');
+    expect(typeLabel('link', 'x.txt', '메모 문서')).toBe('링크');
+    expect(typeLabel('unknown', 'x.txt', '메모 문서')).toBe('확인 불가');
+    vi.stubGlobal('navigator', undefined);
+    expect(typeLabel('file', 'notes.txt', '메모 문서')).toBe('텍스트 문서');
+  });
+  it('reads the extension the same way for labels and icon keys', () => {
+    expect(extensionOf('보고서.PDF')).toBe('pdf');
+    expect(extensionOf('archive.tar.gz')).toBe('gz');
+    expect(extensionOf('.gitignore')).toBeNull();
+    expect(extensionOf('no-extension.')).toBeNull();
+    expect(extensionOf('README')).toBeNull();
+  });
+});
 
 describe('file detail columns', () => {
   it('uses the native kind before the filename extension', () => {

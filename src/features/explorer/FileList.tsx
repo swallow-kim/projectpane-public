@@ -8,7 +8,8 @@ import { formatModifiedAt, formatSize, typeLabel } from './metadata';
 import { useFixedList } from './use-fixed-list';
 import { useSelection } from './use-selection';
 import { useListPosition } from './use-list-position';
-import { EntryIcon } from './EntryIcon';
+import { EntryIcon, useFileIcons } from './EntryIcon';
+import { iconKey } from './icon-cache';
 import { ROW_HEIGHT } from './fixed-list';
 import { INTERNAL_TRANSFER } from '../operations/use-file-transfer';
 import type { TransferMode } from '../../shared/operations';
@@ -57,6 +58,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly onActivate: (entryId: string, options?: ActivateOptions) => void;
 }) {
   useLanguage();
+  const fileIcons = useFileIcons();
   const columns = useColumnWidths(pane);
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -308,7 +310,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
       <div className="marquee-content" style={{ height: virtual.totalSize, position: 'relative' }}>
         {rows.map(row => {
           const entry = synthetic ? syntheticRow(row.index) : listing.state.viewPending ? undefined : listing.cache.row(row.index);
-          const type = entry ? typeLabel(entry.kind, entry.name) : '';
+          const typeKey = entry ? iconKey(entry.kind, entry.name) : null;
+          const type = entry ? typeLabel(entry.kind, entry.name, typeKey === null ? undefined : fileIcons.get(typeKey)?.typeName) : '';
           const modified = entry ? formatModifiedAt(entry.modifiedAtMs) : '';
           const size = entry ? formatSize(entry.sizeBytes) : '';
           return <div role="option" id={`row-${pane}-${row.index}`} aria-selected={entry ? marquee.selected(row.index, entry.id) : false}
@@ -352,7 +355,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
             onDoubleClick={() => { if (entry) activate(entry.id, entry); }}
             style={{ height: row.size, transform: `translateY(${row.start}px)` }}>
             <span className="file-name" title={entry?.name}>
-              {entry && <EntryIcon kind={entry.kind} />}
+              {entry && <EntryIcon kind={entry.kind} name={entry.name} />}
               {entry?.name ?? (listing.state.viewPending ? t("정렬·필터 적용 중…", "Applying sort and filter…") : listing.state.status === 'error' ? t("항목을 불러오지 못했습니다", "Could not load this item") : t("불러오는 중…", "Loading…"))}
             </span>
             <span className="kind" title={type}>{type}</span>
