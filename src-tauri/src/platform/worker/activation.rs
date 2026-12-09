@@ -29,10 +29,14 @@ impl Listing {
         }
         let (path, text) = self.entry_path(entry)?;
         // Still the link the listing saw, not something put in its place.
-        if !fs::symlink_metadata(&path)?.file_type().is_symlink() {
+        if !fs::symlink_metadata(&path)
+            .map_err(unfollowable)?
+            .file_type()
+            .is_symlink()
+        {
             return Err(Fault::new(FaultCode::InvalidPath));
         }
-        let target = fs::metadata(&path)?;
+        let target = fs::metadata(&path).map_err(unfollowable)?;
         let kind = if target.is_dir() {
             ActivationKind::Folder
         } else if target.is_file() {
@@ -126,6 +130,17 @@ impl Listing {
         AbsolutePath::new(text.clone())?;
         Ok((path, text))
     }
+}
+
+/// The fault for a link that cannot be read or followed: a link loop, a link
+/// Windows will not evaluate, or a volume that is not ready. Only codes that
+/// keep the read worker are used, so a failed open never ends the listing.
+fn unfollowable(error: std::io::Error) -> Fault {
+    Fault::new(match error.kind() {
+        std::io::ErrorKind::NotFound => FaultCode::NotFound,
+        std::io::ErrorKind::PermissionDenied => FaultCode::AccessDenied,
+        _ => FaultCode::InvalidPath,
+    })
 }
 
 #[cfg(test)]

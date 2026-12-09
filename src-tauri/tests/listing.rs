@@ -501,16 +501,21 @@ mod links {
                 fs::write(target.join(name), b"unchanged").unwrap();
             }
             let link = root.path().join("link");
-            let created = Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(&link)
-                .arg(&target)
-                .stdout(Stdio::null())
-                .status()
-                .unwrap();
-            assert!(created.success());
+            junction(&link, &target);
             Self { root, target, link }
         }
+    }
+
+    /// A junction `link` to `target`; making one needs no administrator rights.
+    fn junction(link: &Path, target: &Path) {
+        let created = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(created.success());
     }
 
     impl Drop for Fixture {
@@ -593,5 +598,47 @@ mod links {
         // The broken junction itself is still there.
         assert!(fs::symlink_metadata(&fixture.link).is_ok());
         broker.cancel(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_junction_that_cannot_be_followed_keeps_the_listing() {
+        let fixture = Fixture::new();
+        // A junction to itself: Windows reports a link loop when following it.
+        let looped = fixture.root.path().join("loop");
+        junction(&looped, &looped);
+        let broker = broker();
+        let id = identity(0, 1);
+        let entries = broker
+            .start(id.clone(), fixture.root.path().to_string_lossy().into())
+            .await
+            .unwrap()
+            .batch
+            .entries;
+        let named = |name: &str| entries.iter().find(|e| e.name == name).unwrap().clone();
+        let (entry, target) = (named("loop"), named("target"));
+        assert_eq!(entry.kind, EntryKind::Link);
+        assert_eq!(
+            broker
+                .activate(id.clone(), entry.id, LaunchVerb::Default, None)
+                .await
+                .unwrap_err()
+                .code,
+            FaultCode::InvalidPath
+        );
+        // The pane's listing and its worker are still there.
+        assert!(
+            broker
+                .locate(id.clone(), target.id)
+                .await
+                .unwrap()
+                .index
+                .is_some()
+        );
+        assert_eq!(
+            broker.read(id.clone(), Some(0)).await.unwrap().batch.total,
+            3
+        );
+        broker.cancel(&id).await.unwrap();
+        fs::remove_dir(&looped).unwrap();
     }
 }

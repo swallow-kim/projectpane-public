@@ -91,6 +91,20 @@ fn an_activate_request_without_follow_links_does_not_follow() {
 }
 
 #[test]
+fn a_link_that_cannot_be_followed_is_invalid_path() {
+    // `invalid_path` keeps the read worker; `io_error` would end the listing.
+    let root = tempfile::tempdir().unwrap();
+    let looped = root.path().join("loop");
+    junction(&looped, &looped);
+    let (listing, id) = listed(root.path(), "loop");
+    assert_eq!(
+        listing.open_target(&id).unwrap_err().code,
+        FaultCode::InvalidPath
+    );
+    fs::remove_dir(&looped).unwrap();
+}
+
+#[test]
 fn a_link_replaced_by_a_plain_folder_is_not_opened() {
     let root = tempfile::tempdir().unwrap();
     let target = root.path().join("target");
