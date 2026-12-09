@@ -186,6 +186,13 @@ fn wsl_destination_gets_archives_without_zone_side_files() {
     ));
     fs::create_dir(&child).unwrap();
     let guard = RemoveOnDrop(child);
+    // The test proves nothing on a folder that can store streams.
+    let folder = super::super::guarded_io::open(&source(&guard.0), false).unwrap();
+    assert!(
+        !super::super::stream_copy::has_named_streams(&folder).unwrap(),
+        "the fixture folder stores named streams; point the variable at a WSL folder"
+    );
+    drop(folder);
     let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n";
 
     // A marked download on NTFS: a zip with a folder, and a loose marked file.
@@ -292,4 +299,24 @@ fn wsl_destination_gets_archives_without_zone_side_files() {
         .unwrap(),
         zone
     );
+}
+
+#[test]
+fn compressing_a_marked_file_on_ntfs_marks_the_zip() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+    fs::write(root.join("download.txt"), b"downloaded").unwrap();
+    let marked = format!("{}:Zone.Identifier", root.join("download.txt").display());
+    fs::write(&marked, zone).unwrap();
+    let report = run(
+        vec![source(&root.join("download.txt"))],
+        source(root),
+        "download.zip",
+        false,
+    );
+    assert_eq!(report.status(), OperationStatus::Succeeded, "{report:?}");
+    let zip_mark = format!("{}:Zone.Identifier", root.join("download.zip").display());
+    assert_eq!(fs::read(zip_mark).unwrap(), zone);
+    assert_eq!(fs::read(marked).unwrap(), zone);
 }

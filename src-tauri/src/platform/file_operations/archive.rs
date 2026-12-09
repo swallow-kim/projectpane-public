@@ -336,7 +336,7 @@ fn mark(path: &Path, zone: Option<&[u8]>) -> Result<(), Fault> {
     if let Some(zone) = zone {
         // Main file is held without delete sharing and every parent is pinned.
         // The destination is known to store streams, so failure to preserve
-        // the zone is a failed extraction, never a fallback.
+        // the zone fails the archive operation, never a fallback.
         let mut stream = OpenOptions::new()
             .write(true)
             .create_new(true)
