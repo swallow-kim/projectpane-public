@@ -35,7 +35,11 @@ impl Broker {
                 applied: outcome.applied,
                 full_reason: outcome.full_reason,
             }),
-            _ => Err(Fault::new(FaultCode::ProtocolError)),
+            WorkerResponse::Batch(_)
+            | WorkerResponse::Located(_)
+            | WorkerResponse::Target(_)
+            | WorkerResponse::Targets(_)
+            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 
