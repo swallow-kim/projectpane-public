@@ -13,7 +13,7 @@ function page(identity: Identity, revision = 0, offset = 0): Reply {
 function apiWith(overrides: Partial<Transport> = {}): Transport {
   return {
     start: vi.fn(async identity => page(identity)), read: vi.fn(async (identity, offset) => page(identity, 0, offset ?? 0)),
-    cancel: vi.fn(async () => {}), setView: vi.fn(async identity => page(identity, 1)),
+    cancel: vi.fn(async () => {}), setView: vi.fn(async identity => page(identity, 1)), sync: vi.fn(),
     locate: vi.fn(async identity => ({ identity, revision: 0, index: 0 })),
     find: vi.fn(async identity => ({ identity, revision: 0, index: 2, entryId: 'synthetic-2' })),
     activate: vi.fn(async (identity: Identity): Promise<Activation> => ({ identity, kind: 'file', path: null })), ...overrides,
@@ -60,7 +60,7 @@ describe('view revisions and auxiliary listing operations', () => {
     finish(page(request, 0, 64)); await change;
     expect(listing.state.revision).toBe(1);
     expect(listing.cache.row(64)).toBeUndefined();
-    expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ tabId: 'tab-one' }), '/fixture', DEFAULT_VIEW);
+    expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ tabId: 'tab-one' }), '/fixture', DEFAULT_VIEW, false);
   });
 
   it('rejects queued old-tab activation before it can reach the native API', async () => {

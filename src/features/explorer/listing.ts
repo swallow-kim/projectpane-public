@@ -21,6 +21,9 @@ export type ListingState = Readonly<{ total: number; revision: number; refreshin
   { status: 'idle' | 'loading' | 'complete' | 'capped'; error?: never } | { status: 'error'; error: FaultCode }
 )>;
 
+/** What `sync` did: swapped in a new revision, found nothing to change, fell back to a full re-read, or could not run now. */
+export type SyncResult = 'applied' | 'unchanged' | 'full' | 'busy';
+
 // One runner per pane. Navigation is coalesced to the latest request, and window
 // reads take priority over enumeration. Inactive tabs never start a worker.
 export class ListingController {
@@ -52,6 +55,7 @@ export class ListingController {
   private cancelling = false;
   private pendingCancellation?: Identity;
   private viewEpoch = 0;
+  private trackChanges = false;
   private readonly actions = new ListingQueue(() => this.current, () => { void this.run(); });
   private readonly waiters = new Set<SettleWaiter>();
   constructor(private pane: number, private api: Transport, private changed: () => void) {}
@@ -99,6 +103,56 @@ export class ListingController {
   // With a seed, its rows are shown at once and swapped for the listing like a refresh.
   navigate(path: string, tabId = `pane-${this.pane}-real`, view: ListingView = DEFAULT_VIEW, seed?: ListingSeed) {
     this.begin(path, tabId, view, false, seed);
+  }
+
+  /** From the next listing started on, asks the backend to record the folder's changes for `sync`. */
+  setTrackChanges(on: boolean) { this.trackChanges = on; }
+
+  /**
+   * Applies the changes the backend recorded to the settled listing. The new
+   * revision replaces the rows through the same retained replacement as a
+   * refresh, so the old rows stay until the visible pages are ready. 'busy'
+   * means nothing was sent: the caller should try again later.
+   */
+  async sync(path: string, tabId: string, view: ListingView = DEFAULT_VIEW): Promise<SyncResult> {
+    const ready = () => !this.disposed && !!this.current && this.currentPath === path && this.current.tabId === tabId
+      && !this.replacement && !this.state.viewPending && ['complete', 'capped'].includes(this.state.status);
+    if (!ready()) return 'busy';
+    const identity = this.identity(), epoch = this.viewEpoch, revision = this.state.revision;
+    type Step = SyncResult | 'failed';
+    let step: Step;
+    try {
+      step = await this.actions.enqueue<Step>(identity, async () => {
+        const answer = await this.api.sync(identity);
+        // A navigation, view change or refresh started meanwhile.
+        if (epoch !== this.viewEpoch || !ready() || !sameRequest(this.identity(), identity)) return 'busy';
+        if (!sameRequest(answer.identity, identity)) return 'busy';
+        if (answer.fullReason !== null) return 'full';
+        if (answer.applied === 0 && answer.revision === revision) return 'unchanged';
+        this.replacement = { cache: new PageCache() };
+        this.state = { ...this.state, refreshing: true };
+        this.notify();
+        try {
+          const last = answer.total > 0 ? Math.floor((answer.total - 1) / PAGE_SIZE) * PAGE_SIZE : 0;
+          const offset = Math.min(Math.floor(this.viewport.first / PAGE_SIZE) * PAGE_SIZE, last);
+          const reply = await this.api.read(identity, offset);
+          if (epoch !== this.viewEpoch) return 'busy';
+          if (!this.accept(reply, true)) throw new IpcFault('stale_request');
+        } catch (error) {
+          if (epoch === this.viewEpoch) { this.replacement = undefined; this.state = { ...this.state, refreshing: false }; this.notify(); }
+          throw error;
+        }
+        return 'applied';
+      });
+    } catch (error) {
+      // The request went away under us: nothing to retry. Anything else: read the folder again.
+      if (!this.current || !sameRequest(this.current, identity) || ['stale_request', 'cancelled'].includes(toFaultCode(error))) return 'busy';
+      step = 'failed';
+    }
+    if (step === 'failed' || step === 'full') {
+      return this.refresh(path, tabId, view) || step === 'failed' ? 'full' : 'busy';
+    }
+    return step;
   }
 
   /** Reads the folder again; false when a read of it that keeps the shown rows is already running. */
@@ -375,7 +429,7 @@ export class ListingController {
             this.desired = undefined;
             this.started = performance.now();
             this.startCount++;
-            const reply = await this.api.start(next.identity, next.path, next.view);
+            const reply = await this.api.start(next.identity, next.path, next.view, this.trackChanges);
             if (!this.accept(reply, true)) this.cancelDetached(next.identity);
           } else if (action) {
             await action.run();

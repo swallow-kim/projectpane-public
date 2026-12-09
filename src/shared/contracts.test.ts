@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../../tests/fixtures/ipc-contract.json';
-import { MAX_ENTRIES, MAX_FRAME, MAX_SNAPSHOT_BYTES, parseIdentity, parseOffset, parsePath, parseReply, startupSchema } from './contracts';
+import { MAX_ENTRIES, MAX_FRAME, MAX_SNAPSHOT_BYTES, parseIdentity, parseOffset, parsePath, parseReply, startupSchema, syncReplySchema } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 
 const identity = parseIdentity(fixture.validReply.identity);
@@ -64,5 +64,18 @@ describe('native IPC trust boundary', () => {
     expect(startupSchema.safeParse({ folders: [], error: null, warnings: [], push: { watch: true, operations: false, copyJobs: true } }).success).toBe(true);
     expect(startupSchema.safeParse({ folders: [], error: null, warnings: [], push: { watch: true, operations: true } }).success).toBe(false);
     expect(startupSchema.safeParse({ folders: [], error: null, warnings: [], push: { watch: true, operations: true, copyJobs: true, listing: true } }).success).toBe(false);
+  });
+});
+
+describe('sync reply', () => {
+  const ok = { identity: fixture.validReply.identity, revision: 3, total: 4, applied: 1, fullReason: null };
+  it('accepts a known full reason or none', () => {
+    expect(syncReplySchema.parse(ok).fullReason).toBeNull();
+    expect(syncReplySchema.parse({ ...ok, applied: 0, fullReason: 'root_changed' }).fullReason).toBe('root_changed');
+  });
+  it('sync reply rejects an unknown full reason', () => {
+    expect(() => syncReplySchema.parse({ ...ok, fullReason: 'other' })).toThrow();
+    expect(() => syncReplySchema.parse({ ...ok, extra: 1 })).toThrow();
+    expect(() => syncReplySchema.parse({ ...ok, fullReason: undefined })).toThrow();
   });
 });

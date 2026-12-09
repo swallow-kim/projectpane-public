@@ -52,6 +52,20 @@ export type Batch = z.infer<typeof batchSchema>;
 const replySchema = z.strictObject({ identity: identitySchema, batch: batchSchema }).readonly();
 export type Reply = z.infer<typeof replySchema>;
 
+export const fullReasonSchema = z.enum(['not_tracked', 'overflow', 'pending_limit', 'too_many', 'capped', 'root_changed', 'short_name', 'tracker_failed']);
+export type FullReason = z.infer<typeof fullReasonSchema>;
+export const syncReplySchema = z.strictObject({
+  identity: identitySchema, revision: integer(Number.MAX_SAFE_INTEGER), total: integer(MAX_ENTRIES), applied: integer(MAX_ENTRIES),
+  fullReason: fullReasonSchema.nullable(),
+}).readonly();
+export type SyncReply = z.infer<typeof syncReplySchema>;
+export function parseSyncReply(value: unknown, expected: Identity): SyncReply {
+  const parsed = syncReplySchema.safeParse(value);
+  if (!parsed.success) throw new IpcFault('protocol_error');
+  if (!sameRequest(parsed.data.identity, expected)) throw new IpcFault('stale_request');
+  return parsed.data;
+}
+
 const locatedSchema = z.strictObject({ identity: identitySchema, revision: integer(Number.MAX_SAFE_INTEGER), index: integer(MAX_ENTRIES - 1).nullable() }).readonly();
 export type LocatedEntry = z.infer<typeof locatedSchema>;
 export function parseLocated(value: unknown, expected: Identity): LocatedEntry {
@@ -146,9 +160,11 @@ export const startupSchema = z.strictObject({
 export type StartupConfig = z.infer<typeof startupSchema>;
 
 export interface Transport {
-  start(identity: Identity, path: string, view?: ListingView): Promise<Reply>;
+  start(identity: Identity, path: string, view?: ListingView, trackChanges?: boolean): Promise<Reply>;
   read(identity: Identity, offset: number | null): Promise<Reply>;
   cancel(identity: Identity): Promise<void>;
+  /** Applies the changes the backend watched in the listed folder to its listing. */
+  sync(identity: Identity): Promise<SyncReply>;
   setView(identity: Identity, view: ListingView): Promise<Reply>;
   locate(identity: Identity, entryId: string): Promise<LocatedEntry>;
   /** The first entry of the shown view after index `after`, wrapping around, whose name starts with `prefix`. */

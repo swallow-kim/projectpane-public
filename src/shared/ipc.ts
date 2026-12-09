@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseOffset, parsePath, parseReply, parseStaticVerbs, parseVerbId, type Identity, type StaticVerb, type Transport } from './contracts';
+import { launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseOffset, parsePath, parseReply, parseStaticVerbs, parseSyncReply, parseVerbId, type Identity, type StaticVerb, type Transport } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 import { beginIpcObservation, type IpcCommand } from './ipc-observation';
 import { DEFAULT_VIEW, parseEntryId, parseView } from './listing-view';
@@ -19,9 +19,15 @@ async function request(command: IpcCommand | 'find_entry', args: Readonly<Record
 }
 
 export const transport: Transport = {
-  async start(identity, path, view = DEFAULT_VIEW) {
+  async start(identity, path, view = DEFAULT_VIEW, trackChanges = false) {
     const expected = parseIdentity(identity);
-    return parseReply(await request('start_listing', { identity: expected, path: parsePath(path), view: parseView(view) }), expected);
+    // Left out unless on, as before change tracking existed.
+    const args = { identity: expected, path: parsePath(path), view: parseView(view) };
+    return parseReply(await request('start_listing', trackChanges ? { ...args, trackChanges: true } : args), expected);
+  },
+  async sync(identity) {
+    const expected = parseIdentity(identity);
+    return parseSyncReply(await request('sync_listing', { identity: expected }), expected);
   },
   async read(identity, offset) {
     const expected = parseIdentity(identity);

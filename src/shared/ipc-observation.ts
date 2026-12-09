@@ -1,6 +1,6 @@
 import type { Identity } from './contracts';
 
-const commands = ['start_listing', 'read_listing', 'cancel_listing', 'set_listing_view', 'locate_entry', 'activate_entry'] as const;
+const commands = ['start_listing', 'sync_listing', 'read_listing', 'cancel_listing', 'set_listing_view', 'locate_entry', 'activate_entry'] as const;
 export type IpcCommand = typeof commands[number];
 type Phase = 'begin' | 'success' | 'failure';
 type Completion = (phase: Exclude<Phase, 'begin'>) => void;

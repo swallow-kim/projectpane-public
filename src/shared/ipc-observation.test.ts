@@ -84,27 +84,29 @@ it('records actual completion order across pane and tab identities', async () =>
   expect(rows[3]?.callId).toBe(rows[0]?.callId);
 });
 
-it('records all six normal commands without retaining sensitive arguments or replies', async () => {
+it('records all seven normal commands without retaining sensitive arguments or replies', async () => {
   observer().enable();
   vi.mocked(invoke).mockResolvedValueOnce(fixture.validReply).mockResolvedValueOnce(fixture.validReply)
     .mockResolvedValueOnce(null).mockResolvedValueOnce(fixture.validReply)
+    .mockResolvedValueOnce({ identity, revision: 0, total: 1, applied: 0, fullReason: null })
     .mockResolvedValueOnce({ identity, revision: 0, index: null })
     .mockResolvedValueOnce({ identity, kind: 'folder', path: '/private-reply-path' });
   await transport.start(identity, '/private-input-path');
   await transport.read(identity, null);
   await transport.cancel(identity);
   await transport.setView(identity, DEFAULT_VIEW);
+  await transport.sync(identity);
   await transport.locate(identity, 'private-entry-id');
   await transport.activate(identity, 'private-entry-id');
   const snapshot = observer().snapshot();
-  expect(snapshot.events).toHaveLength(12);
-  expect(snapshot.commands).toHaveLength(6);
+  expect(snapshot.events).toHaveLength(14);
+  expect(snapshot.commands).toHaveLength(7);
   expect(snapshot.commands.every(row => row.begin === 1 && row.success === 1 && row.failure === 0)).toBe(true);
   for (const row of snapshot.events) {
     expect(Object.keys(row).sort()).toEqual(['callId', 'command', 'generation', 'pane', 'phase', 'seq', 'tabId']);
   }
   expect(JSON.stringify(snapshot)).not.toMatch(/private-|requestId|entryId|filename|path|entries|payload/);
-  expect(invoke).toHaveBeenCalledTimes(6);
+  expect(invoke).toHaveBeenCalledTimes(7);
 });
 
 it('records rejection before fault conversion without retaining error strings', async () => {

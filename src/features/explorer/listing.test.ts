@@ -2,14 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { ListingController, type ListingSeed } from './listing';
 import { PageCache } from './page-cache';
 import { syntheticRow } from './synthetic';
-import { CACHE_PAGES, PAGE_SIZE, parseIdentity, sameRequest, type Identity, type Reply, type Transport } from '../../shared/contracts';
+import { CACHE_PAGES, PAGE_SIZE, parseIdentity, sameRequest, type Identity, type Reply, type SyncReply, type Transport } from '../../shared/contracts';
+import { IpcFault } from '../../shared/fault';
 import { DEFAULT_VIEW } from '../../shared/listing-view';
 
 const reply = (identity: Identity, name = 'file'): Reply => ({ identity, batch: { offset: 0, entries: [{ id: 'entry', name, kind: 'file', modifiedAtMs: null, sizeBytes: null }], total: 1, complete: true, capped: false, snapshotBytes: 256, capReason: null, revision: 0 } });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 describe('bounded listing state', () => {
   it('counts how many times the pane called api.start', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
     expect(listing.starts).toBe(0);
     listing.navigate('/one', 'tab-1'); await settle();
@@ -18,7 +19,7 @@ describe('bounded listing state', () => {
     listing.dispose();
   });
   it('only captures file operation identity for the settled current tab and path', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
     expect(() => listing.operationIdentity('tab-1', '/one')).toThrow();
     listing.navigate('/one', 'tab-1'); await settle();
@@ -33,7 +34,7 @@ describe('bounded listing state', () => {
     let finishStart: ((value: Reply) => void) | undefined;
     let firstIdentity: Identity | undefined;
     let finishCancel: (() => void) | undefined;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn((identity, path) => path === '/first' ? new Promise<Reply>(resolve => { firstIdentity = identity; finishStart = resolve; }) : Promise.resolve(reply(identity, path))),
       read: vi.fn(),
       cancel: vi.fn(() => new Promise<void>(resolve => { finishCancel = resolve; })),
@@ -58,7 +59,7 @@ describe('bounded listing state', () => {
     let finish: ((value: Reply) => void) | undefined;
     let request: Identity | undefined;
     const changed = vi.fn();
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(identity => new Promise<Reply>(resolve => { request = identity; finish = resolve; })), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(identity => new Promise<Reply>(resolve => { request = identity; finish = resolve; })), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, changed);
     listing.navigate('/first');
     listing.dispose();
@@ -71,7 +72,7 @@ describe('bounded listing state', () => {
     expect(listing.cache.size).toBe(0);
   });
   it('surfaces a current cancellation failure without copying private rejection text', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => { throw new Error('private-fixture-path'); }) };
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => { throw new Error('private-fixture-path'); }) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/first'); await settle();
     listing.stop(); await settle();
@@ -93,7 +94,7 @@ describe('bounded listing state', () => {
     let pendingIdentity!: Identity;
     let defer = false;
     const page = (identity: Identity, offset: number): Reply => ({ identity, batch: { offset, entries: Array.from({ length: Math.min(64, 1001 - offset) }, (_, i) => syntheticRow(offset + i)), total: 1001, complete: true, capped: false, snapshotBytes: 256000, capReason: null, revision: 0 } });
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn(async identity => page(identity, 0)),
       read: vi.fn((identity, offset) => defer ? new Promise<Reply>(resolve => { finishWindow = resolve; pendingIdentity = identity; }) : Promise.resolve(page(identity, offset ?? 0))),
       cancel: vi.fn(async () => {}),
@@ -126,7 +127,7 @@ describe('bounded listing state', () => {
   it('coalesces A→B→C and discards late A; idle tabs make no request', async () => {
     let finishA!: (value: Reply) => void;
     let idA!: Identity;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn((identity: Identity, path: string) => path === '/A' ? new Promise<Reply>(resolve => { finishA = resolve; idA = identity; }) : Promise.resolve(reply(identity, path))),
       read: vi.fn(), cancel: vi.fn(async () => {}),
     };
@@ -142,7 +143,7 @@ describe('bounded listing state', () => {
     expect(listing.cache.size).toBe(0);
   });
   it('settled is true at once when the listing is complete', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/one', 'tab-1'); await settle();
     expect(listing.state.status).toBe('complete');
@@ -153,7 +154,7 @@ describe('bounded listing state', () => {
     let finish: ((value: Reply) => void) | undefined;
     let held: Identity | undefined;
     let hold = false;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn(identity => hold ? new Promise<Reply>(resolve => { held = identity; finish = resolve; }) : Promise.resolve(reply(identity))),
       read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
@@ -174,7 +175,7 @@ describe('bounded listing state', () => {
   it('settled resolves false when the path changes', async () => {
     let finish: ((value: Reply) => void) | undefined;
     let held: Identity | undefined;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn((identity, path) => path === '/one' ? new Promise<Reply>(resolve => { held = identity; finish = resolve; }) : Promise.resolve(reply(identity, path))),
       read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
@@ -189,7 +190,7 @@ describe('bounded listing state', () => {
   it('settled resolves false after the timeout', async () => {
     vi.useFakeTimers();
     try {
-      const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(() => new Promise<Reply>(() => {})), read: vi.fn(), cancel: vi.fn(async () => {}) };
+      const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(() => new Promise<Reply>(() => {})), read: vi.fn(), cancel: vi.fn(async () => {}) };
       const listing = new ListingController(0, api, () => {});
       listing.navigate('/one', 'tab-1');
       let verdict: boolean | undefined;
@@ -204,7 +205,7 @@ describe('bounded listing state', () => {
   it('does not resurrect a stopped tab after pending start resolves', async () => {
     let finish!: (value: Reply) => void;
     let id!: Identity;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn((identity: Identity) => new Promise<Reply>(resolve => { id = identity; finish = resolve; })), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn((identity: Identity) => new Promise<Reply>(resolve => { id = identity; finish = resolve; })), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/A'); listing.stop(); finish(reply(id)); await settle();
     expect(listing.state.status).toBe('idle');
@@ -223,7 +224,7 @@ const seedOf = (offsets: readonly number[], total = 200, first = 70, last = 140)
 function heldListing() {
   const starts: { identity: Identity; answer: (value: Reply | Error) => void }[] = [];
   const reads: { identity: Identity; offset: number | null; answer: (value: Reply) => void }[] = [];
-  const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+  const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
     start: vi.fn(identity => new Promise<Reply>((resolve, reject) => { starts.push({ identity, answer: value => value instanceof Error ? reject(value) : resolve(value) }); })),
     read: vi.fn((identity, offset) => new Promise<Reply>(resolve => { reads.push({ identity, offset, answer: resolve }); })) };
   return { api, starts, reads, listing: new ListingController(0, api, () => {}) };
@@ -231,7 +232,7 @@ function heldListing() {
 
 describe('remembered rows', () => {
   it('snapshot returns the pages under the viewport', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
       start: vi.fn(async identity => rows(identity, 0, 200, 'a')), read: vi.fn(async (identity, offset) => rows(identity, offset ?? 0, 200, 'a')) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/a', 'tab'); await settle();
@@ -272,7 +273,7 @@ describe('remembered rows', () => {
     listing.dispose();
   });
   it('a seeded navigation swaps to the real listing when it completes', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
       start: vi.fn(async identity => rows(identity, 0, 200, 'new')), read: vi.fn(async (identity, offset) => rows(identity, offset ?? 0, 200, 'new')) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/a', 'tab', DEFAULT_VIEW, seedOf([64, 128])); await settle();
@@ -331,6 +332,113 @@ describe('remembered rows', () => {
     expect(listing.state).toMatchObject({ status: 'loading', total: 64 });
     expect(listing.cache.row(0)?.id).toBe('new-0');
     expect(listing.cache.row(64)).toBeUndefined();
+    listing.dispose();
+  });
+});
+
+describe('syncing a watched listing', () => {
+  const path = '/watched', tab = 'tab-sync';
+  const page = (identity: Identity, total: number, revision: number, prefix: string, complete = true): Reply => ({ identity, batch: {
+    offset: 0, entries: Array.from({ length: Math.min(total, PAGE_SIZE) }, (_, i) => ({ id: `${prefix}-${i}`, name: `${prefix}-${i}`, kind: 'file' as const, modifiedAtMs: null, sizeBytes: null })),
+    total, complete, capped: false, snapshotBytes: 256, capReason: null, revision } });
+  const syncAnswer = (identity: Identity, over: Partial<SyncReply> = {}): SyncReply => ({ identity, revision: 3, total: 4, applied: 1, fullReason: null, ...over });
+  function syncing(over: (identity: Identity) => Partial<SyncReply> = () => ({})) {
+    const reads: { identity: Identity; offset: number | null; answer: (value: Reply) => void }[] = [];
+    const api = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), read: vi.fn(), cancel: vi.fn(async () => {}),
+      start: vi.fn(async (identity: Identity, _path?: string, _view?: unknown, _track?: boolean) => page(identity, 3, 2, 'old')),
+      sync: vi.fn(async (identity: Identity) => syncAnswer(identity, over(identity))),
+    } satisfies Transport;
+    api.read.mockImplementation((identity: Identity, offset: number | null) => new Promise<Reply>(resolve => { reads.push({ identity, offset, answer: value => resolve(value) }); }));
+    const changed = vi.fn();
+    const listing = new ListingController(0, api as Transport, changed);
+    return { api, listing, reads, changed };
+  }
+  it('applied sync swaps in the new revision only after the visible pages are ready', async () => {
+    const { api, listing, reads } = syncing();
+    listing.navigate(path, tab); await settle();
+    expect(listing.state).toMatchObject({ status: 'complete', revision: 2, total: 3 });
+    const pending = listing.sync(path, tab, DEFAULT_VIEW);
+    await settle();
+    expect(api.sync).toHaveBeenCalledTimes(1);
+    expect(reads.map(read => read.offset)).toEqual([0]);
+    expect(listing.state.refreshing).toBe(true);
+    expect(listing.cache.row(0)?.id).toBe('old-0');
+    expect(listing.state.revision).toBe(2);
+    reads[0]!.answer(page(reads[0]!.identity, 4, 3, 'new')); await settle();
+    expect(await pending).toBe('applied');
+    expect(listing.state).toMatchObject({ status: 'complete', revision: 3, total: 4 });
+    expect(listing.state.refreshing).toBeUndefined();
+    expect(listing.cache.row(0)?.id).toBe('new-0');
+    expect(listing.cache.row(3)?.id).toBe('new-3');
+    listing.dispose();
+  });
+  it('a full reason falls back to a retained refresh', async () => {
+    const { api, listing } = syncing(() => ({ fullReason: 'overflow', applied: 0 }));
+    listing.navigate(path, tab); await settle();
+    api.start.mockImplementationOnce(() => new Promise<Reply>(() => {}));
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('full');
+    expect(api.start).toHaveBeenCalledTimes(2);
+    expect(listing.state.refreshing).toBe(true);
+    expect(listing.cache.row(0)?.id).toBe('old-0');
+    listing.dispose();
+  });
+  it('unchanged sync does not repaint', async () => {
+    const { api, listing, changed } = syncing(identity => ({ identity, revision: 2, total: 3, applied: 0 }));
+    listing.navigate(path, tab); await settle();
+    const paints = changed.mock.calls.length;
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('unchanged');
+    expect(api.sync).toHaveBeenCalledTimes(1);
+    expect(api.read).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenCalledTimes(paints);
+    listing.dispose();
+  });
+  it('sync_is_busy_while_a_view_change_is_pending', async () => {
+    const { api, listing } = syncing();
+    listing.navigate(path, tab); await settle();
+    api.setView.mockImplementation(() => new Promise<Reply>(() => {}));
+    void listing.setView(DEFAULT_VIEW).catch(() => {});
+    await settle();
+    expect(listing.state.viewPending).toBe(true);
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('busy');
+    expect(api.sync).not.toHaveBeenCalled();
+    listing.dispose();
+  });
+  it('sync is busy while a listing is loading or being replaced', async () => {
+    const { api, listing } = syncing();
+    api.start.mockImplementationOnce(() => new Promise<Reply>(() => {}));
+    listing.navigate(path, tab); await settle();
+    expect(listing.state.status).toBe('loading');
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('busy');
+    listing.dispose();
+    const second = syncing();
+    second.listing.navigate(path, tab); await settle();
+    second.api.start.mockImplementationOnce(() => new Promise<Reply>(() => {}));
+    second.listing.refresh(path, tab);
+    expect(await second.listing.sync(path, tab, DEFAULT_VIEW)).toBe('busy');
+    expect(await second.listing.sync('/other', tab, DEFAULT_VIEW)).toBe('busy');
+    expect(await second.listing.sync(path, 'other-tab', DEFAULT_VIEW)).toBe('busy');
+    expect(second.api.sync).not.toHaveBeenCalled();
+    second.listing.dispose();
+  });
+  it('an answer for another request is busy and a failed sync falls back to a refresh', async () => {
+    const stale = syncing(identity => ({ identity: parseIdentity({ ...identity, requestId: crypto.randomUUID() }) }));
+    stale.listing.navigate(path, tab); await settle();
+    expect(await stale.listing.sync(path, tab, DEFAULT_VIEW)).toBe('busy');
+    stale.listing.dispose();
+    const failing = syncing();
+    failing.listing.navigate(path, tab); await settle();
+    failing.api.sync.mockRejectedValueOnce(new IpcFault('ipc_error'));
+    expect(await failing.listing.sync(path, tab, DEFAULT_VIEW)).toBe('full');
+    expect(failing.api.start).toHaveBeenCalledTimes(2);
+    failing.listing.dispose();
+  });
+  it('track changes is passed to start only when switched on', async () => {
+    const { api, listing } = syncing();
+    listing.navigate(path, tab); await settle();
+    expect(api.start.mock.calls[0]?.[3]).toBe(false);
+    listing.setTrackChanges(true);
+    listing.navigate('/next', tab); await settle();
+    expect(api.start.mock.calls[1]?.[3]).toBe(true);
     listing.dispose();
   });
 });
