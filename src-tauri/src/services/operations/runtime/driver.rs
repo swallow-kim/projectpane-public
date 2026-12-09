@@ -19,6 +19,7 @@ impl Drop for RunGuard {
             state.queue.faulted = true;
             state.close = OperationCloseState::Blocked;
         }
+        self.0.signal_change();
     }
 }
 
@@ -30,7 +31,7 @@ impl OperationService {
         let _guard = RunGuard(Arc::clone(&self));
         loop {
             let notified = self.wake.notified();
-            match self
+            let next = self
                 .access(|state| {
                     if state.queue.faulted {
                         return Ok(Next::StorageFailed);
@@ -48,8 +49,11 @@ impl OperationService {
                     }
                     Ok(Next::Wait)
                 })
-                .await?
-            {
+                .await?;
+            if !matches!(next, Next::Wait) {
+                self.signal_change();
+            }
+            match next {
                 Next::Work(work, progress) => {
                     #[cfg(test)]
                     if self.execute_external(&work).await? {
@@ -95,6 +99,7 @@ impl OperationService {
                         Ok(())
                     })
                     .await?;
+                    self.signal_change();
                 }
                 Next::Stop => {
                     self.lane.shutdown().await?;
@@ -103,6 +108,7 @@ impl OperationService {
                         Ok(())
                     })
                     .await?;
+                    self.signal_change();
                     return Ok(());
                 }
                 Next::StorageFailed => {
@@ -112,6 +118,7 @@ impl OperationService {
                         Ok(())
                     })
                     .await?;
+                    self.signal_change();
                     return Err(Fault::new(FaultCode::IoError));
                 }
                 Next::Wait => notified.await,

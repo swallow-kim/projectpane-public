@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { bindWatchRefresh, watchablePath, WATCH_POLL_MS, WATCH_BUSY_REFRESH_MS, type WatchTarget } from './watch-refresh';
+import { bindWatchRefresh, watchablePath, WATCH_POLL_MS, WATCH_BUSY_REFRESH_MS, WATCH_QUIET_MS, WATCH_SAFETY_MS, type WatchTarget } from './watch-refresh';
 import type { WatchUpdate } from '../../shared/watch-contracts';
 
 beforeEach(() => vi.useFakeTimers());
@@ -188,5 +188,109 @@ it('a reload drops a first-bit read that waits for the pane', async () => {
   f.binding.reloaded(0);
   f.target({ key: 'a', path: 'C:\\a', ready: true }); await tick(); await tick();
   expect(f.refreshFiles).not.toHaveBeenCalled();
+  expect(dirtyReports(f.watchStatus)).toBe(0); f.binding.dispose();
+});
+
+// Push mode: the service polls and sends an event; the binding asks only when told.
+function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchUpdate | null>) {
+  let target: WatchTarget | null = { key: 'a', path: 'C:\a', ready: true };
+  const refreshFiles = vi.fn();
+  const failed = vi.fn();
+  const watchStatus = vi.fn();
+  const unlisten = vi.fn();
+  const handlers = new Map<string, () => void>();
+  const listen = vi.fn(async (event: string, handler: () => void) => { handlers.set(event, handler); return unlisten; });
+  const asked = vi.fn(async (paths: readonly string[]) => { const result = await poll(paths); return typeof result === 'number' ? { changed: result, unavailable: 0 } : result; });
+  const binding = bindWatchRefresh(() => [{ watchTarget: () => target, refreshFiles, watchStatus }], () => true, () => true, asked, failed, { mode: 'push', listen });
+  return { binding, asked, refreshFiles, failed, watchStatus, unlisten, listen,
+    emit: () => handlers.get('projectpane-watch')?.(), target: (value: WatchTarget | null) => { target = value; } };
+}
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+it('push mode asks for the target once and not again for ten seconds without an event', async () => {
+  const f = pushFixture(async () => 0); await settle();
+  expect(f.listen).toHaveBeenCalledWith('projectpane-watch', expect.any(Function));
+  expect(f.asked).toHaveBeenCalledTimes(1); expect(f.asked).toHaveBeenLastCalledWith(['C:\a']);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(f.asked).toHaveBeenCalledTimes(1); f.binding.dispose();
+});
+
+it('push mode asks once per event', async () => {
+  const f = pushFixture(async () => 0); await settle();
+  f.emit(); await settle();
+  expect(f.asked).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
+});
+
+it('push mode asks again after the thirty-second safety net', async () => {
+  const f = pushFixture(async () => 0); await settle();
+  await vi.advanceTimersByTimeAsync(WATCH_SAFETY_MS - 1); expect(f.asked).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1); expect(f.asked).toHaveBeenCalledTimes(2);
+  f.binding.dispose();
+});
+
+it('push mode reads a changed pane once after half a second without another change', async () => {
+  const poll = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValue(0);
+  const f = pushFixture(poll); await settle();
+  f.emit(); await settle();
+  expect(f.watchStatus).toHaveBeenLastCalledWith('a', false, true);
+  await vi.advanceTimersByTimeAsync(WATCH_QUIET_MS - 1); expect(f.refreshFiles).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.refreshFiles).toHaveBeenCalledTimes(1); expect(f.watchStatus).toHaveBeenLastCalledWith('a', false, false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(f.refreshFiles).toHaveBeenCalledTimes(1); expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
+});
+
+it('push mode keeps a pane that keeps changing to one read every three seconds', async () => {
+  const f = pushFixture(vi.fn().mockResolvedValueOnce(0).mockResolvedValue(1)); await settle();
+  for (let elapsed = 0; elapsed < 8000; elapsed += 400) { f.emit(); await vi.advanceTimersByTimeAsync(400); }
+  expect(f.refreshFiles.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(f.refreshFiles.mock.calls.length).toBeLessThanOrEqual(3); f.binding.dispose();
+});
+
+it('push mode asks at once for a new target and reads it without a change notice', async () => {
+  const poll = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValue(0);
+  const f = pushFixture(poll); await settle();
+  f.target({ key: 'b', path: 'C:\b', ready: true }); f.binding.check(); await settle();
+  expect(f.asked).toHaveBeenCalledTimes(2); expect(f.asked).toHaveBeenLastCalledWith(['C:\b']);
+  expect(f.refreshFiles).toHaveBeenCalledTimes(1);
+  expect(dirtyReports(f.watchStatus)).toBe(0);
+  await vi.advanceTimersByTimeAsync(5000); expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
+});
+
+it('push mode does not ask when a check finds the same targets', async () => {
+  const f = pushFixture(async () => 0); await settle();
+  f.binding.check(); f.binding.check(); await settle();
+  expect(f.asked).toHaveBeenCalledTimes(1); f.binding.dispose();
+});
+
+it('push mode expedite and reload do not ask the service', async () => {
+  const f = pushFixture(async () => 0); await settle();
+  f.binding.expedite(); f.binding.reloaded(0); await vi.advanceTimersByTimeAsync(10_000);
+  expect(f.asked).toHaveBeenCalledTimes(1); f.binding.dispose();
+});
+
+it('push mode stops listening and asking after a failure', async () => {
+  const poll = vi.fn().mockResolvedValueOnce(0).mockRejectedValue(new Error('worker exited'));
+  const f = pushFixture(poll); await settle();
+  f.emit(); await settle();
+  expect(f.failed).toHaveBeenCalledOnce(); expect(f.unlisten).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+  f.emit(); await vi.advanceTimersByTimeAsync(WATCH_SAFETY_MS);
+  expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
+});
+
+it('push mode stops listening when disposed', async () => {
+  const f = pushFixture(async () => 0); await settle();
+  f.binding.dispose(); expect(f.unlisten).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
+});
+
+it('push mode asks again later when the service is busy', async () => {
+  const poll = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(1);
+  const f = pushFixture(poll); await settle();
+  expect(f.asked).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(WATCH_POLL_MS);
+  expect(f.asked).toHaveBeenCalledTimes(2); expect(f.refreshFiles).toHaveBeenCalledTimes(1);
   expect(dirtyReports(f.watchStatus)).toBe(0); f.binding.dispose();
 });

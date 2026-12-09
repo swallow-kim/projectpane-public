@@ -61,5 +61,8 @@ describe('native IPC trust boundary', () => {
     expect(startupSchema.safeParse({ folders: ['/fixture'], error: null, warnings: ['state_invalid'] }).success).toBe(true);
     expect(startupSchema.safeParse({ folders: ['/fixture'], error: 'invalid_startup_args', warnings: [] }).success).toBe(false);
     expect(startupSchema.safeParse({ folders: [], error: null, warnings: ['private-input'] }).success).toBe(false);
+    expect(startupSchema.safeParse({ folders: [], error: null, warnings: [], push: { watch: true, operations: false, copyJobs: true } }).success).toBe(true);
+    expect(startupSchema.safeParse({ folders: [], error: null, warnings: [], push: { watch: true, operations: true } }).success).toBe(false);
+    expect(startupSchema.safeParse({ folders: [], error: null, warnings: [], push: { watch: true, operations: true, copyJobs: true, listing: true } }).success).toBe(false);
   });
 });

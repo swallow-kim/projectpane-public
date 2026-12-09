@@ -1,6 +1,7 @@
 import { useOperationMessage } from './use-operation-message';
 import { locale, t, useLanguage } from '../../shared/i18n';
 import { useEffect, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { cancelCopyJob, copyJobActive, listCopyJobs, readCopyOutcomes, type CopyJob, type CopyOutcomeFilter, type CopyOutcomePage } from './copy-job-client';
 import { operationError } from './operation-client';
 import { deleteErrorText } from './delete-error';
@@ -8,6 +9,7 @@ import { nativeResultReason } from './native-result';
 import { operationStatusText } from '../../shared/operations';
 import { formatSize } from '../explorer/metadata';
 import { formatRemaining, remainingSeconds, transferRate, type RateSample } from './transfer-rate';
+import { COPY_JOBS_EVENT, PUSH_SAFETY_MS } from '../../shared/push-events';
 
 const RATE_WINDOW_MS = 2000;
 
@@ -27,7 +29,10 @@ function byteProgressText(job: CopyJob, samples: readonly RateSample[]): string 
 }
 
 
-export function CopyJobTray({ revision, refresh }: { readonly revision: number; readonly refresh: () => void }) {
+// Reads the job list every 5 s, or every 500 ms while a job runs, and when `revision` changes.
+// With `push` the service sends COPY_JOBS_EVENT on each change: the list is read once per event,
+// and every PUSH_SAFETY_MS in case one was missed.
+export function CopyJobTray({ revision, refresh, push = false }: { readonly revision: number; readonly refresh: () => void; readonly push?: boolean }) {
   useLanguage();
   const outcomeLabels = { changed: t("복사 완료", "Copied"), skipped: t("건너뜀", "Skipped"), failed: t("실패", "Failed"), unknown: t("확인 필요", "Needs review") };
   const changedLabels = { copy: outcomeLabels.changed, recycle: t("휴지통으로 이동함", "Moved to Recycle Bin"), delete: t("삭제함", "Deleted") };
@@ -44,10 +49,18 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
   const previous = useRef(new Map<string, string>());
   const samples = useRef(new Map<string, RateSample[]>());
   const refreshRef = useRef(refresh); refreshRef.current = refresh;
+  const read = useRef<(() => void) | null>(null);
+  const readRevision = useRef(revision);
   useEffect(() => { if (expanded) dialog.current?.showModal(); else dialog.current?.close(); }, [expanded]);
   useEffect(() => {
-    let disposed = false; let timer: ReturnType<typeof setTimeout>;
+    let disposed = false; let timer: ReturnType<typeof setTimeout> | undefined; let running = false; let again = false;
+    let unlisten: (() => void) | undefined;
+    // Without a listener the list is polled as without `push`.
+    let pushing = push;
     const poll = async () => {
+      if (running) { again = true; return; }
+      running = true; clearTimeout(timer);
+      let delay = pushing ? PUSH_SAFETY_MS : 5000;
       try {
         const version = actionRevision.current;
         const next = await listCopyJobs();
@@ -60,10 +73,24 @@ export function CopyJobTray({ revision, refresh }: { readonly revision: number; 
         samples.current = kept;
         if (version === actionRevision.current && !pending.current) setJobs(next);
         setPollError(null);
-        timer = setTimeout(() => void poll(), next.some(copyJobActive) ? 500 : 5000);
-      } catch (error) { if (!disposed) { setPollError(() => t('복사·삭제 작업 상태 조회: {error}', 'Reading copy and delete job status: {error}', { error: operationError(error) })); timer = setTimeout(() => void poll(), 5000); } }
+        if (!pushing && next.some(copyJobActive)) delay = 500;
+      } catch (error) { if (!disposed) setPollError(() => t('복사·삭제 작업 상태 조회: {error}', 'Reading copy and delete job status: {error}', { error: operationError(error) })); } finally { running = false; }
+      if (disposed) return;
+      if (again) { again = false; void poll(); return; }
+      timer = setTimeout(() => void poll(), delay);
     };
-    void poll(); return () => { disposed = true; clearTimeout(timer); };
+    read.current = () => { void poll(); };
+    // The first read follows the listener, so no change falls between them.
+    if (push) void listen(COPY_JOBS_EVENT, () => { if (!disposed) void poll(); }).then(stop => {
+      if (disposed) { stop(); return; }
+      unlisten = stop; void poll();
+    }, () => { pushing = false; if (!disposed) void poll(); });
+    else void poll();
+    return () => { disposed = true; clearTimeout(timer); read.current = null; unlisten?.(); };
+  }, [push]);
+  useEffect(() => {
+    if (readRevision.current === revision) return;
+    readRevision.current = revision; read.current?.();
   }, [revision]);
   const load = async (id: string, kind: CopyJob['kind'], offset: number, filter: CopyOutcomeFilter) => {
     if (pending.current) return; pending.current = true; setBusy(true);

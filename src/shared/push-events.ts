@@ -1,0 +1,9 @@
+// Events the desktop service sends to the main window when the startup
+// configuration's `push` says so. They carry no payload: the reader asks the
+// service with its existing command.
+export const WATCH_EVENT = 'projectpane-watch';
+export const OPERATION_STATE_EVENT = 'projectpane-operation-state';
+export const COPY_JOBS_EVENT = 'projectpane-copy-jobs';
+/** A reader told by events still asks this often, in case one was missed. */
+export const PUSH_SAFETY_MS = 30_000;
+export type PushListen = (event: string, handler: () => void) => Promise<() => void>;

@@ -164,6 +164,60 @@ fn folder(root: &Path, name: &str) -> PrepareOperation {
     }
 }
 
+/// Waits for the change signal, then reads the state.
+async fn next_change(service: &Arc<OperationService>) -> OperationRuntimeState {
+    tokio::time::timeout(std::time::Duration::from_secs(10), service.changed())
+        .await
+        .expect("every visible change is signalled");
+    service.state().await.unwrap()
+}
+
+#[tokio::test]
+async fn every_visible_change_signals_the_change_listener() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let service = OperationService::open(data.path(), None).unwrap();
+    let quiet = std::time::Duration::from_millis(100);
+    assert!(
+        tokio::time::timeout(quiet, service.changed())
+            .await
+            .is_err()
+    );
+    let preview = service
+        .prepare(folder(files.path(), "signalled"), vec![])
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(quiet, service.changed())
+            .await
+            .is_err(),
+        "a prepared operation is not part of the state"
+    );
+    service.submit(preview.id.clone()).await.unwrap();
+    assert_eq!(
+        next_change(&service).await.operations[0].status,
+        OperationStatus::Queued
+    );
+    service.ask_close().await.unwrap();
+    assert_eq!(
+        next_change(&service).await.close_state,
+        OperationCloseState::Deciding
+    );
+    service.keep_open().await.unwrap();
+    assert_eq!(
+        next_change(&service).await.close_state,
+        OperationCloseState::Open
+    );
+    // Each step the driver takes signals: waiting for the signal alone
+    // reaches the finished operation and, after a close request, the stop.
+    let driver = tokio::spawn(service.clone().run(0));
+    while next_change(&service).await.operations[0].status != OperationStatus::Succeeded {}
+    service.request_close(false).await.unwrap();
+    while next_change(&service).await.close_state != OperationCloseState::Stopped {}
+    driver.await.unwrap().unwrap();
+    assert!(files.path().join("signalled").is_dir());
+}
+
 #[tokio::test]
 async fn close_decision_waits_for_choice_even_after_queued_work_finishes() {
     let data = tempfile::tempdir().unwrap();

@@ -140,6 +140,8 @@ export const startupSchema = z.strictObject({
   folders: z.array(pathSchema).max(4).readonly(),
   error: z.enum(['invalid_startup_args', 'startup_unavailable']).nullable(),
   warnings: z.array(startupWarningSchema).max(4).readonly(),
+  // Which changes the service sends as events; without it every reader polls.
+  push: z.strictObject({ watch: z.boolean(), operations: z.boolean(), copyJobs: z.boolean() }).readonly().optional(),
 }).refine(config => config.error === null || config.folders.length === 0).readonly();
 export type StartupConfig = z.infer<typeof startupSchema>;
 

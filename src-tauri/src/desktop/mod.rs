@@ -11,6 +11,7 @@ mod operations;
 mod project_close_gate;
 mod project_roots;
 mod projects;
+mod push;
 mod runtime;
 mod startup;
 mod update_handoff;
@@ -113,6 +114,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.manage(projectpane_core::services::watch::WatchHub::new(
                 worker.clone(),
             ));
+            #[cfg(windows)]
+            app.manage(push::WatchOwner::default());
             app.manage(Broker::new(worker, Duration::from_secs(8)));
             let (sender, receiver) = tokio::sync::watch::channel(None);
             app.manage(StartupState(receiver));
@@ -137,6 +140,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 app.handle(),
                 &window,
             ));
+            push::spawn(app.handle());
             let desktop = app.state::<DesktopState>();
             let initial = geometry::normal_bounds(&window).ok().flatten();
             let normal = match saved.or(initial) {

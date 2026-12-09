@@ -49,7 +49,11 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
         if (command === 'operation_close_choice') { operationClose = args.choice === 'continue' ? 'open' : args.choice === 'exit_without_results' ? 'stopping' : 'waiting'; await closeReply; return; }
         if (command === 'project_close_ready') { if (!args.saved) emit('projectpane-close-failed', { attempt: args.attempt }); return; }
         if (command === 'plugin:event|unlisten') return;
-        if (command === 'startup_config') return { folders: ephemeral ? ['C:\\Temporary'] : [], error: null, warnings: [] };
+        // Opt-in pushed changes: a spec sets window.p3Push = { watch, operations, copyJobs } before loading; default polls.
+        if (command === 'startup_config') {
+          const push = Reflect.get(window, 'p3Push');
+          return { folders: ephemeral ? ['C:\\Temporary'] : [], error: null, warnings: [], ...(push ? { push } : {}) };
+        }
         if (command === 'list_projects') {
           if (!restoredOrder && Reflect.get(window, 'p3PersistOrder')) {
             restoredOrder = true;

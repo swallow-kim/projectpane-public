@@ -4,7 +4,7 @@ use projectpane_core::{
 };
 use std::sync::{Arc, atomic::AtomicBool};
 use tauri::{AppHandle, Manager, WebviewWindow};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 
 pub struct DesktopOperations {
     pub copies: Arc<
@@ -16,6 +16,9 @@ pub struct DesktopOperations {
     pub exit_allowed: AtomicBool,
     pub shell_menu: Arc<projectpane_core::platform::explorer::context_menu::MenuSession>,
     pub shell_host: Arc<projectpane_core::platform::explorer::menu_host::ShellMenuHost>,
+    /// Signalled when a copy or delete job starts or is asked to cancel, for
+    /// the job-list emitter. A running job is compared on an interval.
+    pub copy_jobs_changed: Arc<Notify>,
 }
 
 impl DesktopOperations {
@@ -61,6 +64,7 @@ impl DesktopOperations {
             exit_allowed: AtomicBool::new(false),
             shell_menu: Arc::default(),
             shell_host: Arc::default(),
+            copy_jobs_changed: Arc::default(),
         }
     }
 

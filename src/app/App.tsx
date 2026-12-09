@@ -27,6 +27,7 @@ import { bindMouseNavigation } from '../features/explorer/mouse-navigation';
 import { bindWatchRefresh } from '../features/explorer/watch-refresh';
 import { pollWatch } from '../shared/watch-ipc';
 import { listen } from '@tauri-apps/api/event';
+import type { PushListen } from '../shared/push-events';
 import { FavoritesContext, useFavoritesStore } from '../features/favorites/use-favorites';
 import { FavoritesDialog } from '../features/favorites/FavoritesDialog';
 import { PreferencesDialog } from './PreferencesDialog';
@@ -46,6 +47,8 @@ const warningMessages = () => ({
   log_unavailable: t("진단 기록을 저장할 수 없습니다.", "Diagnostic logs could not be saved."),
   window_restore_failed: t("창 위치를 복원하지 못해 기본 위치로 시작했습니다.", "The window position could not be restored. The default position was used."),
 });
+
+const pushListen: PushListen = (event, handler) => listen(event, () => handler());
 
 export function App({ startup }: { readonly startup: StartupConfig }) {
   useLanguage();
@@ -86,7 +89,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     setFileAction(draft);
     if (!draft && pendingRefresh.current) refreshFiles(pendingRefresh.current);
   }, [refreshFiles]);
-  const operations = useOperationState(operationDone);
+  const operations = useOperationState(operationDone, startup.push?.operations === true);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
     { layout, columns, rows, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
@@ -96,6 +99,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
   }, favorites.flush);
+  const { capture } = projects;
+  // A pane's folder or tab changed, so its watch target may have too.
+  const workspaceChanged = useCallback(() => { capture(); watchBinding.current?.check(); }, [capture]);
   const transferTarget = useCallback((x: number, y: number) => {
     if (document.querySelector('dialog[open]') || composing.current || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     const list = document.elementFromPoint(x, y)?.closest('.file-list');
@@ -189,15 +195,19 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     else pane?.shortcut(action.command);
   };
   refreshBusy.current = !projects.ready || projects.busy || transfer.busy || closing;
-  watchEnabled.current = projects.ready && !projects.busy && !closing;
+  const watchOn = projects.ready && !projects.busy && !closing;
+  watchEnabled.current = watchOn;
   useEffect(() => {
     if (!desktop) return;
     const binding = bindWatchRefresh(() => panes.current, () => watchEnabled.current,
       () => !refreshBusy.current && !composing.current && !document.hidden && !document.querySelector('dialog[open]'),
-      pollWatch, () => { watchFailedRef.current = true; setWatchFailed(true); });
+      pollWatch, () => { watchFailedRef.current = true; setWatchFailed(true); },
+      startup.push?.watch ? { mode: 'push', listen: pushListen } : undefined);
     watchBinding.current = binding;
     return () => { binding.dispose(); watchBinding.current = null; };
   }, []);
+  // The layout shows or hides panes and watching pauses while a project loads or the app closes.
+  useEffect(() => { watchBinding.current?.check(); }, [layout, watchOn]);
   useEffect(() => {
     if (!desktop) return;
     const binding = bindFocusRefresh(window, document, () => refreshFiles('unwatched'), () => !refreshBusy.current && !composing.current && !document.querySelector('dialog[open]'));
@@ -278,7 +288,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       <LanguageControl />
       <button className="favorites-manage" onClick={() => setShowPreferences(true)}>{t("설정", "Settings")}</button>
       {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing} />}
-      {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} />}
+      {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} push={startup.push?.copyJobs === true} />}
       {desktop && <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} />}
       <button className="favorites-manage" disabled={!projects.ready || projects.busy || closing} title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={openPalette}>{t("빠른 이동", "Quick navigation")}</button>
       {desktop && <button className="favorites-manage" onClick={() => setShowFavorites(true)}>{t("즐겨찾기 관리", "Manage favorites")}</button>}
@@ -307,7 +317,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     <div className="explorer-workspace" id="project-workspace" role={desktop && projects.available ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
     <div inert={projects.busy} className={`panes layout-${layout}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) 0px minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout === 4 ? `minmax(min-content, ${rows}fr) 0px minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath}
-        restored={restored?.[pane]} onWorkspaceChange={projects.capture} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded}
+        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { active.current = pane; projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}
       {layout === 4 && <Splitter axis="rows" value={rows} change={setRows} />}

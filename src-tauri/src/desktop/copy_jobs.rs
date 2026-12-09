@@ -54,7 +54,7 @@ async fn ready(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fa
     }
     copies(state).await
 }
-async fn copies(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fault> {
+pub(super) async fn copies(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fault> {
     let _ = state.service().await;
     state
         .copies
@@ -148,7 +148,9 @@ pub async fn begin_copy_job(
 ) -> Result<Snapshot, Fault> {
     main_window(&window)?;
     let jobs = ready(&state).await?;
-    blocking(move || jobs.begin(request)).await
+    let result = blocking(move || jobs.begin(request)).await;
+    state.copy_jobs_changed.notify_one();
+    result
 }
 /// Starts a recycle or permanent delete of a sealed capture's roots, owned by
 /// the calling window.
@@ -164,7 +166,9 @@ pub async fn begin_delete_job(
         .map(|handle| handle.0 as usize)
         .map_err(|_| Fault::new(FaultCode::InvalidState))?;
     let jobs = ready(&state).await?;
-    blocking(move || jobs.begin_delete(request, owner)).await
+    let result = blocking(move || jobs.begin_delete(request, owner)).await;
+    state.copy_jobs_changed.notify_one();
+    result
 }
 /// Summarizes a sealed capture from its manifest; reads no item.
 #[tauri::command]
@@ -204,7 +208,9 @@ pub async fn cancel_copy_job(
 ) -> Result<Snapshot, Fault> {
     main_window(&window)?;
     let jobs = copies(&state).await?;
-    blocking(move || jobs.cancel(&request.id)).await
+    let result = blocking(move || jobs.cancel(&request.id)).await;
+    state.copy_jobs_changed.notify_one();
+    result
 }
 #[tauri::command]
 pub async fn read_copy_job_outcomes(

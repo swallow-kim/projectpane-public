@@ -1,4 +1,5 @@
 import type { WatchUpdate } from '../../shared/watch-contracts';
+import { PUSH_SAFETY_MS, WATCH_EVENT, type PushListen } from '../../shared/push-events';
 export type WatchTarget = { readonly key: string; readonly path: string; readonly ready: boolean };
 export type WatchPane = { readonly watchTarget?: () => WatchTarget | null; readonly refreshFiles?: () => void;
   readonly watchStatus?: (key: string, unavailable: boolean, dirty?: boolean) => void };
@@ -6,6 +7,11 @@ export const WATCH_POLL_MS = 500;
 export const WATCH_BUSY_REFRESH_MS = 3000;
 export const WATCH_EXPEDITE_MS = 1500;
 const EXPEDITED_POLL_MS = 450;
+/** Push mode: a changed pane is read once no change came for this long. */
+export const WATCH_QUIET_MS = 500;
+/** Push mode: the service is asked this often without an event. */
+export const WATCH_SAFETY_MS = PUSH_SAFETY_MS;
+export type WatchRefreshOptions = { readonly mode: 'poll' | 'push'; readonly listen?: PushListen };
 
 // One request and at most four pending invalidations; no event/filename queue.
 // A change bit only marks a pane as changed. The pane is read after one quiet poll,
@@ -13,30 +19,94 @@ const EXPEDITED_POLL_MS = 450;
 // The first bit for a folder a slot had not reported is the service's admission bit
 // (it closes the gap between the listing and the subscription): that pane is read as
 // soon as it is ready, and no change is reported for it.
+// Push mode asks only when the targets change (`check()`), when the service sends WATCH_EVENT
+// (it polls and keeps the bits until asked) and every WATCH_SAFETY_MS. A changed pane is read
+// once no change came for WATCH_QUIET_MS; that is checked on a timer only while a pane waits.
 export function bindWatchRefresh(
   panes: () => readonly (WatchPane | null)[],
   enabled: () => boolean,
   ready: () => boolean,
   poll: (paths: readonly string[]) => Promise<WatchUpdate | null>,
   failed: () => void,
+  options?: WatchRefreshOptions,
 ) {
+  const listen = options?.mode === 'push' ? options.listen : undefined;
+  const push = listen !== undefined;
   let disposed = false;
+  // Push mode: a failure ends the binding.
+  let halted = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const pending = new Map<number, { key: string; markedAt: number; admission: boolean }>();
+  let safety: ReturnType<typeof setTimeout> | undefined;
+  let unlisten: (() => void) | undefined;
+  const pending = new Map<number, { readonly key: string; readonly markedAt: number; changedAt: number; readonly admission: boolean }>();
   // Per pane index, the key its last report was for.
   const reported = new Map<number, string>();
   const lastRead = new Map<number, number>();
   let expediteUntil = 0;
   let lastPollAt = 0;
   let running = false;
+  // Push mode: the targets the service last answered for, and an event that came during a request.
+  let answered: string | null = null;
+  let again = false;
   const capture = () => panes().slice(0, 4).map(pane => enabled() ? pane?.watchTarget?.() ?? null : null);
+  const signature = (targets: readonly (WatchTarget | null)[]) => JSON.stringify(targets.map(target => target && [target.key, target.path]));
+  // Reads each waiting pane that may be read now. `bits` are the panes this poll marked.
+  const settle = (current: readonly (WatchTarget | null)[], now: number, update: boolean, bits: ReadonlySet<number>) => {
+    for (const [index, entry] of pending) {
+      const target = current[index];
+      if (!target || target.key !== entry.key) { pending.delete(index); continue; }
+      if (!ready() || !target.ready) continue;
+      const quiet = push ? now - entry.changedAt >= WATCH_QUIET_MS : update && !bits.has(index);
+      const expedited = now < expediteUntil;
+      const base = Math.max(lastRead.get(index) ?? 0, entry.markedAt);
+      if (entry.admission || quiet || expedited || now - base >= WATCH_BUSY_REFRESH_MS) {
+        pending.delete(index);
+        lastRead.set(index, now);
+        panes()[index]?.watchStatus?.(target.key, false, false);
+        panes()[index]?.refreshFiles?.();
+      }
+    }
+  };
+  const halt = () => { halted = true; clearTimeout(timer); clearTimeout(safety); unlisten?.(); unlisten = undefined; };
+  // Push mode: until a pane's quiet time ends, or WATCH_QUIET_MS while it waits for the pane.
+  const quietDelay = (now: number) => {
+    let delay = WATCH_QUIET_MS;
+    for (const entry of pending.values()) {
+      const left = entry.changedAt + WATCH_QUIET_MS - now;
+      if (left > 0) delay = Math.min(delay, left);
+    }
+    return delay;
+  };
+  // Push mode: asks when the targets differ from those last answered, else reads the panes that went quiet.
+  const check = () => {
+    // Before the listener is in place an event could be missed, so the first request waits for it.
+    if (!push || disposed || halted || !unlisten) return;
+    clearTimeout(timer); timer = undefined;
+    // A request in flight checks again when it ends.
+    if (running) return;
+    const current = capture();
+    if (signature(current) !== answered) { void tick(); return; }
+    if (!pending.size) return;
+    const now = Date.now();
+    settle(current, now, false, new Set());
+    if (pending.size) timer = setTimeout(check, quietDelay(now));
+  };
+  // Push mode: an event or the safety net.
+  const request = () => {
+    if (disposed || halted) return;
+    if (running) { again = true; return; }
+    clearTimeout(timer); timer = undefined;
+    void tick();
+  };
   const tick = async () => {
     running = true;
     const before = capture();
     const slots = before.flatMap((target, index) => target ? [{ target, index }] : []);
+    let answer: WatchUpdate | null = null;
     try {
       const update = await poll(slots.map(({ target }) => target.path));
-      if (disposed) return;
+      answer = update;
+      if (disposed || halted) return;
       const current = capture();
       const now = Date.now();
       const bit = new Set<number>();
@@ -52,36 +122,40 @@ export function bindWatchRefresh(
         if (marked) {
           bit.add(index);
           const entry = pending.get(index);
-          if (admission || !entry || entry.key !== target.key || entry.admission) pending.set(index, { key: target.key, markedAt: now, admission });
+          if (admission || !entry || entry.key !== target.key || entry.admission) pending.set(index, { key: target.key, markedAt: now, changedAt: now, admission });
+          else entry.changedAt = now;
         }
         const entry = pending.get(index);
         panes()[index]?.watchStatus?.(target.key, false, entry !== undefined && !entry.admission);
       });
-      for (const [index, entry] of pending) {
-        const target = current[index];
-        if (!target || target.key !== entry.key) { pending.delete(index); continue; }
-        if (!ready() || !target.ready) continue;
-        const quiet = update !== null && !bit.has(index);
-        const expedited = now < expediteUntil;
-        const base = Math.max(lastRead.get(index) ?? 0, entry.markedAt);
-        if (entry.admission || quiet || expedited || now - base >= WATCH_BUSY_REFRESH_MS) {
-          pending.delete(index);
-          lastRead.set(index, now);
-          panes()[index]?.watchStatus?.(target.key, false, false);
-          panes()[index]?.refreshFiles?.();
-        }
-      }
+      settle(current, now, update !== null, bit);
     } catch {
-      if (!disposed) failed();
+      if (!disposed && !halted) { failed(); if (push) halt(); }
       // Terminal for this binding: no restart loop, existing F5/focus refresh remains available.
       return;
     } finally { running = false; }
     lastPollAt = Date.now();
-    if (!disposed) timer = setTimeout(() => { void tick(); }, WATCH_POLL_MS);
+    if (disposed) return;
+    if (!push) { timer = setTimeout(() => { void tick(); }, WATCH_POLL_MS); return; }
+    if (answer) answered = signature(before);
+    clearTimeout(safety); safety = setTimeout(request, WATCH_SAFETY_MS);
+    if (again) { again = false; void tick(); return; }
+    // Busy: the service is shutting down or another binding is retiring; ask again later.
+    if (!answer) { timer = setTimeout(check, WATCH_POLL_MS); return; }
+    check();
   };
-  timer = setTimeout(() => { void tick(); }, WATCH_POLL_MS);
+  if (listen) {
+    // The first request sets the target once the events can arrive.
+    void listen(WATCH_EVENT, request).then(stop => {
+      if (disposed || halted) { stop(); return; }
+      unlisten = stop;
+      check();
+    }, () => { if (!disposed && !halted) { failed(); halt(); } });
+  } else timer = setTimeout(() => { void tick(); }, WATCH_POLL_MS);
   return {
-    dispose() { disposed = true; clearTimeout(timer); pending.clear(); },
+    dispose() { disposed = true; clearTimeout(timer); clearTimeout(safety); unlisten?.(); unlisten = undefined; pending.clear(); },
+    // Push mode: the watch targets may have changed (navigation, tab, layout or enabled state).
+    check,
     // The user reloaded pane `index`: its waiting read is no longer needed, nor its notice.
     reloaded(index: number) {
       const entry = pending.get(index);
@@ -90,8 +164,9 @@ export function bindWatchRefresh(
       if (!entry.admission) panes()[index]?.watchStatus?.(entry.key, false, false);
     },
     // After an operation finishes: read on the first changed poll and poll again sooner.
+    // Push mode: a no-op, since the service reports the operation's changes when it sees them.
     expedite() {
-      if (disposed) return;
+      if (disposed || push) return;
       expediteUntil = Date.now() + WATCH_EXPEDITE_MS;
       if (running || lastPollAt === 0) return;
       clearTimeout(timer);

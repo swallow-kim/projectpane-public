@@ -9,6 +9,9 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+/// The shortest time between two polls; a sooner poll is refused as busy.
+pub const MIN_POLL_GAP: Duration = Duration::from_millis(400);
+
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchUpdate {
@@ -54,10 +57,7 @@ impl WatchHub {
         if self.closed.load(Ordering::Acquire) || state.failed {
             return Err(Fault::new(FaultCode::WorkerUnavailable));
         }
-        if state
-            .last
-            .is_some_and(|last| last.elapsed() < Duration::from_millis(400))
-        {
+        if state.last.is_some_and(|last| last.elapsed() < MIN_POLL_GAP) {
             return Err(Fault::new(FaultCode::Busy));
         }
         state.last = Some(Instant::now());

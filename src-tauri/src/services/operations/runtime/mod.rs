@@ -67,6 +67,9 @@ pub struct OperationService {
     state: Mutex<State>,
     lane: NativeFileOperationLane,
     wake: Notify,
+    /// Signalled after each change a reader of `state()` would see, except
+    /// running progress. It has one listener; the driver's `wake` is separate.
+    changes: Notify,
     started: AtomicBool,
 }
 
@@ -95,8 +98,19 @@ impl OperationService {
             }),
             lane: NativeFileOperationLane::start()?,
             wake: Notify::new(),
+            changes: Notify::new(),
             started: AtomicBool::new(false),
         }))
+    }
+
+    /// Resolves after the next change of the state, or at once when one
+    /// happened since the last call. Running progress is not signalled.
+    pub async fn changed(&self) {
+        self.changes.notified().await;
+    }
+
+    fn signal_change(&self) {
+        self.changes.notify_one();
     }
 
     async fn access<T: Send + 'static>(
@@ -151,6 +165,7 @@ impl OperationService {
             })
             .await;
         self.wake.notify_one();
+        self.signal_change();
         result
     }
 
@@ -180,6 +195,7 @@ impl OperationService {
             })
             .await;
         self.wake.notify_one();
+        self.signal_change();
         result
     }
 
@@ -206,7 +222,9 @@ impl OperationService {
     }
 
     pub async fn forget(self: &Arc<Self>, id: String) -> Result<(), Fault> {
-        self.access(move |state| state.queue.forget(&id)).await
+        let result = self.access(move |state| state.queue.forget(&id)).await;
+        self.signal_change();
+        result
     }
 
     pub async fn request_close(
@@ -235,35 +253,42 @@ impl OperationService {
             })
             .await;
         self.wake.notify_one();
+        self.signal_change();
         result
     }
 
     pub async fn acknowledge_unsaved_results(self: &Arc<Self>) -> Result<(), Fault> {
-        self.access(|state| {
-            if state.close != OperationCloseState::ResultsUnsaved || !state.queue.faulted {
-                return Err(Fault::new(FaultCode::InvalidState));
-            }
-            state.close = OperationCloseState::Stopped;
-            Ok(())
-        })
-        .await
+        let result = self
+            .access(|state| {
+                if state.close != OperationCloseState::ResultsUnsaved || !state.queue.faulted {
+                    return Err(Fault::new(FaultCode::InvalidState));
+                }
+                state.close = OperationCloseState::Stopped;
+                Ok(())
+            })
+            .await;
+        self.signal_change();
+        result
     }
 
     pub async fn keep_open(self: &Arc<Self>) -> Result<(), Fault> {
-        self.access(|state| {
-            if !matches!(
-                state.close,
-                OperationCloseState::Open
-                    | OperationCloseState::Deciding
-                    | OperationCloseState::Waiting
-            ) {
-                return Err(Fault::new(FaultCode::Busy));
-            }
-            state.close = OperationCloseState::Open;
-            state.queue.keep_open();
-            Ok(())
-        })
-        .await
+        let result = self
+            .access(|state| {
+                if !matches!(
+                    state.close,
+                    OperationCloseState::Open
+                        | OperationCloseState::Deciding
+                        | OperationCloseState::Waiting
+                ) {
+                    return Err(Fault::new(FaultCode::Busy));
+                }
+                state.close = OperationCloseState::Open;
+                state.queue.keep_open();
+                Ok(())
+            })
+            .await;
+        self.signal_change();
+        result
     }
 
     pub async fn ask_close(self: &Arc<Self>) -> Result<OperationCloseState, Fault> {
@@ -281,6 +306,7 @@ impl OperationService {
             })
             .await;
         self.wake.notify_one();
+        self.signal_change();
         result
     }
 }

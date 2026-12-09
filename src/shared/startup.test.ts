@@ -17,6 +17,12 @@ describe('read-only startup options', () => {
     expect(await loadStartupConfig()).toEqual({ folders: ['/first', '/second'], error: null, warnings: [] });
     expect(invoke).toHaveBeenCalledWith('startup_config');
   });
+  it('loads which changes the service pushes', async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    const push = { watch: true, operations: true, copyJobs: false };
+    vi.mocked(invoke).mockResolvedValue({ folders: [], error: null, warnings: [], push });
+    expect(await loadStartupConfig()).toEqual({ folders: [], error: null, warnings: [], push });
+  });
   it('surfaces startup transport failure without inventing folders', async () => {
     vi.mocked(isTauri).mockReturnValue(true);
     vi.mocked(invoke).mockRejectedValue(new Error('unavailable'));

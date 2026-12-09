@@ -11,11 +11,30 @@ pub enum Warning {
     WindowRestoreFailed,
 }
 
+/// Which changes the service pushes to the webview as events. The webview
+/// polls for any it is not told about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Push {
+    pub watch: bool,
+    pub operations: bool,
+    pub copy_jobs: bool,
+}
+
+impl Push {
+    pub const DESKTOP: Self = Self {
+        watch: cfg!(windows),
+        operations: true,
+        copy_jobs: true,
+    };
+}
+
 #[derive(Clone, Serialize)]
 pub struct StartupResponse {
     pub folders: Vec<String>,
     pub error: Option<String>,
     pub warnings: Vec<Warning>,
+    pub push: Push,
 }
 
 impl StartupResponse {
@@ -30,6 +49,7 @@ impl StartupResponse {
             folders: config.folders,
             error: config.error,
             warnings: unique_warnings,
+            push: Push::DESKTOP,
         };
         if !serde_json::to_vec(&response).is_ok_and(|bytes| bytes.len() < MAX_FRAME) {
             response.folders.clear();
@@ -99,6 +119,21 @@ mod tests {
             Warning::WindowRestoreFailed,
         ]
     }
+    #[test]
+    fn startup_tells_the_webview_which_changes_are_pushed() {
+        let response = StartupResponse::new(
+            StartupConfig {
+                folders: vec![],
+                error: None,
+            },
+            vec![],
+        );
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["push"],
+            serde_json::json!({ "watch": cfg!(windows), "operations": true, "copyJobs": true })
+        );
+    }
+
     #[test]
     fn empty_warning_array_is_required() {
         let response = StartupResponse::new(
