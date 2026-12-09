@@ -52,16 +52,9 @@ pub enum ExportAction {
     Reveal,
     Properties,
     ContextMenu,
-    Clipboard,
     AbsolutePath,
     RelativePath,
     Drag,
-}
-
-#[tauri::command]
-pub fn clipboard_sequence(window: WebviewWindow) -> Result<u32, Fault> {
-    main_window(&window)?;
-    explorer::clipboard_sequence()
 }
 
 /// Puts only `marker` on the Windows clipboard, claiming it for a cut held in
@@ -201,7 +194,6 @@ pub async fn export_to_explorer(
         match action {
             ExportAction::Reveal => explorer::reveal(paths)?,
             ExportAction::Properties => explorer::properties(paths.remove(0))?,
-            ExportAction::Clipboard => explorer::copy_to_clipboard(paths)?,
             ExportAction::Drag
             | ExportAction::ContextMenu
             | ExportAction::AbsolutePath

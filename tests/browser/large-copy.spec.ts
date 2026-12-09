@@ -10,13 +10,13 @@ for (const total of [129, 1025]) test(`native copy stages ${total} selected root
     Object.assign(window, { copyCalls: calls });
     bridge.invoke = async (command: string, args: any) => {
       if (command === 'list_copy_jobs') return [];
-      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'export_copy_capture'].includes(command)) return original(command, args);
+      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'publish_copy_capture'].includes(command)) return original(command, args);
       calls.push({ command, args: structuredClone(args) }); const request = args?.request;
       if (command === 'begin_copy_capture') { const result = { id: `capture-${++sequence}`, count: 0, sealed: false }; captures.set(result.id, result); return { ...result }; }
       if (command === 'append_copy_capture') { const result = captures.get(request.id); result.count += request.selection.entryIds.length; return { ...result }; }
       if (command === 'seal_copy_capture') { const result = captures.get(request.id); result.sealed = true; return { ...result }; }
       if (command === 'discard_copy_capture') { captures.delete(request.id); return; }
-      if (command === 'export_copy_capture') return true;
+      if (command === 'publish_copy_capture') return 2;
     };
   });
   await page.goto('/');
@@ -25,7 +25,7 @@ for (const total of [129, 1025]) test(`native copy stages ${total} selected root
   await list.focus(); await list.press('Control+a');
   await expect(page.locator('[data-pane="0"] .selection-status')).toContainText(total.toLocaleString());
   await list.press('Control+c');
-  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'copyCalls').filter((c: any) => c.command === 'export_copy_capture').length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'copyCalls').filter((c: any) => c.command === 'publish_copy_capture').length)).toBe(1);
   const chunks = await page.evaluate(() => Reflect.get(window, 'copyCalls').filter((c: any) => c.command === 'append_copy_capture').map((c: any) => c.args.request.selection.entryIds));
   expect(chunks.flat()).toHaveLength(total); expect(chunks.every((chunk: string[]) => chunk.length <= 128)).toBe(true);
   expect(new Set(chunks.flat()).size).toBe(total);
@@ -39,14 +39,14 @@ test('cancelling clipboard staging never exports or retries the native clipboard
     Object.assign(window, { copyCalls: calls, releaseCopyCapture: () => release() });
     bridge.invoke = async (command: string, args: any) => {
       if (command === 'list_copy_jobs') return [];
-      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'export_copy_capture'].includes(command)) return previous(command, args);
+      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'publish_copy_capture'].includes(command)) return previous(command, args);
       calls.push(command);
       if (command === 'begin_copy_capture') return { id: 'capture', count: 0, sealed: false };
       if (command === 'append_copy_capture') {
         await new Promise<void>(resolve => { release = resolve; });
         return { id: 'capture', count: args.request.selection.entryIds.length, sealed: false };
       }
-      if (command === 'export_copy_capture') return true;
+      if (command === 'publish_copy_capture') return 2;
     };
   });
   await page.goto('/');

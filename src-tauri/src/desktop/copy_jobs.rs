@@ -32,7 +32,6 @@ pub struct Page {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportAction {
-    Clipboard,
     Drag,
 }
 #[derive(Deserialize)]
@@ -254,24 +253,14 @@ pub async fn export_copy_capture(
     main_window(&window)?;
     let jobs = ready(&state).await?;
     let paths = blocking(move || jobs.export_paths(&request.id)).await?;
-    match request.action {
-        ExportAction::Clipboard => {
-            blocking(move || {
-                explorer::copy_to_clipboard(paths)?;
-                Ok(true)
-            })
-            .await
-        }
-        ExportAction::Drag => {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            window
-                .run_on_main_thread(move || {
-                    let _ = tx.send(explorer::drag_copy(paths));
-                })
-                .map_err(|_| Fault::new(FaultCode::IoError))?;
-            rx.await.map_err(|_| Fault::new(FaultCode::IoError))?
-        }
-    }
+    let ExportAction::Drag = request.action;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = tx.send(explorer::drag_copy(paths));
+        })
+        .map_err(|_| Fault::new(FaultCode::IoError))?;
+    rx.await.map_err(|_| Fault::new(FaultCode::IoError))?
 }
 #[cfg(test)]
 mod tests {

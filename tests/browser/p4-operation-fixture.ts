@@ -35,7 +35,7 @@ export async function installOperations(page: Page, entryCount = 1) {
       } },
     });
     bridge.invoke = async (command, args) => {
-      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'prepare_shell_menu', 'import_from_explorer', 'clipboard_sequence', 'publish_copy_capture', 'mark_cut_clipboard', 'clipboard_state'].includes(command)) return previous(command, args);
+      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'prepare_shell_menu', 'import_from_explorer', 'publish_copy_capture', 'mark_cut_clipboard', 'clipboard_state'].includes(command)) return previous(command, args);
       calls.push({ command, args: structuredClone(args) });
       const request = (args as { request?: Request } | undefined)?.request;
       if (command === 'list_copy_jobs') return [...copyJobs.values()];
@@ -79,6 +79,7 @@ export async function installOperations(page: Page, entryCount = 1) {
       }
       if (command === 'export_copy_capture') {
         if (!captures.get(request?.id ?? '')?.sealed) throw { code: 'stale_request' };
+        if ((request as { action?: string } | undefined)?.action !== 'drag') throw { code: 'invalid_request' };
         if (Reflect.get(window, 'p4ExportError')) throw { code: Reflect.get(window, 'p4ExportError') };
         return Reflect.get(window, 'p4ExportAccepted') ?? true;
       }
@@ -113,9 +114,9 @@ export async function installOperations(page: Page, entryCount = 1) {
       }
       if (command === 'list_archive_tools') return [{ id: 'seven_zip', label: '7-Zip' }, { id: 'bandizip', label: 'Bandizip' }];
       if (command === 'launch_archive_tool') { if (Reflect.get(window, 'p4ArchiveLaunchFails')) throw { code: 'not_found' }; return true; }
-      if (command === 'clipboard_sequence') return Reflect.get(window, 'p4ClipboardSequence') ?? 1;
       if (command === 'publish_copy_capture' || command === 'mark_cut_clipboard') {
         const publish = command === 'publish_copy_capture';
+        if (publish && !captures.get(request?.id ?? '')?.sealed) throw { code: 'stale_request' };
         const error = Reflect.get(window, publish ? 'p4PublishError' : 'p4MarkError');
         if (error) throw { code: error };
         const sequence = (Reflect.get(window, 'p4ClipboardSequence') ?? 1) + 1;
@@ -143,6 +144,7 @@ export async function installOperations(page: Page, entryCount = 1) {
       if (command === 'get_operation_state') return { operations: [...operations.values()], closeState: 'open', available: true, progress: Reflect.get(window, 'p4Progress') ?? null };
       if (command === 'capture_transfer') {
         if (!request?.mode || !request.selection) throw new Error('Expected capture selection');
+        if (Reflect.get(window, 'p4CaptureTransferError')) throw { code: Reflect.get(window, 'p4CaptureTransferError') };
         if (cutPreview) prepared.delete(cutPreview);
         cutPreview = null;
         transfer = { token: `transfer-${++next}`, mode: request.mode, count: request.selection.entryIds.length };

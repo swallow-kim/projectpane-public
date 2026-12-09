@@ -6,9 +6,10 @@ export type Preferences = {
   shellMenuPrebuild: boolean;
   diagnostics: boolean;
   shellMenuUsed: boolean;
+  legacyPasteNoticeShown: boolean;
 };
 
-export const DEFAULT_PREFERENCES: Preferences = { contextMenu: 'app', typing: 'filter', shellMenuPrebuild: false, diagnostics: false, shellMenuUsed: false };
+export const DEFAULT_PREFERENCES: Preferences = { contextMenu: 'app', typing: 'filter', shellMenuPrebuild: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
 
 const accepts: { [K in keyof Preferences]: (value: unknown) => value is Preferences[K] } = {
   contextMenu: (value): value is Preferences['contextMenu'] => value === 'app' || value === 'windows',
@@ -16,6 +17,7 @@ const accepts: { [K in keyof Preferences]: (value: unknown) => value is Preferen
   shellMenuPrebuild: (value): value is boolean => typeof value === 'boolean',
   diagnostics: (value): value is boolean => typeof value === 'boolean',
   shellMenuUsed: (value): value is boolean => typeof value === 'boolean',
+  legacyPasteNoticeShown: (value): value is boolean => typeof value === 'boolean',
 };
 
 const storageKey = (key: keyof Preferences) => `projectpane.pref.${key}`;

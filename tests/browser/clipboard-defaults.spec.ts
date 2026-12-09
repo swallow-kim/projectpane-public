@@ -9,56 +9,100 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
   await list(page).getByRole('option').first().click();
   await expect(list(page).getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('region', { name: '패널 1', exact: true }).getByRole('button', { name: '복사 담기', exact: true })).toBeEnabled();
+  await expect(page.getByRole('region', { name: '패널 1', exact: true }).getByRole('button', { name: '복사', exact: true })).toBeEnabled();
 });
 
-test('ordinary copy and paste use Windows while explicit app storage stays separate', async ({ page }) => {
-  await list(page).press('Control+Shift+c');
-  await expect(page.locator('.transfer-status')).toContainText('복사 1개 담음');
+test('copy writes the app record and Windows, and paste uses the record while the clipboard is unchanged', async ({ page }) => {
+  await list(page).press('Control+c');
+  await expect(page.locator('.transfer-status')).toContainText('복사 1개 · Ctrl+V로 붙여넣기');
+  expect(await calls(page, 'publish_copy_capture')).toHaveLength(1);
   await list(page).press('Control+v');
   await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(1);
-  expect(await calls(page, 'begin_copy_job')).toHaveLength(1);
-  expect(await calls(page, 'begin_copy_job')).toHaveLength(1);
+  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
 });
-
-test('changed Windows clipboard cancels a pending internal cut before showing a move', async ({ page }) => {
+test('paste reads Windows after another program changed the clipboard', async ({ page }) => {
+  await list(page).press('Control+c');
+  await expect.poll(async () => calls(page, 'publish_copy_capture')).toHaveLength(1);
+  await page.evaluate(() => { Reflect.set(window, 'p4ClipboardSequence', 99); Reflect.set(window, 'p4ClipboardMarker', null); });
+  await list(page).press('Control+v');
+  await expect.poll(async () => calls(page, 'capture_copy_clipboard')).toHaveLength(1);
+});
+test('a cut puts only a marker on Windows and pastes as a move inside the app', async ({ page }) => {
   await list(page).press('Control+x');
-  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 담음');
-  await page.evaluate(() => Reflect.set(window, 'p4ClipboardSequence', 2));
+  await expect(page.locator('.transfer-status')).toContainText('ProjectPane 안에서 Ctrl+V');
+  expect(await calls(page, 'mark_cut_clipboard')).toHaveLength(1);
+  expect(await calls(page, 'publish_copy_capture')).toHaveLength(0);
+  await list(page).press('Control+v');
+  await expect(page.getByRole('dialog')).toContainText('파일 이동');
+});
+test('changed Windows clipboard cancels a pending cut before showing a move', async ({ page }) => {
+  await list(page).press('Control+x');
+  await expect.poll(async () => calls(page, 'mark_cut_clipboard')).toHaveLength(1);
+  // Another program puts files on the clipboard.
+  await page.evaluate(() => { Reflect.set(window, 'p4ClipboardSequence', 99); Reflect.set(window, 'p4ClipboardMarker', null); Reflect.set(window, 'p4ClipboardFiles', true); });
   await list(page).press('Control+v');
   await expect(page.getByRole('alert')).toContainText('앱 잘라내기를 취소했습니다');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
-  expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
   await list(page).press('Control+v');
-  await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(1);
+  await expect.poll(async () => calls(page, 'capture_copy_clipboard')).toHaveLength(1);
 });
-
-test('a clipboard change during source capture cannot leave a usable cut token', async ({ page }) => {
+test('a clipboard change during source capture cannot leave a usable record', async ({ page }) => {
   await page.evaluate(() => Reflect.set(window, 'p4HoldCapture', true));
   await list(page).press('Control+x');
   await expect.poll(async () => calls(page, 'capture_transfer')).toHaveLength(1);
   await page.evaluate(() => { Reflect.set(window, 'p4ClipboardSequence', 2); Reflect.get(window, 'p4Release')(); });
-  await expect(page.getByRole('alert')).toContainText('앱 잘라내기를 취소했습니다');
-  await expect(page.locator('.transfer-status')).not.toContainText('개 담음');
-  await expect(page.getByRole('button', { name: '앱에 붙여넣기', exact: true }).first()).toBeDisabled();
+  await expect(page.getByRole('alert')).toContainText('선택 항목을 모으는 동안 Windows 클립보드가 바뀌어 취소했습니다');
+  expect(await calls(page, 'mark_cut_clipboard')).toHaveLength(0);
+});
+test('Windows write failure keeps an app-only copy with a warning', async ({ page }) => {
+  await page.evaluate(() => Reflect.set(window, 'p4PublishError', 'resource_limit'));
+  await list(page).press('Control+c');
+  await expect(page.getByRole('alert')).toContainText('Windows 클립보드에 올리지 못했습니다');
+  await expect(page.locator('.transfer-status')).toContainText('앱 안에서만 Ctrl+V');
+  await list(page).press('Control+v');
+  await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
+  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
+});
+test('an unreadable clipboard never pastes from the app record', async ({ page }) => {
+  await list(page).press('Control+c');
+  await expect.poll(async () => calls(page, 'publish_copy_capture')).toHaveLength(1);
+  await page.evaluate(() => Reflect.set(window, 'p4ClipboardUnreadable', true));
+  await list(page).press('Control+v');
+  await expect(page.getByRole('alert')).toContainText('Windows 클립보드를 읽을 수 없어 붙여넣지 않았습니다');
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
 });
-
-test('Windows copy supersedes a local cut and inaccessible change counters fail closed', async ({ page }) => {
-  await list(page).press('Control+x');
-  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 담음');
-  await list(page).press('Control+c');
-  await expect(page.locator('.transfer-status')).toContainText('Windows에 복사했습니다');
-  await expect(page.getByRole('button', { name: '앱에 붙여넣기', exact: true }).first()).toBeDisabled();
-  expect(await calls(page, 'export_copy_capture')).toHaveLength(1);
-  await page.evaluate(() => Reflect.set(window, 'p4ClipboardSequence', 0));
-  await list(page).press('Control+x');
-  await expect(page.getByRole('alert')).toBeVisible();
-  expect(await calls(page, 'capture_transfer')).toHaveLength(1);
+test('an external cut pastes only after confirming a copy', async ({ page }) => {
+  await page.evaluate(() => Reflect.set(window, 'p4ClipboardIntent', 'move'));
+  await list(page).press('Control+v');
+  await expect(page.getByRole('dialog')).toContainText('다른 프로그램에서 잘라낸 항목입니다');
+  expect((await calls(page, 'capture_copy_clipboard'))[0]?.args).toMatchObject({ acceptCut: true });
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
+  await page.getByRole('dialog').getByRole('button', { name: '복사', exact: true }).click();
+  await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
+  expect(await calls(page, 'capture_transfer')).toHaveLength(0);
+});
+test('a cleared cut leaves a marker that pastes nothing', async ({ page }) => {
+  await list(page).press('Control+x');
+  await expect.poll(async () => calls(page, 'mark_cut_clipboard')).toHaveLength(1);
+  await list(page).press('Escape');
+  await list(page).press('Control+v');
+  await expect(page.getByRole('alert')).toContainText('다시 잘라내세요');
+  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
+});
+test('cut over the move limit falls back to copy without touching the Windows clipboard', async ({ page }) => {
+  await page.evaluate(() => Reflect.set(window, 'p4CaptureTransferError', 'payload_limit'));
+  await list(page).press('Control+x');
+  await expect(page.getByRole('dialog')).toContainText('복사로 전환했습니다');
+  expect(await calls(page, 'mark_cut_clipboard')).toHaveLength(0);
+  expect(await calls(page, 'publish_copy_capture')).toHaveLength(0);
+});
+test('Ctrl+Shift+V pastes like Ctrl+V and explains once', async ({ page }) => {
+  await list(page).press('Control+c');
+  await expect.poll(async () => calls(page, 'publish_copy_capture')).toHaveLength(1);
+  await list(page).press('Control+Shift+v');
+  await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
+  await expect(page.locator('.transfer-status')).toContainText('Ctrl+Shift+V는 이제 Ctrl+V와 같습니다');
+  await list(page).press('Control+Shift+v');
+  await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(2);
+  await expect(page.locator('.transfer-status')).not.toContainText('Ctrl+Shift+V는 이제');
 });

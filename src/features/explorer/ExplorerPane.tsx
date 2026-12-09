@@ -204,16 +204,16 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     try { return { identity: listing.operationIdentity(tab.id, location.path), entryIds: selected }; }
     catch { setTabNotice(["선택 항목을 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "Could not verify the selection. Refresh the list and select the items again."]); return null; }
   };
-  const transferAction = (action: 'copy' | 'move' | 'paste') => {
+  const transferAction = (action: 'copy' | 'move' | 'paste' | 'paste_legacy') => {
     if (!filesReady || composition.current) return;
-    if (action === 'paste') { transfer?.paste(location.path); return; }
+    if (action === 'paste' || action === 'paste_legacy') { transfer?.paste(location.path, action === 'paste_legacy'); return; }
     const selection = captureSelection();
-    if (selection) transfer?.capture(action, selection);
+    if (selection) { if (action === 'copy') transfer?.copy(selection); else transfer?.cut(selection); }
   };
   const nativeAction = (action: 'reveal' | 'properties' | 'context_menu' | 'clipboard' | 'absolute_path' | 'relative_path' | 'paste' | 'system-paste') => {
     if (!filesReady || composition.current) return;
-    if (action === 'paste') { transfer?.pasteDefault(location.path); return; }
-    if (action === 'system-paste') { transfer?.importNative(location.path); return; }
+    if (action === 'clipboard') { transferAction('copy'); return; }
+    if (action === 'paste' || action === 'system-paste') { transferAction('paste'); return; }
     const selection = captureSelection();
     if (selection) transfer?.exportNative(selection, action, action === 'relative_path' ? projectRoot ?? location.path : null);
   };

@@ -47,7 +47,7 @@ test('unsupported cut capture switches to copy with reason and chosen destinatio
 test('move destination fallback survives source navigation and only copies after explicit confirmation', async ({ page }) => {
   await setup(page);
   await list(page).press('Control+x');
-  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 담음');
+  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
   const address = page.getByRole('textbox', { name: '패널 1 주소', exact: true });
   await address.fill('C:\\Target'); await address.press('Enter');
   await expect(list(page)).toHaveAttribute('aria-busy', 'false');
@@ -61,13 +61,13 @@ test('move destination fallback survives source navigation and only copies after
   await expect(dialog).not.toBeVisible();
   expect(await calls(page, 'begin_copy_job')).toHaveLength(1);
   expect(await calls(page, 'execute_operation')).toHaveLength(0);
-  await expect(page.locator('.transfer-status')).not.toContainText('잘라내기 1개 담음');
+  await expect(page.locator('.transfer-status')).not.toContainText('잘라내기 1개');
 });
 
 for (const code of ['stale_request', 'io_error', 'protocol_error']) test(`move preparation ${code} never auto-converts to copy`, async ({ page }) => {
   await setup(page);
   await list(page).press('Control+x');
-  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 담음');
+  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
   await page.evaluate(code => { Reflect.set(window, 'cutFailureCommand', 'prepare_transfer'); Reflect.set(window, 'cutFailureCode', code); }, code);
   await list(page).press('Control+v');
   const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
@@ -80,7 +80,7 @@ for (const code of ['stale_request', 'io_error', 'protocol_error']) test(`move p
 test('failed execution cannot become a second copy', async ({ page }) => {
   await setup(page);
   await list(page).press('Control+x');
-  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 담음');
+  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
   await list(page).press('Control+v');
   const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
   await dialog.getByRole('button', { name: '대상 확인', exact: true }).click();

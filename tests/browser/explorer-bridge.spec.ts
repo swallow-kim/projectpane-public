@@ -9,17 +9,17 @@ test.beforeEach(async ({ page }) => {
   await list(page).getByRole('option').first().click();
 });
 
-test('reveal and Windows copy keep a validated selection; paste validates and submits directly', async ({ page }) => {
+test('reveal and copy keep a validated selection; paste validates and submits directly', async ({ page }) => {
   await list(page).getByRole('option').first().click({ button: 'right' });
   await page.getByRole('menuitem', { name: '탐색기에서 선택 항목 보기', exact: true }).click();
   await expect.poll(async () => calls(page, 'export_to_explorer')).toHaveLength(1);
   await expect(page.locator('.transfer-status')).toContainText('탐색기에 선택 항목 표시를 요청했습니다');
   await list(page).press('Control+c');
-  await expect.poll(async () => calls(page, 'export_copy_capture')).toHaveLength(1);
-  await expect(page.locator('.transfer-status')).toContainText('Windows에 복사했습니다');
+  await expect.poll(async () => calls(page, 'publish_copy_capture')).toHaveLength(1);
+  await expect(page.locator('.transfer-status')).toContainText('복사했습니다 · 앱과 탐색기에서 붙여넣을 수 있습니다');
   const exports = await calls(page, 'export_to_explorer');
   expect(exports.map(call => (call.args as { action: string }).action)).toEqual(['reveal']);
-  expect((await calls(page, 'export_copy_capture'))[0].args).toMatchObject({ request: { action: 'clipboard' } });
+  expect(await calls(page, 'export_copy_capture')).toHaveLength(0);
   await list(page).press('Control+v');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);

@@ -50,7 +50,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly beginPointerDrag?: (event: PointerEvent, entryId: string, started: () => void) => void;
   readonly menuActions?: readonly FileMenuAction[];
   readonly onSelectionPending?: (pending: boolean) => void;
-  readonly transfer?: (action: 'copy' | 'move' | 'paste') => void;
+  readonly transfer?: (action: 'copy' | 'move' | 'paste' | 'paste_legacy') => void;
   readonly beginDrag?: () => string | null;
   readonly canDrop?: () => boolean;
   readonly endDrag?: () => void;
@@ -299,7 +299,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
         if (event.altKey) return;
         if (!synthetic && transfer && !selection.pending && event.ctrlKey && event.shiftKey && !event.metaKey && ['c', 'v'].includes(event.key.toLowerCase())) {
           event.preventDefault(); event.stopPropagation();
-          if (!event.repeat) transfer(event.key.toLowerCase() === 'c' ? 'copy' : 'paste');
+          if (!event.repeat) transfer(event.key.toLowerCase() === 'c' ? 'copy' : 'paste_legacy');
           return;
         }
         if (event.key === 'Escape' && selection.pending) { event.preventDefault(); event.stopPropagation(); selection.cancel(); return; }

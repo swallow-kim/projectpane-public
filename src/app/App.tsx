@@ -1,4 +1,4 @@
-import { t, useLanguage } from '../shared/i18n';
+import { locale, t, useLanguage } from '../shared/i18n';
 import { LanguageControl } from '../shared/LanguageControl';
 import { CopyJobTray } from '../features/operations/CopyJobTray';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -36,6 +36,7 @@ import { paletteItems, type PaletteItem, type PaletteAction } from '../features/
 import { UpdateControl } from '../features/updates/UpdateControl';
 import { warmShellMenu } from '../features/operations/operation-client';
 import { readPreference } from '../shared/preferences';
+import type { ClipboardRecord } from '../features/operations/clipboard-record';
 
 // The Windows menu is warmed after the first listing and this long without input.
 const SHELL_MENU_WARM_IDLE_MS = 3000;
@@ -47,6 +48,16 @@ const warningMessages = () => ({
   log_unavailable: t("진단 기록을 저장할 수 없습니다.", "Diagnostic logs could not be saved."),
   window_restore_failed: t("창 위치를 복원하지 못해 기본 위치로 시작했습니다.", "The window position could not be restored. The default position was used."),
 });
+
+// What the copy or cut record holds and where Ctrl+V can paste it.
+function recordStatus(record: ClipboardRecord | null): string | null {
+  if (!record) return null;
+  const count = record.transfer.count.toLocaleString(locale());
+  if (record.transfer.mode === 'move') return t('잘라내기 {count}개 · ProjectPane 안에서 Ctrl+V (탐색기에는 붙여넣을 수 없음)', '{count} items cut · Ctrl+V inside ProjectPane (cannot be pasted in File Explorer)', { count });
+  return record.windows.kind === 'written'
+    ? t('복사 {count}개 · Ctrl+V로 붙여넣기 (탐색기에서도 가능)', '{count} items copied · Ctrl+V to paste (also in File Explorer)', { count })
+    : t('복사 {count}개 · 앱 안에서만 Ctrl+V (Windows 클립보드에 없음)', '{count} items copied · Ctrl+V in the app only (not on the Windows clipboard)', { count });
+}
 
 const pushListen: PushListen = (event, handler) => listen(event, () => handler());
 
@@ -325,7 +336,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     </div>
     {desktop && <div className="app-status">
       {favorites.error && <div className="notice" role="alert">{favorites.error} <button disabled={favorites.busy} onClick={() => void favorites.reload()}>{t("즐겨찾기 다시 불러오기", "Reload favorites")}</button></div>}
-      <div className="transfer-status" role="status">{transfer.busy ? (transfer.stage ?? t("파일 요청 처리 중…", "Processing file request…")) : transfer.notice ? transfer.notice : transfer.clipboard ? t('앱 안에 {mode} {count}개 담음 · {shortcut}', '{count} items ready to {mode} · {shortcut}', { mode: transfer.clipboard.mode === 'copy' ? t('복사', 'copy') : t('잘라내기', 'cut'), count: transfer.clipboard.count, shortcut: transfer.clipboard.mode === 'move' ? t('앱 안에서 Ctrl+V (Windows 잘라내기 아님)', 'Ctrl+V within the app (not Windows cut)') : 'Ctrl+Shift+V' }) : t("준비됨", "Ready")}</div>
+      <div className="transfer-status" role="status">{transfer.busy ? (transfer.stage ?? t("파일 요청 처리 중…", "Processing file request…")) : [transfer.notice, recordStatus(transfer.clipboard)].filter(Boolean).join(' · ') || t("준비됨", "Ready")}</div>
       {transfer.canCancelPreparing && <button onClick={transfer.cancelPreparing}>{t("항목 수집 취소", "Cancel collection")}</button>}
       {transfer.error && <div className="notice" role="alert">{transfer.error}</div>}
 

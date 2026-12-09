@@ -50,7 +50,7 @@ for (const failure of ['io_error', 'unconfirmed']) test(`clipboard ${failure} ne
 
 test('copying path text clears an earlier internal cut and keyboard menus remain usable', async ({ page }) => {
   const list = page.locator('[data-pane="0"] .file-list');
-  await list.press('Control+x'); await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 담음');
+  await list.press('Control+x'); await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
   await list.press('Shift+F10');
   await page.getByRole('menuitem', { name: '절대경로 복사', exact: true }).focus(); await page.keyboard.press('Enter');
   await expect(page.locator('.transfer-status')).toContainText('텍스트로 복사했습니다');

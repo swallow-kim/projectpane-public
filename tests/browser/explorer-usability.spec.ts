@@ -98,9 +98,9 @@ test('pointer cancellation clears the target and a released pointer cannot start
 
 test('Escape clears an internal cut without reading or changing the Windows clipboard', async ({ page }) => {
   await list(page).press('Control+x');
-  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 담음');
+  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
   await list(page).press('Escape');
-  await expect(page.locator('.transfer-status')).toContainText('앱 보관을 비웠습니다');
+  await expect(page.locator('.transfer-status')).toContainText('복사·잘라내기 기록을 비웠습니다');
   await expect(page.getByRole('button', { name: '앱에 붙여넣기', exact: true }).first()).toBeDisabled();
   expect(await calls(page, 'export_copy_capture')).toHaveLength(0);
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);

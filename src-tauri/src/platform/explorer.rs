@@ -25,8 +25,7 @@ use windows::{
             Memory::{GlobalLock, GlobalSize, GlobalUnlock},
             Ole::{
                 DROPEFFECT, DROPEFFECT_COPY, DoDragDrop, IDropSource, IDropSource_Impl,
-                OleFlushClipboard, OleGetClipboard, OleInitialize, OleSetClipboard,
-                OleUninitialize, ReleaseStgMedium,
+                OleGetClipboard, OleInitialize, OleUninitialize, ReleaseStgMedium,
             },
             SystemServices::MODIFIERKEYS_FLAGS,
         },
@@ -287,25 +286,6 @@ fn set_and_flush_clipboard(
     )
 }
 
-pub fn copy_to_clipboard(paths: Vec<String>) -> Result<(), Fault> {
-    let _ole = OleApartment::new()?;
-    let object = shell_object(&paths)?;
-    let sequence = std::cell::Cell::new(0);
-    // Flush renders formats before this thread and its data object go away.
-    set_and_flush_clipboard(
-        || {
-            unsafe { OleSetClipboard(&object) }?;
-            sequence.set(unsafe { GetClipboardSequenceNumber() });
-            Ok(())
-        },
-        || unsafe { OleFlushClipboard() },
-        || current_clipboard_object(&object),
-        || same_clipboard_sequence(sequence.get(), unsafe { GetClipboardSequenceNumber() }),
-        std::thread::sleep,
-    )
-    .map_err(native_error)
-}
-
 fn get_clipboard_object() -> Result<IDataObject, Fault> {
     let sequence = unsafe { GetClipboardSequenceNumber() };
     retry_clipboard_open(
@@ -507,15 +487,6 @@ pub fn clipboard_paths() -> Result<Vec<String>, Fault> {
     let _ole = OleApartment::new()?;
     let object = get_clipboard_object()?;
     read_paths(&object)
-}
-
-/// Read only the window-station change counter, never clipboard content.
-pub fn clipboard_sequence() -> Result<u32, Fault> {
-    let sequence = unsafe { GetClipboardSequenceNumber() };
-    if sequence == 0 {
-        return Err(Fault::new(FaultCode::IoError));
-    }
-    Ok(sequence)
 }
 
 #[implement(IDropSource)]

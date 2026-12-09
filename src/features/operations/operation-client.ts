@@ -14,7 +14,7 @@ async function parsed<T>(command: string, args: Record<string, unknown>, schema:
   if (!result.success || new TextEncoder().encode(JSON.stringify(result.data)).byteLength >= MAX_FRAME) throw new IpcFault('protocol_error');
   return result.data;
 }
-export type ExplorerExportAction = 'reveal' | 'properties' | 'context_menu' | 'clipboard' | 'drag' | 'absolute_path' | 'relative_path';
+export type ExplorerExportAction = 'reveal' | 'properties' | 'context_menu' | 'drag' | 'absolute_path' | 'relative_path';
 export async function exportToExplorer(selection: OperationSelection, action: ExplorerExportAction, basePath: string | null = null): Promise<boolean> {
   if (!operationSelectionSchema.safeParse(selection).success || new Set(selection.entryIds).size !== selection.entryIds.length
     || selection.entryIds.length > 128 || (action === 'properties' && selection.entryIds.length !== 1)) throw new IpcFault('invalid_request');
@@ -33,9 +33,6 @@ export async function prepareShellMenu(selection: OperationSelection): Promise<v
   if (!operationSelectionSchema.safeParse(selection).success || new Set(selection.entryIds).size !== selection.entryIds.length
     || selection.entryIds.length > 128) throw new IpcFault('invalid_request');
   await invoke('prepare_shell_menu', { identity: selection.identity, entryIds: selection.entryIds });
-}
-export function clipboardSequence(): Promise<number> {
-  return parsed('clipboard_sequence', {}, z.number().int().min(1).max(0xffff_ffff));
 }
 export async function importFromExplorer(paths: readonly string[] | null): Promise<import('../../shared/operations').TransferPreview> {
   if (paths !== null) {

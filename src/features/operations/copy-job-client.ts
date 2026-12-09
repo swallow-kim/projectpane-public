@@ -77,7 +77,7 @@ export async function describeCapture(captureId: string): Promise<CaptureSummary
   if (summary.folders + summary.files !== summary.count || summary.sample.length > summary.count) throw new IpcFault('protocol_error');
   return summary;
 }
-export const exportCopyCapture = (id: string, action: 'clipboard' | 'drag') => call('export_copy_capture', { id, action }, z.boolean());
+export const exportCopyCapture = (id: string, action: 'drag') => call('export_copy_capture', { id, action }, z.boolean());
 export async function beginCopyJob(captureId: string, destination: string, projectId: string | null, name?: string, skipExisting = false) {
   try {
     normalizeAbsolutePath(destination);
