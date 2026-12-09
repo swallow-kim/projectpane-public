@@ -56,6 +56,9 @@ impl PendingChanges {
 
 /// What checking one name again found.
 pub(super) enum Recheck {
+    /// The entry under exactly the name that was checked, as it is spelled
+    /// on disk. Return it only when that exact spelling exists: a case-only
+    /// rename reports both spellings, and the old one must answer `Absent`.
     Present(StoredEntry),
     Absent,
     Failed,
@@ -76,7 +79,9 @@ pub(super) fn parse_notifications(buffer: &[u8], pending: &mut PendingChanges) {
             pending.mark_overflow();
             return;
         };
-        pending.record(&name);
+        if let Some(name) = name {
+            pending.record(&name);
+        }
         if next == 0 {
             return;
         }
@@ -95,8 +100,9 @@ fn read_u32(bytes: &[u8], at: usize) -> Option<usize> {
     usize::try_from(u32::from_le_bytes(raw)).ok()
 }
 
-/// One record: the offset of the next record (0 for the last) and the name.
-fn parse_record(record: &[u8]) -> Option<(usize, OsString)> {
+/// One record: the offset of the next record (0 for the last) and the name
+/// of the entry that changed, if the record names one.
+fn parse_record(record: &[u8]) -> Option<(usize, Option<OsString>)> {
     let next = read_u32(record, 0)?;
     let length = read_u32(record, 8)?;
     let end = NOTIFY_HEADER.checked_add(length)?;
@@ -115,14 +121,20 @@ fn parse_record(record: &[u8]) -> Option<(usize, OsString)> {
     if units.iter().any(|unit| matches!(*unit, 0 | 0x2f | 0x5c)) {
         return None;
     }
+    // A stream change arrives as `name:stream[:type]`; the file itself is
+    // the entry that changed. Dot entries are never listed.
+    let file = units.split(|unit| *unit == 0x3a).next().unwrap_or_default();
+    if file.is_empty() || file == [0x2e] || file == [0x2e, 0x2e] {
+        return Some((next, None));
+    }
     #[cfg(windows)]
     let name = {
         use std::os::windows::ffi::OsStringExt;
-        OsString::from_wide(&units)
+        OsString::from_wide(file)
     };
     #[cfg(not(windows))]
-    let name = OsString::from(String::from_utf16_lossy(&units));
-    Some((next, name))
+    let name = OsString::from(String::from_utf16_lossy(file));
+    Some((next, Some(name)))
 }
 
 /// A name the listing does not hold that looks like an 8.3 alias: the

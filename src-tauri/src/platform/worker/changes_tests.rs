@@ -277,6 +277,8 @@ fn exactly_4096_names_stay_pending() {
 #[test]
 fn pending_over_1_mib_requires_full() {
     let mut p = PendingChanges::default();
+    // 250 Hangul syllables (3 bytes each) and 5 digits: 755 bytes a name,
+    // 1,400 names = 1,057,000 bytes, past 1,048,576.
     let stem = "가".repeat(250);
     for i in 0..1_400 {
         let name = format!("{stem}{i:05}");
@@ -800,4 +802,62 @@ fn applying_changes_matches_a_fresh_listing() {
             }
         }
     }
+}
+
+#[test]
+fn pending_names_up_to_exactly_1_mib_are_kept() {
+    // 1,024 names of 1,024 bytes fill the budget exactly.
+    let names: Vec<String> = (0..1_024)
+        .map(|i| format!("{i:04}{}", "x".repeat(1_020)))
+        .collect();
+    let mut p = PendingChanges::default();
+    for name in &names {
+        p.record(OsStr::new(name));
+    }
+    assert_eq!(p.bytes, MAX_PENDING_NAME_BYTES);
+    assert_eq!(p.len(), 1_024);
+    assert!(!p.limit);
+    p.record(OsStr::new("y"));
+    assert_eq!(p.len(), 0);
+    assert_eq!(p.bytes, 0);
+    assert!(p.limit);
+}
+
+#[test]
+fn a_stream_change_records_the_file_name() {
+    let buffer = chain(&[
+        (3, "setup.exe:Zone.Identifier"),
+        (3, "data.bin:Zone.Identifier:$DATA"),
+    ]);
+    let mut p = PendingChanges::default();
+    parse_notifications(&buffer, &mut p);
+    assert!(!p.overflow);
+    assert_eq!(pending_names(&p), ["data.bin", "setup.exe"]);
+
+    let buffer = chain(&[(3, "setup.exe:Zone.Identifier:$DATA")]);
+    let mut p = PendingChanges::default();
+    parse_notifications(&buffer, &mut p);
+    assert_eq!(pending_names(&p), ["setup.exe"]);
+}
+
+#[test]
+fn a_stream_without_a_file_name_records_nothing() {
+    let buffer = chain(&[(3, ":x"), (1, "a")]);
+    let mut p = PendingChanges::default();
+    parse_notifications(&buffer, &mut p);
+    assert!(!p.overflow);
+    assert_eq!(pending_names(&p), ["a"]);
+    let mut p = PendingChanges::default();
+    parse_notifications(&chain(&[(3, ":x")]), &mut p);
+    assert!(!p.overflow);
+    assert!(p.is_empty());
+}
+
+#[test]
+fn dot_entries_are_skipped() {
+    let buffer = chain(&[(1, "."), (2, ".."), (1, "..."), (1, ".hidden")]);
+    let mut p = PendingChanges::default();
+    parse_notifications(&buffer, &mut p);
+    assert!(!p.overflow);
+    assert_eq!(pending_names(&p), ["...", ".hidden"]);
 }
