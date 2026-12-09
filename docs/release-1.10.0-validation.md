@@ -2,7 +2,27 @@
 
 This release adds an opt-in setting, "Apply folder changes item by item (experimental, local drives only)", off by default. When it is on and a pane shows a local folder, the read worker records the folder's changes on its own thread. Each sync re-checks the changed names against the folder and the webview applies them to the list item by item instead of reading the whole folder again. A pane that syncs checks at most every second, so a change shows in about 1 second; a pane whose last sync fell back to a full read keeps the usual 3 seconds until a sync applies again. With the setting off, behavior is the same as 1.9.0.
 
-Product commit of the checks below: `3cd4ae8`, the last code commit of the final-review fixes on the `incremental-watch` branch, made after the release preparation commit; the one test added by the documentation commit that follows it (a browser test) is included in the browser run. The code the first checks were run on, before the release preparation commit, was `17e81f6` (a test-only change). Nothing here was checked on an installed app; the figures below are automated checks only, and none of the desktop checks listed under "Not done" was done. No installer was built, signed or published for this record.
+Product commit of the checks below: `3cd4ae8`, the last code commit of the final-review fixes on the `incremental-watch` branch, made after the release preparation commit; the one test added by the documentation commit that follows it (a browser test) is included in the browser run. The code the first checks were run on, before the release preparation commit, was `17e81f6` (a test-only change). Nothing here was checked on an installed app; the figures below are automated checks only, and none of the desktop checks listed under "Not done" was done.
+
+Product build commit: `cfade9c998143a8432efd2c12ac97309eec34d3a`. Built from a fresh clone of clean committed source on 2026-12-10. It differs from the source of the automated checks below (`3cd4ae8`) only by documentation and by browser-test changes (one added test and one test title); after them the incremental browser spec was run again (7 passed). The desktop checks under "Not done" were not done before the release.
+
+## Exact package
+
+- Installer SHA256: `4bf1591bdc7bbb81dc1691879f9cca967e9f739a4c8c7dea7a69b61fd31a4b19`.
+- Extracted app SHA256: `cad570820bec3662b72130612b93e18f6a186d1a8a096f269d2cfcd2e9207ee4`.
+- Worker SHA256: `68c0865432b80e43fa5e81911163a222f2b15e184d0b578317320591f50d08de`.
+
+The build used a target folder outside the checkout and remapped the checkout, user profile and target paths, as 1.9.0 did. The extracted NSIS payload matched the compiled binaries, allowing only Tauri's exact bundle marker. All 14 notice resources passed; no duplicate destinations or local build paths were found. The actual updater plugin verified the signed package and rejected a tampered package and a wrong version (1 passed).
+
+## Exact packaged native smoke
+
+The app extracted from the final installer ran with its own data folder and an isolated WebView2 profile. It opened its window and responded, and its main window title was `ProjectPane 1.10.0 · 2026-12-10`. It created its data folders and log, and closed normally with exit code 0. No ProjectPane or WebView2 process remained after 1.3 seconds, and the app log had no error lines. The new setting was not turned on in this smoke.
+
+## Publication
+
+[Release and downloads](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.10.0).
+
+After publication on 2026-12-10, the tag pointed to the product build commit, and anonymous downloads of the installer, signature and latest.json matched SHA256SUMS.txt; the latest-release feed points to 1.10.0. The actual updater download test against the published feed matched the verified local package (1 passed). No installed app was upgraded through the updater.
 
 ## Limits and measurements
 

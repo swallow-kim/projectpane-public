@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current source version is **1.10.0**. Until the 1.10.0 release is published, download the Windows x64 installer and SHA256 checksums from the [1.9.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.9.0), published on December 10, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current version is **1.10.0**. Download the Windows x64 installer and SHA256 checksums from the [1.10.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.10.0), published on December 10, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
@@ -25,7 +25,7 @@ See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts
 
 A new setting, "Apply folder changes item by item (experimental, local drives only)", is off by default. When it is on and a pane shows a local folder that keeps changing, such as Downloads, the pane applies only the files that were created, renamed, removed or resized instead of reading the whole folder again, so the list follows the folder within about 1 second and your selection and scroll position stay where they are. If the changes cannot be applied reliably (a burst of thousands of files, a network drive, a folder that was renamed, a very large list) the pane reads the folder again as before. With the setting off, behavior is the same as 1.9.0.
 
-[1.10.0 validation record](docs/release-1.10.0-validation.md) (automated checks only; the desktop checks are listed there as not done).
+[1.10.0 package and release validation](docs/release-1.10.0-validation.md) (the desktop checks are listed there as not done).
 
 ## 1.9.0: one copy, cut and paste
 
