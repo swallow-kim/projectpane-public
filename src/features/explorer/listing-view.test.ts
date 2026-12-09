@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Activation, Identity, Reply, Transport } from '../../shared/contracts';
+import type { Activation, FoundEntry, Identity, Reply, Transport } from '../../shared/contracts';
 import { IpcFault } from '../../shared/fault';
 import { DEFAULT_VIEW } from '../../shared/listing-view';
 import { ListingController } from './listing';
@@ -123,6 +123,25 @@ describe('view revisions and auxiliary listing operations', () => {
     const change = listing.setView({ ...DEFAULT_VIEW, direction: 'desc' });
     await expect(listing.findPrefix('a', null)).rejects.toEqual(new IpcFault('busy'));
     await change;
+    listing.dispose();
+  });
+
+  it('drops a prefix answer that arrives while a view change waits', async () => {
+    let answer: (() => void) | undefined;
+    const api = apiWith({ find: vi.fn(identity => new Promise<FoundEntry>(resolve => {
+      answer = () => resolve({ identity, revision: 0, index: 2, entryId: 'synthetic-2' });
+    })) });
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/fixture'); await settle();
+    const found = listing.findPrefix('syn', null);
+    await settle();
+    if (!answer) throw new Error('missing pending find');
+    const change = listing.setView({ ...DEFAULT_VIEW, direction: 'desc' });
+    expect(listing.state.viewPending).toBe(true);
+    answer();
+    await expect(found).rejects.toEqual(new IpcFault('stale_request'));
+    await change;
+    expect(api.setView).toHaveBeenCalledTimes(1);
     listing.dispose();
   });
 

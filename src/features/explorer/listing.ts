@@ -214,6 +214,8 @@ export class ListingController {
       const found = await this.api.find(identity, prefix, after);
       // An index of another revision points into a different view.
       if (found.revision !== revision || this.state.revision !== revision) throw new IpcFault('stale_request');
+      // A view change or a refresh started meanwhile: the shown rows are on their way out.
+      if (this.state.viewPending || this.replacement) throw new IpcFault('stale_request');
       return found.index === null || found.entryId === null ? null : { index: found.index, entryId: found.entryId };
     }, 'find');
   }
