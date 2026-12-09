@@ -165,7 +165,7 @@ test('with the setting off a watch change reads the folder in full and never syn
   expect(await calls(page, 'start_listing')).toBe(starts + 1);
 });
 
-test('turning the setting on does not re-read an open folder; its first change is read in full once, then synced', async ({ page }) => {
+test('turning the setting on does not re-read an open folder; its first change is read in full once', async ({ page }) => {
   const { list } = await open(page, false);
   const starts = await calls(page, 'start_listing');
   await page.getByRole('button', { name: '설정', exact: true }).click();
