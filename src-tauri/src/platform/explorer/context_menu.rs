@@ -278,6 +278,8 @@ struct Built {
 
 /// Builds the Shell menu for `paths`: `context` and `populate`, no display.
 fn build(paths: &[String], owner: HWND) -> Result<Built, Fault> {
+    #[cfg(test)]
+    BUILDS.with(|count| count.set(count.get() + 1));
     let menu = context(paths, owner)?;
     let forwarder = ForwardGuard::new(&menu);
     let (popup, count) = populate(&menu)?;
@@ -289,6 +291,56 @@ fn build(paths: &[String], owner: HWND) -> Result<Built, Fault> {
     })
 }
 
+#[cfg(test)]
+thread_local! { static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+/// Menus `build` started on this thread.
+#[cfg(test)]
+pub(super) fn builds() -> usize {
+    BUILDS.with(std::cell::Cell::get)
+}
+
+/// A built Shell menu kept unshown on the `menu_host` thread for a later show
+/// of the same selection. It leaves the single forwarder slot free; `show`
+/// installs a forwarder for it when it displays it. Fields drop in order: the
+/// popup, then the menu.
+pub(super) struct Parked {
+    popup: Popup,
+    count: u32,
+    menu: IContextMenu,
+}
+
+impl Built {
+    fn park(self) -> Parked {
+        let Built {
+            popup,
+            count,
+            _forwarder,
+            menu,
+        } = self;
+        drop(_forwarder);
+        Parked { popup, count, menu }
+    }
+}
+
+impl Parked {
+    fn unpark(self) -> Built {
+        let forwarder = ForwardGuard::new(&self.menu);
+        Built {
+            popup: self.popup,
+            count: self.count,
+            _forwarder: forwarder,
+            menu: self.menu,
+        }
+    }
+}
+
+/// Builds the Shell menu for `paths` and keeps it unshown for `show`. No
+/// owner window, as for `warm`: nothing is shown or invoked here.
+pub(super) fn prepare(paths: &[String]) -> Result<Parked, Fault> {
+    build(paths, HWND::default()).map(Built::park)
+}
+
 /// Builds the Shell menu for `path` and discards it unshown, so the Shell
 /// extensions it loads stay loaded for the next real menu. No owner window:
 /// `GetUIObjectOf` takes a null owner, and nothing is shown or invoked.
@@ -298,10 +350,13 @@ pub(super) fn warm(path: String) -> Result<(), Fault> {
 
 /// Call on the `menu_host` thread. Returning true means InvokeCommand accepted
 /// the request, not that an extension's external work completed successfully.
+/// `prepared`, built by `prepare` for the same `paths`, is shown instead of a
+/// menu built here.
 pub(super) fn show(
     lease: MenuLease,
     parent: usize,
     paths: Vec<String>,
+    prepared: Option<Parked>,
     phase: impl Fn(MenuPhase),
 ) -> Result<bool, Fault> {
     let session = &lease.0;
@@ -329,7 +384,10 @@ pub(super) fn show(
     }
     let owner = OwnerWindow::new(Some(parent), point)?;
     phase(MenuPhase::Preparing);
-    let built = build(&paths, owner.hwnd)?;
+    let built = match prepared {
+        Some(prepared) => prepared.unpark(),
+        None => build(&paths, owner.hwnd)?,
+    };
     display(session, &built, parent, &owner, point, &phase)
 }
 

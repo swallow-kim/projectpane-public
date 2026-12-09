@@ -1,7 +1,7 @@
 use super::operation_runtime::{DesktopOperations, main_window};
 use projectpane_core::{
     domain::{
-        ActivationKind, Fault, FaultCode, Identity, StaticVerb,
+        ActivationKind, Fault, FaultCode, Identity, MAX_ACTIVATION_BATCH, StaticVerb,
         operations::{OperationSelection, OperationStatus, TransferPreview},
     },
     platform::explorer::{
@@ -12,8 +12,38 @@ use projectpane_core::{
     services::{Broker, operations::OperationCloseState},
 };
 use serde::Deserialize;
-use std::sync::{Arc, atomic::Ordering};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{Arc, atomic::Ordering},
+};
 use tauri::{Emitter, WebviewWindow};
+use tokio::sync::Mutex as AsyncMutex;
+
+/// One selection resolution per pane at a time between `export_to_explorer`
+/// and `prepare_shell_menu`. The pane's helper process takes one request at a
+/// time and refuses a second as `Busy`: an export waits here for a prepare
+/// that is resolving, and a prepare gives up when an export holds the turn.
+static SELECTION_TURNS: [AsyncMutex<()>; 4] = [const { AsyncMutex::const_new(()) }; 4];
+
+fn selection_turn(identity: &Identity) -> Result<&'static AsyncMutex<()>, Fault> {
+    SELECTION_TURNS
+        .get(identity.pane)
+        .ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
+}
+
+/// The key a prepared Windows menu is kept under: the listing and its
+/// selected entries, in any order.
+fn shell_menu_key(identity: &Identity, entry_ids: &[String]) -> u64 {
+    let mut ids: Vec<&str> = entry_ids.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    let mut hasher = DefaultHasher::new();
+    identity.pane.hash(&mut hasher);
+    identity.tab_id.hash(&mut hasher);
+    identity.request_id.hash(&mut hasher);
+    identity.generation.hash(&mut hasher);
+    ids.hash(&mut hasher);
+    hasher.finish()
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,12 +85,16 @@ pub async fn export_to_explorer(
     if matches!(action, ExportAction::Properties) && selection.entry_ids.len() != 1 {
         return Err(Fault::new(FaultCode::InvalidRequest));
     }
+    let menu_key = shell_menu_key(&selection.identity, &selection.entry_ids);
+    // Behind a `prepare_shell_menu` still resolving in this pane, not `Busy`.
+    let turn = selection_turn(&selection.identity)?.lock().await;
     let mut paths: Vec<String> = broker
         .resolve_selection(&selection.identity, selection.entry_ids)
         .await?
         .into_iter()
         .map(|target| target.path)
         .collect();
+    drop(turn);
     if matches!(
         action,
         ExportAction::AbsolutePath | ExportAction::RelativePath
@@ -117,7 +151,9 @@ pub async fn export_to_explorer(
             // Keep admission even when the requesting webview is gone.
             let _permit = _permit;
             let events = window.clone();
-            let result = host.show(lease, owner, paths, move |phase| {
+            // A menu `prepare_shell_menu` built for this selection is shown
+            // as it is; any other kept menu is dropped and this one is built.
+            let result = host.show_keyed(lease, owner, menu_key, paths, move |phase| {
                 let _ = events.emit("projectpane-shell-menu", phase);
             });
             let phase = match &result {
@@ -186,14 +222,67 @@ pub async fn warm_shell_menu(
 /// The log line for a warm-up that did not prepare the Windows menu. `Busy`
 /// is not a failure: a Windows menu was showing when the idle timer fired.
 fn warm_failure_line(warmed: &Result<(), Fault>) -> Option<String> {
-    match warmed {
+    shell_menu_failure_line("shell_menu_warm_failed", warmed)
+}
+
+/// The log line for a Windows menu that could not be built ahead. `Busy` is
+/// not a failure: a Windows menu was requested or showing.
+fn prepare_failure_line(prepared: &Result<(), Fault>) -> Option<String> {
+    shell_menu_failure_line("shell_menu_prepare_failed", prepared)
+}
+
+fn shell_menu_failure_line(event: &str, result: &Result<(), Fault>) -> Option<String> {
+    match result {
         Ok(()) => None,
         Err(fault) if fault.code == FaultCode::Busy => None,
-        Err(fault) => Some(format!(
-            "shell_menu_warm_failed code={}",
-            fault.code.as_str()
-        )),
+        Err(fault) => Some(format!("{event} code={}", fault.code.as_str())),
     }
+}
+
+/// Builds the Windows menu for a selection on the shell menu thread when the
+/// app menu opens, so choosing "Windows menu" there shows it without the build.
+/// Only a speed-up: the app neither waits for it nor shows its failure. It gives
+/// way to a Windows menu requested or showing (`Busy`). A failed build is
+/// logged; a selection that does not resolve (such as one with a link) is not.
+#[tauri::command]
+pub async fn prepare_shell_menu(
+    window: WebviewWindow,
+    broker: tauri::State<'_, Broker>,
+    state: tauri::State<'_, DesktopOperations>,
+    identity: Identity,
+    entry_ids: Vec<String>,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    let selection = OperationSelection {
+        identity,
+        entry_ids,
+    };
+    selection.validate()?;
+    if selection.entry_ids.len() > MAX_ACTIVATION_BATCH {
+        return Err(Fault::new(FaultCode::ResourceLimit));
+    }
+    if state.closing.load(Ordering::Acquire) || state.shell_menu.active() {
+        return Err(Fault::new(FaultCode::Busy));
+    }
+    let key = shell_menu_key(&selection.identity, &selection.entry_ids);
+    let turn = selection_turn(&selection.identity)?
+        .try_lock()
+        .map_err(|_| Fault::new(FaultCode::Busy))?;
+    let paths: Vec<String> = broker
+        .resolve_selection(&selection.identity, selection.entry_ids)
+        .await?
+        .into_iter()
+        .map(|target| target.path)
+        .collect();
+    drop(turn);
+    let host = Arc::clone(&state.shell_host);
+    let prepared = tokio::task::spawn_blocking(move || host.prepare(key, paths))
+        .await
+        .unwrap_or_else(|_| Err(Fault::new(FaultCode::WorkerUnavailable)));
+    if let Some(line) = prepare_failure_line(&prepared) {
+        eprintln!("{line}");
+    }
+    prepared
 }
 
 /// Windows' small icon and type name for file extensions (`.txt`) and for
@@ -310,5 +399,44 @@ mod tests {
             warm_failure_line(&Err(Fault::new(FaultCode::InvalidPath))).as_deref(),
             Some("shell_menu_warm_failed code=invalid_path")
         );
+    }
+
+    #[test]
+    fn prepare_logs_the_fault_code_and_not_a_menu_still_showing() {
+        assert_eq!(prepare_failure_line(&Ok(())), None);
+        assert_eq!(
+            prepare_failure_line(&Err(Fault::new(FaultCode::Busy))),
+            None
+        );
+        assert_eq!(
+            prepare_failure_line(&Err(Fault::new(FaultCode::IoError))).as_deref(),
+            Some("shell_menu_prepare_failed code=io_error")
+        );
+    }
+
+    #[test]
+    fn shell_menu_key_ignores_order_but_not_the_listing_or_the_selection() {
+        let identity = Identity {
+            pane: 0,
+            tab_id: "tab-1".into(),
+            request_id: "request-1".into(),
+            generation: 1,
+        };
+        let ids = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let key = shell_menu_key(&identity, &ids(&["a", "b"]));
+        assert_eq!(key, shell_menu_key(&identity, &ids(&["b", "a"])));
+        assert_ne!(key, shell_menu_key(&identity, &ids(&["a"])));
+        assert_ne!(key, shell_menu_key(&identity, &ids(&["a", "c"])));
+        let mut reread = identity.clone();
+        reread.request_id = "request-2".into();
+        assert_ne!(key, shell_menu_key(&reread, &ids(&["a", "b"])));
+        let mut other_pane = identity.clone();
+        other_pane.pane = 1;
+        assert_ne!(key, shell_menu_key(&other_pane, &ids(&["a", "b"])));
     }
 }

@@ -30,6 +30,7 @@
     "allow-list-static-verbs",
     "allow-run-static-verb",
     "allow-warm-shell-menu",
+    "allow-prepare-shell-menu",
     "allow-file-icons",
     "allow-list-projects",
     "allow-classify-project-roots",

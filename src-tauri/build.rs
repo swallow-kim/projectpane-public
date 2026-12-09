@@ -25,6 +25,7 @@ fn main() {
             "list_static_verbs",
             "run_static_verb",
             "warm_shell_menu",
+            "prepare_shell_menu",
             "file_icons",
             "list_projects",
             "classify_project_roots",

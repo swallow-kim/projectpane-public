@@ -10,6 +10,7 @@ export function PreferencesDialog({ close }: { readonly close: () => void }) {
   const id = useId();
   const contextMenu = usePreference('contextMenu');
   const typing = usePreference('typing');
+  const shellMenuPrebuild = usePreference('shellMenuPrebuild');
   const diagnostics = usePreference('diagnostics');
   const [saveFailed, setSaveFailed] = useState(false);
   useEffect(() => {
@@ -35,6 +36,7 @@ export function PreferencesDialog({ close }: { readonly close: () => void }) {
       <label><input type="radio" name={`${id}-typing`} checked={typing === 'jump'} onChange={() => save('typing', 'jump')} />{t("해당 항목으로 이동", "Go to the matching item")}</label>
       <p>{t("이동을 고르면 1초 안에 친 글자로 이름이 시작하는 항목으로 이동하고, 같은 글자를 거듭 치면 다음 항목으로 넘어갑니다.", "When set to go to the matching item, the list moves to the first name that starts with the characters typed within a second; typing the same letter again moves to the next one.")}</p>
     </fieldset>
+    <label className="preferences-check"><input type="checkbox" checked={shellMenuPrebuild} onChange={event => save('shellMenuPrebuild', event.target.checked)} />{t('앱 메뉴를 열 때 Windows 메뉴를 미리 준비(우클릭마다 Windows 확장이 실행됩니다)', 'Prepare the Windows menu when the app menu opens (Windows extensions run on every right-click)')}</label>
     <label className="preferences-check"><input type="checkbox" checked={diagnostics} onChange={event => save('diagnostics', event.target.checked)} />{t("상태 표시줄에 탐색 시간 표시 (진단)", "Show navigation times in the status bar (diagnostics)")}</label>
     <div className="operation-dialog__actions"><button type="button" onClick={close}>{t("닫기", "Close")}</button></div>
   </dialog>, document.body);

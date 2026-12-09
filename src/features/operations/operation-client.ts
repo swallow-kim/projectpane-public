@@ -28,6 +28,12 @@ export async function exportToExplorer(selection: OperationSelection, action: Ex
 export async function warmShellMenu(): Promise<void> {
   await invoke('warm_shell_menu');
 }
+/** Builds the Windows menu for a selection ahead, so choosing it from the app menu shows it at once. Only a speed-up. */
+export async function prepareShellMenu(selection: OperationSelection): Promise<void> {
+  if (!operationSelectionSchema.safeParse(selection).success || new Set(selection.entryIds).size !== selection.entryIds.length
+    || selection.entryIds.length > 128) throw new IpcFault('invalid_request');
+  await invoke('prepare_shell_menu', { identity: selection.identity, entryIds: selection.entryIds });
+}
 export function clipboardSequence(): Promise<number> {
   return parsed('clipboard_sequence', {}, z.number().int().min(1).max(0xffff_ffff));
 }

@@ -3,10 +3,11 @@
 //! and HWND/HMENU never leave it.
 use super::{
     OleApartment,
-    context_menu::{self, MenuLease, MenuPhase},
+    context_menu::{self, MenuLease, MenuPhase, Parked},
 };
 use crate::domain::{Fault, FaultCode};
 use std::{
+    cell::RefCell,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -15,6 +16,7 @@ use std::{
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::WAIT_FAILED,
@@ -27,12 +29,26 @@ use windows_sys::Win32::{
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
+/// How long a menu built by `prepare` waits for its show.
+const PREPARED_TTL: Duration = Duration::from_secs(10);
+
 /// Runs Shell menu work on one thread, created on the first request.
-#[derive(Default)]
 pub struct ShellMenuHost {
     worker: Mutex<Option<Worker>>,
-    /// Menus requested and not yet finished; `warm` yields to them.
-    showing: AtomicUsize,
+    /// Menus requested and not yet finished; `warm` and `prepare` yield to them.
+    showing: Arc<AtomicUsize>,
+    /// How long a prepared menu is kept: `PREPARED_TTL`, shorter in tests.
+    prepared_ttl: Duration,
+}
+
+impl Default for ShellMenuHost {
+    fn default() -> Self {
+        Self {
+            worker: Mutex::default(),
+            showing: Arc::default(),
+            prepared_ttl: PREPARED_TTL,
+        }
+    }
 }
 
 impl ShellMenuHost {
@@ -41,7 +57,9 @@ impl ShellMenuHost {
     }
 
     /// `context_menu::show` on the host thread, after any job already queued
-    /// there (such as a running `warm`). A `warm` asked for meanwhile is `Busy`.
+    /// there (such as a running `warm` or `prepare`). A `warm` or `prepare`
+    /// asked for meanwhile is `Busy`. A menu kept by `prepare` is dropped
+    /// before the build: without a key it is never used.
     pub fn show(
         &self,
         lease: MenuLease,
@@ -49,17 +67,65 @@ impl ShellMenuHost {
         paths: Vec<String>,
         phase: impl Fn(MenuPhase) + Send + 'static,
     ) -> Result<bool, Fault> {
+        self.show_menu(lease, parent, None, paths, phase)
+    }
+
+    /// As `show`, but shows the menu `prepare` kept for the same `key` and the
+    /// same `paths`, while it is fresh, instead of building one. A kept menu
+    /// that does not match is dropped before the build.
+    pub fn show_keyed(
+        &self,
+        lease: MenuLease,
+        parent: usize,
+        key: u64,
+        paths: Vec<String>,
+        phase: impl Fn(MenuPhase) + Send + 'static,
+    ) -> Result<bool, Fault> {
+        self.show_menu(lease, parent, Some(key), paths, phase)
+    }
+
+    fn show_menu(
+        &self,
+        lease: MenuLease,
+        parent: usize,
+        key: Option<u64>,
+        paths: Vec<String>,
+        phase: impl Fn(MenuPhase) + Send + 'static,
+    ) -> Result<bool, Fault> {
         let _showing = Showing::new(&self.showing);
-        self.run(move || context_menu::show(lease, parent, paths, phase))
+        self.run(move || {
+            let prepared = take_prepared(key, &paths);
+            context_menu::show(lease, parent, paths, prepared, phase)
+        })
+    }
+
+    /// Builds the Shell menu for `paths` on the host thread and keeps it there
+    /// for a `show_keyed` with the same `key` and `paths`, for at most
+    /// `PREPARED_TTL`. It replaces a menu kept before. `Busy` while a menu is
+    /// requested or showing; it takes no `MenuSession` lease.
+    pub fn prepare(&self, key: u64, paths: Vec<String>) -> Result<(), Fault> {
+        if self.showing.load(Ordering::Acquire) > 0 {
+            return Err(Fault::new(FaultCode::Busy));
+        }
+        let showing = Arc::clone(&self.showing);
+        let ttl = self.prepared_ttl;
+        self.run(move || prepare_here(&showing, key, paths, ttl))
     }
 
     /// Builds the Shell menu for `path` on the host thread and discards it.
-    /// `Busy` while a menu is requested or showing.
+    /// `Busy` while a menu is requested or showing. While a fresh prepared
+    /// menu is kept nothing is built: its Shell extensions are loaded already.
     pub fn warm(&self, path: String) -> Result<(), Fault> {
         if self.showing.load(Ordering::Acquire) > 0 {
             return Err(Fault::new(FaultCode::Busy));
         }
-        self.run(move || context_menu::warm(path))
+        self.run(move || {
+            if holds_fresh_prepared() {
+                return Ok(());
+            }
+            discard_prepared();
+            context_menu::warm(path)
+        })
     }
 
     /// Runs `job` on the host thread and waits for its result. Tests inject
@@ -165,11 +231,134 @@ impl Worker {
     }
 }
 
+/// The menu `prepare` built, kept on the host thread: its COM interfaces and
+/// HMENU never leave it.
+struct Prepared {
+    key: u64,
+    paths: Vec<String>,
+    expires: Instant,
+    menu: Parked,
+}
+
+thread_local! {
+    /// At most one prepared menu per host thread.
+    static PREPARED: RefCell<Option<Prepared>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// When the host thread last let an expired prepared menu go.
+    static EXPIRED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Takes the prepared menu out of its slot. The caller drops it outside the
+/// borrow, so COM releases never run while the slot is borrowed.
+fn take_slot() -> Option<Prepared> {
+    PREPARED.with(|slot| slot.borrow_mut().take())
+}
+
+/// Drops the prepared menu, if any: done before every other build on this
+/// thread, so a kept menu never waits beside another one.
+fn discard_prepared() {
+    drop(take_slot());
+}
+
+fn holds_fresh_prepared() -> bool {
+    PREPARED.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|prepared| Instant::now() < prepared.expires)
+    })
+}
+
+/// For a show of `paths` under `key`: the prepared menu when the key and the
+/// paths both match and it is fresh. Any other kept menu is dropped here, before
+/// the show builds its own.
+fn take_prepared(key: Option<u64>, paths: &[String]) -> Option<Parked> {
+    let prepared = take_slot()?;
+    if key == Some(prepared.key)
+        && prepared.paths.as_slice() == paths
+        && Instant::now() < prepared.expires
+    {
+        Some(prepared.menu)
+    } else {
+        None
+    }
+}
+
+/// `prepare` on the host thread. A show asked for after this job was queued
+/// runs right behind it and builds its own menu, so this one builds nothing.
+fn prepare_here(
+    showing: &AtomicUsize,
+    key: u64,
+    paths: Vec<String>,
+    ttl: Duration,
+) -> Result<(), Fault> {
+    if showing.load(Ordering::Acquire) > 0 {
+        return Err(Fault::new(FaultCode::Busy));
+    }
+    discard_prepared();
+    let menu = context_menu::prepare(&paths)?;
+    let prepared = Prepared {
+        key,
+        paths,
+        expires: Instant::now() + ttl,
+        menu,
+    };
+    let replaced = PREPARED.with(|slot| slot.replace(Some(prepared)));
+    drop(replaced);
+    Ok(())
+}
+
+/// Drops the prepared menu once its time is up.
+fn discard_expired() {
+    let expired = PREPARED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|prepared| Instant::now() >= prepared.expires)
+        {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    if expired.is_some() {
+        drop(expired);
+        #[cfg(test)]
+        EXPIRED_AT.set(Some(Instant::now()));
+    }
+}
+
+/// Milliseconds the host thread may wait before the prepared menu expires,
+/// rounded up; `INFINITE` when none is kept.
+fn prepared_wait() -> u32 {
+    PREPARED.with(|slot| match slot.borrow().as_ref() {
+        None => INFINITE,
+        Some(prepared) => {
+            let left = prepared.expires.saturating_duration_since(Instant::now());
+            let millis = left.as_nanos().div_ceil(1_000_000);
+            u32::try_from(millis).map_or(INFINITE - 1, |millis| millis.min(INFINITE - 1))
+        }
+    })
+}
+
+/// Drops the prepared menu when the host thread ends, before OLE is
+/// uninitialised: thread-local values are dropped only after that.
+struct DiscardOnExit;
+impl Drop for DiscardOnExit {
+    fn drop(&mut self) {
+        discard_prepared();
+    }
+}
+
 fn serve(queue: Receiver<Job>, wake: &OwnedHandle) {
     // Dropping the queue on failure fails the waiting request; the next starts a new thread.
     let Ok(_ole) = OleApartment::new() else {
         return;
     };
+    // Declared after `_ole`, so it drops first.
+    let _prepared = DiscardOnExit;
     loop {
         match queue.try_recv() {
             // A job that panics drops its reply, so its caller gets a fault;
@@ -179,17 +368,19 @@ fn serve(queue: Receiver<Job>, wake: &OwnedHandle) {
             }
             Err(TryRecvError::Disconnected) => return,
             Err(TryRecvError::Empty) => {
-                if !pump(wake) {
+                if !pump(wake, prepared_wait()) {
                     return;
                 }
+                discard_expired();
             }
         }
     }
 }
 
 /// Dispatches this thread's window messages, then blocks until a message
-/// arrives or `wake` is set. False when the thread should end.
-fn pump(wake: &OwnedHandle) -> bool {
+/// arrives, `wake` is set or `timeout` milliseconds pass. False when the
+/// thread should end.
+fn pump(wake: &OwnedHandle, timeout: u32) -> bool {
     let handles = [wake.as_raw_handle()];
     let mut message = MSG::default();
     // SAFETY: the live event handle and the initialised MSG stay valid for
@@ -205,7 +396,7 @@ fn pump(wake: &OwnedHandle) -> bool {
         MsgWaitForMultipleObjectsEx(
             1,
             handles.as_ptr(),
-            INFINITE,
+            timeout,
             QS_ALLINPUT,
             MWMO_INPUTAVAILABLE,
         ) != WAIT_FAILED
@@ -214,6 +405,12 @@ fn pump(wake: &OwnedHandle) -> bool {
 
 #[cfg(test)]
 impl ShellMenuHost {
+    fn with_prepared_ttl(prepared_ttl: Duration) -> Self {
+        let mut host = Self::default();
+        host.prepared_ttl = prepared_ttl;
+        host
+    }
+
     fn alive(&self) -> bool {
         self.worker
             .lock()
@@ -226,6 +423,7 @@ impl ShellMenuHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use context_menu::MenuSession;
 
     fn fixture() -> (tempfile::TempDir, String) {
         let root = tempfile::tempdir().unwrap();
@@ -273,5 +471,136 @@ mod tests {
         assert_eq!(host.warm(path.clone()).unwrap_err().code, FaultCode::Busy);
         drop(showing);
         host.warm(path).unwrap();
+    }
+
+    const KEY: u64 = 7;
+    const OTHER_KEY: u64 = 8;
+
+    /// A second owned file next to the fixture.
+    fn sibling(root: &tempfile::TempDir) -> String {
+        let path = root.path().join("second fixture.txt");
+        std::fs::write(&path, b"owned fixture").unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    /// Menus built on the host thread so far.
+    fn builds(host: &ShellMenuHost) -> usize {
+        host.run(|| Ok(context_menu::builds())).unwrap()
+    }
+
+    /// Whether the host thread holds a prepared menu, fresh or not.
+    fn holds_prepared(host: &ShellMenuHost) -> bool {
+        host.run(|| Ok(PREPARED.with(|slot| slot.borrow().is_some())))
+            .unwrap()
+    }
+
+    /// What a show of `paths` under `key` does before it would build: true
+    /// when it takes a prepared menu.
+    fn take(host: &ShellMenuHost, key: u64, paths: &[String]) -> bool {
+        let paths = paths.to_vec();
+        host.run(move || Ok(take_prepared(Some(key), &paths).is_some()))
+            .unwrap()
+    }
+
+    #[test]
+    fn prepared_menu_is_used_once() {
+        let (_root, path) = fixture();
+        let paths = vec![path];
+        let host = ShellMenuHost::new();
+        host.prepare(KEY, paths.clone()).unwrap();
+        assert_eq!(builds(&host), 1);
+        // A show with the same key and paths takes it instead of building.
+        assert!(take(&host, KEY, &paths));
+        assert_eq!(builds(&host), 1);
+        // Once only: the next show finds none.
+        assert!(!take(&host, KEY, &paths));
+        // The keyed show takes it first; an invalid parent then fails before
+        // anything is displayed or built.
+        host.prepare(KEY, paths.clone()).unwrap();
+        let session = Arc::new(MenuSession::default());
+        let shown = host.show_keyed(session.begin().unwrap(), 0, KEY, paths, |_| {});
+        assert_eq!(shown.unwrap_err().code, FaultCode::InvalidState);
+        assert!(!holds_prepared(&host));
+        assert_eq!(builds(&host), 2);
+    }
+
+    #[test]
+    fn prepared_menu_expires_after_ten_seconds() {
+        assert_eq!(PREPARED_TTL, Duration::from_secs(10));
+        assert_eq!(ShellMenuHost::new().prepared_ttl, PREPARED_TTL);
+        let (_root, path) = fixture();
+        let paths = vec![path];
+        // The same rule with a short lifetime, so the test does not wait ten seconds.
+        let host = ShellMenuHost::with_prepared_ttl(Duration::from_millis(300));
+        host.prepare(KEY, paths.clone()).unwrap();
+        assert!(holds_prepared(&host));
+        thread::sleep(Duration::from_millis(600));
+        let asked = Instant::now();
+        // The host thread let it go by itself, before anything asked.
+        let released = host.run(|| Ok(EXPIRED_AT.get())).unwrap();
+        assert!(released.is_some_and(|released| released < asked));
+        assert!(!holds_prepared(&host));
+        assert!(!take(&host, KEY, &paths));
+        // A fresh one is used.
+        host.prepare(KEY, paths.clone()).unwrap();
+        assert!(take(&host, KEY, &paths));
+    }
+
+    #[test]
+    fn a_different_selection_discards_the_prepared_menu() {
+        let (root, first) = fixture();
+        let second = sibling(&root);
+        let host = ShellMenuHost::new();
+        // Another key: dropped, not kept for a later match.
+        host.prepare(KEY, vec![first.clone()]).unwrap();
+        assert!(!take(&host, OTHER_KEY, std::slice::from_ref(&first)));
+        assert!(!holds_prepared(&host));
+        // The same key with other paths: the listing changed under it.
+        host.prepare(KEY, vec![first.clone()]).unwrap();
+        assert!(!take(&host, KEY, std::slice::from_ref(&second)));
+        assert!(!holds_prepared(&host));
+        // A newer prepare replaces an older one.
+        host.prepare(KEY, vec![first.clone()]).unwrap();
+        host.prepare(OTHER_KEY, vec![second.clone()]).unwrap();
+        assert!(!take(&host, KEY, std::slice::from_ref(&first)));
+        // A show without a key drops it too.
+        host.prepare(KEY, vec![first.clone()]).unwrap();
+        let session = Arc::new(MenuSession::default());
+        let shown = host.show(session.begin().unwrap(), 0, vec![first], |_| {});
+        assert_eq!(shown.unwrap_err().code, FaultCode::InvalidState);
+        assert!(!holds_prepared(&host));
+        assert_eq!(builds(&host), 5);
+    }
+
+    #[test]
+    fn prepare_yields_to_a_requested_show_and_keeps_the_prepared_menu() {
+        let (_root, path) = fixture();
+        let host = ShellMenuHost::new();
+        host.prepare(KEY, vec![path.clone()]).unwrap();
+        let showing = Showing::new(&host.showing);
+        let busy = host.prepare(OTHER_KEY, vec![path.clone()]);
+        assert_eq!(busy.unwrap_err().code, FaultCode::Busy);
+        drop(showing);
+        // A prepare that was already queued when the show was asked for
+        // builds nothing when its turn comes.
+        let queued = vec![path.clone()];
+        let busy =
+            host.run(move || prepare_here(&AtomicUsize::new(1), OTHER_KEY, queued, PREPARED_TTL));
+        assert_eq!(busy.unwrap_err().code, FaultCode::Busy);
+        assert_eq!(builds(&host), 1);
+        assert!(take(&host, KEY, &[path]));
+    }
+
+    #[test]
+    fn warm_leaves_a_prepared_menu_in_place() {
+        let (_root, path) = fixture();
+        let host = ShellMenuHost::new();
+        host.prepare(KEY, vec![path.clone()]).unwrap();
+        // Its Shell extensions are loaded already: nothing to build.
+        host.warm(path.clone()).unwrap();
+        assert_eq!(builds(&host), 1);
+        assert!(take(&host, KEY, std::slice::from_ref(&path)));
+        host.warm(path).unwrap();
+        assert_eq!(builds(&host), 2);
     }
 }

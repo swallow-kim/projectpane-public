@@ -14,6 +14,7 @@ import { usePaneNavigation } from './use-pane-navigation';
 import { PaneFileActions } from '../operations/PaneFileActions';
 import type { FileActionDraft, FileActionKind } from '../../shared/operations';
 import type { FileTransfer } from '../operations/use-file-transfer';
+import { prepareShellMenu } from '../operations/operation-client';
 import { navigationTiming } from './navigation-timing';
 import { usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchTarget } from './watch-refresh';
@@ -81,6 +82,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   // Counts arrivals of registered Windows commands, so an open menu redraws with them.
   const [, setVerbsArrived] = useState(0);
   const verbRequests = useRef(new Set<string>());
+  // Settles when the latest request for registered commands does.
+  const verbFetch = useRef<Promise<void>>(Promise.resolve());
+  const prebuildShellMenu = usePreference('shellMenuPrebuild');
   const [verbError, setVerbError] = useState<FaultCode | null>(null);
   // The back and forward buttons' history menu, and the button that opened it.
   const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
@@ -247,10 +251,24 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     if (!target) return;
     const key = verbKey;
     verbRequests.current.add(key);
-    void listStaticVerbs(target.identity, target.entryId)
+    verbFetch.current = listStaticVerbs(target.identity, target.entryId)
       .then(verbs => { rememberStaticVerbs(key, verbs); setVerbsArrived(value => value + 1); }, () => {})
       .finally(() => verbRequests.current.delete(key));
   }, [menuOpen, verbKey, filesReady]);
+  // With the setting on, opening this menu builds the Windows menu for the
+  // selection ahead, so its "Windows menu" item shows it without the wait.
+  // Only a speed-up: nothing waits for it and its failure is not shown. It
+  // starts after this menu's request for registered commands, because the
+  // pane's helper process answers one request at a time.
+  useEffect(() => {
+    if (!menuOpen || !desktop || !prebuildShellMenu || !filesReady || composition.current || transfer?.busy) return;
+    const entryIds = [...location.position.selected];
+    if (entryIds.length < 1 || entryIds.length > 128) return;
+    let identity: Identity;
+    try { identity = listing.operationIdentity(tab.id, location.path); }
+    catch { return; }
+    void verbFetch.current.then(() => prepareShellMenu({ identity, entryIds })).catch(() => {});
+  }, [menuOpen, filesReady, prebuildShellMenu]);
   const runRegisteredVerb = (verbId: string) => {
     if (!filesReady || composition.current || verbKey === null) return;
     const key = verbKey;

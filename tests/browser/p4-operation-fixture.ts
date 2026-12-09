@@ -35,7 +35,7 @@ export async function installOperations(page: Page, entryCount = 1) {
       } },
     });
     bridge.invoke = async (command, args) => {
-      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'import_from_explorer', 'clipboard_sequence'].includes(command)) return previous(command, args);
+      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'prepare_shell_menu', 'import_from_explorer', 'clipboard_sequence'].includes(command)) return previous(command, args);
       calls.push({ command, args: structuredClone(args) });
       const request = (args as { request?: Request } | undefined)?.request;
       if (command === 'list_copy_jobs') return [...copyJobs.values()];
@@ -113,6 +113,7 @@ export async function installOperations(page: Page, entryCount = 1) {
       if (command === 'list_archive_tools') return [{ id: 'seven_zip', label: '7-Zip' }, { id: 'bandizip', label: 'Bandizip' }];
       if (command === 'launch_archive_tool') { if (Reflect.get(window, 'p4ArchiveLaunchFails')) throw { code: 'not_found' }; return true; }
       if (command === 'clipboard_sequence') return Reflect.get(window, 'p4ClipboardSequence') ?? 1;
+      if (command === 'prepare_shell_menu') { if (Reflect.get(window, 'p4PrepareShellMenuError')) throw { code: Reflect.get(window, 'p4PrepareShellMenuError') }; return null; }
       if (command === 'export_to_explorer') {
         if (Reflect.get(window, 'p4ExportError')) throw { code: Reflect.get(window, 'p4ExportError') };
         return Reflect.get(window, 'p4ExportAccepted') ?? true;

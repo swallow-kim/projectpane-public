@@ -100,6 +100,8 @@ svg.file, svg.folder { width: 16px; height: 16px; vertical-align: middle; flex-s
 .preferences-group { display: grid; gap: 6px; margin: 0 0 12px; border: 1px solid var(--input-border); border-radius: 6px; }
 .preferences-group p { margin: 0; opacity: .8; font-size: 12px; }
 .preferences-check { display: flex; gap: 6px; align-items: center; }
+/* A label long enough to wrap must not squeeze its box away. */
+.preferences-check > input { flex: none; }
 .file-context-menu button:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--selected); }
 .file-pointer-drag, .file-pointer-drag * { cursor: copy !important; user-select: none !important; }
 .file-pointer-drag[data-drag-effect=move], .file-pointer-drag[data-drag-effect=move] * { cursor: move !important; }
