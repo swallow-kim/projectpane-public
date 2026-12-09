@@ -4,13 +4,13 @@
 
 Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝트별 폴더와 화면 구성을 저장하고 여러 폴더에서 기본 파일 작업을 수행합니다.
 
-현재 소스 버전은 **1.7.1**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 2026-12-09 게시한 [1.7.1 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.1)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
+현재 소스 버전은 **1.8.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. 1.8.0 릴리스를 게시하기 전까지 Windows x64 설치 파일과 SHA256은 2026-12-09 게시한 [1.7.1 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.1)에서 받습니다. 1.7.1의 서명·최종 패키지·공개 다운로드와 업데이트 feed는 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
 
 ## 기능
 
 - 1·2·4패널, 폴더 탭, 프로젝트 탭, 프로젝트 루트에서 새 탭·빈 패널 열기.
 - 프로젝트별 프리셋과 마지막 작업 상태, 프로젝트 공통 폴더 즐겨찾기.
-- 활성 파일 목록에서 타이핑하면 파일명 필터로 입력·포커스 이동. 기존 필터는 새 검색어로 교체하며 필터에서 Esc로 비우고 목록에 복귀.
+- 활성 파일 목록에서 타이핑하면 파일명 필터로 입력·포커스 이동(설정에서 해당 이름으로 이동하도록 바꿀 수 있음). 기존 필터는 새 검색어로 교체하며 필터에서 Esc로 비우고 목록에 복귀.
 - Ctrl/Shift 다중 선택, 빈 공간 드래그 영역 선택, 조밀한 두 줄 패널 헤더와 키보드 리사이즈.
 - Ctrl+Shift+P 빠른 이동, Ctrl+Shift+T 닫은 탭 복원, 탭 닫기 보호. 상시 디스크 색인은 사용하지 않음.
 - 일반 복사는 추가 재확인 없이 실행. 충돌 때 건너뛰기·다른 이름 복사, 이동·삭제 등의 확인 유지. 복사 진행·취소·결과는 상단 복사·삭제 작업 버튼에서 확인하고 다른 작업은 파일 작업 버튼에서 확인.
@@ -19,6 +19,12 @@ Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝�
 - 업데이트 버튼과 시작 후 하루 한 번 확인. 설치형은 사용자 선택으로 다운로드·서명 검증·설치·재시작하며, ZIP은 다운로드 안내만 제공합니다.
 
 자세한 동작과 단축키는 [사용·복구 안내](docs/user-guide.md), 기능별 변경은 [변경 내역](CHANGELOG.md)을 참고하세요.
+
+## 1.8.0 아이콘·정렬과 조용한 대기
+
+파일 목록에 Windows 파일 형식 아이콘과 형식 이름이 표시되고, 열 제목을 누르면 그 열로 정렬합니다(다시 누르면 반대 순서). 새 설정으로 목록에서 글자를 치면 필터를 시작하는 대신 그 글자로 시작하는 다음 이름으로 이동할 수 있습니다. 앱 본체가 감시 폴더 변경, 파일 작업 진행, 작업 목록 변경을 창에 알려 주므로 창이 초당 여러 번 묻지 않으며, 스크롤 위치는 스크롤이 멈춘 뒤 한 번 저장합니다. junction·심볼릭 링크를 더블클릭하거나 Enter로 열면 폴더는 링크 경로 그대로 열리고 파일은 열립니다. 링크의 복사·이동·삭제·압축은 계속 거부합니다. 앱 메뉴를 열 때 Windows 메뉴를 미리 준비하는 설정(기본 꺼짐)이 더해졌습니다. WSL 폴더나 FAT32·exFAT 드라이브처럼 ADS를 저장할 수 없는 대상에 ZIP을 만들거나 풀 때 "이름:Zone.Identifier" 별도 파일이 남지 않습니다.
+
+[1.8.0 검증 기록](docs/release-1.8.0-validation.md) (설치 파일·서명·업데이트 확인은 포함하지 않습니다).
 
 ## 1.7.1 WSL로 다운로드 파일 복사
 
@@ -125,6 +131,6 @@ Windows 산출 경로는 src-tauri/target/release/bundle/nsis/입니다. 빌드�
 - [사용·복구 안내](docs/user-guide.md)
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
-- [의존성 목록](docs/dependency-licenses-1.7.1.md), [원문 고지 모음](docs/third-party-license-texts.md)
+- [의존성 목록](docs/dependency-licenses-1.8.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
 ProjectPane 소유 코드·문서는 MIT입니다. 제3자 코드·아이콘·SDK·설치 도구에는 각각의 원래 조건이 적용됩니다.

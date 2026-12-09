@@ -4,13 +4,13 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current version is **1.7.1**. Download the Windows x64 installer and SHA256 checksums from the [1.7.1 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.1), published on December 9, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current source version is **1.8.0**. Until the 1.8.0 release is published, download the Windows x64 installer and SHA256 checksums from the [1.7.1 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.7.1), published on December 9, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
 - One, two or four panes, folder tabs and project tabs. New tabs and empty panes open at the project root.
 - Per-project presets and saved working state, plus shared folder favorites across projects.
-- Type in the active file list to start a new filename filter. Esc clears the filter and returns focus to the list.
+- Type in the active file list to start a new filename filter, or choose in Settings to jump to the next matching name instead. Esc clears the filter and returns focus to the list.
 - Ctrl/Shift multi-selection, drag selection on empty space, compact two-row pane headers and keyboard resizing.
 - Ctrl+Shift+P quick navigation, Ctrl+Shift+T closed-tab restoration and tab-close protection. No always-on disk indexing.
 - Ordinary copies run without an extra confirmation. Conflicts offer skip or copy under another name; moves and deletions retain confirmation. The top-bar copy button shows copy progress, cancellation and results; other operations use the file-operations button.
@@ -20,6 +20,12 @@ The current version is **1.7.1**. Download the Windows x64 installer and SHA256 
 - Korean and English interface options, switchable immediately from the header with a saved preference.
 
 See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts, and the [changelog](CHANGELOG.md) for version history. Most detailed guides are currently in Korean; the English README summarizes the main behavior and limitations.
+
+## 1.8.0: icons, sorting and calmer idle
+
+The file list shows Windows file-type icons and type names, and a click on a column title sorts by it (again to reverse). A new setting lets typing in the list jump to the next name that starts with the typed letters instead of starting a filter. The app's core now tells the window about watched-folder changes, file-operation progress and job-list changes instead of the window polling several times a second, and the scroll position is saved once scrolling stops. Double-click or Enter on a junction or symbolic link opens a folder at the link's own path or opens a linked file; copying, moving, deleting and compressing links stay refused. An optional, off-by-default setting prepares the Windows menu when the app menu opens. Compressing or extracting a ZIP into a destination without alternate-data-stream support (a WSL folder, FAT32/exFAT) no longer leaves "name:Zone.Identifier" side files.
+
+[1.8.0 validation record](docs/release-1.8.0-validation.md) (the installer, signing and updater checks are not part of it).
 
 ## 1.7.1: copying downloads to WSL
 
@@ -126,6 +132,6 @@ Creating a signed installer with `npm run desktop:build` requires a separately s
 - [User and recovery guide](docs/user-guide.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-1.7.1.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-1.8.0.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons, SDKs and installer tools retain their respective licenses.
