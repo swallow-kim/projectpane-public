@@ -22,6 +22,7 @@ export type WatchRefreshOptions = { readonly mode: 'poll' | 'push'; readonly lis
 // Push mode asks only when the targets change (`check()`), when the service sends WATCH_EVENT
 // (it polls and keeps the bits until asked) and every WATCH_SAFETY_MS. A changed pane is read
 // once no change came for WATCH_QUIET_MS; that is checked on a timer only while a pane waits.
+// Within WATCH_EXPEDITE_MS of `expedite()` (the user's own operation) a changed pane is read at once.
 export function bindWatchRefresh(
   panes: () => readonly (WatchPane | null)[],
   enabled: () => boolean,
@@ -110,6 +111,7 @@ export function bindWatchRefresh(
       const current = capture();
       const now = Date.now();
       const bit = new Set<number>();
+      const available: { readonly index: number; readonly key: string }[] = [];
       // A folder that left the request is admitted again when it returns.
       if (update) for (const index of reported.keys()) if (!before[index]) reported.delete(index);
       if (update) slots.forEach(({ target, index }, slot) => {
@@ -125,10 +127,14 @@ export function bindWatchRefresh(
           if (admission || !entry || entry.key !== target.key || entry.admission) pending.set(index, { key: target.key, markedAt: now, changedAt: now, admission });
           else entry.changedAt = now;
         }
-        const entry = pending.get(index);
-        panes()[index]?.watchStatus?.(target.key, false, entry !== undefined && !entry.admission);
+        available.push({ index, key: target.key });
       });
       settle(current, now, update !== null, bit);
+      // Reported after the reads, so a pane read at once never shows a change notice.
+      for (const { index, key } of available) {
+        const entry = pending.get(index);
+        panes()[index]?.watchStatus?.(key, false, entry !== undefined && !entry.admission);
+      }
     } catch {
       if (!disposed && !halted) { failed(); if (push) halt(); }
       // Terminal for this binding: no restart loop, existing F5/focus refresh remains available.
@@ -164,10 +170,13 @@ export function bindWatchRefresh(
       if (!entry.admission) panes()[index]?.watchStatus?.(entry.key, false, false);
     },
     // After an operation finishes: read on the first changed poll and poll again sooner.
-    // Push mode: a no-op, since the service reports the operation's changes when it sees them.
+    // Push mode: reads a pane already marked, and one marked by an event inside the window, at once;
+    // it never asks the service, which reports the operation's changes when it sees them.
     expedite() {
-      if (disposed || push) return;
+      if (disposed || halted) return;
       expediteUntil = Date.now() + WATCH_EXPEDITE_MS;
+      // Targets that differ from those answered are asked for by the check already due.
+      if (push) { if (signature(capture()) === answered) check(); return; }
       if (running || lastPollAt === 0) return;
       clearTimeout(timer);
       timer = setTimeout(() => { void tick(); }, Math.max(0, lastPollAt + EXPEDITED_POLL_MS - Date.now()));

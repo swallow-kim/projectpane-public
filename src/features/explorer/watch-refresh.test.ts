@@ -193,7 +193,7 @@ it('a reload drops a first-bit read that waits for the pane', async () => {
 
 // Push mode: the service polls and sends an event; the binding asks only when told.
 function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchUpdate | null>) {
-  let target: WatchTarget | null = { key: 'a', path: 'C:\a', ready: true };
+  let target: WatchTarget | null = { key: 'a', path: 'C:\\a', ready: true };
   const refreshFiles = vi.fn();
   const failed = vi.fn();
   const watchStatus = vi.fn();
@@ -210,7 +210,7 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 it('push mode asks for the target once and not again for ten seconds without an event', async () => {
   const f = pushFixture(async () => 0); await settle();
   expect(f.listen).toHaveBeenCalledWith('projectpane-watch', expect.any(Function));
-  expect(f.asked).toHaveBeenCalledTimes(1); expect(f.asked).toHaveBeenLastCalledWith(['C:\a']);
+  expect(f.asked).toHaveBeenCalledTimes(1); expect(f.asked).toHaveBeenLastCalledWith(['C:\\a']);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(f.asked).toHaveBeenCalledTimes(1); f.binding.dispose();
 });
@@ -252,8 +252,8 @@ it('push mode keeps a pane that keeps changing to one read every three seconds',
 it('push mode asks at once for a new target and reads it without a change notice', async () => {
   const poll = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValue(0);
   const f = pushFixture(poll); await settle();
-  f.target({ key: 'b', path: 'C:\b', ready: true }); f.binding.check(); await settle();
-  expect(f.asked).toHaveBeenCalledTimes(2); expect(f.asked).toHaveBeenLastCalledWith(['C:\b']);
+  f.target({ key: 'b', path: 'C:\\b', ready: true }); f.binding.check(); await settle();
+  expect(f.asked).toHaveBeenCalledTimes(2); expect(f.asked).toHaveBeenLastCalledWith(['C:\\b']);
   expect(f.refreshFiles).toHaveBeenCalledTimes(1);
   expect(dirtyReports(f.watchStatus)).toBe(0);
   await vi.advanceTimersByTimeAsync(5000); expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
@@ -271,13 +271,38 @@ it('push mode expedite and reload do not ask the service', async () => {
   expect(f.asked).toHaveBeenCalledTimes(1); f.binding.dispose();
 });
 
+it('push mode reads a pane changed right after expedite on its event, without a notice or an extra ask', async () => {
+  const poll = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValue(0);
+  const f = pushFixture(poll); await settle();
+  f.binding.expedite(); await settle();
+  expect(f.asked).toHaveBeenCalledTimes(1);
+  f.emit(); await settle();
+  expect(f.asked).toHaveBeenCalledTimes(2);
+  expect(f.refreshFiles).toHaveBeenCalledTimes(1);
+  expect(f.watchStatus).toHaveBeenLastCalledWith('a', false, false);
+  expect(dirtyReports(f.watchStatus)).toBe(0);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(f.refreshFiles).toHaveBeenCalledTimes(1); expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
+});
+
+it('push mode expedite reads a pane already marked at once without asking', async () => {
+  const poll = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValue(0);
+  const f = pushFixture(poll); await settle();
+  f.emit(); await settle();
+  expect(f.watchStatus).toHaveBeenLastCalledWith('a', false, true); expect(f.refreshFiles).not.toHaveBeenCalled();
+  f.binding.expedite();
+  expect(f.refreshFiles).toHaveBeenCalledTimes(1); expect(f.watchStatus).toHaveBeenLastCalledWith('a', false, false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(f.refreshFiles).toHaveBeenCalledTimes(1); expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
+});
+
 it('push mode stops listening and asking after a failure', async () => {
   const poll = vi.fn().mockResolvedValueOnce(0).mockRejectedValue(new Error('worker exited'));
   const f = pushFixture(poll); await settle();
   f.emit(); await settle();
   expect(f.failed).toHaveBeenCalledOnce(); expect(f.unlisten).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
-  f.emit(); await vi.advanceTimersByTimeAsync(WATCH_SAFETY_MS);
+  f.emit(); f.binding.expedite(); await vi.advanceTimersByTimeAsync(WATCH_SAFETY_MS);
   expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
 });
 
