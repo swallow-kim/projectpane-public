@@ -136,7 +136,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   };
   useImperativeHandle(ref, () => ({
     initializeRoot: nav.initializeRoot,
-    selectTab: id => { nav.setState(value => value.tabs.some(item => item.id === id) ? { ...value, activeId: id } : value); setTabFocusRequest(value => value + 1); },
+    selectTab: id => { nav.select(id); setTabFocusRequest(value => value + 1); },
     openFolder: path => {
       if (tab.source === 'synthetic') {
         if (nav.state.tabs.length >= 32) { setTabNotice(["탭이 32개입니다. 실제 폴더 탭에서 열거나 탭을 닫으세요.", "There are 32 tabs. Open this folder in an existing folder tab or close a tab."]); return; }
@@ -158,7 +158,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       setUnavailableWatch(unavailable ? key : null);
       setChangedWatch(dirty && !unavailable ? key : null);
     },
-    focusAddress, cancelLoading, snapshot: () => nav.state, restore: nav.restore,
+    focusAddress, cancelLoading, snapshot: nav.snapshot, restore: nav.restore,
     refreshFiles: () => {
       if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
       nav.reload();
@@ -311,7 +311,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   return <section className="pane" data-pane={pane} hidden={!visible} aria-label={t('패널 {number}', 'Pane {number}', { number: pane + 1 })} onFocusCapture={activate} onPointerDownCapture={activate}
     onCompositionStartCapture={() => { composition.current = true; setComposing(true); }}
     onCompositionEndCapture={() => { composition.current = false; setComposing(false); }}>
-    <div className="pane-header"><TabBar pane={pane} state={nav.state} composing={() => composition.current} select={id => nav.setState(value => ({ ...value, activeId: id }))}
+    <div className="pane-header"><TabBar pane={pane} state={nav.state} composing={() => composition.current} select={nav.select}
       add={() => { nav.add(); requestAnimationFrame(focusAddress); }} close={id => { nav.close(id); if (id === tab.id) requestAnimationFrame(focusAddress); }}
       reopen={() => { nav.reopen(); requestAnimationFrame(focusAddress); }} protect={() => { setTabNotice(null); nav.protect(); }}
       move={direction => nav.setState(value => moveTab(value, value.activeId, direction))} />
@@ -343,6 +343,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       <div className="pane-list">
       {!synthetic && <ListingFeedback state={listing.state} retry={reload} />}
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
+        scrollHandle={nav.scroll}
         view={tab.view} sort={canNavigate ? key => nav.changeView(sortByColumn(tab.view, key)) : undefined}
         typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({

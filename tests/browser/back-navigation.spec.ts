@@ -317,6 +317,46 @@ test('going up starts from the top without remembered rows', async ({ page }) =>
   await expect(row(page, 'Alpha-000')).toBeVisible();
 });
 
+// Scrolls the list and clicks `selector` one frame after the scroll event, well
+// before the scrolled place would be stored by itself.
+async function scrollThenClick(page: Page, top: number, selector: string) {
+  await list(page).evaluate(async (element, { top, selector }) => {
+    element.scrollTop = top;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    document.querySelector<HTMLElement>(selector)!.click();
+  }, { top, selector });
+}
+
+test('going up right after scrolling keeps the scrolled place for going back', async ({ page }) => {
+  await folderFixture(page);
+  await scrollThenClick(page, 150 * 26, '[data-pane="0"] button[aria-label="상위 폴더"]');
+  await expect(address(page)).toHaveValue('C:\\');
+  await expect(list(page)).toHaveAttribute('aria-busy', 'false');
+  await back(page).click();
+  await expect(address(page)).toHaveValue('C:\\Alpha');
+  await expect(list(page)).toHaveAttribute('aria-busy', 'false');
+  await expect.poll(() => list(page).evaluate(element => element.scrollTop)).toBe(150 * 26);
+  await expect(row(page, 'Alpha-150')).toBeVisible();
+});
+
+test('switching tabs right after scrolling keeps the scrolled place', async ({ page }) => {
+  await folderFixture(page);
+  const tabs = pane1(page).getByRole('tablist');
+  const first = await tabs.getByRole('tab', { selected: true }).getAttribute('id');
+  await pane1(page).getByRole('button', { name: '새 탭', exact: true }).click();
+  const second = await tabs.getByRole('tab', { selected: true }).getAttribute('id');
+  expect(second).not.toBe(first);
+  await expect(list(page)).toHaveAttribute('aria-busy', 'false');
+  await expect(row(page, 'Alpha-000')).toBeVisible();
+  await scrollThenClick(page, 150 * 26, `[id="${first}"]`);
+  await expect(page.locator(`[id="${first}"]`)).toHaveAttribute('aria-selected', 'true');
+  await expect(list(page)).toHaveAttribute('aria-busy', 'false');
+  await page.locator(`[id="${second}"]`).click();
+  await expect(list(page)).toHaveAttribute('aria-busy', 'false');
+  await expect.poll(() => list(page).evaluate(element => element.scrollTop)).toBe(150 * 26);
+  await expect(row(page, 'Alpha-150')).toBeVisible();
+});
+
 test('the back button menu jumps to an older folder', async ({ page }) => {
   await folderFixture(page);
   for (const name of ['one', 'two', 'three']) await enter(page, 1, `C:\\Alpha\\${name}`);

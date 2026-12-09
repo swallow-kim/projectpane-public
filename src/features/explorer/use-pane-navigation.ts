@@ -3,6 +3,7 @@ import { resolveNavigationPath } from './navigation-path';
 import { desktop } from '../../shared/ipc';
 import { toFaultCode, type FaultCode } from '../../shared/fault';
 import { addTab, childPath, closeTab, createPane, currentLocation, emptyPosition, isPlainName, navigateTab, upTarget, rememberPosition, travelTab, travelToTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
+import type { ScrollHandle } from './use-list-position';
 import { useListing } from './use-listing';
 import { SETTLE_WAIT_MS, type ListingSeed } from './listing';
 import { reopenTab, protectTab, initializePaneRoot } from './navigation';
@@ -58,6 +59,11 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     openingRun.current.timer = setTimeout(() => { if (openingRun.current.token === token) setOpening(null); }, remaining);
   };
   useEffect(() => () => clearTimeout(openingRun.current.timer), []);
+  // The shown list's scroll position not stored yet (see use-list-position).
+  // Every move away from the shown position stores it first, while its update
+  // still finds the tab and folder it belongs to.
+  const scroll = useRef<ScrollHandle | null>(null);
+  const flushScroll = () => scroll.current?.flush();
   // The rows on screen when each folder was left, per tab, path and view, so
   // going back or forward can show them while the folder is read again.
   const seeds = useRef(new Map<string, ListingSeed>());
@@ -115,8 +121,9 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     try { nextPath = resolveNavigationPath(nextPath, projectRoot); }
     catch { setActionError('invalid_path'); return false; }
     setActionError(null);
-    if (nextPath === path) { listing.refresh(path, id, view.current); return false; }
+    if (nextPath === path) { flushScroll(); listing.refresh(path, id, view.current); return false; }
     navigationTiming.begin(pane, startedAt);
+    flushScroll();
     rememberRows();
     listing.stop();
     update(value => navigateTab(value, nextPath, focusId));
@@ -125,6 +132,8 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   const viewRequest = useRef(0);
   const changeView = (next: TabView) => {
     const request = ++viewRequest.current;
+    // A filter change resets the position; a scroll stored after it would bring back the old place.
+    flushScroll();
     update(value => ({ ...(value.view.filter !== next.filter ? rememberPosition(value, emptyPosition()) : value), view: next }));
     if (!desktop || source !== 'real' || !visible || !path) return;
     setActionError(null);
@@ -184,6 +193,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   const leaveFor = (cursor: number): boolean => {
     const target = tab.history[cursor];
     if (!target || cursor === tab.cursor) return false;
+    flushScroll();
     rememberRows();
     if (target.path !== path) {
       navigationTiming.begin(pane, performance.now());
@@ -196,12 +206,19 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     dropKept: setKeptDropped,
     dismissActionError: () => setActionError(null),
     dismissLaunchError: () => setLaunchError(null),
-    generation: epoch,
-    restore: (next: PaneState) => { generation.current += 1; listing.stop(); seeds.current.clear(); seedNext.current = null; setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setState(next); setRefresh(value => value + 1); },
-    add: (path?: string) => setState(value => addTab(value, path ?? projectRoot)),
+    generation: epoch, scroll,
+    // The pane state including a scroll still waiting: the update flushed here
+    // reaches `state` only at the next render.
+    snapshot: (): PaneState => {
+      const update = flushScroll(), previous = location.position, next = update?.(previous);
+      return !next || next === previous || state.activeId !== tab.id ? state : updateTab(state, rememberPosition(tab, next));
+    },
+    restore: (next: PaneState) => { flushScroll(); generation.current += 1; listing.stop(); seeds.current.clear(); seedNext.current = null; setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setState(next); setRefresh(value => value + 1); },
+    select: (tabId: string) => { flushScroll(); setState(value => value.tabs.some(item => item.id === tabId) ? { ...value, activeId: tabId } : value); },
+    add: (path?: string) => { flushScroll(); setState(value => addTab(value, path ?? projectRoot)); },
     initializeRoot: (root: string) => setState(value => initializePaneRoot(value, root)),
-    close: (tabId: string) => setState(value => closeTab(value, tabId)),
-    reopen: () => setState(reopenTab),
+    close: (tabId: string) => { flushScroll(); setState(value => closeTab(value, tabId)); },
+    reopen: () => { flushScroll(); setState(reopenTab); },
     protect: () => setState(value => protectTab(value, value.activeId)),
     travel: (delta: -1 | 1) => {
       if (leaveFor(tab.cursor + delta)) update(value => travelTab(value, delta));
@@ -213,6 +230,11 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     up: () => { const target = upTarget(path); if (target) navigate(target.path, target.focusId); },
     // A reload retains the shown rows, so no first-rows paint marks its end; it is not timed.
     // Returns whether a new read started.
-    reload: () => Boolean(desktop && source === 'real' && path && visible) && listing.refresh(path, id, view.current),
+    reload: () => {
+      if (!desktop || source !== 'real' || !path || !visible) return false;
+      // Stored while the rows it was read from are still the current ones.
+      flushScroll();
+      return listing.refresh(path, id, view.current);
+    },
   };
 }

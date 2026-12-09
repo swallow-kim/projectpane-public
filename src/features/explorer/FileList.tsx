@@ -1,5 +1,5 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Entry } from '../../shared/contracts';
 import { SETTLE_WAIT_MS, type ListingController } from './listing';
 import type { ListPosition, PositionUpdate, TabView } from './navigation';
@@ -7,7 +7,7 @@ import { syntheticRow } from './synthetic';
 import { formatModifiedAt, formatSize, typeLabel } from './metadata';
 import { useFixedList } from './use-fixed-list';
 import { useSelection } from './use-selection';
-import { useListPosition } from './use-list-position';
+import { useListPosition, type ScrollHandle } from './use-list-position';
 import { EntryIcon, useFileIcons } from './EntryIcon';
 import { iconKey } from './icon-cache';
 import { ROW_HEIGHT } from './fixed-list';
@@ -28,7 +28,7 @@ export type MenuWait = { readonly label: string; readonly name?: string };
 
 const NO_MODIFIERS = { ctrlKey: false, shiftKey: false, metaKey: false } as const;
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, view, sort }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, view, sort }: {
   // The folder and tab shown here. Until the pane's listing is for both, it is
   // still the one being left and this list neither reads nor shows it.
   readonly path: string;
@@ -62,6 +62,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly composing: () => boolean;
   readonly position: ListPosition;
   readonly onPosition: (update: PositionUpdate) => void;
+  /** Receives this list's scroll position that is not stored yet, for the pane to store before it leaves. */
+  readonly scrollHandle?: RefObject<ScrollHandle | null>;
   readonly onActivate: (entryId: string, options?: ActivateOptions) => void;
 }) {
   useLanguage();
@@ -157,7 +159,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const first = rows[0]?.index ?? 0;
   const last = rows.at(-1)?.index ?? 0;
   const selection = useSelection({ synthetic, listing, position, onPosition, count, reveal: virtual.scrollToIndex, onPending: onSelectionPending });
-  const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller, path, tabId, sync: virtual.sync });
+  const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller, path, tabId, sync: virtual.sync, handle: scrollHandle });
   const marquee = useMarquee({ scroller, enabled: visible && !composing() && !selection.pending && !menu
     && (synthetic || (!listing.state.viewPending && !listing.state.refreshing && ['complete', 'capped'].includes(listing.state.status))),
     revision: synthetic ? 0 : listing.state.revision, count, selected: position.selected,

@@ -8,6 +8,7 @@ declare global {
     p2Calls: Call[];
     p2RemoveFocused: () => void;
     p2Shrink: (count: number) => void;
+    p2Prepend: (count: number) => void;
     p2ObserveOldRows: () => void;
     p2OldRows: string[];
     p2HoldPage64: () => void;
@@ -34,6 +35,10 @@ async function installListing(page: Page) {
     window.p2OldRows = [];
     window.p2RemoveFocused = () => { removed = true; };
     window.p2Shrink = count => { entries.splice(count); visible = entries.slice(); };
+    window.p2Prepend = count => {
+      entries.unshift(...Array.from({ length: count }, (_, index): Entry => ({ id: `new-${index}`, name: `!new-${index}.txt`, kind: 'file', modifiedAtMs: 0, sizeBytes: 1 })));
+      visible = entries.slice();
+    };
     window.p2ObserveOldRows = () => {
       const list = document.querySelector('[aria-label="패널 1 파일 목록"]');
       if (!list) throw new Error('Missing list');
@@ -92,6 +97,24 @@ test('refresh clamps a removed scroll anchor to the remaining viewport without r
   await expect.poll(() => list.evaluate(element => element.scrollTop === element.scrollHeight - element.clientHeight && element.scrollTop > 0)).toBe(true);
   await expect(pane.locator('[data-entry-id="item-79"]')).toBeVisible();
   await expect(list.getByText('불러오는 중', { exact: true })).toHaveCount(0);
+});
+
+test('a refresh right after scrolling restores the scrolled place, not the stored one', async ({ page }) => {
+  const pane = await installListing(page);
+  const list = pane.getByRole('listbox');
+  await list.evaluate(element => { element.scrollTop = 100 * 26; });
+  await expect(pane.locator('[data-entry-id="item-101"]')).toBeVisible();
+  await page.evaluate(() => window.p2Prepend(10));
+  // The refresh starts one frame after the scroll event, well before the
+  // scrolled place would be stored by itself.
+  await list.evaluate(async element => {
+    element.scrollTop = 101 * 26 + 5;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    document.querySelector<HTMLElement>('[data-pane="0"] button[aria-label="새로 고침"]')!.click();
+  });
+  await expect(pane.locator('footer [role=status]')).toContainText('조회 완료 · 202개');
+  // item-101 moved down ten rows and stays at the top.
+  await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(111 * 26 + 5);
 });
 
 test('sort revisions retain selected identity and scroll anchor at its new index', async ({ page }) => {

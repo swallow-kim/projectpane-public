@@ -122,6 +122,61 @@ test('close handshake flushes a pending session before acknowledging', async ({ 
   expect(commands.indexOf('save_project_session')).toBeLessThan(commands.indexOf('project_close_ready'));
 });
 
+// A guard: the session writer's own debounce already merges a burst into one
+// save. The list now also stores its scroll position once, after the scroll stops.
+test('scrolling saves the session once after it stops', async ({ page }) => {
+  await installProjects(page, false, false, true, 300);
+  await page.goto('/');
+  await expect(activeProject(page)).toHaveAttribute('data-project-id', 'alpha');
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  const list = page.getByRole('listbox', { name: '패널 2 파일 목록', exact: true });
+  await expect(list.getByRole('option').filter({ hasText: '한글.txt' })).toBeVisible();
+  const saves = () => page.evaluate(() => (Reflect.get(window, 'p3Calls') as { command: string }[]).filter(call => call.command === 'save_project_session').length);
+  const saved = () => page.evaluate(() => {
+    const workspace = Reflect.get(window, 'p3Sessions').get('alpha')?.workspace;
+    return workspace ? { layout: workspace.layout as number, scroll: workspace.panes[1].tabs[0].scroll as { entryId: string | null; index: number } } : null;
+  });
+  // The layout change is saved first; nothing else is waiting after that.
+  await expect.poll(async () => (await saved())?.layout).toBe(2);
+  await expect(page.getByText('마지막 작업 상태 저장됨', { exact: true })).toBeVisible();
+  const before = await saves();
+  const box = (await list.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let step = 0; step < 30; step += 1) await page.mouse.wheel(0, 26);
+  const shown = async () => {
+    const index = Math.floor(await list.evaluate(element => element.scrollTop) / 26);
+    return { entryId: `entry-${index}`, index };
+  };
+  await expect.poll(async () => {
+    const [stored, now] = [(await saved())?.scroll, await shown()];
+    return now.index > 0 && stored?.index === now.index && stored.entryId === now.entryId;
+  }).toBe(true);
+  expect(await saves()).toBe(before + 1);
+});
+
+test('closing right after scrolling saves the scrolled place', async ({ page }) => {
+  await installProjects(page, false, false, true, 300);
+  await page.goto('/');
+  await expect(activeProject(page)).toHaveAttribute('data-project-id', 'alpha');
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  const list = page.getByRole('listbox', { name: '패널 2 파일 목록', exact: true });
+  await expect(list.getByRole('option').filter({ hasText: '한글.txt' })).toBeVisible();
+  // The close request comes one frame after the scroll event, well before
+  // the scrolled place would be stored by itself.
+  await list.evaluate(async element => {
+    element.scrollTop = 40 * 26 + 3;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    Reflect.get(window, 'p3Close')();
+  });
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p3Calls').find((call: { command: string }) => call.command === 'project_close_ready')?.args)).toEqual({ attempt: 1, saved: true });
+  const stored = await page.evaluate(() => {
+    const calls: { command: string; args: { request?: { workspace: { panes: { tabs: { scroll: { entryId: string | null; index: number } }[] }[] } } } }[] = Reflect.get(window, 'p3Calls');
+    const ready = calls.findIndex(call => call.command === 'project_close_ready');
+    return calls.slice(0, ready).filter(call => call.command === 'save_project_session').at(-1)?.args.request?.workspace.panes[1].tabs[0].scroll;
+  });
+  expect(stored?.index).toBe(40);
+});
+
 for (const width of [375, 768, 1280]) {
   test(`missing folder stays visible and layout is captured at ${width}px`, async ({ page }, testInfo) => {
     await installProjects(page);
