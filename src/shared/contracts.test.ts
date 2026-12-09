@@ -76,6 +76,9 @@ describe('sync reply', () => {
   it('sync reply rejects an unknown full reason', () => {
     expect(() => syncReplySchema.parse({ ...ok, fullReason: 'other' })).toThrow();
     expect(() => syncReplySchema.parse({ ...ok, extra: 1 })).toThrow();
+    expect(syncReplySchema.parse({ ...ok, applied: 1500 }).applied).toBe(1500);
+    expect(() => syncReplySchema.parse({ ...ok, applied: 1501 })).toThrow();
+    expect(() => syncReplySchema.parse({ ...ok, applied: 1, fullReason: 'overflow' })).toThrow();
     expect(() => syncReplySchema.parse({ ...ok, fullReason: undefined })).toThrow();
   });
 });

@@ -51,7 +51,8 @@ impl WorkerResponse {
                 if outcome.revision > 0
                     && outcome.revision <= 9_007_199_254_740_991
                     && outcome.total <= MAX_ENTRIES
-                    && outcome.applied <= MAX_PENDING_NAMES =>
+                    && outcome.applied <= MAX_SYNC_CHANGES
+                    && (outcome.full_reason.is_none() || outcome.applied == 0) =>
             {
                 Ok(())
             }
@@ -142,6 +143,38 @@ mod tests {
             full_reason: None,
         });
         assert!(over.validate(&Request::Sync).is_err());
+    }
+
+    #[test]
+    fn a_sync_outcome_is_bounded_by_the_sync_limit_and_a_full_reason_applies_nothing() {
+        let outcome = |applied, full_reason| {
+            WorkerResponse::Synced(SyncOutcome {
+                revision: 1,
+                total: 10,
+                applied,
+                full_reason,
+            })
+        };
+        assert!(
+            outcome(MAX_SYNC_CHANGES, None)
+                .validate(&Request::Sync)
+                .is_ok()
+        );
+        assert!(
+            outcome(MAX_SYNC_CHANGES + 1, None)
+                .validate(&Request::Sync)
+                .is_err()
+        );
+        assert!(
+            outcome(0, Some(FullReason::Overflow))
+                .validate(&Request::Sync)
+                .is_ok()
+        );
+        assert!(
+            outcome(1, Some(FullReason::Overflow))
+                .validate(&Request::Sync)
+                .is_err()
+        );
     }
 
     #[test]

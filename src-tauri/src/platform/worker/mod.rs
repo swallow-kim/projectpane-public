@@ -101,6 +101,19 @@ impl Listing {
         }
     }
 
+    /// Drops a tracker that has failed so its directory handle is released
+    /// while the folder is still shown. The drop joins the tracker thread; no
+    /// lock is held here. A later sync then answers `NotTracked`.
+    pub(super) fn release_failed_tracker(&mut self) {
+        if self
+            .tracker
+            .as_ref()
+            .is_some_and(|tracker| tracker.failed())
+        {
+            self.tracker = None;
+        }
+    }
+
     /// Applies the names recorded since the last sync, or says why a full
     /// read is needed. While enumerating, the names stay recorded for later.
     pub(super) fn sync(&mut self) -> Result<SyncOutcome, Fault> {

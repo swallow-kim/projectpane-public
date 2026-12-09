@@ -3,6 +3,11 @@ use crate::domain::*;
 
 impl Listing {
     pub(super) fn respond(&mut self, request: Request) -> Result<WorkerResponse, Fault> {
+        // A sync answers for a failed tracker itself (TrackerFailed); any other
+        // request lets go of its folder handle at once.
+        if !matches!(request, Request::Sync) {
+            self.release_failed_tracker();
+        }
         match request {
             Request::Locate { entry_id } => self.locate(&entry_id).map(WorkerResponse::Located),
             Request::FindPrefix { prefix, after } => {

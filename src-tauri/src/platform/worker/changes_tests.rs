@@ -1060,6 +1060,34 @@ fn a_failed_source_requires_full_and_is_dropped() {
 }
 
 #[test]
+fn a_failed_source_is_dropped_by_the_next_request_of_any_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    finish(&mut l);
+    let fake = FakeSource::with(&["a.txt"]);
+    l.tracker = Some(Box::new(Held(fake.clone())));
+    // A healthy tracker stays through other requests.
+    l.respond(Request::Window {
+        offset: 0,
+        limit: 1,
+    })
+    .unwrap();
+    assert!(!fake.dropped.load(Ordering::SeqCst));
+    fake.failed.store(true, Ordering::SeqCst);
+    l.respond(Request::Window {
+        offset: 0,
+        limit: 1,
+    })
+    .unwrap();
+    assert!(fake.dropped.load(Ordering::SeqCst));
+    assert!(l.tracker.is_none());
+    assert_eq!(fake.takes.load(Ordering::SeqCst), 0);
+    // The sync that follows reads in full without asking the source.
+    assert_eq!(synced(&mut l).full_reason, Some(FullReason::NotTracked));
+}
+
+#[test]
 fn a_moved_root_applies_nothing() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), b"x").unwrap();

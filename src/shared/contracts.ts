@@ -4,6 +4,8 @@ import { entryIdSchema, type ListingView } from './listing-view';
 
 export const MAX_ENTRIES = 100_000;
 export const MAX_FRAME = 256 * 1024;
+/** The most names one sync applies; mirrors MAX_SYNC_CHANGES in src-tauri/src/domain/contracts.rs. */
+export const MAX_SYNC_CHANGES = 1_500;
 export const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 export const PAGE_SIZE = 64;
 export const CACHE_PAGES = 8;
@@ -55,8 +57,11 @@ export type Reply = z.infer<typeof replySchema>;
 export const fullReasonSchema = z.enum(['not_tracked', 'overflow', 'pending_limit', 'too_many', 'capped', 'root_changed', 'short_name', 'tracker_failed']);
 export type FullReason = z.infer<typeof fullReasonSchema>;
 export const syncReplySchema = z.strictObject({
-  identity: identitySchema, revision: integer(Number.MAX_SAFE_INTEGER), total: integer(MAX_ENTRIES), applied: integer(MAX_ENTRIES),
+  // `applied` is at most the backend's MAX_SYNC_CHANGES (domain/contracts.rs), and 0 when a full read is asked for.
+  identity: identitySchema, revision: integer(Number.MAX_SAFE_INTEGER), total: integer(MAX_ENTRIES), applied: integer(MAX_SYNC_CHANGES),
   fullReason: fullReasonSchema.nullable(),
+}).superRefine((reply, context) => {
+  if (reply.fullReason !== null && reply.applied !== 0) context.addIssue({ code: 'custom', message: 'Applied changes with a full reason' });
 }).readonly();
 export type SyncReply = z.infer<typeof syncReplySchema>;
 export function parseSyncReply(value: unknown, expected: Identity): SyncReply {
