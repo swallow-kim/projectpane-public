@@ -1,0 +1,261 @@
+//! Clipboard transfer objects carrying a ProjectPane marker format.
+// Not yet called outside tests; the clipboard commands that use it remove this.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use super::{ShellSelection, format, native_error};
+use crate::domain::{Fault, FaultCode};
+use serde::Serialize;
+use windows::{
+    Win32::{
+        Foundation::{DV_E_CLIPFORMAT, DV_E_FORMATETC, DV_E_TYMED, S_OK},
+        System::{
+            Com::{IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL},
+            DataExchange::RegisterClipboardFormatW,
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
+            Ole::ReleaseStgMedium,
+        },
+        UI::Shell::SHCreateDataObject,
+    },
+    core::{PCWSTR, w},
+};
+
+pub const MARKER_FORMAT: PCWSTR = w!("ProjectPane.Transfer");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropIntent {
+    Unspecified,
+    Copy,
+    Move,
+    Link,
+}
+
+impl DropIntent {
+    fn effect(self) -> Option<u32> {
+        match self {
+            Self::Unspecified => None,
+            Self::Copy => Some(1),
+            Self::Move => Some(2),
+            Self::Link => Some(4),
+        }
+    }
+}
+
+// A marker is a lowercase hyphenated UUID: 8-4-4-4-12 hex digits.
+pub fn valid_marker(marker: &str) -> bool {
+    marker.len() == 36
+        && marker.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+fn register(name: PCWSTR) -> Result<u16, Fault> {
+    // SAFETY: format names are static NUL-terminated strings.
+    match unsafe { RegisterClipboardFormatW(name) } {
+        0 => Err(Fault::new(FaultCode::IoError)),
+        id => u16::try_from(id).map_err(|_| Fault::new(FaultCode::IoError)),
+    }
+}
+
+fn preferred_drop_effect() -> Result<u16, Fault> {
+    register(w!("Preferred DropEffect"))
+}
+
+// The object takes ownership of the HGLOBAL only when SetData succeeds.
+fn set_bytes(object: &IDataObject, id: u16, bytes: &[u8]) -> Result<(), Fault> {
+    // SAFETY: a movable allocation of the requested size; released below on failure.
+    let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }.map_err(native_error)?;
+    let mut medium = STGMEDIUM {
+        tymed: TYMED_HGLOBAL.0 as u32,
+        u: STGMEDIUM_0 { hGlobal: handle },
+        ..Default::default()
+    };
+    // SAFETY: the handle was just allocated and is not shared.
+    let pointer = unsafe { GlobalLock(handle) };
+    if pointer.is_null() {
+        // SAFETY: the medium still owns the allocation.
+        unsafe { ReleaseStgMedium(&mut medium) };
+        return Err(Fault::new(FaultCode::IoError));
+    }
+    // SAFETY: the locked block holds at least bytes.len() bytes and does not overlap.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len()) };
+    // SAFETY: balances the GlobalLock above.
+    let _ = unsafe { GlobalUnlock(handle) };
+    // SAFETY: the object is alive; with fRelease=TRUE it owns the medium on success.
+    let result = unsafe { object.SetData(&format(id), &medium, true) };
+    if result.is_err() {
+        // SAFETY: on failure ownership stayed with this function.
+        unsafe { ReleaseStgMedium(&mut medium) };
+    }
+    result.map_err(native_error)
+}
+
+// Ok(None) when the object does not offer the format. Reads at most `limit` bytes.
+fn get_bytes(object: &IDataObject, id: u16, limit: usize) -> Result<Option<Vec<u8>>, Fault> {
+    // SAFETY: the object is alive and the FORMATETC is fully initialized.
+    let mut medium = match unsafe { object.GetData(&format(id)) } {
+        Ok(medium) => medium,
+        Err(error) if [DV_E_FORMATETC, DV_E_CLIPFORMAT, DV_E_TYMED].contains(&error.code()) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(native_error(error)),
+    };
+    let result = (|| {
+        if medium.tymed != TYMED_HGLOBAL.0 as u32 {
+            return Ok(None);
+        }
+        // SAFETY: tymed says the union holds an HGLOBAL.
+        let handle = unsafe { medium.u.hGlobal };
+        // SAFETY: the handle is owned by the medium until it is released below.
+        let size = unsafe { GlobalSize(handle) }.min(limit);
+        // SAFETY: as above.
+        let pointer = unsafe { GlobalLock(handle) };
+        if pointer.is_null() {
+            return Err(Fault::new(FaultCode::IoError));
+        }
+        // SAFETY: the locked block holds at least `size` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) }.to_vec();
+        // SAFETY: balances the GlobalLock above.
+        let _ = unsafe { GlobalUnlock(handle) };
+        Ok(Some(bytes))
+    })();
+    // SAFETY: the medium was returned by GetData and is released exactly once.
+    unsafe { ReleaseStgMedium(&mut medium) };
+    result
+}
+
+pub(crate) fn transfer_object(
+    paths: &[String],
+    marker: &str,
+    intent: DropIntent,
+) -> Result<IDataObject, Fault> {
+    if !valid_marker(marker) {
+        return Err(Fault::new(FaultCode::InvalidRequest));
+    }
+    let object: IDataObject = if paths.is_empty() {
+        // SAFETY: no PIDLs are passed; the Shell creates an empty data object.
+        unsafe { SHCreateDataObject(None, None, None) }.map_err(native_error)?
+    } else {
+        let selection = ShellSelection::new(paths)?;
+        let children = selection.children();
+        // SAFETY: parent and child PIDLs stay alive until the Shell copies them.
+        unsafe { SHCreateDataObject(Some(selection.parent.0), Some(&children), None) }
+            .map_err(native_error)?
+    };
+    let mut bytes = marker.as_bytes().to_vec();
+    bytes.push(0);
+    set_bytes(&object, register(MARKER_FORMAT)?, &bytes)?;
+    if let Some(effect) = intent.effect() {
+        set_bytes(&object, preferred_drop_effect()?, &effect.to_le_bytes())?;
+    }
+    Ok(object)
+}
+
+// Shell data objects answer S_FALSE for formats they lack, so only S_OK means offered.
+pub(crate) fn offers(object: &IDataObject, format_id: u16) -> bool {
+    // SAFETY: the object is alive and the FORMATETC is fully initialized.
+    let result = unsafe { object.QueryGetData(&format(format_id)) };
+    result == S_OK
+}
+
+pub(crate) fn read_marker(object: &IDataObject) -> Result<Option<String>, Fault> {
+    // A valid marker is 36 bytes plus NUL; anything longer is not ours.
+    let Some(bytes) = get_bytes(object, register(MARKER_FORMAT)?, 64)? else {
+        return Ok(None);
+    };
+    let text = bytes.split(|byte| *byte == 0).next().unwrap_or_default();
+    Ok(std::str::from_utf8(text)
+        .ok()
+        .filter(|marker| valid_marker(marker))
+        .map(str::to_owned))
+}
+
+pub(crate) fn read_intent(object: &IDataObject) -> Result<DropIntent, Fault> {
+    let Some(bytes) = get_bytes(object, preferred_drop_effect()?, 4)? else {
+        return Ok(DropIntent::Unspecified);
+    };
+    let bytes: [u8; 4] = bytes
+        .try_into()
+        .map_err(|_| Fault::new(FaultCode::InvalidRequest))?;
+    match u32::from_le_bytes(bytes) {
+        1 => Ok(DropIntent::Copy),
+        2 => Ok(DropIntent::Move),
+        4 => Ok(DropIntent::Link),
+        _ => Err(Fault::new(FaultCode::InvalidRequest)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::explorer::OleApartment;
+    use windows::Win32::System::{
+        DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW},
+        Ole::{OleFlushClipboard, OleGetClipboard, OleSetClipboard},
+    };
+    use windows::core::w;
+
+    const MARKER: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    #[test]
+    fn transfer_object_round_trips_marker_and_copy_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let _ole = OleApartment::new().unwrap();
+        let object = transfer_object(
+            &[file.to_string_lossy().into_owned()],
+            MARKER,
+            DropIntent::Copy,
+        )
+        .unwrap();
+        assert_eq!(read_marker(&object).unwrap().as_deref(), Some(MARKER));
+        assert_eq!(read_intent(&object).unwrap(), DropIntent::Copy);
+        assert!(offers(&object, 15)); // CF_HDROP offered
+    }
+
+    #[test]
+    fn marker_only_object_offers_no_file_formats() {
+        let _ole = OleApartment::new().unwrap();
+        let object = transfer_object(&[], MARKER, DropIntent::Unspecified).unwrap();
+        assert_eq!(read_marker(&object).unwrap().as_deref(), Some(MARKER));
+        assert_eq!(read_intent(&object).unwrap(), DropIntent::Unspecified);
+        assert!(!offers(&object, 15));
+        // SAFETY: the format name is a static NUL-terminated string.
+        let idlist = unsafe { RegisterClipboardFormatW(w!("Shell IDList Array")) } as u16;
+        assert!(!offers(&object, idlist));
+    }
+
+    #[test]
+    fn valid_marker_accepts_only_lowercase_uuids() {
+        assert!(valid_marker(MARKER));
+        assert!(!valid_marker("0F8FAD5B-D9CB-469F-A165-70867728950E"));
+        assert!(!valid_marker("0f8fad5b"));
+        assert!(!valid_marker(""));
+    }
+
+    #[test]
+    #[ignore = "real clipboard: controller only"]
+    fn real_clipboard_flushed_sequence_is_stable_and_marker_survives_flush() {
+        let _ole = OleApartment::new().unwrap();
+        let object = transfer_object(&[], MARKER, DropIntent::Unspecified).unwrap();
+        // SAFETY: the data object is alive and owned by this OLE apartment.
+        unsafe { OleSetClipboard(&object) }.unwrap();
+        // SAFETY: reading the sequence number has no preconditions.
+        let s1 = unsafe { GetClipboardSequenceNumber() };
+        // SAFETY: this thread set the clipboard object inside the live apartment.
+        unsafe { OleFlushClipboard() }.unwrap();
+        // SAFETY: reading the sequence number has no preconditions.
+        let s2 = unsafe { GetClipboardSequenceNumber() };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // SAFETY: reading the sequence number has no preconditions.
+        let s3 = unsafe { GetClipboardSequenceNumber() };
+        // SAFETY: OLE is initialized on this thread.
+        let current = unsafe { OleGetClipboard() }.unwrap();
+        let marker = read_marker(&current).unwrap();
+        println!("s1={s1} s2={s2} s3={s3}");
+        assert_eq!(s3, s2);
+        assert_eq!(marker.as_deref(), Some(MARKER));
+    }
+}

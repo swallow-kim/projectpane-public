@@ -1,4 +1,5 @@
 //! Narrow Shell integration for physical filesystem items. External transfers are copy-only.
+pub mod clipboard;
 pub mod context_menu;
 pub mod icons;
 pub mod menu_host;
