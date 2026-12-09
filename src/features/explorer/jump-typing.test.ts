@@ -4,15 +4,21 @@ import { EMPTY_JUMP, JUMP_BUFFER_MS, typeJump } from './jump-typing';
 describe('jump-to-name typing', () => {
   it('collects characters typed within a second into one prefix searched from the top', () => {
     const first = typeJump(EMPTY_JUMP, 'b', 1000);
-    expect(first).toMatchObject({ prefix: 'b', fromFocus: false });
+    expect(first).toMatchObject({ prefix: 'b', fromFocus: true });
     const second = typeJump(first.buffer, 'r', 1000 + JUMP_BUFFER_MS);
     expect(second).toMatchObject({ prefix: 'br', fromFocus: false });
-    expect(typeJump(second.buffer, 'a', 1000 + JUMP_BUFFER_MS * 2 + 1)).toMatchObject({ prefix: 'a', fromFocus: false });
+    expect(typeJump(second.buffer, 'a', 1000 + JUMP_BUFFER_MS * 2 + 1)).toMatchObject({ prefix: 'a', fromFocus: true });
+  });
+
+  it('searches a single letter typed after a pause from the focused row', () => {
+    expect(typeJump(EMPTY_JUMP, 'a', 0)).toMatchObject({ prefix: 'a', fromFocus: true });
+    const typed = typeJump(typeJump(EMPTY_JUMP, 'b', 0).buffer, 'a', JUMP_BUFFER_MS + 1);
+    expect(typed).toMatchObject({ prefix: 'a', fromFocus: true });
   });
 
   it('moves on from the focused row when one character is repeated, in either case', () => {
     let state = typeJump(EMPTY_JUMP, 'a', 0);
-    expect(state).toMatchObject({ prefix: 'a', fromFocus: false });
+    expect(state).toMatchObject({ prefix: 'a', fromFocus: true });
     state = typeJump(state.buffer, 'a', 100);
     expect(state).toMatchObject({ prefix: 'a', fromFocus: true });
     state = typeJump(state.buffer, 'A', 200);

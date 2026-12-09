@@ -10,7 +10,7 @@ The current source version is **1.8.0**. Until the 1.8.0 release is published, d
 
 - One, two or four panes, folder tabs and project tabs. New tabs and empty panes open at the project root.
 - Per-project presets and saved working state, plus shared folder favorites across projects.
-- Type in the active file list to start a new filename filter, or choose in Settings to jump to the next matching name instead. Esc clears the filter and returns focus to the list.
+- Type in the active file list to start a new filename filter, or choose in Settings to jump by name instead (a single letter goes to the next name starting with it, letters typed within 1 second to the first name starting with them). Esc clears the filter and returns focus to the list.
 - Ctrl/Shift multi-selection, drag selection on empty space, compact two-row pane headers and keyboard resizing.
 - Ctrl+Shift+P quick navigation, Ctrl+Shift+T closed-tab restoration and tab-close protection. No always-on disk indexing.
 - Ordinary copies run without an extra confirmation. Conflicts offer skip or copy under another name; moves and deletions retain confirmation. The top-bar copy button shows copy progress, cancellation and results; other operations use the file-operations button.
@@ -23,7 +23,7 @@ See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts
 
 ## 1.8.0: icons, sorting and calmer idle
 
-The file list shows Windows file-type icons and type names, and a click on a column title sorts by it (again to reverse). A new setting lets typing in the list jump to the next name that starts with the typed letters instead of starting a filter. The app's core now tells the window about watched-folder changes, file-operation progress and job-list changes instead of the window polling several times a second, and the scroll position is saved once scrolling stops. Double-click or Enter on a junction or symbolic link opens a folder at the link's own path or opens a linked file; copying, moving, deleting and compressing links stay refused. An optional, off-by-default setting prepares the Windows menu when the app menu opens. Compressing or extracting a ZIP into a destination without alternate-data-stream support (a WSL folder, FAT32/exFAT) no longer leaves "name:Zone.Identifier" side files.
+The file list shows Windows file-type icons and type names, and a click on a column title sorts by it (again to reverse). A new setting lets typing in the list move the selection instead of starting a filter: a single letter moves to the next name that starts with it, and letters typed within 1 second move to the first name that starts with them. The app's core now tells the window about watched-folder changes, file-operation progress and job-list changes instead of the window polling several times a second, and the scroll position is saved once scrolling stops. Double-click or Enter on a junction or symbolic link opens a folder at the link's own path or opens a linked file; copying, moving, deleting and compressing links stay refused. An optional, off-by-default setting prepares the Windows menu when the app menu opens. Compressing or extracting a ZIP into a destination without alternate-data-stream support (a WSL folder, FAT32/exFAT) no longer leaves "name:Zone.Identifier" side files.
 
 [1.8.0 validation record](docs/release-1.8.0-validation.md) (the installer, signing and updater checks are not part of it).
 

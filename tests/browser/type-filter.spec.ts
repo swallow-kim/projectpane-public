@@ -189,18 +189,27 @@ test('jump typing moves focus instead of filtering', async ({ page }) => {
   await expect(list(page)).toBeFocused();
   await expect(filter(page)).toHaveValue('');
   await expect(list(page).getByRole('option').first()).toHaveAttribute('aria-setsize', '140');
-  // After a pause a repeated letter moves on from the focused row.
+  // After a pause a single letter moves to the next name starting with it.
   await list(page).press('Home');
   await expect(list(page).locator('[data-entry-id="entry-0"]')).toHaveAttribute('aria-selected', 'true');
   await page.waitForTimeout(1100);
-  await page.keyboard.type('aa');
+  await page.keyboard.type('a');
   await expect(list(page).locator('[data-entry-id="entry-1"]')).toHaveAttribute('aria-selected', 'true');
   expect((await finds()).at(-1)).toEqual({ prefix: 'a', after: 0, index: 1 });
+  // Typing it again keeps cycling through those names.
+  await page.keyboard.type('a');
+  await expect(list(page).locator('[data-entry-id="entry-0"]')).toHaveAttribute('aria-selected', 'true');
+  expect((await finds()).at(-1)).toEqual({ prefix: 'a', after: 1, index: 0 });
+  // Letters typed within a second move to the first name starting with them.
+  await page.waitForTimeout(1100);
+  await page.keyboard.type('al');
+  await expect.poll(async () => (await finds()).at(-1)).toEqual({ prefix: 'al', after: null, index: 0 });
+  await expect(list(page).locator('[data-entry-id="entry-0"]')).toHaveAttribute('aria-selected', 'true');
   // No match leaves the selection where it was.
   await page.waitForTimeout(1100);
   await page.keyboard.type('q');
-  await expect.poll(async () => (await finds()).at(-1)).toEqual({ prefix: 'q', after: null, index: null });
-  await expect(list(page).locator('[data-entry-id="entry-1"]')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(async () => (await finds()).at(-1)).toEqual({ prefix: 'q', after: 0, index: null });
+  await expect(list(page).locator('[data-entry-id="entry-0"]')).toHaveAttribute('aria-selected', 'true');
   await expect(filter(page)).toHaveValue('');
   expect(await page.evaluate(() => Reflect.get(window, 'filterCalls'))).toEqual([]);
   expect(errors).toEqual([]);
