@@ -247,10 +247,27 @@ impl WatchAccumulator {
         Some(Ok(update))
     }
 
-    /// Makes `paths` the target. `result` is the poll that subscribed them,
-    /// already returned to the webview: nothing of the old target is kept,
-    /// so its bits never reach the new one's panes.
-    pub(crate) fn retarget(&mut self, paths: Vec<String>, result: &Result<WatchUpdate, Fault>) {
+    /// Makes `paths` the target. `result` is the poll that subscribed them;
+    /// it is returned for the webview with the changes already seen for the
+    /// paths that stay in the target, moved to their new slots. The service
+    /// reset those paths' signals when it reported them, so they are not
+    /// reported again. Changes of paths that left the target are dropped, so
+    /// they never reach another folder's pane.
+    pub(crate) fn retarget(
+        &mut self,
+        paths: Vec<String>,
+        result: Result<WatchUpdate, Fault>,
+    ) -> Result<WatchUpdate, Fault> {
+        let kept = paths
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| {
+                self.paths
+                    .iter()
+                    .enumerate()
+                    .any(|(old, previous)| previous == *path && self.changed & bit(old) != 0)
+            })
+            .fold(0, |mask, (index, _)| mask | bit(index));
         *self = Self {
             paths,
             ..Self::default()
@@ -259,10 +276,25 @@ impl WatchAccumulator {
             Ok(update) => {
                 self.unavailable = update.unavailable;
                 self.reported = update.unavailable;
+                Ok(WatchUpdate {
+                    changed: (update.changed | kept) & !update.unavailable,
+                    unavailable: update.unavailable,
+                })
             }
-            Err(fault) => self.failure = Some(fault.clone()),
+            Err(fault) => {
+                self.failure = Some(fault.clone());
+                Err(fault)
+            }
         }
     }
+}
+
+/// The mask bit of slot `index`; none past the mask's width.
+fn bit(index: usize) -> u8 {
+    u32::try_from(index)
+        .ok()
+        .and_then(|index| 1_u8.checked_shl(index))
+        .unwrap_or(0)
 }
 
 /// A watch service as the owner polls it.
@@ -332,7 +364,8 @@ impl WatchOwner {
     /// The webview's request. For the current target it returns what the
     /// poller saw since the last request. For new paths it waits its turn and
     /// the service's gap, then subscribes them and returns that poll's result,
-    /// whose change bits are the newly watched paths.
+    /// whose change bits are the newly watched paths and the changes already
+    /// seen for paths that stay.
     pub async fn request(
         &self,
         paths: Vec<String>,
@@ -362,7 +395,7 @@ impl WatchOwner {
         {
             return result;
         }
-        owned.accumulator.retarget(paths, &result);
+        let result = owned.accumulator.retarget(paths, result);
         self.retargeted.notify_one();
         result
     }
@@ -464,7 +497,7 @@ mod tests {
     fn accumulates_bits_until_taken() {
         let target = paths(&["C:\\a", "C:\\b"]);
         let mut accumulator = WatchAccumulator::default();
-        accumulator.retarget(target.clone(), &update(0b11, 0));
+        let _ = accumulator.retarget(target.clone(), update(0b11, 0));
         assert!(
             accumulator.record(update(0b01, 0)),
             "the first change signals"
@@ -488,7 +521,7 @@ mod tests {
     fn unavailable_bits_and_failures_signal() {
         let target = paths(&["C:\\a", "C:\\b"]);
         let mut accumulator = WatchAccumulator::default();
-        accumulator.retarget(target.clone(), &update(0b11, 0));
+        let _ = accumulator.retarget(target.clone(), update(0b11, 0));
         assert!(accumulator.record(update(0b01, 0b10)));
         assert_eq!(taken(&mut accumulator, &target), (0b01, 0b10));
         assert!(
@@ -514,25 +547,52 @@ mod tests {
 
     #[test]
     fn taking_with_different_paths_resets() {
-        let old = paths(&["C:\\a"]);
-        let new = paths(&["C:\\b", "C:\\a"]);
+        let old = paths(&["C:\\a", "C:\\b"]);
+        let new = paths(&["C:\\c", "C:\\a"]);
         let mut accumulator = WatchAccumulator::default();
-        accumulator.retarget(old.clone(), &update(0b1, 0));
-        assert!(accumulator.record(update(0b1, 0)));
+        let _ = accumulator.retarget(old.clone(), update(0b11, 0));
+        assert!(accumulator.record(update(0b10, 0)));
         assert!(
             accumulator.take(&new).is_none(),
             "a new target needs a poll"
         );
-        accumulator.retarget(new.clone(), &update(0b01, 0b10));
-        // The old target's bit is gone, and the new target's admission was
-        // already answered: nothing is reported as a change.
-        assert_eq!(taken(&mut accumulator, &new), (0, 0b10));
+        // The bit of the path that left is dropped; the new path's admission
+        // is the only bit, and nothing is kept for the next take.
+        assert_eq!(
+            accumulator.retarget(new.clone(), update(0b01, 0)),
+            update(0b01, 0)
+        );
+        assert_eq!(taken(&mut accumulator, &new), (0, 0));
         assert!(accumulator.take(&old).is_none());
         assert!(
             accumulator.record(update(0b01, 0b10)),
             "signals for the new target"
         );
         assert_eq!(taken(&mut accumulator, &new), (0b01, 0b10));
+    }
+
+    #[test]
+    fn a_change_seen_for_a_path_that_stays_survives_a_retarget() {
+        let (a, b, c) = (r"C:\a", r"C:\b", r"C:\c");
+        let mut accumulator = WatchAccumulator::default();
+        let _ = accumulator.retarget(paths(&[a, b, c]), update(0b111, 0));
+        assert!(accumulator.record(update(0b110, 0)), "b and c changed");
+        // b moves from slot 1 to slot 0 and keeps its bit; c left, so its
+        // bit is dropped; a stays without a change; x is admitted in slot 1.
+        let moved = paths(&[b, r"C:\x", a]);
+        assert_eq!(
+            accumulator.retarget(moved.clone(), update(0b010, 0)),
+            update(0b011, 0)
+        );
+        assert_eq!(taken(&mut accumulator, &moved), (0, 0), "reported once");
+        // A kept bit for a path that is now unavailable is not a change.
+        assert!(accumulator.record(update(0b001, 0)));
+        let again = paths(&[r"C:\y", b]);
+        assert_eq!(
+            accumulator.retarget(again.clone(), update(0b01, 0b10)),
+            update(0b01, 0b10)
+        );
+        assert_eq!(taken(&mut accumulator, &again), (0, 0b10));
     }
 
     struct FakeSource {
@@ -800,5 +860,29 @@ mod tests {
             FaultCode::WorkerUnavailable
         );
         assert_eq!(hub.polls(), polls, "the failure is kept for the target");
+    }
+
+    #[tokio::test]
+    async fn a_change_seen_before_another_pane_moves_is_still_reported() {
+        let hub = FakeHub::new(Duration::from_millis(10));
+        let owner = Arc::new(WatchOwner::new(hub.gap));
+        let stays = r"C:\a".to_owned();
+        assert_eq!(
+            owner.request(vec![stays.clone()], &*hub).await,
+            update(1, 0)
+        );
+        let (mut signals, poller) = spawn_poller(&owner, &hub, Duration::from_millis(30));
+        hub.change.store(1, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(1), signals.recv())
+            .await
+            .expect("the change is signalled")
+            .unwrap();
+        // Another pane opens a folder before the webview asks: the new
+        // target's answer carries the admission of the new folder in slot 0
+        // and the change already seen for the folder that stays, now slot 1.
+        let target = vec![r"C:\b".to_owned(), stays];
+        assert_eq!(owner.request(target.clone(), &*hub).await, update(0b11, 0));
+        assert_eq!(owner.request(target, &*hub).await, update(0, 0));
+        poller.abort();
     }
 }
