@@ -861,9 +861,12 @@ mod tests {
 
     /// A real provider is required: faking a capability does not prove native
     /// no-stream behavior. Neither fixture root may contain user data to mutate.
+    /// A destination that cannot store named streams gets the child without
+    /// them: the copy finishes, the source keeps its streams, and no
+    /// `name:stream` side file appears on the destination.
     #[test]
     #[ignore = "requires explicit ADS source and no-stream destination fixture roots"]
-    fn explicit_no_stream_provider_reports_exact_child_without_creating_it() {
+    fn explicit_no_stream_provider_copies_child_without_streams() {
         let source_base = std::env::var("PROJECTPANE_COPY_SOURCE_ROOT").unwrap();
         let target_base = std::env::var("PROJECTPANE_COPY_DESTINATION_ROOT").unwrap();
         let source_fixture = tempfile::Builder::new()
@@ -892,7 +895,7 @@ mod tests {
         drop(target);
         let mut outcomes = Vec::new();
         let mut intents = Vec::new();
-        let error = copy_root(
+        copy_root(
             &source,
             &destination,
             Some("copied"),
@@ -907,19 +910,38 @@ mod tests {
                 Ok(())
             },
         )
-        .unwrap_err();
-        assert_eq!(error.code, FaultCode::DestinationStreamsUnsupported);
-        assert_eq!(intents, vec![source.path.clone()]);
-        assert_eq!(outcomes.len(), 2);
-        assert_eq!(outcomes[0].status, ItemStatus::Changed);
-        assert_eq!(outcomes[1].status, ItemStatus::Failed);
-        assert_eq!(outcomes[1].source, child.to_str().unwrap());
-        assert_eq!(
-            outcomes[1].destination.as_deref(),
-            target_path.join("copied").join("ads.txt").to_str()
+        .unwrap();
+        let copied = target_path.join("copied");
+        let copied_child = copied.join("ads.txt");
+        assert!(intents.contains(&source.path), "{intents:?}");
+        assert!(
+            intents.iter().any(|item| item == child.to_str().unwrap()),
+            "{intents:?}"
         );
-        assert!(target_path.join("copied").is_dir());
-        assert!(!target_path.join("copied").join("ads.txt").exists());
+        // The folder reports when it is created and when it is finalized.
+        assert_eq!(outcomes.len(), 3, "{outcomes:?}");
+        assert!(
+            outcomes
+                .iter()
+                .all(|item| item.status == ItemStatus::Changed),
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes
+                .iter()
+                .any(|item| item.source == child.to_str().unwrap()
+                    && item.destination.as_deref() == copied_child.to_str()),
+            "{outcomes:?}"
+        );
+        assert_eq!(fs::read(&copied_child).unwrap(), b"primary sentinel");
+        let names = |folder: &Path| {
+            fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&target_path), ["copied"]);
+        assert_eq!(names(&copied), ["ads.txt"]);
         assert_eq!(fs::read(&child).unwrap(), b"primary sentinel");
         assert_eq!(
             fs::read(&stream).unwrap(),

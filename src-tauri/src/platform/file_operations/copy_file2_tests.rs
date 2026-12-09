@@ -743,9 +743,22 @@ impl Drop for RemoveOnDrop {
     }
 }
 
+/// Writes each named stream of `path`.
+fn write_streams(path: &Path, streams: &[(&str, &[u8])]) {
+    for (name, value) in streams {
+        fs::write(format!("{}:{name}", path.display()), value).unwrap();
+    }
+}
+
+/// A WSL (9P) folder stores no named streams. A file or folder that has some
+/// is copied without them and finishes `Changed`; the source keeps every
+/// stream, and no `name:stream` side file appears on the destination. Covers
+/// the byte loop (small file), a file large enough for CopyFile2 (which must
+/// not run, as it would create the side files) and a folder whose own streams
+/// and child's streams are dropped.
 #[test]
 #[ignore = "needs PROJECTPANE_WSL_FIXTURE_PARENT"]
-fn wsl_target_rejects_stream_sources_before_intent_and_copies_plain_files() {
+fn wsl_target_copies_stream_sources_without_streams() {
     let parent = env::var("PROJECTPANE_WSL_FIXTURE_PARENT")
         .expect("set PROJECTPANE_WSL_FIXTURE_PARENT to a folder under \\\\wsl.localhost");
     // A fresh child: creating it fails if the name is taken.
@@ -760,17 +773,39 @@ fn wsl_target_rejects_stream_sources_before_intent_and_copies_plain_files() {
     fs::create_dir(&child).unwrap();
     let guard = RemoveOnDrop(child);
     let local = tempfile::tempdir().unwrap();
+    let zone = [STREAMS[0]];
     let plain = local.path().join("plain.txt");
+    let plain_bytes = pattern(MIB + 17);
+    fs::write(&plain, &plain_bytes).unwrap();
     let streamy = local.path().join("streamy.txt");
-    let bytes = pattern(MIB + 17);
-    fs::write(&plain, &bytes).unwrap();
     fs::write(&streamy, b"streamy").unwrap();
-    fs::write(
-        format!("{}:Zone.Identifier", streamy.display()),
-        STREAMS[0].1,
-    )
-    .unwrap();
+    write_streams(&streamy, &zone);
+    // The case of a downloaded archive: large enough for CopyFile2.
+    let big = local.path().join("big.bin");
+    let big_bytes = pattern(COPYFILE2_MIN_BYTES as usize + 17);
+    fs::write(&big, &big_bytes).unwrap();
+    let big_streams = [STREAMS[0], ("custom", b"custom stream".as_slice())];
+    write_streams(&big, &big_streams);
+    let tree = local.path().join("tree");
+    fs::create_dir(&tree).unwrap();
+    let tree_streams = [("folder", b"folder stream".as_slice())];
+    write_streams(&tree, &tree_streams);
+    let inner = tree.join("inner.txt");
+    fs::write(&inner, b"inner").unwrap();
+    write_streams(&inner, &zone);
     let destination = capture_source(guard.0.to_str().unwrap()).unwrap();
+    // Whatever the volume kinds say, an entry whose streams are dropped never
+    // takes CopyFile2; the same pair still gives it to a file without streams.
+    let wsl_parent = Arc::new(TargetFolder {
+        handle: guarded_io::open(&destination, false).unwrap(),
+        path: destination.path.clone(),
+    });
+    let claimed_local = plan(VolumeKind::LocalNtfs, VolumeKind::LocalNtfs);
+    let big_source = capture_source(big.to_str().unwrap()).unwrap();
+    assert!(!prepare(&big_source, &wsl_parent, &claimed_local).uses_copyfile2());
+    let plain_source = capture_source(plain.to_str().unwrap()).unwrap();
+    assert!(prepare(&plain_source, &wsl_parent, &claimed_local).uses_copyfile2());
+    drop(wsl_parent);
     // Each root is its own copy: a root whose checks fail discards the batch
     // it shares with earlier roots.
     let copy = |root: &Path| {
@@ -798,45 +833,111 @@ fn wsl_target_rejects_stream_sources_before_intent_and_copies_plain_files() {
             .collect()
     };
 
-    let plain_target = text(&Path::new(&destination.path).join("plain.txt"));
-    let (plain, result, records) = copy(&plain);
-    result.unwrap();
-    assert!(replay(&records, std::slice::from_ref(&plain_target)).is_empty());
-    assert_eq!(
-        outcomes(&records),
-        [(plain.path, Some(plain_target.clone()), ItemStatus::Changed)]
-    );
-    assert_eq!(fs::read(&plain_target).unwrap(), bytes);
+    // Copies `root` and checks the run: it finishes, the journal replays with
+    // nothing pending, each item (the root and its `children`) has an intent,
+    // and the run reports `count` outcomes, all `Changed`, for exactly those
+    // items at their expected targets. A folder reports twice: when it is
+    // created and when it is finalized.
+    let copied = |root: &Path, children: &[&str], count: usize| {
+        let (source, result, records) = copy(root);
+        if let Err(error) = result {
+            panic!("{}: {error:?}; {records:?}", source.path);
+        }
+        let target = Path::new(&destination.path).join(root.file_name().unwrap());
+        assert!(replay(&records, &[text(&target)]).is_empty(), "{records:?}");
+        let mut expected = vec![(source.path.clone(), text(&target))];
+        for child in children {
+            expected.push((
+                text(&Path::new(&source.path).join(child)),
+                text(&target.join(child)),
+            ));
+        }
+        for (item, _) in &expected {
+            assert!(
+                records.iter().any(|record| matches!(
+                    record,
+                    Recorded::Intents(pairs) if pairs.iter().any(|(source, _)| source == item)
+                )),
+                "no intent for {item}: {records:?}"
+            );
+        }
+        let reported = outcomes(&records);
+        assert_eq!(reported.len(), count, "{records:?}");
+        assert!(
+            reported
+                .iter()
+                .all(|(_, _, status)| *status == ItemStatus::Changed),
+            "{records:?}"
+        );
+        let mut pairs: Vec<(String, String)> = reported
+            .into_iter()
+            .map(|(source, destination, _)| (source, destination.unwrap()))
+            .collect();
+        pairs.sort();
+        pairs.dedup();
+        expected.sort();
+        assert_eq!(pairs, expected, "{records:?}");
+        target
+    };
 
-    let streamy_target = text(&Path::new(&destination.path).join("streamy.txt"));
-    let (streamy, result, records) = copy(&streamy);
+    let plain_target = copied(&plain, &[], 1);
+    assert_eq!(fs::read(&plain_target).unwrap(), plain_bytes);
+    let streamy_target = copied(&streamy, &[], 1);
+    assert_eq!(fs::read(&streamy_target).unwrap(), b"streamy");
+    let big_target = copied(&big, &[], 1);
+    assert_eq!(fs::read(&big_target).unwrap(), big_bytes);
+    let tree_target = copied(&tree, &["inner.txt"], 3);
+    assert!(tree_target.is_dir());
+    assert_eq!(fs::read(tree_target.join("inner.txt")).unwrap(), b"inner");
+
+    // The destination holds the copied items and nothing else: no stream
+    // became a side file, whether named with `:` or with the U+F03A that
+    // stands in for it on a 9P share.
+    let mut names = Vec::new();
+    let mut folders = vec![guard.0.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            assert!(
+                !name.contains(':') && !name.contains('\u{F03A}'),
+                "side file {name:?} in {}",
+                folder.display()
+            );
+            let path = entry.path();
+            names.push(text(path.strip_prefix(&guard.0).unwrap()));
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    names.sort();
     assert_eq!(
-        result.unwrap_err().code,
-        FaultCode::DestinationStreamsUnsupported
+        names,
+        [
+            "big.bin",
+            "plain.txt",
+            "streamy.txt",
+            "tree",
+            "tree\\inner.txt"
+        ]
     );
-    assert!(replay(&records, std::slice::from_ref(&streamy_target)).is_empty());
-    assert!(
-        records.iter().all(|record| match record {
-            Recorded::Intents(pairs) => pairs.iter().all(|(source, _)| *source != streamy.path),
-            _ => true,
-        }),
-        "{records:?}"
-    );
-    assert_eq!(
-        outcomes(&records),
-        [(
-            streamy.path.clone(),
-            Some(streamy_target.clone()),
-            ItemStatus::Failed
-        )]
-    );
-    assert_absent(&streamy_target);
-    let names: Vec<String> = fs::read_dir(&guard.0)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(names, ["plain.txt"]);
-    assert!(names.iter().all(|name| !name.contains('\u{F03A}')));
+    // Every source keeps its streams, byte for byte.
+    for (path, streams) in [
+        (&streamy, zone.as_slice()),
+        (&big, big_streams.as_slice()),
+        (&tree, tree_streams.as_slice()),
+        (&inner, zone.as_slice()),
+    ] {
+        for (name, value) in streams {
+            assert_eq!(
+                fs::read(format!("{}:{name}", path.display())).unwrap(),
+                *value,
+                "{}:{name}",
+                path.display()
+            );
+        }
+    }
     fs::remove_dir_all(&guard.0).unwrap();
     assert_absent(guard.0.to_str().unwrap());
 }

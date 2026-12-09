@@ -52,9 +52,18 @@ pub(super) struct Prepared {
     name: String,
     input: File,
     basic: FILE_BASIC_INFO,
+    /// The source's named streams. They stay pinned until the entry is
+    /// applied, also when `drop_streams` leaves them out of the copy, so the
+    /// source is verified against its whole stream inventory.
     streams: Vec<NamedStream>,
-    /// A file whose bytes CopyFile2 copies: the run's volume pair allows it
-    /// and the file has at least `COPYFILE2_MIN_BYTES`.
+    /// The source has named streams and the destination volume cannot store
+    /// them (no `FILE_NAMED_STREAMS`: a WSL folder, a FAT32 or exFAT drive).
+    /// The entry is copied without them: no stream is created on the target,
+    /// and the target must list none.
+    drop_streams: bool,
+    /// A file whose bytes CopyFile2 copies: the run's volume pair allows it,
+    /// the file has at least `COPYFILE2_MIN_BYTES`, and its streams are not
+    /// dropped (CopyFile2 copies streams itself).
     copyfile2: bool,
     /// The run's destination is WSL (9P), which lists no named streams.
     destination_wsl: bool,
@@ -83,10 +92,13 @@ pub(super) enum Entry {
 }
 
 /// Today's pre-intent checks, without any record: the leaf name, the occupied
-/// target, basic info, stream capture and the destination ADS pre-check.
-/// `plan` is the run's: its volume pair decides whether CopyFile2 copies the
-/// bytes of a file of at least `COPYFILE2_MIN_BYTES` (64 KiB); a smaller file
-/// takes the byte loop.
+/// target, basic info and stream capture. A source with named streams whose
+/// destination volume cannot store them is copied without them
+/// (`drop_streams`); the volume is asked only for such a source, and a failed
+/// query is a fault. `plan` is the run's: its volume pair decides whether
+/// CopyFile2 copies the bytes of a file of at least `COPYFILE2_MIN_BYTES`
+/// (64 KiB); a smaller file, or one whose streams are dropped, takes the byte
+/// loop.
 pub(super) fn prepare_entry(
     source: &OperationSource,
     input: File,
@@ -122,11 +134,12 @@ pub(super) fn prepare_entry(
     }
     let basic = timed!(InspectBasic, inspect_basic(&input, &source.path))?;
     let (streams, size) = timed!(StreamCapture, capture_streams(source, &input, &basic))?;
-    if !streams.is_empty() && !has_named_streams(&parent.handle)? {
-        return Err(Fault::new(FaultCode::DestinationStreamsUnsupported));
-    }
+    let drop_streams = !streams.is_empty() && !has_named_streams(&parent.handle)?;
     let folder = source.kind == EntryKind::Folder;
+    // CopyFile2 would copy the streams itself and, on a 9P destination, leave
+    // each as a `name:stream` side file.
     let copyfile2 = !folder
+        && !drop_streams
         && size >= COPYFILE2_MIN_BYTES
         && matches!(
             (plan.source, plan.destination),
@@ -141,6 +154,7 @@ pub(super) fn prepare_entry(
         input,
         basic,
         streams,
+        drop_streams,
         copyfile2,
         destination_wsl: matches!(plan.destination, Some(d) if d.kind == VolumeKind::Wsl),
         skip_existing,
@@ -286,7 +300,7 @@ fn target_present(parent: &File, name: &str) -> bool {
 ///    itself;
 /// 2. the source and its streams are unchanged;
 /// 3. the target's streams match the source's (skipped on WSL: 9P lists no
-///    streams, and the pre-check proved there are none);
+///    streams, and CopyFile2 runs there only for a source without them);
 /// 4. the basic info is re-applied, restoring the creation time CopyFile2
 ///    stamped.
 ///
@@ -329,6 +343,9 @@ fn post_checks(entry: &Prepared, target: Option<File>) -> Result<(), Fault> {
 
 /// Today's byte-loop body: create the target relative to `parent`, check its
 /// identity, copy the bytes and named streams, verify, and apply basic info.
+/// With `drop_streams` no named stream is created on the target: the source
+/// is still verified against its whole stream inventory, and the target must
+/// list no stream at all.
 fn apply_bytes(
     entry: Prepared,
     cancel: &AtomicBool,
@@ -344,6 +361,7 @@ fn apply_bytes(
         mut input,
         basic,
         mut streams,
+        drop_streams,
         skip_existing,
         ..
     } = entry;
@@ -376,10 +394,12 @@ fn apply_bytes(
                 copy_bytes(&mut input, &mut output, buffer, cancel, copied)
             )?;
         }
-        copied_streams = timed!(
-            NamedStreamCopy,
-            copy_named_streams(&mut streams, &parent.handle, &output, &name, buffer, cancel)
-        )?;
+        if !drop_streams {
+            copied_streams = timed!(
+                NamedStreamCopy,
+                copy_named_streams(&mut streams, &parent.handle, &output, &name, buffer, cancel)
+            )?;
+        }
         timed!(
             StreamVerify,
             verify_source_streams(&source, &input, &basic, &streams)
@@ -390,9 +410,11 @@ fn apply_bytes(
             volume: info.dwVolumeSerialNumber,
             file_index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
         };
+        // Dropped streams: a target that got one anyway fails closed.
+        let expected: &[NamedStream] = if drop_streams { &[] } else { &streams };
         timed!(
             StreamVerify,
-            verify_stream_inventory(&target_identity, &output, &streams)
+            verify_stream_inventory(&target_identity, &output, expected)
         )?;
         if !folder {
             timed!(ApplyBasic, apply_basic(&output, &basic))?;

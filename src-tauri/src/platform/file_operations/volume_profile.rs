@@ -311,8 +311,11 @@ pub(super) fn workers(
     MAX_WORKERS
 }
 
-/// Whether CopyFile2 may copy between the pair. A 9P target (WSL) loses
-/// alternate streams, so it only gets CopyFile2 for a source without them.
+/// Whether CopyFile2 may copy between the pair. A 9P target (WSL) cannot store
+/// alternate streams (CopyFile2 would leave each as a `name:stream` side
+/// file), so it only gets CopyFile2 for a source without them. Apart from the
+/// pair, `prepare_entry` keeps off CopyFile2 every entry whose streams the
+/// destination cannot store; the byte loop copies it without them.
 pub(super) fn use_copyfile2(
     source: &VolumeProfile,
     destination: &VolumeProfile,
