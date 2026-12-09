@@ -158,6 +158,11 @@ pub enum Request {
     Activate {
         #[serde(rename = "entryId")]
         entry_id: String,
+        /// Resolves a link to what it points to, keeping the link's own path.
+        /// Only opening an entry with the default verb asks for this; every
+        /// other caller leaves it off and a link stays `invalid_path`.
+        #[serde(default, rename = "followLinks")]
+        follow_links: bool,
     },
     ActivateMany {
         #[serde(rename = "entryIds")]

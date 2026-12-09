@@ -8,9 +8,16 @@ impl Listing {
             Request::FindPrefix { prefix, after } => {
                 self.find_prefix(&prefix, after).map(WorkerResponse::Found)
             }
-            Request::Activate { entry_id } => self
+            Request::Activate {
+                entry_id,
+                follow_links: false,
+            } => self
                 .activation_target(&entry_id)
                 .map(WorkerResponse::Target),
+            Request::Activate {
+                entry_id,
+                follow_links: true,
+            } => self.open_target(&entry_id).map(WorkerResponse::Target),
             Request::ActivateMany { entry_ids } => self
                 .activation_targets(&entry_ids)
                 .map(WorkerResponse::Targets),

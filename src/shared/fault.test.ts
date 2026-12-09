@@ -7,7 +7,7 @@ const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['launch_cancelled', '실행을 취소했습니다.', 'The launch was cancelled.'],
   ['launch_failed', '파일을 열지 못했습니다.', 'The file could not be opened.'],
   ['io_error', '파일을 열지 못했습니다.', 'The file could not be opened.'],
-  ['not_found', '파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요.', 'The file was not found. Refresh the list.'],
+  ['not_found', '파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요. 링크라면 가리키는 대상이 없을 수 있습니다.', 'The file was not found. Refresh the list. If it is a link, its target may be missing.'],
   ['access_denied', '이 파일을 열 권한이 없습니다.', 'You do not have permission to open this file.'],
   ['invalid_path', '이 항목은 열 수 없습니다.', 'This item cannot be opened.'],
   ['busy', '앞선 실행 요청을 처리하고 있습니다. 잠시 후 다시 시도하세요.', 'An earlier launch is still in progress. Try again shortly.'],

@@ -84,7 +84,8 @@ fn activation_batch_response_contract_rejects_wrong_count_and_shape() {
     assert!(
         parsed
             .validate(&Request::Activate {
-                entry_id: "entry".into()
+                entry_id: "entry".into(),
+                follow_links: false,
             })
             .is_err()
     );

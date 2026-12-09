@@ -154,7 +154,7 @@ test('an open failure notice overlays the list', async ({ page }) => {
   const before = await top();
   // Dispatched rather than clicked at a point, which such a notice could move.
   await list.getByRole('option').first().dispatchEvent('dblclick');
-  const alert = pane.getByRole('alert').filter({ hasText: '파일을 찾을 수 없습니다' });
+  const alert = pane.getByRole('alert').filter({ hasText: '파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요. 링크라면 가리키는 대상이 없을 수 있습니다.' });
   await expect(alert).toBeVisible();
   expect(await top()).toBe(before);
   await alert.getByRole('button', { name: '알림 닫기', exact: true }).click();

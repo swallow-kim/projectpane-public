@@ -468,3 +468,130 @@ fn long_root_lists_100k_and_overflow_is_explicit() {
 #[cfg(unix)]
 #[path = "listing/unix.rs"]
 mod unix;
+
+/// Entering junctions and opening links (Windows; junctions need no
+/// administrator rights, symbolic links do unless Developer Mode is on).
+#[cfg(windows)]
+mod links {
+    use super::{broker, identity};
+    use projectpane_core::{
+        domain::{ActivationKind, Entry, EntryKind, FaultCode, Identity, LaunchVerb},
+        services::Broker,
+    };
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+    };
+    use tempfile::{TempDir, tempdir};
+
+    /// A folder `target` holding two files and, next to it, a junction `link` to it.
+    struct Fixture {
+        root: TempDir,
+        target: PathBuf,
+        link: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = tempdir().unwrap();
+            let target = root.path().join("target");
+            fs::create_dir(&target).unwrap();
+            for name in ["first.txt", "한글 second.txt"] {
+                fs::write(target.join(name), b"unchanged").unwrap();
+            }
+            let link = root.path().join("link");
+            let created = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(created.success());
+            Self { root, target, link }
+        }
+    }
+
+    impl Drop for Fixture {
+        // Removes the junction itself, never what it points to.
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.link);
+        }
+    }
+
+    /// Lists `folder` for `id` and returns the entry named `name`.
+    async fn listed(broker: &Broker, id: &Identity, folder: &Path, name: &str) -> Entry {
+        let reply = broker
+            .start(id.clone(), folder.to_string_lossy().into())
+            .await
+            .unwrap();
+        assert!(reply.batch.complete);
+        reply
+            .batch
+            .entries
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn junction_folder_activates_as_a_folder_at_its_own_path() {
+        let fixture = Fixture::new();
+        let broker = broker();
+        let id = identity(0, 1);
+        let entry = listed(&broker, &id, fixture.root.path(), "link").await;
+        // The list still shows it as a link.
+        assert_eq!(entry.kind, EntryKind::Link);
+        let reply = broker
+            .activate(id.clone(), entry.id, LaunchVerb::Default, None)
+            .await
+            .unwrap();
+        assert_eq!(reply.kind, ActivationKind::Folder);
+        assert_eq!(reply.path.as_deref(), fixture.link.to_str());
+        assert_ne!(reply.path.as_deref(), fixture.target.to_str());
+        broker.cancel(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn listing_inside_a_junction_shows_the_target_entries() {
+        let fixture = Fixture::new();
+        let broker = broker();
+        let id = identity(0, 1);
+        let entry = listed(&broker, &id, fixture.root.path(), "link").await;
+        let path = broker
+            .activate(id.clone(), entry.id, LaunchVerb::Default, None)
+            .await
+            .unwrap()
+            .path
+            .unwrap();
+        let inside = identity(0, 2);
+        let reply = broker.start(inside.clone(), path).await.unwrap();
+        assert!(reply.batch.complete);
+        let mut names: Vec<_> = reply.batch.entries.into_iter().map(|e| e.name).collect();
+        names.sort();
+        assert_eq!(names, ["first.txt", "한글 second.txt"]);
+        broker.cancel(&inside).await.unwrap();
+        assert_eq!(fs::read_dir(&fixture.target).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn broken_junction_reports_not_found() {
+        let fixture = Fixture::new();
+        let broker = broker();
+        let id = identity(0, 1);
+        let entry = listed(&broker, &id, fixture.root.path(), "link").await;
+        fs::remove_dir_all(&fixture.target).unwrap();
+        assert_eq!(
+            broker
+                .activate(id.clone(), entry.id, LaunchVerb::Default, None)
+                .await
+                .unwrap_err()
+                .code,
+            FaultCode::NotFound
+        );
+        // The broken junction itself is still there.
+        assert!(fs::symlink_metadata(&fixture.link).is_ok());
+        broker.cancel(&id).await.unwrap();
+    }
+}

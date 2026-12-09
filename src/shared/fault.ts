@@ -39,7 +39,7 @@ export function launchFaultMessage(code: FaultCode): string {
     case 'launch_cancelled': return t("실행을 취소했습니다.", "The launch was cancelled.");
     case 'launch_failed':
     case 'io_error': return t("파일을 열지 못했습니다.", "The file could not be opened.");
-    case 'not_found': return t("파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요.", "The file was not found. Refresh the list.");
+    case 'not_found': return t("파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요. 링크라면 가리키는 대상이 없을 수 있습니다.", "The file was not found. Refresh the list. If it is a link, its target may be missing.");
     case 'access_denied': return t("이 파일을 열 권한이 없습니다.", "You do not have permission to open this file.");
     case 'invalid_path': return t("이 항목은 열 수 없습니다.", "This item cannot be opened.");
     case 'busy': return t("앞선 실행 요청을 처리하고 있습니다. 잠시 후 다시 시도하세요.", "An earlier launch is still in progress. Try again shortly.");

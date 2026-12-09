@@ -61,12 +61,37 @@ impl Broker {
         }
     }
 
+    /// Resolves one entry for every caller but opening it: a link is refused
+    /// with `invalid_path`.
     pub async fn resolve_activation(
         &self,
         identity: &Identity,
         entry_id: String,
     ) -> Result<ActivationTarget, Fault> {
-        match self.query(identity, Request::Activate { entry_id }).await? {
+        self.resolve_entry(identity, entry_id, false).await
+    }
+
+    /// Resolves one entry for opening or entering it; a link resolves to what
+    /// it points to under its own path. Only `activate` uses this.
+    async fn resolve_open(
+        &self,
+        identity: &Identity,
+        entry_id: String,
+    ) -> Result<ActivationTarget, Fault> {
+        self.resolve_entry(identity, entry_id, true).await
+    }
+
+    async fn resolve_entry(
+        &self,
+        identity: &Identity,
+        entry_id: String,
+        follow_links: bool,
+    ) -> Result<ActivationTarget, Fault> {
+        let request = Request::Activate {
+            entry_id,
+            follow_links,
+        };
+        match self.query(identity, request).await? {
             WorkerResponse::Target(target) => Ok(target),
             WorkerResponse::Batch(_)
             | WorkerResponse::Located(_)
@@ -112,7 +137,13 @@ impl Broker {
         verb: LaunchVerb,
         owner: Option<isize>,
     ) -> Result<ActivationReply, Fault> {
-        let target = self.resolve_activation(&identity, entry_id).await?;
+        // Opening or entering an entry follows a link. "Open with" and "Run as
+        // administrator" resolve it as every other caller does and refuse it.
+        let target = if verb == LaunchVerb::Default {
+            self.resolve_open(&identity, entry_id).await?
+        } else {
+            self.resolve_activation(&identity, entry_id).await?
+        };
         match target.kind {
             // "Open with" and "Run as administrator" are for files only.
             ActivationKind::Folder if verb != LaunchVerb::Default => {

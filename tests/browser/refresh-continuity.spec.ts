@@ -143,7 +143,7 @@ test('queued open of a vanished entry reports not_found and opens nothing', asyn
   await startHeldRefresh(page, pane, list);
   await list.getByRole('option').nth(1).dblclick();
   await release(page);
-  await expect(pane.getByRole('alert').filter({ hasText: '파일을 찾을 수 없습니다' })).toBeVisible();
+  await expect(pane.getByRole('alert').filter({ hasText: '파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요. 링크라면 가리키는 대상이 없을 수 있습니다.' })).toBeVisible();
   expect(await callsOf(page, 'activate_entry')).toEqual(['entry-1']);
 });
 

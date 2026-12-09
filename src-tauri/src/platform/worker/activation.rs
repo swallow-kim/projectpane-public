@@ -1,6 +1,6 @@
 use super::{Listing, entry::StoredEntry, native_id};
 use crate::domain::*;
-use std::{collections::HashMap, ffi::OsStr, fs};
+use std::{collections::HashMap, ffi::OsStr, fs, path::PathBuf};
 
 impl Listing {
     pub fn locate(&self, entry_id: &str) -> Result<LocatedEntry, Fault> {
@@ -15,13 +15,40 @@ impl Listing {
     }
 
     pub fn activation_target(&self, entry_id: &str) -> Result<ActivationTarget, Fault> {
+        self.target_for_entry(self.stored(entry_id)?)
+    }
+
+    /// The target for opening or entering `entry_id`. Unlike
+    /// `activation_target`, a link resolves to what it points to, a folder or
+    /// a file, under the link's own path; Windows follows it from there. A
+    /// link whose target is gone is `NotFound`.
+    pub fn open_target(&self, entry_id: &str) -> Result<ActivationTarget, Fault> {
+        let entry = self.stored(entry_id)?;
+        if entry.kind != EntryKind::Link {
+            return self.target_for_entry(entry);
+        }
+        let (path, text) = self.entry_path(entry)?;
+        // Still the link the listing saw, not something put in its place.
+        if !fs::symlink_metadata(&path)?.file_type().is_symlink() {
+            return Err(Fault::new(FaultCode::InvalidPath));
+        }
+        let target = fs::metadata(&path)?;
+        let kind = if target.is_dir() {
+            ActivationKind::Folder
+        } else if target.is_file() {
+            ActivationKind::File
+        } else {
+            return Err(Fault::new(FaultCode::InvalidPath));
+        };
+        Ok(ActivationTarget { kind, path: text })
+    }
+
+    fn stored(&self, entry_id: &str) -> Result<&StoredEntry, Fault> {
         let name = native_id::decode(entry_id)?;
-        let entry = self
-            .entries
+        self.entries
             .iter()
             .find(|entry| *entry.name == name)
-            .ok_or_else(|| Fault::new(FaultCode::NotFound))?;
-        self.target_for_entry(entry)
+            .ok_or_else(|| Fault::new(FaultCode::NotFound))
     }
 
     pub fn activation_targets(&self, entry_ids: &[String]) -> Result<Vec<ActivationTarget>, Fault> {
@@ -70,6 +97,20 @@ impl Listing {
     }
 
     fn target_for_entry(&self, entry: &StoredEntry) -> Result<ActivationTarget, Fault> {
+        let (path, text) = self.entry_path(entry)?;
+        let metadata = fs::symlink_metadata(&path)?;
+        let kind = match entry.kind {
+            EntryKind::Folder if metadata.is_dir() => ActivationKind::Folder,
+            EntryKind::File if metadata.is_file() => ActivationKind::File,
+            EntryKind::Folder | EntryKind::File | EntryKind::Link | EntryKind::Unknown => {
+                return Err(Fault::new(FaultCode::InvalidPath));
+            }
+        };
+        Ok(ActivationTarget { kind, path: text })
+    }
+
+    /// The entry's full path, and the same path as the text a target carries.
+    fn entry_path(&self, entry: &StoredEntry) -> Result<(PathBuf, String), Fault> {
         let root = self
             .root
             .as_ref()
@@ -80,23 +121,17 @@ impl Listing {
         let path = root.join(&*entry.name);
         let text = path
             .to_str()
-            .ok_or_else(|| Fault::new(FaultCode::InvalidPath))?;
-        AbsolutePath::new(text.to_owned())?;
-        let metadata = fs::symlink_metadata(&path)?;
-        let kind = match entry.kind {
-            EntryKind::Folder if metadata.is_dir() => ActivationKind::Folder,
-            EntryKind::File if metadata.is_file() => ActivationKind::File,
-            EntryKind::Folder | EntryKind::File | EntryKind::Link | EntryKind::Unknown => {
-                return Err(Fault::new(FaultCode::InvalidPath));
-            }
-        };
-        Ok(ActivationTarget {
-            kind,
-            path: text.to_owned(),
-        })
+            .ok_or_else(|| Fault::new(FaultCode::InvalidPath))?
+            .to_owned();
+        AbsolutePath::new(text.clone())?;
+        Ok((path, text))
     }
 }
 
 #[cfg(test)]
 #[path = "activation_batch_tests.rs"]
 mod batch_tests;
+
+#[cfg(all(test, windows))]
+#[path = "activation_link_tests.rs"]
+mod link_tests;
