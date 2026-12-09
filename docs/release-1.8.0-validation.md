@@ -2,7 +2,21 @@
 
 This release adds Windows file-type icons and type names in the file list, sorting by clicking a column title, a setting that makes typing in the list move the selection by name, push notifications from the app's core to the window in place of polling on a timer, one scroll-position write after scrolling stops, opening junctions and symbolic links by double-click or Enter, an optional setting that prepares the Windows menu when the app menu opens, and a fix that keeps compressed and extracted ZIP results free of `name:Zone.Identifier` side files in destinations that cannot store alternate data streams. The changes are listed in the [changelog](../CHANGELOG.md).
 
-Product commit of the checks below: `21cd890`, the last code commit of the fixes made before release. Those fixes (`6edf634` and `21cd890`, followed by the README change `3f918f8`) read a watched pane at once after the user's own copy, move or delete job finishes, but not for jobs that had already finished when the window loaded, and make a single letter typed while no row is focused search from the top of the list. They come after the fixes from the final review of this release (`bee9b6f` to `082b8b0`, first recorded in `e651d95`), which sit on top of the release preparation commit `c460e68` that raised the version to 1.8.0 and changed the documentation. This record is updated in the commit after them. No installer was built for this record, so it has no package hashes, no packaged smoke and no updater result. Nothing here was measured on the desktop; the figures below are automated checks only, and none of the desktop checks listed under "Not done" was done.
+Product commit of the checks below: `21cd890`, the last code commit of the fixes made before release. Those fixes (`6edf634` and `21cd890`, followed by the README change `3f918f8`) read a watched pane at once after the user's own copy, move or delete job finishes, but not for jobs that had already finished when the window loaded, and make a single letter typed while no row is focused search from the top of the list. They come after the fixes from the final review of this release (`bee9b6f` to `082b8b0`, first recorded in `e651d95`), which sit on top of the release preparation commit `c460e68` that raised the version to 1.8.0 and changed the documentation. This record is updated in the commit after them. Nothing here was measured on the desktop; the figures below are automated checks only, and none of the desktop checks listed under "Not done" was done.
+
+Product build commit: `8106efb4791313714a69410b4893c070e8e04387`. Built from a fresh clone of clean committed source on 2026-12-09. It differs from the source of the automated checks below (`3f918f8`) only in this record. The desktop checks under "Not done" were not done before the release.
+
+## Exact package
+
+- Installer SHA256: `9a7490e8772bc594b0da885efb7b66f478e5ccc0570bfcbcb6443ff56a4ec7ea`.
+- Extracted app SHA256: `7a20861bd41f9f2675d8e5e3b0b8159744fd1f8093451eac8c57c94e73d3c146`.
+- Worker SHA256: `720068285028d1afe4020d79da7feabffe1363c32a57c481b5511879d0f83689`.
+
+The build used a target folder outside the checkout and remapped the checkout, user profile and target paths, as 1.7.1 did. The extracted NSIS payload matched compiled binaries, allowing only Tauri's exact bundle marker. All 14 notice resources and relative links passed; no duplicate destinations or local build paths were found. The package is signed with the same updater key as 1.3.0 through 1.7.1. The actual updater accepted the final signed package and rejected tampering, a mismatched version and a missing signature, and did not offer an older version. Updater signatures are separate from Windows Authenticode signing.
+
+## Exact packaged native smoke
+
+The app extracted from the final installer ran with its own data folder and an isolated WebView2 profile. It opened its window and responded, and its main window title was `ProjectPane 1.8.0 · 2026-12-09`. It created its data folders and log, and closed normally with exit code 0. No ProjectPane or WebView2 process remained 1.2 s after closing, and the log recorded no errors. The installed application and the user's data were not used. This smoke does not open folders, sort, type or copy anything; those changes are covered by the automated tests below, and the desktop checks that were not done are listed under "Not done".
 
 ## Automated checks
 
@@ -30,7 +44,7 @@ The NTFS case of the archive fix, where the download mark is kept, is covered by
 
 Everything under this heading is 하지 않음 and is the owner's desktop checklist. None of it was run before this record was written.
 
-- 하지 않음: building the installer and using it for 10 minutes in four panes. It would count the processes by `CommandLine` (4 read helpers and 1 watch helper) and sum their private memory beside the earlier record in `docs/validation.md`. The installed-app smoke was not run with a 1.8.0 build.
+- 하지 않음: installing the 1.8.0 package and using it for 10 minutes in four panes. It would count the processes by `CommandLine` (4 read helpers and 1 watch helper) and sum their private memory beside the earlier record in `docs/validation.md`. The installed-app smoke was not run with the 1.8.0 package; only the exact packaged native smoke above was run.
 - 하지 않음: icons in the desktop app. To check: scrolling a folder with many file types such as `C:\Windows\System32` stays smooth and the icons fill in, and the edges of icons that have an alpha channel look clean.
 - 하지 않음: column-title sorting in the desktop app's WebView2 (the ▲/▼ arrows) and a screen reader reading the sort state from the title buttons, jump typing in a real folder, and focus returning to the Settings button when the Settings dialog closes.
 - 하지 않음: the idle CPU of the WebView over 5 minutes, compared with 1.7.0. The changelog therefore makes no claim about how much lower it is.
@@ -42,7 +56,7 @@ Everything under this heading is 하지 않음 and is the owner's desktop checkl
 - 하지 않음: the stage-2 desktop checklist that was carried forward (the desktop checks of the [1.7.0 record](release-1.7.0-validation.md) and the hands-on checks of the [1.6.1 record](release-1.6.1-validation.md)).
 - 하지 않음: the respawn measurement that decides the spare folder-reading helper process (planned for 1.7.0 and still held). It is held, not part of this release.
 - 하지 않음: ZIP creation and extraction in a real FAT32 or exFAT destination (the native tests used WSL only), and pasting a downloaded file into a WSL folder in the desktop app.
-- 하지 않음: clean-machine install, upgrading an installed app through the updater, signing, memory and performance measurements of the installed app, and Windows 11.
+- 하지 않음: clean-machine install, upgrading an installed app through the updater, memory and performance measurements of the installed app, and Windows 11.
 
 ## Deferred to a later release
 
