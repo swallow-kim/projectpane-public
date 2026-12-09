@@ -90,15 +90,15 @@ test('an existing dialog error retranslates without retrying or changing the typ
   await expect(dialog).not.toBeVisible();
 });
 
-test('external cut failure remains understandable when the language changes', async ({ page }) => {
+test('a clipboard that changed before reading remains understandable when the language changes', async ({ page }) => {
   await installOperations(page); await english(page);
   await list(page).getByRole('option').first().click();
   await page.evaluate(() => Reflect.set(window, 'p4RejectExternal', true));
   await list(page).press('Control+v');
-  const message = page.getByRole('alert').filter({ hasText: 'External cut is not supported' });
+  const message = page.getByRole('alert').filter({ hasText: 'The Windows clipboard changed, so nothing was pasted' });
   await expect(message).toBeVisible();
   await externalLanguage(page, 'ko');
-  await expect(page.getByRole('alert').filter({ hasText: '외부 잘라내기는 지원하지 않으므로' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'Windows 클립보드가 바뀌어 붙여넣지 않았습니다' })).toBeVisible();
   await externalLanguage(page, 'en');
   await expect(message).toBeVisible();
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(1);

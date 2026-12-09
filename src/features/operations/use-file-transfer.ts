@@ -35,6 +35,8 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   // The copy capture owned by the clipboard record (a copy's items or a cut's copy fallback).
   const copyCapture = useRef<string | null>(null);
   const heldCapture = useRef<string | null>(null);
+  // The marker of the last cut whose move was accepted; Windows may still hold it.
+  const movedMarker = useRef<string | null>(null);
   const copyCount = useRef(0);
   const dispatchUncertain = useRef(false);
   const startCopy = async (id: string, destination: string) => {
@@ -95,22 +97,32 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     copyCapture.current = copyId; recordRef.current = record; setClipboard(record);
   };
   const readSequence = () => readClipboardState().then(state => state.sequence, () => null);
-  const clipboardChanged = () => setError(() => t('선택 항목을 모으는 동안 Windows 클립보드가 바뀌어 취소했습니다. 다시 시도하세요.', 'The Windows clipboard changed while the items were being collected, so this was cancelled. Try again.'));
+  // Reads the clipboard number again, still before any write, and returns the number a record
+  // that Windows did not take is matched against. Without a usable number the captures are discarded.
+  const baseline = async (before: number | null, epoch: number, captures: readonly string[]) => {
+    const current = await readSequence();
+    const changed = before !== null && current !== before;
+    const sequence = before ?? current;
+    if (changed || sequence === null || epoch !== generation.current) {
+      for (const id of captures) await discardCopyCapture(id).catch(() => {});
+      if (epoch === generation.current) setError(() => changed
+        ? t('선택 항목을 모으는 동안 Windows 클립보드가 바뀌어 취소했습니다. 다시 시도하세요.', 'The Windows clipboard changed while the items were being collected, so this was cancelled. Try again.')
+        : t('Windows 클립보드를 읽을 수 없어 복사·잘라내기를 취소했습니다. 잠시 후 다시 시도하세요.', 'The Windows clipboard could not be read, so the copy or cut was cancelled. Try again shortly.'));
+      return null;
+    }
+    return sequence;
+  };
   const copy = async (selection: OperationSelection) => {
     if (!begin()) return;
     const epoch = generation.current;
     try {
-      const sequenceBefore = await readSequence();
+      const firstSequence = await readSequence();
       if (epoch !== generation.current) return;
       setStage('선택 항목 수집');
       const result = await stageCopy(selection, () => epoch === generation.current);
       if (epoch !== generation.current) { await discardCopyCapture(result.id); return; }
-      if (sequenceBefore !== null && await readSequence() !== sequenceBefore) {
-        await discardCopyCapture(result.id).catch(() => {});
-        if (epoch === generation.current) clipboardChanged();
-        return;
-      }
-      if (epoch !== generation.current) { await discardCopyCapture(result.id); return; }
+      const sequenceBefore = await baseline(firstSequence, epoch, [result.id]);
+      if (sequenceBefore === null) return;
       copyCount.current = result.count;
       const marker = newClipboardMarker();
       const transfer = { token: result.id, mode: 'copy' as const, count: result.count };
@@ -120,7 +132,6 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         const sequence = await publishCopyCapture(result.id, marker);
         if (epoch !== generation.current || recordRef.current?.marker !== marker) return;
         keepRecord({ transfer, marker, windows: { kind: 'written', sequence } }, result.id);
-        setNotice(() => t('복사했습니다 · 앱과 탐색기에서 붙여넣을 수 있습니다', 'Copied · Paste in the app or in File Explorer'));
       } catch {
         if (epoch !== generation.current || recordRef.current?.marker !== marker) return;
         setError(() => t('앱 안에서는 붙여넣을 수 있지만 Windows 클립보드에 올리지 못했습니다. 다른 프로그램이 클립보드를 쓰는 중일 수 있습니다. 탐색기에 붙여넣으려면 다시 복사하세요.', 'You can paste inside the app, but the items could not be put on the Windows clipboard. Another program may be using the clipboard. Copy again to paste in File Explorer.'));
@@ -155,7 +166,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     if (!begin()) return;
     const epoch = generation.current;
     try {
-      const sequenceBefore = await readSequence();
+      const firstSequence = await readSequence();
       if (epoch !== generation.current) return;
       setStage('선택 항목 수집');
       const collected = await collectMove(selection, epoch);
@@ -163,6 +174,8 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       if (collected.kind === 'fallback') {
         // The switch to copy leaves the Windows clipboard alone.
         const { copied, failure } = collected;
+        const sequenceBefore = await baseline(firstSequence, epoch, [copied.id]);
+        if (sequenceBefore === null) return;
         copyCount.current = copied.count;
         const transfer = { token: copied.id, mode: 'copy' as const, count: copied.count };
         keepRecord({ transfer, marker: newClipboardMarker(), windows: { kind: 'not_written', sequenceBefore } }, copied.id);
@@ -170,12 +183,8 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         return;
       }
       const { result, copyFallback } = collected;
-      if (sequenceBefore !== null && await readSequence() !== sequenceBefore) {
-        if (copyFallback) await discardCopyCapture(copyFallback.token).catch(() => {});
-        if (epoch === generation.current) clipboardChanged();
-        return;
-      }
-      if (epoch !== generation.current) { if (copyFallback) await discardCopyCapture(copyFallback.token).catch(() => {}); return; }
+      const sequenceBefore = await baseline(firstSequence, epoch, copyFallback ? [copyFallback.token] : []);
+      if (sequenceBefore === null) return;
       const marker = newClipboardMarker();
       const base = { transfer: result, ...(copyFallback ? { copyFallback } : {}), marker };
       keepRecord({ ...base, windows: { kind: 'not_written', sequenceBefore } }, copyFallback?.token ?? null);
@@ -184,7 +193,6 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         const sequence = await markCutClipboard(marker);
         if (epoch !== generation.current || recordRef.current?.marker !== marker) return;
         keepRecord({ ...base, windows: { kind: 'written', sequence } }, copyFallback?.token ?? null);
-        setNotice(() => t('잘라냈습니다 · ProjectPane 안에서만 붙여넣을 수 있습니다. 탐색기로 보내려면 복사하세요.', 'Cut · You can paste only inside ProjectPane. To send the items to File Explorer, copy them instead.'));
       } catch {
         if (epoch !== generation.current || recordRef.current?.marker !== marker) return;
         setError(() => t('잘라냈습니다 · ProjectPane 안에서만 붙여넣을 수 있습니다. Windows 클립보드를 바꾸지 못해 탐색기에서는 이전 내용이 붙여넣어질 수 있습니다.', 'Cut · You can paste only inside ProjectPane. The Windows clipboard could not be changed, so File Explorer may paste its earlier contents.'));
@@ -288,6 +296,8 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       if (epoch !== generation.current) return;
       const record = recordRef.current;
       const source = choosePasteSource(record, state);
+      // A record Windows no longer matches is not offered again.
+      if (record && source !== 'record' && source !== 'cut_expired') dropRecord();
       if (source === 'record' && record) {
         if (record.transfer.mode === 'move') open({ kind: 'move', root, selection: null, transfer: record.transfer, copyFallback: record.copyFallback });
         else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root); }
@@ -304,13 +314,15 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
           open({ kind: 'copy', root, destination: root, selection: null, transfer: { token: result.id, mode: 'copy', count: result.count },
             copyFallbackReason: t('다른 프로그램에서 잘라낸 항목입니다. ProjectPane은 다른 프로그램의 항목을 옮기지 않고 복사만 합니다. 원본은 그대로 남습니다. 대상 폴더를 확인한 뒤 복사를 누르세요.', "These items were cut in another program. ProjectPane does not move another program's items; it only copies them. The originals will remain. Check the destination folder, then click Copy.") });
         }
+      } else if (source === 'stale_marker' && state?.marker && state.marker === movedMarker.current) {
+        setError(() => t('잘라낸 항목은 이미 옮겼습니다. 다시 붙여넣으려면 새로 복사하거나 잘라내세요.', 'The cut items were already moved. Copy or cut again to paste them.'));
       } else setError(() => source === 'stale_marker' ? t('잘라낸 항목은 비우거나 프로젝트를 바꾸거나 앱을 다시 시작하면 사라집니다. 다시 잘라내세요.', 'Cut items are dropped when you clear them, switch projects or restart the app. Cut them again.')
         : source === 'nothing' ? t('Windows 클립보드에 붙여넣을 파일이나 폴더가 없습니다.', 'The Windows clipboard holds no files or folders to paste.')
         : source === 'unsupported' ? t('원본 프로그램이 바로 가기 만들기로 올린 항목은 붙여넣을 수 없습니다. 원본 프로그램에서 복사한 뒤 다시 붙여넣으세요.', 'Items offered for creating shortcuts cannot be pasted. Copy them in the original program, then paste again.')
         : t('Windows 클립보드를 읽을 수 없어 붙여넣지 않았습니다. 잠시 후 다시 시도하세요.', 'The Windows clipboard could not be read, so nothing was pasted. Try again shortly.'));
     } catch (error) {
       if (epoch === generation.current) setError(stageRef.current === 'Windows 클립보드 읽기' && toFaultCode(error) === 'invalid_request'
-        ? () => t("Windows 클립보드 읽기: 외부 잘라내기는 지원하지 않으므로 복사를 사용하세요. 파일을 선택하고 Ctrl+C로 다시 복사하세요.", "Reading Windows clipboard: External cut is not supported. Select the files and copy them again with Ctrl+C.")
+        ? () => t("Windows 클립보드가 바뀌어 붙여넣지 않았습니다. 다시 시도하세요.", "The Windows clipboard changed, so nothing was pasted. Try again.")
         : copyFailure(error));
     } finally {
       finish();
@@ -347,7 +359,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     paste: (root: string, legacy = false) => { void paste(root, legacy); },
     submitted: (draft: FileActionDraft) => {
       if (['copy', 'move', 'recycle', 'delete'].includes(draft.kind)) setCopyRevision(value => value + 1);
-      if (draft.transfer?.mode === 'move' && recordRef.current?.transfer.token === draft.transfer.token) dropRecord();
+      if (draft.transfer?.mode === 'move' && recordRef.current?.transfer.token === draft.transfer.token) { movedMarker.current = recordRef.current.marker; dropRecord(); }
     },
     beginDrag: (selection: OperationSelection) => {
       if (pending.current) return null;

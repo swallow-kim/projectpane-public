@@ -16,7 +16,7 @@ test('reveal and copy keep a validated selection; paste validates and submits di
   await expect(page.locator('.transfer-status')).toContainText('탐색기에 선택 항목 표시를 요청했습니다');
   await list(page).press('Control+c');
   await expect.poll(async () => calls(page, 'publish_copy_capture')).toHaveLength(1);
-  await expect(page.locator('.transfer-status')).toContainText('복사했습니다 · 앱과 탐색기에서 붙여넣을 수 있습니다');
+  await expect(page.locator('.transfer-status')).toContainText('복사 1개 · Ctrl+V로 붙여넣기');
   const exports = await calls(page, 'export_to_explorer');
   expect(exports.map(call => (call.args as { action: string }).action)).toEqual(['reveal']);
   expect(await calls(page, 'export_copy_capture')).toHaveLength(0);
@@ -48,8 +48,7 @@ test('native drop routes physical coordinates only to a ready list and submits o
 test('unsupported clipboard and IME input cannot submit files', async ({ page }) => {
   await page.evaluate(() => Reflect.set(window, 'p4RejectExternal', true));
   await list(page).press('Control+v');
-  await expect(page.getByRole('alert')).toContainText('Windows 클립보드 읽기');
-  await expect(page.getByRole('alert')).toContainText('외부 잘라내기는 지원하지 않으므로 복사를 사용하세요');
+  await expect(page.getByRole('alert')).toContainText('Windows 클립보드가 바뀌어 붙여넣지 않았습니다');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await list(page).dispatchEvent('keydown', { key: 'v', ctrlKey: true, shiftKey: true, isComposing: true, keyCode: 229 });
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(1);

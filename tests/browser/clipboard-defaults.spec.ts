@@ -26,6 +26,7 @@ test('paste reads Windows after another program changed the clipboard', async ({
   await page.evaluate(() => { Reflect.set(window, 'p4ClipboardSequence', 99); Reflect.set(window, 'p4ClipboardMarker', null); });
   await list(page).press('Control+v');
   await expect.poll(async () => calls(page, 'capture_copy_clipboard')).toHaveLength(1);
+  await expect(page.locator('.transfer-status')).not.toContainText('복사 1개');
 });
 test('a cut puts only a marker on Windows and pastes as a move inside the app', async ({ page }) => {
   await list(page).press('Control+x');
@@ -59,6 +60,29 @@ test('Windows write failure keeps an app-only copy with a warning', async ({ pag
   await list(page).press('Control+c');
   await expect(page.getByRole('alert')).toContainText('Windows 클립보드에 올리지 못했습니다');
   await expect(page.locator('.transfer-status')).toContainText('앱 안에서만 Ctrl+V');
+  await list(page).press('Control+v');
+  await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
+  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
+});
+test('a copy is cancelled when the clipboard cannot be read before or after collecting', async ({ page }) => {
+  await page.evaluate(() => { Reflect.set(window, 'p4ClipboardUnreadable', true); Reflect.set(window, 'p4PublishError', 'resource_limit'); });
+  await list(page).press('Control+c');
+  await expect(page.getByRole('alert')).toContainText('Windows 클립보드를 읽을 수 없어 복사·잘라내기를 취소했습니다');
+  expect(await calls(page, 'publish_copy_capture')).toHaveLength(0);
+  await expect(page.locator('.transfer-status')).not.toContainText('복사 1개');
+  await list(page).press('Control+v');
+  await expect(page.getByRole('alert')).toContainText('Windows 클립보드를 읽을 수 없어 붙여넣지 않았습니다');
+  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
+  expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
+});
+test('a copy whose first clipboard read failed uses the read after collecting as its baseline', async ({ page }) => {
+  await page.evaluate(() => { Reflect.set(window, 'p4ClipboardUnreadable', true); Reflect.set(window, 'p4PublishError', 'resource_limit'); Reflect.set(window, 'p4HoldCopyCapture', true); });
+  await list(page).press('Control+c');
+  await expect.poll(async () => calls(page, 'seal_copy_capture')).toHaveLength(1);
+  await page.evaluate(() => { Reflect.set(window, 'p4ClipboardUnreadable', false); Reflect.get(window, 'p4Release')(); });
+  await expect(page.getByRole('alert')).toContainText('Windows 클립보드에 올리지 못했습니다');
+  await expect(page.locator('.transfer-status')).toContainText('앱 안에서만 Ctrl+V');
+  // The clipboard is unchanged since the second read, so the app record is pasted.
   await list(page).press('Control+v');
   await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);

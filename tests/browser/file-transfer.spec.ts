@@ -52,9 +52,9 @@ test('cut can discard a preview, then is consumed after one explicit submission'
   await dialog.getByRole('button', { name: '대상 확인', exact: true }).click();
   await dialog.getByRole('button', { name: '실행', exact: true }).click();
   await expect(page.locator('.transfer-status')).not.toContainText('잘라내기 1개');
-  // Windows still holds the consumed cut's marker, so nothing is pasted.
+  // Windows still holds the moved cut's marker, so nothing is pasted.
   await list(page, 2).press('Control+v');
-  await expect(page.getByRole('alert')).toContainText('다시 잘라내세요');
+  await expect(page.getByRole('alert')).toContainText('잘라낸 항목은 이미 옮겼습니다');
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('dialog', { name: '파일 복사', exact: true })).not.toBeVisible();
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
