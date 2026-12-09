@@ -24,8 +24,9 @@ const COPY_JOBS_EVENT: &str = "projectpane-copy-jobs";
 /// How often the watch target is polled.
 const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 /// How often the state is compared while an operation runs or the close
-/// sequence moves on its own.
-const OPERATION_INTERVAL: Duration = Duration::from_millis(100);
+/// sequence moves on its own: progress reaches the window at most four times
+/// a second.
+const OPERATION_INTERVAL: Duration = Duration::from_millis(250);
 /// How often the job list is compared while a copy or delete job runs.
 const COPY_JOB_INTERVAL: Duration = Duration::from_millis(500);
 /// A new watch target retries a busy watch service this often, this many
@@ -35,15 +36,18 @@ const WATCH_BUSY_ATTEMPTS: u32 = 40;
 
 /// Starts the watch poller and the operation and copy-job emitters.
 pub fn spawn(app: &AppHandle) {
-    let watch = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let owner = watch.state::<WatchOwner>();
-        let hub = watch.state::<WatchHub>();
-        poll_watch_target(&owner, &*hub, WATCH_INTERVAL, || {
-            let _ = watch.emit_to("main", WATCH_EVENT, ());
-        })
-        .await;
-    });
+    // The watch service and its owner are managed on Windows only.
+    if cfg!(windows) {
+        let watch = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let owner = watch.state::<WatchOwner>();
+            let hub = watch.state::<WatchHub>();
+            poll_watch_target(&owner, &*hub, WATCH_INTERVAL, || {
+                let _ = watch.emit_to("main", WATCH_EVENT, ());
+            })
+            .await;
+        });
+    }
     let operations = app.clone();
     tauri::async_runtime::spawn(async move {
         let Ok(service) = operations.state::<DesktopOperations>().service().await else {
@@ -491,6 +495,11 @@ mod tests {
         assert!(!changed(&mut last, b"one".to_vec()));
         assert!(changed(&mut last, b"two".to_vec()));
         assert!(!changed(&mut last, b"two".to_vec()));
+    }
+
+    #[test]
+    fn running_operation_progress_is_compared_four_times_a_second() {
+        assert_eq!(OPERATION_INTERVAL, Duration::from_millis(250));
     }
 
     #[test]
