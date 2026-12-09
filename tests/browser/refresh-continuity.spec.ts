@@ -247,7 +247,7 @@ for (const key of ['Shift+F10', 'ContextMenu']) test(`${key} during refresh keep
   await expect(pane.locator('.selection-status')).toHaveText('2개 선택');
   await expect(list.getByRole('option').nth(0)).toHaveAttribute('aria-selected', 'true');
   await expect(list.getByRole('option').nth(2)).toHaveAttribute('aria-selected', 'true');
-  await expect(menu.getByRole('menuitem', { name: '복사 담기', exact: true })).toBeEnabled();
+  await expect(menu.getByRole('menuitem', { name: '복사', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await release(page);
 });
@@ -275,7 +275,7 @@ test('a menu item chosen during refresh acts on its entry after rows are inserte
 
 test('a menu item whose entry vanished during refresh does not run and says so', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
-  await chooseDuringRefresh(page, pane, list, 1, '복사 담기');
+  await chooseDuringRefresh(page, pane, list, 1, '복사');
   await releaseWith(page, [['entry-0', '한글.txt'], ['entry-2', '파일-2.txt']]);
   await expect(pane.getByRole('alert').filter({ hasText: CHANGED })).toBeVisible();
   await expect(pane.locator('footer').getByText('실행 대기 중', { exact: false })).toHaveCount(0);
@@ -284,7 +284,7 @@ test('a menu item whose entry vanished during refresh does not run and says so',
 
 test('a menu item is dropped when the selection changes before the refresh finishes', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
-  await chooseDuringRefresh(page, pane, list, 1, '복사 담기');
+  await chooseDuringRefresh(page, pane, list, 1, '복사');
   await list.getByRole('option').nth(2).click();
   await release(page);
   await expect(pane.getByRole('alert').filter({ hasText: CHANGED })).toBeVisible();
@@ -356,7 +356,7 @@ test('the menu Open item chosen during refresh shows the entry name and opens it
 
 test('cancelling the refresh drops a waiting menu item and says why', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
-  await chooseDuringRefresh(page, pane, list, 1, '복사 담기');
+  await chooseDuringRefresh(page, pane, list, 1, '복사');
   await pane.getByRole('button', { name: '취소', exact: true }).click();
   await expect(pane.getByRole('alert').filter({ hasText: UNSETTLED })).toBeVisible();
   await expect(pane.locator('footer').getByText('실행 대기 중', { exact: false })).toHaveCount(0);
@@ -378,13 +378,13 @@ test('the Opening status stays for 1.5 seconds after a quick launch and then cle
 
 test('a menu action run at once clears the alert of an earlier action that was not run', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
-  await chooseDuringRefresh(page, pane, list, 1, '복사 담기');
+  await chooseDuringRefresh(page, pane, list, 1, '복사');
   await releaseWith(page, [['entry-0', '한글.txt'], ['entry-2', '파일-2.txt']]);
   const alert = pane.getByRole('alert').filter({ hasText: CHANGED });
   await expect(alert).toBeVisible();
   await expect(list).toHaveAttribute('aria-busy', 'false');
   await list.getByRole('option').nth(1).click({ button: 'right' });
-  await page.getByRole('menu', { name: '파일 작업 메뉴', exact: true }).getByRole('menuitem', { name: 'Windows에 복사', exact: true }).click();
+  await page.getByRole('menu', { name: '파일 작업 메뉴', exact: true }).getByRole('menuitem', { name: '복사', exact: true }).click();
   await expect(alert).toHaveCount(0);
 });
 

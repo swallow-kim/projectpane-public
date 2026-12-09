@@ -4,14 +4,14 @@ import type { FileMenuAction } from './FileContextMenu';
 
 /** What the menu knows about the focused row. */
 export type PaneMenuEntry = { readonly name: string; readonly kind: Entry['kind']; readonly selected: boolean };
-export type NativeMenuAction = 'reveal' | 'properties' | 'clipboard' | 'absolute_path' | 'relative_path' | 'system-paste';
+export type NativeMenuAction = 'reveal' | 'properties' | 'absolute_path' | 'relative_path';
 export type PaneMenuContext = {
   /** How many rows are selected; none means the folder's empty space. */
   readonly selected: number;
   readonly focused?: PaneMenuEntry;
   /** Items stay enabled over retained rows; the list runs a chosen item after the swap. */
   readonly steady: boolean;
-  readonly transfer: { readonly available: boolean; readonly busy: boolean; readonly clipboard: boolean };
+  readonly transfer: { readonly available: boolean; readonly busy: boolean };
   readonly path: string;
   readonly projectRoot?: string;
   readonly recycleEligible: boolean;
@@ -29,7 +29,7 @@ export type PaneMenuContext = {
 };
 
 // What the menu of the folder's empty space keeps.
-const EMPTY_SPACE = new Set(['other', 'paste', 'windows-paste', 'new-folder', 'refresh']);
+const EMPTY_SPACE = new Set(['other', 'paste', 'new-folder', 'refresh']);
 const ARCHIVE = /\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i;
 const ELEVATABLE = /\.(exe|bat|cmd|msi)$/i;
 // Shell actions and path copies take at most this many items at once.
@@ -59,12 +59,10 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     { id: 'windows-menu', group: 'open', label: t("Windows 메뉴", "Windows menu"),
       description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly."),
       disabled: !steady || transfer.busy || nativeLimit, run: at => run.windowsMenu(at) },
-    { id: 'copy', group: 'clipboard', label: t("복사 담기", "Copy"), disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('copy') },
-    { id: 'cut', group: 'clipboard', label: t("잘라내기", "Cut"), disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('move') },
-    { id: 'paste', group: 'clipboard', label: t("앱에 붙여넣기", "Paste in app"), disabled: !steady || !transfer.clipboard || transfer.busy, run: () => run.transfer('paste') },
-    { id: 'windows-copy', group: 'clipboard', label: t("Windows에 복사", "Copy to Windows clipboard"), disabled: !steady || !selected, run: () => run.native('clipboard') },
-    { id: 'windows-paste', group: 'clipboard', label: t("Windows에서 붙여넣기", "Paste from Windows clipboard"), disabled: !steady, run: () => run.native('system-paste') },
-    { id: 'absolute-path', group: 'clipboard', label: t("절대경로 복사", "Copy absolute path"),
+    { id: 'copy', group: 'clipboard', label: t("복사", "Copy"), shortcut: 'Ctrl+C', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('copy') },
+    { id: 'cut', group: 'clipboard', label: t("잘라내기", "Cut"), shortcut: 'Ctrl+X', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('move') },
+    { id: 'paste', group: 'clipboard', label: t("붙여넣기", "Paste"), shortcut: 'Ctrl+V', disabled: !steady || !transfer.available || transfer.busy, run: () => run.transfer('paste') },
+    { id: 'absolute-path', group: 'clipboard', label: t("절대경로 복사", "Copy absolute path"), shortcut: 'Ctrl+Shift+C',
       description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."),
       disabled: !steady || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('absolute_path') },
     { id: 'relative-path', group: 'clipboard',

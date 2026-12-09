@@ -47,7 +47,7 @@ test('right-click a selected row preserves multi-selection for internal copy', a
   await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('menuitem', { name: '이름 변경', exact: true })).toBeDisabled();
   await expect(page.getByRole('menuitem', { name: '연결 프로그램…', exact: true })).toHaveCount(0);
-  await page.getByRole('menuitem', { name: '복사 담기', exact: true }).click();
+  await page.getByRole('menuitem', { name: '복사', exact: true }).click();
   await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p4Calls').filter((call: { command: string }) => call.command === 'append_copy_capture').at(-1)?.args.request.selection.entryIds)).toEqual(['entry-0', 'entry-1']);
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
@@ -55,8 +55,8 @@ test('keyboard menu supports navigation, escape and focus restoration', async ({
   await list(page).focus(); await page.keyboard.press('Shift+F10');
   await expect(page.getByRole('menu')).toBeVisible();
   await expect(page.getByRole('menuitem', { name: '열기', exact: true })).toBeFocused();
-  // "Paste in app" is disabled without app clipboard contents and is skipped.
-  for (const name of ['연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴', '복사 담기', '잘라내기', 'Windows에 복사', 'Windows에서 붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)', '이름 변경']) {
+  // Paste stays enabled without an app record: it can paste from Windows.
+  for (const name of ['연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴', '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)', '이름 변경']) {
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitem', { name, exact: true })).toBeFocused();
   }
@@ -72,17 +72,26 @@ test('the file menu shows its five groups in order with four separators', async 
   await list(page).getByRole('option').first().click({ button: 'right' });
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(4);
   expect(await labels(page)).toEqual(['열기', '연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴',
-    '복사 담기', '잘라내기', '앱에 붙여넣기', 'Windows에 복사', 'Windows에서 붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)',
+    '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)',
     '이름 변경', '휴지통으로 이동', '영구 삭제', '압축하기…', '새 폴더', 'Windows 속성', '새로 고침']);
   // Not an executable: no "Run as administrator".
   await expect(page.getByRole('menuitem', { name: '관리자 권한으로 실행', exact: true })).toHaveCount(0);
 });
 
-test('the empty-space menu has four items', async ({ page }) => {
+test('the menu offers one copy, cut and paste', async ({ page }) => {
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await expect(fileMenu(page)).toBeVisible();
+  for (const name of ['복사', '잘라내기', '붙여넣기']) await expect(fileMenu(page).getByRole('menuitem', { name, exact: true })).toBeEnabled();
+  for (const name of ['복사 담기', '앱에 붙여넣기', 'Windows에 복사', 'Windows에서 붙여넣기']) await expect(fileMenu(page).getByRole('menuitem', { name, exact: true })).toHaveCount(0);
+  const shortcuts = await fileMenu(page).locator(':scope > [role="menuitem"]').evaluateAll(items => Object.fromEntries(items.map(item => [item.querySelector('span')?.textContent, item.querySelector('kbd')?.textContent ?? null])));
+  expect([shortcuts['복사'], shortcuts['잘라내기'], shortcuts['붙여넣기'], shortcuts['절대경로 복사']]).toEqual(['Ctrl+C', 'Ctrl+X', 'Ctrl+V', 'Ctrl+Shift+C']);
+});
+
+test('the empty-space menu has three items', async ({ page }) => {
   await list(page).getByRole('option').first().click();
   await list(page).dispatchEvent('contextmenu', { clientX: 200, clientY: 400 });
   await expect(fileMenu(page)).toBeVisible();
-  expect(await labels(page)).toEqual(['앱에 붙여넣기', 'Windows에서 붙여넣기', '새 폴더', '새로 고침']);
+  expect(await labels(page)).toEqual(['붙여넣기', '새 폴더', '새로 고침']);
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(2);
   await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
 });
@@ -128,7 +137,7 @@ test('the empty-space menu offers the folder background commands', async ({ page
   await registerStaticVerbs(page, { background: [{ id: 'background|terminal', label: '터미널에서 열기' }] });
   await list(page).dispatchEvent('contextmenu', { clientX: 200, clientY: 400 });
   await expect(fileMenu(page).getByRole('menuitem', { name: '다른 명령', exact: true })).toBeVisible();
-  expect(await labels(page)).toEqual(['다른 명령', '앱에 붙여넣기', 'Windows에서 붙여넣기', '새 폴더', '새로 고침']);
+  expect(await labels(page)).toEqual(['다른 명령', '붙여넣기', '새 폴더', '새로 고침']);
   await fileMenu(page).getByRole('menuitem', { name: '다른 명령', exact: true }).click();
   await page.getByRole('menuitem', { name: '터미널에서 열기', exact: true }).click();
   await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);

@@ -210,10 +210,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     const selection = captureSelection();
     if (selection) { if (action === 'copy') transfer?.copy(selection); else transfer?.cut(selection); }
   };
-  const nativeAction = (action: 'reveal' | 'properties' | 'context_menu' | 'clipboard' | 'absolute_path' | 'relative_path' | 'paste' | 'system-paste') => {
+  const nativeAction = (action: 'reveal' | 'properties' | 'absolute_path' | 'relative_path') => {
     if (!filesReady || composition.current) return;
-    if (action === 'clipboard') { transferAction('copy'); return; }
-    if (action === 'paste' || action === 'system-paste') { transferAction('paste'); return; }
     const selection = captureSelection();
     if (selection) transfer?.exportNative(selection, action, action === 'relative_path' ? projectRoot ?? location.path : null);
   };
@@ -355,7 +353,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       <ViewToolbar ref={viewToolbar} key={`${nav.generation}/view/${tab.id}/${location.path}`} pane={pane} view={tab.view} disabled={!canNavigate} change={nav.changeView}
         returnToList={() => content.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus({ preventScroll: true })} />
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
-        transferEnabled={Boolean(transfer) && !transfer?.busy} canPaste={Boolean(transfer?.clipboard)} transfer={transferAction} />}
+        transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}
       </div>
       {/* Notices are drawn over the list so they never move its rows. */}
       <div className="pane-list">
@@ -366,7 +364,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
         typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({
           selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
-          transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy), clipboard: Boolean(transfer?.clipboard) },
+          transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           staticVerbs: verbKey === null ? undefined : cachedStaticVerbs(verbKey),
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },

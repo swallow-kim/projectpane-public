@@ -101,7 +101,7 @@ test('Escape clears an internal cut without reading or changing the Windows clip
   await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
   await list(page).press('Escape');
   await expect(page.locator('.transfer-status')).toContainText('복사·잘라내기 기록을 비웠습니다');
-  await expect(page.getByRole('button', { name: '앱에 붙여넣기', exact: true }).first()).toBeDisabled();
+  await expect(page.locator('.transfer-status')).not.toContainText('잘라내기 1개');
   expect(await calls(page, 'export_copy_capture')).toHaveLength(0);
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);

@@ -4,7 +4,7 @@ import { findMenuAction, type FileMenuAction } from './FileContextMenu';
 
 const context = (overrides: Partial<PaneMenuContext> = {}): PaneMenuContext => ({
   selected: 1, focused: { name: 'a.txt', kind: 'file', selected: true }, steady: true,
-  transfer: { available: true, busy: false, clipboard: false }, path: 'C:\\Work', recycleEligible: true,
+  transfer: { available: true, busy: false }, path: 'C:\\Work', recycleEligible: true,
   run: { open: vi.fn(), native: vi.fn(), windowsMenu: vi.fn(), transfer: vi.fn(), file: vi.fn(), staticVerb: vi.fn(), refresh: vi.fn() },
   ...overrides,
 });
@@ -33,7 +33,7 @@ describe('pane menu', () => {
   });
 
   it('the empty-space menu is short', () => {
-    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['앱에 붙여넣기', 'Windows에서 붙여넣기', '새 폴더', '새로 고침']);
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['붙여넣기', '새 폴더', '새로 고침']);
   });
 
   it('shortcuts keep their actions', () => {
@@ -87,7 +87,25 @@ describe('pane menu', () => {
 
   it('the empty-space menu offers the folder background commands first', () => {
     const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|terminal', label: 'Terminal' }] }));
-    expect(labels(actions)).toEqual(['다른 명령', '앱에 붙여넣기', 'Windows에서 붙여넣기', '새 폴더', '새로 고침']);
+    expect(labels(actions)).toEqual(['다른 명령', '붙여넣기', '새 폴더', '새로 고침']);
+  });
+
+  it('the clipboard group is copy, cut, paste and the two path copies', () => {
+    const ids = buildPaneMenu(context({ selected: 1 })).filter(item => item.group === 'clipboard').map(item => item.id);
+    expect(ids).toEqual(['copy', 'cut', 'paste', 'absolute-path', 'relative-path']);
+  });
+
+  it('empty space keeps paste and drops the Windows paste item', () => {
+    expect(buildPaneMenu(context({ selected: 0 })).map(item => item.id)).toEqual(['paste', 'new-folder', 'refresh']);
+  });
+
+  it('paste stays enabled without an app record', () => {
+    expect(buildPaneMenu(context({ selected: 0 })).find(item => item.id === 'paste')?.disabled).toBe(false);
+  });
+
+  it('clipboard items show their shortcuts', () => {
+    const byId = new Map(buildPaneMenu(context({ selected: 1 })).map(item => [item.id, item.shortcut]));
+    expect([byId.get('copy'), byId.get('cut'), byId.get('paste'), byId.get('absolute-path')]).toEqual(['Ctrl+C', 'Ctrl+X', 'Ctrl+V', 'Ctrl+Shift+C']);
   });
 
   it('every action has a unique id and a child is found by its id path', () => {

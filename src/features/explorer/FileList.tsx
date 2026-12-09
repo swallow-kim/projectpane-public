@@ -46,7 +46,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly onBack?: () => void;
   readonly eraseFilter?: () => boolean;
   readonly cancelTransfer?: () => boolean;
-  readonly nativeTransfer?: (action: 'clipboard' | 'paste') => void;
+  readonly nativeTransfer?: (action: 'absolute_path') => void;
   readonly beginPointerDrag?: (event: PointerEvent, entryId: string, started: () => void) => void;
   readonly menuActions?: readonly FileMenuAction[];
   readonly onSelectionPending?: (pending: boolean) => void;
@@ -299,7 +299,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
         if (event.altKey) return;
         if (!synthetic && transfer && !selection.pending && event.ctrlKey && event.shiftKey && !event.metaKey && ['c', 'v'].includes(event.key.toLowerCase())) {
           event.preventDefault(); event.stopPropagation();
-          if (!event.repeat) transfer(event.key.toLowerCase() === 'c' ? 'copy' : 'paste_legacy');
+          if (!event.repeat) { if (event.key.toLowerCase() === 'v') transfer('paste_legacy'); else nativeTransfer?.('absolute_path'); }
           return;
         }
         if (event.key === 'Escape' && selection.pending) { event.preventDefault(); event.stopPropagation(); selection.cancel(); return; }
@@ -310,11 +310,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           const key = event.key.toLowerCase();
           if (key === 'c' || key === 'x' || key === 'v') {
             event.preventDefault(); event.stopPropagation();
-            if (!event.repeat) {
-              if (key === 'x') transfer('move');
-              else if (nativeTransfer) nativeTransfer(key === 'c' ? 'clipboard' : 'paste');
-              else transfer(action[key]);
-            }
+            if (!event.repeat) transfer(action[key]);
             return;
           }
         }

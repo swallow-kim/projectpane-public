@@ -296,8 +296,9 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       if (epoch !== generation.current) return;
       const record = recordRef.current;
       const source = choosePasteSource(record, state);
-      // A record Windows no longer matches is not offered again.
-      if (record && source !== 'record' && source !== 'cut_expired') dropRecord();
+      // A record Windows no longer matches is not offered again. A failed read
+      // proves nothing about the clipboard, so the record is kept for the next try.
+      if (record && source !== 'record' && source !== 'cut_expired' && source !== 'unavailable') dropRecord();
       if (source === 'record' && record) {
         if (record.transfer.mode === 'move') open({ kind: 'move', root, selection: null, transfer: record.transfer, copyFallback: record.copyFallback });
         else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root); }

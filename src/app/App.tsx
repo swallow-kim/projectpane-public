@@ -308,8 +308,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       </div>
       <details className="app-help"><summary>{t("도움말", "Help")}</summary><div>
         <p>{t("라이선스·제3자 고지와 MPL 소스 안내: 앱 실행 파일 옆 licenses 폴더. 설치형 기본 위치는 %LOCALAPPDATA%\\ProjectPane\\licenses입니다.", "Licenses, third-party notices and MPL source information are in the licenses folder beside the app. The default installed location is %LOCALAPPDATA%\\ProjectPane\\licenses.")}</p>
-        <p>{t("Windows 복사/붙여넣기: Ctrl+C / V · 앱 안 잘라내기: Ctrl+X", "Windows copy/paste: Ctrl+C / V · Cut within the app: Ctrl+X")}</p>
-        <p>{t("앱 보관 복사/붙여넣기: Ctrl+Shift+C / V · 외부 끌기: 복사만", "In-app clipboard copy/paste: Ctrl+Shift+C / V · External drag: copy only")}</p>
+        <p>{t("복사·잘라내기·붙여넣기: Ctrl+C / X / V · 절대경로 복사: Ctrl+Shift+C · 잘라낸 항목은 앱 안에서만 붙여넣기 · 외부 끌기: 복사만", "Copy, cut, paste: Ctrl+C / X / V · Copy absolute path: Ctrl+Shift+C · Cut items paste only inside the app · External drag: copy only")}</p>
         <p>{t("WSL·네트워크는 복사, 파일 이동은 로컬 고정 드라이브를 지원합니다. 다른 드라이브의 폴더 이동은 로컬 NTFS의 일반 폴더에 한정합니다. 휴지통은 고정 드라이브의 파일과 폴더를 지원합니다.", "Copy is supported for WSL and network locations. File moves require local fixed drives. Cross-drive folder moves require regular folders on local NTFS drives. Recycling supports files and folders on fixed drives.")}</p>
         {!desktop && <p>{t("브라우저 합성 목록 시험 · 실제 파일 조회는 데스크톱 앱에서 실행하세요.", "Browser preview with synthetic files. Use the desktop app to browse actual files.")}</p>}
       </div></details>

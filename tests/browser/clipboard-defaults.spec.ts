@@ -94,6 +94,18 @@ test('an unreadable clipboard never pastes from the app record', async ({ page }
   await list(page).press('Control+v');
   await expect(page.getByRole('alert')).toContainText('Windows 클립보드를 읽을 수 없어 붙여넣지 않았습니다');
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
+  // A failed read keeps the record: once the clipboard reads again, it pastes from the record.
+  await page.evaluate(() => Reflect.set(window, 'p4ClipboardUnreadable', false));
+  await list(page).press('Control+v');
+  await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
+  expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
+});
+test('the toolbar paste button pastes from Windows without an app record', async ({ page }) => {
+  const paste = page.getByRole('region', { name: '패널 1', exact: true }).getByRole('button', { name: '붙여넣기', exact: true });
+  await expect(paste).toBeEnabled();
+  await expect(paste).toHaveAttribute('title', '붙여넣기 (Ctrl+V)');
+  await paste.click();
+  await expect.poll(async () => calls(page, 'capture_copy_clipboard')).toHaveLength(1);
 });
 test('an external cut pastes only after confirming a copy', async ({ page }) => {
   await page.evaluate(() => Reflect.set(window, 'p4ClipboardIntent', 'move'));

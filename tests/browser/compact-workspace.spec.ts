@@ -39,7 +39,7 @@ for (const width of [375, 768, 1280]) {
     await page.locator('.app-help > summary').focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('.app-help > div')).toBeVisible();
-    await expect(page.locator('.app-help')).toContainText('Windows 복사/붙여넣기');
+    await expect(page.locator('.app-help')).toContainText('복사·잘라내기·붙여넣기: Ctrl+C / X / V · 절대경로 복사: Ctrl+Shift+C');
   });
 }
 

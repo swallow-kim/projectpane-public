@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('copy remains available after navigation and submits once to the current destination without a dialog', async ({ page }, info) => {
-  await list(page).press('Control+Shift+c');
+  await list(page).press('Control+c');
   await expect(page.locator('.transfer-status')).toContainText('복사 1개 · Ctrl+V로 붙여넣기');
   const address = page.getByRole('textbox', { name: '패널 1 주소', exact: true });
   await address.fill('C:\\Destination'); await address.press('Enter');
@@ -30,7 +30,7 @@ test('copy remains available after navigation and submits once to the current de
   expect(await calls(page, 'prepare_operation')).toHaveLength(0);
   await expect(dialog).not.toBeVisible();
   await expect(page.locator('.transfer-status')).toContainText('복사 작업');
-  await expect(page.getByRole('button', { name: '앱에 붙여넣기', exact: true }).first()).toBeEnabled();
+  await expect(page.getByRole('button', { name: '붙여넣기', exact: true }).first()).toBeEnabled();
   await page.reload();
   await expect(page.locator('.transfer-status')).not.toContainText('복사 1개');
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
@@ -78,15 +78,15 @@ test('text fields and composition echoes never invoke clipboard file operations'
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
   expect(await calls(page, 'export_copy_capture')).toHaveLength(0);
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
-  await files.press('Control+Shift+c');
+  await files.press('Control+c');
   await expect(page.locator('.transfer-status')).toContainText('복사 1개 · Ctrl+V로 붙여넣기');
 });
 
 test('stale captured originals fail nonmodally without submitting', async ({ page }) => {
-  await list(page).press('Control+Shift+c');
+  await list(page).press('Control+c');
   await expect(page.locator('.transfer-status')).toContainText('복사 1개');
   await page.evaluate(() => Reflect.set(window, 'p4StaleTransfer', true));
-  await list(page).press('Control+Shift+v');
+  await list(page).press('Control+v');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('alert')).toContainText('선택한 항목이 바뀌었습니다');
