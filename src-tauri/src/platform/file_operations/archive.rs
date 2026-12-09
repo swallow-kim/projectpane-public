@@ -163,6 +163,13 @@ pub(super) fn execute(
         }
         marked.then(|| b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec())
     };
+    // A destination that cannot store named streams (a WSL folder, a FAT32 or
+    // exFAT drive) gets the results without the mark: writing the mark there
+    // would leave a `name:Zone.Identifier` side file instead of a stream.
+    let zone = match zone {
+        Some(zone) if super::stream_copy::has_named_streams(&parent)? => Some(zone),
+        _ => None,
+    };
     let entries = if extract {
         zip_directory::entries(&mut handles[0])?
     } else {
@@ -328,7 +335,8 @@ fn zone(path: &str) -> Result<Option<Vec<u8>>, Fault> {
 fn mark(path: &Path, zone: Option<&[u8]>) -> Result<(), Fault> {
     if let Some(zone) = zone {
         // Main file is held without delete sharing and every parent is pinned.
-        // Failure to preserve the zone is a failed extraction, never a fallback.
+        // The destination is known to store streams, so failure to preserve
+        // the zone is a failed extraction, never a fallback.
         let mut stream = OpenOptions::new()
             .write(true)
             .create_new(true)

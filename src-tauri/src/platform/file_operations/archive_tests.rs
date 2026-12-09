@@ -155,3 +155,141 @@ fn cancellation_before_archive_creation_and_output_inside_source_are_rejected() 
     );
     assert!(!root.join("cancel.zip").exists());
 }
+
+/// Deletes the WSL fixture folder when the test ends, pass or fail.
+struct RemoveOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        match fs::remove_dir_all(&self.0) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("could not remove {}: {error}", self.0.display())
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs PROJECTPANE_WSL_FIXTURE_PARENT"]
+fn wsl_destination_gets_archives_without_zone_side_files() {
+    let parent = std::env::var("PROJECTPANE_WSL_FIXTURE_PARENT")
+        .expect("set PROJECTPANE_WSL_FIXTURE_PARENT to a folder under \\\\wsl.localhost");
+    // A fresh child: creating it fails if the name is taken.
+    let child = Path::new(&parent).join(format!(
+        "projectpane-archive-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&child).unwrap();
+    let guard = RemoveOnDrop(child);
+    let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    // A marked download on NTFS: a zip with a folder, and a loose marked file.
+    let local = tempfile::tempdir().unwrap();
+    let root = local.path();
+    fs::create_dir_all(root.join("pack/inner")).unwrap();
+    fs::write(root.join("pack/a.txt"), b"alpha").unwrap();
+    fs::write(root.join("pack/inner/b.txt"), b"bravo").unwrap();
+    let made = run(
+        vec![source(&root.join("pack"))],
+        source(root),
+        "pack.zip",
+        false,
+    );
+    assert_eq!(made.status(), OperationStatus::Succeeded, "{made:?}");
+    let zip = root.join("pack.zip");
+    fs::write(format!("{}:Zone.Identifier", zip.display()), zone).unwrap();
+    fs::write(root.join("loose.txt"), b"loose").unwrap();
+    fs::write(
+        format!("{}:Zone.Identifier", root.join("loose.txt").display()),
+        zone,
+    )
+    .unwrap();
+
+    // Extracting the marked zip into WSL writes the files without the mark.
+    let extracted = run(vec![source(&zip)], source(&guard.0), "extracted", true);
+    assert_eq!(
+        extracted.status(),
+        OperationStatus::Succeeded,
+        "{extracted:?}"
+    );
+    assert_eq!(
+        fs::read(guard.0.join("extracted/pack/a.txt")).unwrap(),
+        b"alpha"
+    );
+    assert_eq!(
+        fs::read(guard.0.join("extracted/pack/inner/b.txt")).unwrap(),
+        b"bravo"
+    );
+
+    // Compressing a marked file into WSL writes the zip without the mark.
+    let compressed = run(
+        vec![source(&root.join("loose.txt"))],
+        source(&guard.0),
+        "loose.zip",
+        false,
+    );
+    assert_eq!(
+        compressed.status(),
+        OperationStatus::Succeeded,
+        "{compressed:?}"
+    );
+    assert!(guard.0.join("loose.zip").is_file());
+
+    // The destination holds the archive results and nothing else: no mark
+    // became a side file, whether named with `:` or with the U+F03A that
+    // stands in for it on a 9P share.
+    let mut names = Vec::new();
+    let mut folders = vec![guard.0.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            assert!(
+                !name.contains(':') && !name.contains('\u{F03A}'),
+                "side file {name:?} in {}",
+                folder.display()
+            );
+            let path = entry.path();
+            names.push(
+                path.strip_prefix(&guard.0)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "extracted",
+            "extracted/pack",
+            "extracted/pack/a.txt",
+            "extracted/pack/inner",
+            "extracted/pack/inner/b.txt",
+            "loose.zip",
+        ]
+    );
+
+    // The sources on NTFS keep their marks.
+    assert_eq!(
+        fs::read(format!("{}:Zone.Identifier", zip.display())).unwrap(),
+        zone
+    );
+    assert_eq!(
+        fs::read(format!(
+            "{}:Zone.Identifier",
+            root.join("loose.txt").display()
+        ))
+        .unwrap(),
+        zone
+    );
+}
