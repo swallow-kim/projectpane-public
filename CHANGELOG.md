@@ -1,5 +1,12 @@
 # 변경 내역
 
+## 1.10.0 — 2026-12-10
+
+- New setting "Apply folder changes item by item (experimental, local drives only)", off by default. When it is on and a pane shows a local folder that keeps changing, the pane applies only the created, renamed, removed and resized items to the list instead of reading the whole folder again. Selection, focus and scroll position are kept, and a change shows within 1 second while the pane is syncing.
+- A pane that falls back to a full read keeps the usual 3-second interval until a sync applies again. The pane reads the whole folder again, as in 1.9.0, when the change buffer overflows, the folder is on a network drive or is not tracked, tracking fails, more than 4,096 names or 1 MiB of names are waiting, more than 1,500 changes arrive at once, the list is at its entry limit, the watched folder itself is replaced or renamed, or a short (8.3) name cannot be matched.
+- A change that moves an item past the filter or the sort order (a rename out of the filter, a size change under size sorting) hides, shows or moves the row correctly.
+- Local drives only; with the setting off, or on a build other than Windows, behavior is unchanged from 1.9.0.
+
 ## 1.9.0 — 2026-12-10
 
 - Copy, Cut and Paste are now one set. Ctrl+C copies the selection to the app and to the Windows clipboard, so it also pastes in File Explorer. Ctrl+X cuts inside the app only: Windows gets a marker but no file list, so File Explorer cannot paste a cut, and the status line says so. The pane menu has Copy, Cut and Paste (plus the two path copies) in place of the five earlier clipboard items, and the toolbar has three buttons; Paste is always available.

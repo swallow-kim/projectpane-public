@@ -4,7 +4,7 @@
 
 Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝트별 폴더와 화면 구성을 저장하고 여러 폴더에서 기본 파일 작업을 수행합니다.
 
-현재 버전은 **1.9.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 2026-12-10 게시한 [1.9.0 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.9.0)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
+현재 소스 버전은 **1.10.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 1.10.0 릴리스를 게시하기 전까지 2026-12-10 게시한 [1.9.0 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.9.0)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
 
 ## 기능
 
@@ -19,6 +19,12 @@ Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝�
 - 업데이트 버튼과 시작 후 하루 한 번 확인. 설치형은 사용자 선택으로 다운로드·서명 검증·설치·재시작하며, ZIP은 다운로드 안내만 제공합니다.
 
 자세한 동작과 단축키는 [사용·복구 안내](docs/user-guide.md), 기능별 변경은 [변경 내역](CHANGELOG.md)을 참고하세요.
+
+## 1.10.0 폴더 변경을 바뀐 항목만 반영 (실험 기능)
+
+설정에 **폴더 변경을 바뀐 항목만 반영 (실험 기능, 로컬 드라이브만)**이 생겼으며 기본은 꺼짐입니다. 켜면 다운로드처럼 계속 바뀌는 로컬 폴더를 보는 패널이 폴더 전체를 다시 읽지 않고, 만들어지거나 이름이 바뀌거나 지워지거나 크기가 바뀐 항목만 목록에 반영합니다. 변경은 약 1초 안에 보이고 선택과 스크롤 위치는 그대로 유지됩니다. 수천 개가 한꺼번에 바뀌었거나, 네트워크 드라이브이거나, 폴더 이름이 바뀌었거나, 목록이 매우 크면 이전처럼 폴더를 다시 읽습니다. 설정을 끄면 1.9.0과 같게 동작합니다.
+
+[1.10.0 검증 기록](docs/release-1.10.0-validation.md)(자동 검사만 포함하며 데스크톱 점검은 하지 않음으로 적혀 있습니다).
 
 ## 1.9.0 복사·잘라내기·붙여넣기 한 벌
 
@@ -137,6 +143,6 @@ Windows 산출 경로는 src-tauri/target/release/bundle/nsis/입니다. 빌드�
 - [사용·복구 안내](docs/user-guide.md)
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
-- [의존성 목록](docs/dependency-licenses-1.9.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
+- [의존성 목록](docs/dependency-licenses-1.10.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
 ProjectPane 소유 코드·문서는 MIT입니다. 제3자 코드·아이콘·SDK·설치 도구에는 각각의 원래 조건이 적용됩니다.
