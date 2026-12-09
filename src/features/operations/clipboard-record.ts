@@ -1,0 +1,29 @@
+import type { TransferPreview } from '../../shared/operations';
+import type { ClipboardState } from './clipboard-client';
+
+export type WindowsWrite =
+  | { readonly kind: 'written'; readonly sequence: number }
+  | { readonly kind: 'not_written'; readonly sequenceBefore: number | null };
+export type ClipboardRecord = {
+  readonly transfer: TransferPreview;
+  readonly copyFallback?: TransferPreview;
+  readonly marker: string;
+  readonly windows: WindowsWrite;
+};
+export type PasteSource = 'record' | 'cut_expired' | 'stale_marker' | 'windows_copy' | 'windows_cut' | 'unsupported' | 'nothing' | 'unavailable';
+
+/** Decides whether a paste uses the app's own record or what Windows holds, from the record and the clipboard's current state. */
+export function choosePasteSource(record: ClipboardRecord | null, state: ClipboardState | null): PasteSource {
+  if (state === null) return 'unavailable';
+  if (record) {
+    // The clipboard number may advance after the app's own write, so only the marker is compared.
+    if (record.windows.kind === 'written' && state.marker === record.marker) return 'record';
+    if (record.windows.kind === 'not_written' && record.windows.sequenceBefore !== null && state.sequence === record.windows.sequenceBefore) return 'record';
+    if (record.transfer.mode === 'move') return 'cut_expired';
+  }
+  if (state.marker !== null && !state.files) return 'stale_marker';
+  if (!state.files) return 'nothing';
+  if (state.intent === 'move') return 'windows_cut';
+  if (state.intent === 'link') return 'unsupported';
+  return 'windows_copy';
+}
