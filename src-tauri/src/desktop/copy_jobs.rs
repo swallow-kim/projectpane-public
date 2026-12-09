@@ -36,6 +36,12 @@ pub enum ExportAction {
     Drag,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Publish {
+    id: String,
+    marker: String,
+}
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Export {
     id: String,
@@ -122,12 +128,14 @@ pub async fn discard_copy_capture(
 pub async fn capture_copy_clipboard(
     window: WebviewWindow,
     state: tauri::State<'_, DesktopOperations>,
+    accept_cut: Option<bool>,
 ) -> Result<Capture, Fault> {
     main_window(&window)?;
+    let accept_cut = accept_cut.unwrap_or(false);
     let jobs = ready(&state).await?;
     blocking(move || {
         let capture = jobs.begin_capture()?;
-        let result = explorer::visit_clipboard_paths(false, |path| {
+        let result = explorer::visit_clipboard_paths(accept_cut, |path| {
             jobs.append(&capture.id, vec![path]).map(|_| ())
         });
         match result {
@@ -222,6 +230,20 @@ pub async fn read_copy_job_outcomes(
     let jobs = copies(&state).await?;
     blocking(move || jobs.outcomes(&request.id, request.offset, request.limit, request.filter))
         .await
+}
+/// Puts a sealed capture's roots on the Windows clipboard as a copy tagged with
+/// `marker`. The capture stays; the number returned can still advance afterwards.
+#[tauri::command]
+pub async fn publish_copy_capture(
+    window: WebviewWindow,
+    state: tauri::State<'_, DesktopOperations>,
+    request: Publish,
+) -> Result<u32, Fault> {
+    main_window(&window)?;
+    let jobs = ready(&state).await?;
+    let Publish { id, marker } = request;
+    let paths = blocking(move || jobs.export_paths(&id)).await?;
+    blocking(move || explorer::clipboard::publish_copy(paths, &marker)).await
 }
 #[tauri::command]
 pub async fn export_copy_capture(

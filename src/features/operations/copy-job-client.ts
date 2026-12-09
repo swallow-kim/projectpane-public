@@ -22,7 +22,9 @@ const outcomeSchema = z.strictObject({ source: z.string().max(32768), destinatio
 const pageSchema = z.strictObject({ items: z.array(outcomeSchema).max(128), nextOffset: count, done: z.boolean(), failure: z.strictObject({ code: z.string() }).optional() });
 export type CopyOutcomePage = z.infer<typeof pageSchema>;
 async function call<T>(command: string, request: unknown, schema: z.ZodType<T>): Promise<T> {
-  const value: unknown = await invoke(command, request === undefined ? {} : { request });
+  return checked(await invoke(command, request === undefined ? {} : { request }), schema);
+}
+function checked<T>(value: unknown, schema: z.ZodType<T>): T {
   const result = schema.safeParse(value);
   if (!result.success || new TextEncoder().encode(JSON.stringify(value)).byteLength >= 256 * 1024) throw new IpcFault('protocol_error');
   return result.data;
@@ -63,8 +65,9 @@ export async function stageCopy(source: OperationSelection | readonly string[], 
     return sealed;
   } catch (error) { await discardCopyCapture(capture.id).catch(() => {}); throw error; }
 }
-export async function captureCopyClipboard() {
-  const capture = await call('capture_copy_clipboard', undefined, captureSchema);
+/** Captures the files on the Windows clipboard; a cut is taken only when `acceptCut` says this app asked for it. */
+export async function captureCopyClipboard(acceptCut = false) {
+  const capture = checked(await invoke('capture_copy_clipboard', { acceptCut }), captureSchema);
   if (!capture.sealed || !capture.count) throw new IpcFault('protocol_error');
   return capture;
 }

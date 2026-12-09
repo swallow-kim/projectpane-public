@@ -6,7 +6,7 @@ const readJson = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url
 const config = readJson('../src-tauri/tauri.conf.json');
 const p2Commands = [
   'list_archive_tools', 'launch_archive_tool', 'startup_config', 'start_listing', 'read_listing', 'cancel_listing',
-  'set_listing_view', 'locate_entry', 'find_entry', 'activate_entry', 'export_to_explorer', 'import_from_explorer', 'clipboard_sequence',
+  'set_listing_view', 'locate_entry', 'find_entry', 'activate_entry', 'export_to_explorer', 'import_from_explorer', 'clipboard_sequence', 'mark_cut_clipboard', 'clipboard_state',
   'list_static_verbs', 'run_static_verb', 'warm_shell_menu', 'prepare_shell_menu', 'file_icons',
 ];
 const projectCommands = [
@@ -16,7 +16,7 @@ const projectCommands = [
   'save_project_session', 'project_close_ready',
 ];
 const operationCommands = ['get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'cancel_operation', 'discard_operation', 'get_operation_report', 'forget_operation', 'operation_close_choice'];
-const copyCommands = ['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'get_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'begin_delete_job', 'describe_copy_capture'];
+const copyCommands = ['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'capture_copy_clipboard', 'publish_copy_capture', 'export_copy_capture', 'begin_copy_job', 'get_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'begin_delete_job', 'describe_copy_capture'];
 const updateCommands = ['update_status', 'check_update', 'download_update', 'cancel_update_download', 'install_update', 'open_update_page'];
 const rootCommands = ['classify_project_roots'];
 const appCommands = [...p2Commands, ...projectCommands, ...rootCommands, ...operationCommands, ...copyCommands, ...updateCommands, 'poll_watch'].sort();

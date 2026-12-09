@@ -10,7 +10,7 @@ export async function installOperations(page: Page, entryCount = 1) {
   await installProjects(page, true, false, true, entryCount);
   await page.addInitScript(() => {
     type Action = { kind: OperationPreview['kind'] | 'archive'; extract?: boolean; parent?: string; name?: string; destination?: string; selection?: { entryIds: string[] } };
-    type Request = { id?: string; projectId: string | null; action?: Action; token?: string; destination?: string; mode?: TransferPreview['mode']; selection?: { entryIds: string[] }; copyName?: string; skipExisting?: boolean; captureId?: string; paths?: string[]; conflictPolicy?: 'fail' | 'skip'; name?: string; offset?: number; limit?: number; filter?: 'all' | 'problems' };
+    type Request = { id?: string; projectId: string | null; action?: Action; token?: string; destination?: string; mode?: TransferPreview['mode']; selection?: { entryIds: string[] }; copyName?: string; skipExisting?: boolean; captureId?: string; paths?: string[]; conflictPolicy?: 'fail' | 'skip'; name?: string; offset?: number; limit?: number; filter?: 'all' | 'problems'; marker?: string };
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
     const previous = bridge.invoke;
     const calls: { command: string; args: unknown }[] = [];
@@ -35,12 +35,13 @@ export async function installOperations(page: Page, entryCount = 1) {
       } },
     });
     bridge.invoke = async (command, args) => {
-      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'prepare_shell_menu', 'import_from_explorer', 'clipboard_sequence'].includes(command)) return previous(command, args);
+      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'prepare_shell_menu', 'import_from_explorer', 'clipboard_sequence', 'publish_copy_capture', 'mark_cut_clipboard', 'clipboard_state'].includes(command)) return previous(command, args);
       calls.push({ command, args: structuredClone(args) });
       const request = (args as { request?: Request } | undefined)?.request;
       if (command === 'list_copy_jobs') return [...copyJobs.values()];
       if (command === 'begin_copy_capture' || command === 'capture_copy_clipboard') {
         if (command === 'capture_copy_clipboard' && Reflect.get(window, 'p4RejectExternal')) throw { code: 'invalid_request' };
+        if (command === 'capture_copy_clipboard' && Reflect.get(window, 'p4ClipboardIntent') === 'move' && !(args as { acceptCut?: boolean } | undefined)?.acceptCut) throw { code: 'invalid_request' };
         const capture = { id: `capture-${++next}`, count: command === 'capture_copy_clipboard' ? Reflect.get(window, 'p4ClipboardCount') ?? 1 : 0, sealed: command === 'capture_copy_clipboard' };
         captures.set(capture.id, capture);
         if (command === 'capture_copy_clipboard' && Reflect.get(window, 'p4HoldCopyCapture')) await new Promise<void>(resolve => { release = resolve; });
@@ -113,6 +114,21 @@ export async function installOperations(page: Page, entryCount = 1) {
       if (command === 'list_archive_tools') return [{ id: 'seven_zip', label: '7-Zip' }, { id: 'bandizip', label: 'Bandizip' }];
       if (command === 'launch_archive_tool') { if (Reflect.get(window, 'p4ArchiveLaunchFails')) throw { code: 'not_found' }; return true; }
       if (command === 'clipboard_sequence') return Reflect.get(window, 'p4ClipboardSequence') ?? 1;
+      if (command === 'publish_copy_capture' || command === 'mark_cut_clipboard') {
+        const publish = command === 'publish_copy_capture';
+        const error = Reflect.get(window, publish ? 'p4PublishError' : 'p4MarkError');
+        if (error) throw { code: error };
+        const sequence = (Reflect.get(window, 'p4ClipboardSequence') ?? 1) + 1;
+        Reflect.set(window, 'p4ClipboardSequence', sequence);
+        Reflect.set(window, 'p4ClipboardMarker', publish ? request?.marker : (args as { marker?: string } | undefined)?.marker);
+        Reflect.set(window, 'p4ClipboardFiles', publish);
+        Reflect.set(window, 'p4ClipboardIntent', publish ? 'copy' : 'unspecified');
+        return sequence;
+      }
+      if (command === 'clipboard_state') {
+        if (Reflect.get(window, 'p4ClipboardUnreadable')) throw { code: 'access_denied' };
+        return { sequence: Reflect.get(window, 'p4ClipboardSequence') ?? 1, marker: Reflect.get(window, 'p4ClipboardMarker') ?? null, files: Reflect.get(window, 'p4ClipboardFiles') ?? true, intent: Reflect.get(window, 'p4ClipboardIntent') ?? 'unspecified' };
+      }
       if (command === 'prepare_shell_menu') { if (Reflect.get(window, 'p4PrepareShellMenuError')) throw { code: Reflect.get(window, 'p4PrepareShellMenuError') }; return null; }
       if (command === 'export_to_explorer') {
         if (Reflect.get(window, 'p4ExportError')) throw { code: Reflect.get(window, 'p4ExportError') };

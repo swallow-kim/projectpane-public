@@ -6,6 +6,7 @@ use projectpane_core::{
     },
     platform::explorer::{
         self,
+        clipboard::{self, ClipboardState},
         icons::{self, FileIcon},
         static_verbs::{self, VerbScope},
     },
@@ -61,6 +62,26 @@ pub enum ExportAction {
 pub fn clipboard_sequence(window: WebviewWindow) -> Result<u32, Fault> {
     main_window(&window)?;
     explorer::clipboard_sequence()
+}
+
+/// Puts only `marker` on the Windows clipboard, claiming it for a cut held in
+/// the app. The number returned can still advance afterwards.
+#[tauri::command]
+pub async fn mark_cut_clipboard(window: WebviewWindow, marker: String) -> Result<u32, Fault> {
+    main_window(&window)?;
+    tokio::task::spawn_blocking(move || clipboard::publish_cut_marker(&marker))
+        .await
+        .map_err(|_| Fault::new(FaultCode::IoError))?
+}
+
+/// The clipboard's number, this app's marker, whether files are offered and
+/// the drop effect. Never the file list.
+#[tauri::command]
+pub async fn clipboard_state(window: WebviewWindow) -> Result<ClipboardState, Fault> {
+    main_window(&window)?;
+    tokio::task::spawn_blocking(clipboard::read_state)
+        .await
+        .map_err(|_| Fault::new(FaultCode::IoError))?
 }
 
 #[tauri::command]
