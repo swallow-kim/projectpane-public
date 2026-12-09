@@ -8,7 +8,7 @@
 - Fix: files copied in File Explorer now paste with Ctrl+V. Explorer marks its copies as "copy or link", and earlier versions accepted only a plain "copy" mark and refused them.
 - If the Windows clipboard cannot be read, nothing is pasted. Copy and cut read only the clipboard's change number, so they no longer depend on what another program left on the clipboard; a copy or cut is cancelled only if that number cannot be read or changes while the items are collected. If only writing to the Windows clipboard fails, the copy stays usable inside the app and a warning is shown; the warning mentions another program only when the clipboard was busy or denied, and otherwise suggests selecting fewer items or items from one folder.
 - A cut that was switched to a copy (for example over 1,024 items, or storage where a safe move is not supported) asks again every time it is pasted, even after its first copy dialog was cancelled. A move that the move dialog switched to a copy no longer reports the cut items as already moved.
-- Esc after a copy clears only the app's record and says the items are still on the Windows clipboard; Esc after a cut says the cut was cancelled.
+- Esc after a copy clears only the app's record; when the copy is also on the Windows clipboard, the message says it stays there. Esc after a cut says the cut was cancelled.
 - Ctrl+Shift+C now copies the absolute path of the selection as text. Ctrl+Shift+V works like Ctrl+V in 1.9.0, shows a one-time notice, and will be removed in the next version.
 - Internal: `publish_copy_capture`, `mark_cut_clipboard` and `clipboard_state` are added. `clipboard_sequence` stays and is used by copy and cut; it reads only the clipboard's change number.
 

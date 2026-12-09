@@ -146,6 +146,14 @@ test('Escape after a copy says the items stay on the Windows clipboard', async (
   await list(page).press('Escape');
   await expect(page.locator('.transfer-status')).toContainText('앱의 복사 기록을 비웠습니다. Windows 클립보드에는 그대로 남아 있습니다.');
 });
+test('Escape after an app-only copy does not mention the Windows clipboard', async ({ page }) => {
+  await page.evaluate(() => Reflect.set(window, 'p4PublishError', 'io_error'));
+  await list(page).press('Control+c');
+  await expect(page.locator('.transfer-status')).toContainText('앱 안에서만 Ctrl+V');
+  await list(page).press('Escape');
+  await expect(page.locator('.transfer-status')).toContainText('앱의 복사 기록을 비웠습니다');
+  await expect(page.locator('.transfer-status')).not.toContainText('그대로 남아 있습니다');
+});
 test('a cleared cut leaves a marker that pastes nothing', async ({ page }) => {
   await list(page).press('Control+x');
   await expect.poll(async () => calls(page, 'mark_cut_clipboard')).toHaveLength(1);

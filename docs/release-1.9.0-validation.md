@@ -30,7 +30,7 @@ Everything under this heading is 하지 않음 and is the owner's desktop checkl
 - 하지 않음: 7. 탐색기에서 복사 → 앱 Ctrl+V로 복사.
 - 하지 않음: 8. Ctrl+Shift+C로 절대경로가 텍스트로 복사됨, Ctrl+Shift+V 안내가 한 번만 뜸.
 - 하지 않음: 9. Windows 10과 Windows 11 각각에서 1~8 (Windows 11은 어느 쪽도 확인하지 않음).
-- 10. `real_clipboard_*` 테스트: the controller ran the two tests on Windows 10. The flush test read the clipboard sequence number three times, `s1=87 s2=89 s3=89`, so the marker survives the flush. The copy round trip read `published=136 read=137 after_300ms=137` and the cut round trip `143/143/143`. The number the write returns can differ from the number read afterwards, which is why a written record is matched by its marker and not by the number. File Explorer's own drop-effect values were measured as Copy = 5 and Cut = 2.
+- 10. `real_clipboard_*` 테스트: the two tests were run by hand on Windows 10. The flush test read the clipboard sequence number three times, `s1=87 s2=89 s3=89`, so the marker survives the flush. The copy round trip read `published=136 read=137 after_300ms=137` and the cut round trip `143/143/143`. The number the write returns can differ from the number read afterwards, which is why a written record is matched by its marker and not by the number. File Explorer's own drop-effect values were measured as Copy = 5 and Cut = 2.
 - 하지 않음: 11. 탐색기에서 파일 복사 → 앱 Ctrl+V로 복사됨 (탐색기의 복사 표시 값 5 처리 확인).
 - 하지 않음: 12. 1,024개 초과 잘라내기 → 복사 전환 창 취소 → Ctrl+V: 복사 확인 창이 다시 뜸.
 - 하지 않음: installing the 1.9.0 package, clean-machine install, upgrading through the updater, and memory and performance measurements of the installed app. No 1.9.0 package was built for this record.

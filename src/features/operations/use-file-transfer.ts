@@ -347,9 +347,11 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     clear: () => {
       if (pending.current || !recordRef.current) return false;
       const cut = recordRef.current.transfer.mode === 'move';
+      const onWindows = recordRef.current.windows.kind === 'written';
       dropRecord(); setError(null);
       setNotice(() => cut ? t("잘라내기를 취소했습니다", "Cancelled the cut")
-        : t("앱의 복사 기록을 비웠습니다. Windows 클립보드에는 그대로 남아 있습니다.", "Cleared the app's copy record. The items are still on the Windows clipboard."));
+        : onWindows ? t("앱의 복사 기록을 비웠습니다. Windows 클립보드에는 그대로 남아 있습니다.", "Cleared the app's copy record. The items are still on the Windows clipboard.")
+          : t("앱의 복사 기록을 비웠습니다", "Cleared the app's copy record"));
       return true;
     },
     exportNative: (selection: OperationSelection, action: Exclude<ExplorerExportAction, 'drag'>, basePath: string | null = null) => { void exportNative(selection, action, basePath); },
