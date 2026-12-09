@@ -37,3 +37,9 @@ test('clipboardSequence reads only the clipboard number', async () => {
   invokeReturns(0);
   await expect(clipboardSequence()).rejects.toMatchObject({ code: 'protocol_error' });
 });
+test('readClipboardState accepts any lowercase UUID-shaped marker, as the backend does', async () => {
+  invokeReturns({ sequence: 5, marker: '00000000-0000-0000-0000-000000000000', files: false, intent: 'unspecified' });
+  await expect(readClipboardState()).resolves.toMatchObject({ marker: '00000000-0000-0000-0000-000000000000' });
+  invokeReturns({ sequence: 5, marker: '0F8FAD5B-D9CB-469F-A165-70867728950E', files: false, intent: 'unspecified' });
+  await expect(readClipboardState()).rejects.toMatchObject({ code: 'protocol_error' });
+});

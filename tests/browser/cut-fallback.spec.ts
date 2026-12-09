@@ -80,6 +80,10 @@ test('move destination fallback survives source navigation and only copies after
   expect(await calls(page, 'begin_copy_job')).toHaveLength(1);
   expect(await calls(page, 'execute_operation')).toHaveLength(0);
   await expect(page.locator('.transfer-status')).not.toContainText('잘라내기 1개');
+  // Nothing was moved, so the next paste must not say the cut items were already moved.
+  await list(page).press('Control+v');
+  await expect(page.getByRole('alert')).toContainText('다시 잘라내세요');
+  await expect(page.getByRole('alert')).not.toContainText('이미 옮겼습니다');
 });
 
 for (const code of ['stale_request', 'io_error', 'protocol_error']) test(`move preparation ${code} never auto-converts to copy`, async ({ page }) => {

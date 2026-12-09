@@ -59,13 +59,13 @@ test('Windows write failure keeps an app-only copy with a warning', async ({ pag
   await page.evaluate(() => Reflect.set(window, 'p4PublishError', 'resource_limit'));
   await list(page).press('Control+c');
   await expect(page.getByRole('alert')).toContainText('Windows 클립보드에 올리지 못했습니다');
+  await expect(page.getByRole('alert')).toContainText('선택을 줄이거나 같은 폴더의 항목만 골라 다시 복사하세요');
+  await expect(page.getByRole('alert')).not.toContainText('다른 프로그램');
   await expect(page.locator('.transfer-status')).toContainText('앱 안에서만 Ctrl+V');
   await list(page).press('Control+v');
   await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
 });
-test('a copy is cancelled when the clipboard cannot be read before or after collecting', async ({ page }) => {
-  await page.evaluate(() => { Reflect.set(window, 'p4SequenceUnreadable', true); Reflect.set(window, 'p4ClipboardUnreadable', true); Reflect.set(window, 'p4PublishError', 'resource_limit'); });
 test('copy works while the clipboard content cannot be parsed', async ({ page }) => {
   await page.evaluate(() => Reflect.set(window, 'p4ClipboardUnreadable', true));
   await list(page).press('Control+c');
@@ -81,6 +81,14 @@ test('a cut works while the clipboard content cannot be parsed', async ({ page }
   expect(await calls(page, 'mark_cut_clipboard')).toHaveLength(1);
   expect(await calls(page, 'clipboard_state')).toHaveLength(0);
 });
+test('a Windows write failure blames another program only for a busy or denied clipboard', async ({ page }) => {
+  await page.evaluate(() => Reflect.set(window, 'p4PublishError', 'io_error'));
+  await list(page).press('Control+c');
+  await expect(page.getByRole('alert')).toContainText('Windows 클립보드에 올리지 못했습니다');
+  await expect(page.getByRole('alert')).toContainText('다른 프로그램이 클립보드를 쓰는 중일 수 있습니다');
+});
+test('a copy is cancelled when the clipboard cannot be read before or after collecting', async ({ page }) => {
+  await page.evaluate(() => { Reflect.set(window, 'p4SequenceUnreadable', true); Reflect.set(window, 'p4ClipboardUnreadable', true); Reflect.set(window, 'p4PublishError', 'resource_limit'); });
   await list(page).press('Control+c');
   await expect(page.getByRole('alert')).toContainText('Windows 클립보드를 읽을 수 없어 복사·잘라내기를 취소했습니다');
   expect(await calls(page, 'publish_copy_capture')).toHaveLength(0);
@@ -132,10 +140,17 @@ test('an external cut pastes only after confirming a copy', async ({ page }) => 
   await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
   expect(await calls(page, 'capture_transfer')).toHaveLength(0);
 });
+test('Escape after a copy says the items stay on the Windows clipboard', async ({ page }) => {
+  await list(page).press('Control+c');
+  await expect.poll(async () => calls(page, 'publish_copy_capture')).toHaveLength(1);
+  await list(page).press('Escape');
+  await expect(page.locator('.transfer-status')).toContainText('앱의 복사 기록을 비웠습니다. Windows 클립보드에는 그대로 남아 있습니다.');
+});
 test('a cleared cut leaves a marker that pastes nothing', async ({ page }) => {
   await list(page).press('Control+x');
   await expect.poll(async () => calls(page, 'mark_cut_clipboard')).toHaveLength(1);
   await list(page).press('Escape');
+  await expect(page.locator('.transfer-status')).toContainText('잘라내기를 취소했습니다');
   await list(page).press('Control+v');
   await expect(page.getByRole('alert')).toContainText('다시 잘라내세요');
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);

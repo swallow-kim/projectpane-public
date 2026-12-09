@@ -137,7 +137,16 @@ export async function installOperations(page: Page, entryCount = 1) {
       if (command === 'prepare_shell_menu') { if (Reflect.get(window, 'p4PrepareShellMenuError')) throw { code: Reflect.get(window, 'p4PrepareShellMenuError') }; return null; }
       if (command === 'export_to_explorer') {
         if (Reflect.get(window, 'p4ExportError')) throw { code: Reflect.get(window, 'p4ExportError') };
-        return Reflect.get(window, 'p4ExportAccepted') ?? true;
+        const accepted = Reflect.get(window, 'p4ExportAccepted') ?? true;
+        const action = (args as { action?: string } | undefined)?.action;
+        if (accepted && (action === 'absolute_path' || action === 'relative_path')) {
+          // A path copy replaces the clipboard with text, like the desktop backend.
+          Reflect.set(window, 'p4ClipboardSequence', (Reflect.get(window, 'p4ClipboardSequence') ?? 1) + 1);
+          Reflect.set(window, 'p4ClipboardMarker', null);
+          Reflect.set(window, 'p4ClipboardFiles', false);
+          Reflect.set(window, 'p4ClipboardIntent', 'unspecified');
+        }
+        return accepted;
       }
       if (command === 'import_from_explorer') {
         if (Reflect.get(window, 'p4RejectExternal')) throw { code: 'invalid_request' };

@@ -9,7 +9,7 @@ import { discardFileAction, executeFileAction, operationError, prepareFileAction
 import { FavoriteDestination } from '../favorites/FavoritesDialog';
 import { joinRenameName, splitRenameName, validRenameName } from './rename-name';
 
-export function FileActionDialog({ draft: initialDraft, projectId, close, submitted }: { readonly draft: FileActionDraft; readonly projectId: string | null; readonly close: () => void; readonly submitted: () => void }) {
+export function FileActionDialog({ draft: initialDraft, projectId, close, submitted }: { readonly draft: FileActionDraft; readonly projectId: string | null; readonly close: () => void; readonly submitted: (draft: FileActionDraft) => void }) {
   useLanguage();
   const [fallback, setFallback] = useState<string | null>(null);
   const draft: FileActionDraft = fallback ? { ...initialDraft, kind: 'copy', transfer: initialDraft.copyFallback, copyFallbackCode: fallback } : initialDraft;
@@ -67,7 +67,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
           if (epoch !== generation.current) return;
           sending.current = true;
           await beginCopyJob(captureId, value, projectId, copyWithName ? copyName : undefined, skipExisting);
-          if (epoch === generation.current) { submitted(); close(); }
+          if (epoch === generation.current) { submitted(draft); close(); }
         } finally { if (capture) await discardCopyCapture(capture.id).catch(() => {}); }
         return;
       }
@@ -78,7 +78,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
       if (archive || (rename && !extensionChanged)) {
         sending.current = true;
         await executeFileAction(result.id);
-        prepared.current = null; submitted(); close();
+        prepared.current = null; submitted(draft); close();
       } else setPreview(result);
     } catch (error) {
       if (epoch === generation.current && draft.kind === 'move' && !sending.current && !prepared.current && canFallbackToCopy(error) && (draft.selection || draft.copyFallback)) {
@@ -89,7 +89,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
         if (sending.current) {
           // An accepted operation may have lost its reply. Never prepare a
           // second copy or discard the uncertain operation on dialog close.
-          prepared.current = null; setUncertain(true); submitted();
+          prepared.current = null; setUncertain(true); submitted(draft);
           setError(() => draft.kind === 'copy' ? t("복사 실행 상태를 확인하지 못했습니다. 복사·삭제 작업에서 결과를 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy execution status could not be confirmed. Check Copy and delete jobs for results. It will not run again automatically.") : t("복사 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
         } else setError(() => operationError(error, skipExisting ? 'copy_skip_existing' : copyWithName ? 'copy_as' : draft.kind));
       }
@@ -100,7 +100,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
     setBusy(true); setError(null); sending.current = true;
     try {
       await executeFileAction(preview.id);
-      prepared.current = null; submitted(); close();
+      prepared.current = null; submitted(draft); close();
     } catch (error) { setError(() => operationError(error)); }
     finally { sending.current = false; setBusy(false); }
   };

@@ -33,6 +33,14 @@ describe('choosePasteSource', () => {
     expect(choosePasteSource(null, state(3, null, true, 'move'))).toBe('windows_cut'));
   test('refuses a link request', () =>
     expect(choosePasteSource(null, state(3, null, true, 'link'))).toBe('unsupported'));
+  test('uses an app-only record whose own marker reached Windows', () =>
+    expect(choosePasteSource({ transfer: move, marker: M, windows: { kind: 'not_written', sequenceBefore: 4 } }, state(6, M, false, 'unspecified'))).toBe('record'));
+  test('uses Windows once the clipboard changed after an app-only copy', () =>
+    expect(choosePasteSource({ transfer: copy, marker: M, windows: { kind: 'not_written', sequenceBefore: 4 } }, state(6, null))).toBe('windows_copy'));
+  test('expires an app-only cut once the clipboard changed', () =>
+    expect(choosePasteSource({ transfer: move, marker: M, windows: { kind: 'not_written', sequenceBefore: 4 } }, state(6, null))).toBe('cut_expired'));
+  test('uses an app-only cut while the clipboard is unchanged', () =>
+    expect(choosePasteSource({ transfer: move, marker: M, windows: { kind: 'not_written', sequenceBefore: 4 } }, state(4, null))).toBe('record'));
   test('refuses to paste when the clipboard cannot be read', () =>
     expect(choosePasteSource({ transfer: copy, marker: M, windows: { kind: 'written', sequence: 7 } }, null)).toBe('unavailable'));
 });

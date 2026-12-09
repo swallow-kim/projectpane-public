@@ -57,6 +57,9 @@ test.describe('ten items', () => {
     await expect(page.locator('.transfer-status')).toContainText('텍스트로 복사했습니다');
     await expect(page.locator('.transfer-status')).not.toContainText('잘라내기 1개');
     await expect(list).toBeFocused();
+    // The path text replaced the cut's marker on Windows, so there is nothing to paste.
+    await list.press('Control+v');
+    await expect(page.getByRole('alert')).toContainText('Windows 클립보드에 붙여넣을 파일이나 폴더가 없습니다');
   });
 
   test('background context menu cannot copy paths without a selected target', async ({ page }) => {

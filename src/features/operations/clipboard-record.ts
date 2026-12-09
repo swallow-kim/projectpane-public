@@ -18,8 +18,9 @@ export type PasteSource = 'record' | 'cut_expired' | 'stale_marker' | 'windows_c
 export function choosePasteSource(record: ClipboardRecord | null, state: ClipboardState | null): PasteSource {
   if (state === null) return 'unavailable';
   if (record) {
-    // The clipboard number may advance after the app's own write, so only the marker is compared.
-    if (record.windows.kind === 'written' && state.marker === record.marker) return 'record';
+    // The clipboard number may advance after the app's own write, so its marker decides, even
+    // when the write was reported as failed after the marker reached Windows.
+    if (state.marker === record.marker) return 'record';
     if (record.windows.kind === 'not_written' && record.windows.sequenceBefore !== null && state.sequence === record.windows.sequenceBefore) return 'record';
     if (record.transfer.mode === 'move') return 'cut_expired';
   }

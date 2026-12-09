@@ -2,10 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { z } from 'zod';
 import { IpcFault } from '../../shared/fault';
 
+// The same shape the backend accepts: lowercase hyphenated hex, version and variant bits unchecked.
+const markerSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 export const clipboardIntentSchema = z.enum(['unspecified', 'copy', 'move', 'link']);
 export const clipboardStateSchema = z.object({
   sequence: z.number().int().min(1).max(0xffff_ffff),
-  marker: z.string().uuid().nullable(),
+  marker: markerSchema.nullable(),
   files: z.boolean(),
   intent: clipboardIntentSchema,
 }).strict();
@@ -17,12 +19,12 @@ async function parsed<T>(command: string, args: Record<string, unknown>, schema:
   if (!result.success) throw new IpcFault('protocol_error');
   return result.data;
 }
-/** The clipboard's number, this app's marker on it, whether it offers files and its drop effect; never the file list. */
-export function readClipboardState(): Promise<ClipboardState> {
 /** Only the clipboard's number; the backend never opens the clipboard for it. */
 export function clipboardSequence(): Promise<number> {
   return parsed('clipboard_sequence', {}, sequenceSchema);
 }
+/** The clipboard's number, this app's marker on it, whether it offers files and its drop effect; never the file list. */
+export function readClipboardState(): Promise<ClipboardState> {
   return parsed('clipboard_state', {}, clipboardStateSchema);
 }
 /**

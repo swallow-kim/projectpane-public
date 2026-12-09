@@ -134,9 +134,11 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         const sequence = await publishCopyCapture(result.id, marker);
         if (epoch !== generation.current || recordRef.current?.marker !== marker) return;
         keepRecord({ transfer, marker, windows: { kind: 'written', sequence } }, result.id);
-      } catch {
+      } catch (failure) {
         if (epoch !== generation.current || recordRef.current?.marker !== marker) return;
-        setError(() => t('앱 안에서는 붙여넣을 수 있지만 Windows 클립보드에 올리지 못했습니다. 다른 프로그램이 클립보드를 쓰는 중일 수 있습니다. 탐색기에 붙여넣으려면 다시 복사하세요.', 'You can paste inside the app, but the items could not be put on the Windows clipboard. Another program may be using the clipboard. Copy again to paste in File Explorer.'));
+        setError(() => ['io_error', 'access_denied'].includes(toFaultCode(failure))
+          ? t('앱 안에서는 붙여넣을 수 있지만 Windows 클립보드에 올리지 못했습니다. 다른 프로그램이 클립보드를 쓰는 중일 수 있습니다. 탐색기에 붙여넣으려면 다시 복사하세요.', 'You can paste inside the app, but the items could not be put on the Windows clipboard. Another program may be using the clipboard. Copy again to paste in File Explorer.')
+          : t('앱 안에서는 붙여넣을 수 있지만 Windows 클립보드에 올리지 못했습니다. 탐색기에 붙여넣으려면 선택을 줄이거나 같은 폴더의 항목만 골라 다시 복사하세요.', 'You can paste inside the app, but the items could not be put on the Windows clipboard. To paste in File Explorer, select fewer items or items from one folder and copy again.'));
       }
     } catch (error) { if (epoch === generation.current) setError(copyFailure(error)); }
     finally { finish(); }
@@ -304,10 +306,10 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       if (record && source !== 'record' && source !== 'cut_expired' && source !== 'unavailable') dropRecord();
       if (source === 'record' && record) {
         if (record.transfer.mode === 'move') open({ kind: 'move', root, selection: null, transfer: record.transfer, copyFallback: record.copyFallback });
-        else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root); }
-      } else if (source === 'cut_expired') {
         // A cut that was switched to a copy is confirmed every time it is pasted.
         else if (record.fallbackCode) open({ kind: 'copy', root, destination: root, selection: null, transfer: record.transfer, copyFallbackCode: record.fallbackCode });
+        else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root); }
+      } else if (source === 'cut_expired') {
         dropRecord();
         setError(() => t("Windows 클립보드가 바뀌어 앱 잘라내기를 취소했습니다. Ctrl+V를 다시 누르면 Windows에서 붙여넣습니다.", "The Windows clipboard changed, so the in-app cut was cancelled. Press Ctrl+V again to paste from Windows."));
       } else if (source === 'windows_copy' || source === 'windows_cut') {
@@ -344,7 +346,10 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     cancelPreparing: () => { generation.current++; setNotice(() => t("항목 수집 취소 요청. 이미 실행한 복사는 복사·삭제 작업에서 취소하세요.", "Requested cancellation of item collection. Cancel copies already running in Copy and delete jobs.")); },
     clear: () => {
       if (pending.current || !recordRef.current) return false;
-      dropRecord(); setError(null); setNotice(() => t("복사·잘라내기 기록을 비웠습니다", "Cleared the copy or cut record"));
+      const cut = recordRef.current.transfer.mode === 'move';
+      dropRecord(); setError(null);
+      setNotice(() => cut ? t("잘라내기를 취소했습니다", "Cancelled the cut")
+        : t("앱의 복사 기록을 비웠습니다. Windows 클립보드에는 그대로 남아 있습니다.", "Cleared the app's copy record. The items are still on the Windows clipboard."));
       return true;
     },
     exportNative: (selection: OperationSelection, action: Exclude<ExplorerExportAction, 'drag'>, basePath: string | null = null) => { void exportNative(selection, action, basePath); },
@@ -365,7 +370,11 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     paste: (root: string, legacy = false) => { void paste(root, legacy); },
     submitted: (draft: FileActionDraft) => {
       if (['copy', 'move', 'recycle', 'delete'].includes(draft.kind)) setCopyRevision(value => value + 1);
-      if (draft.transfer?.mode === 'move' && recordRef.current?.transfer.token === draft.transfer.token) { movedMarker.current = recordRef.current.marker; dropRecord(); }
+      // `draft` is what the dialog submitted: a move it switched to a copy arrives as a copy of the cut's fallback.
+      const record = recordRef.current;
+      if (!record || record.transfer.mode !== 'move' || !draft.transfer) return;
+      if (draft.kind === 'move' && draft.transfer.token === record.transfer.token) { movedMarker.current = record.marker; dropRecord(); }
+      else if (draft.kind === 'copy' && draft.transfer.token === record.copyFallback?.token) dropRecord();
     },
     beginDrag: (selection: OperationSelection) => {
       if (pending.current) return null;
