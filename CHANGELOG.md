@@ -1,5 +1,15 @@
 # 변경 내역
 
+## 1.9.0 — 2026-12-10
+
+- Copy, Cut and Paste are now one set. Ctrl+C copies the selection to the app and to the Windows clipboard, so it also pastes in File Explorer. Ctrl+X cuts inside the app only: Windows gets a marker but no file list, so File Explorer cannot paste a cut, and the status line says so. The pane menu has Copy, Cut and Paste (plus the two path copies) in place of the five earlier clipboard items, and the toolbar has three buttons; Paste is always available.
+- Ctrl+V decides what to paste. If the Windows clipboard still carries the app's own marker, it uses the app's own record: a copy starts a copy job and a cut opens the move confirmation. Otherwise it copies the files on the Windows clipboard. A cut whose clipboard was replaced by another program is cancelled with a message; pressing Ctrl+V again pastes from Windows.
+- Items cut in another program, such as File Explorer, are never moved. A confirmation dialog offers a copy instead, and the originals stay where they are.
+- Fix: files copied in File Explorer now paste with Ctrl+V. Explorer marks its copies as "copy or link", and earlier versions accepted only a plain "copy" mark and refused them.
+- If the Windows clipboard cannot be read, nothing is pasted and a copy or cut is cancelled. If only writing to the Windows clipboard fails, the copy stays usable inside the app and a warning is shown.
+- Ctrl+Shift+C now copies the absolute path of the selection as text. Ctrl+Shift+V works like Ctrl+V in 1.9.0, shows a one-time notice, and will be removed in the next version.
+- Internal: the `clipboard_sequence` command is removed; `publish_copy_capture`, `mark_cut_clipboard` and `clipboard_state` are added.
+
 ## 1.8.0 — 2026-12-09
 
 - The file list shows Windows file-type icons: one per extension, and one for folders. The Type column shows the Windows type name (for example "Text Document") when the app language matches the Windows display language; otherwise it keeps the previous labels. Programs, shortcuts and icon files (`.exe`, `.lnk`, `.ico`) show the generic icon for their type, not their own icon, and links keep their previous icon. Until an icon has loaded, the previous icon is shown.
