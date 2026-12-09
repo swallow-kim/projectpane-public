@@ -85,6 +85,8 @@ impl Listing {
                 }
                 self.batch(0, BATCH_SIZE)
             }
+            // `respond` (wire.rs) answers these itself and never passes them
+            // here, so this arm is unreachable through the worker protocol.
             Request::Locate { .. }
             | Request::FindPrefix { .. }
             | Request::Activate { .. }
@@ -105,18 +107,30 @@ impl Listing {
         if self.iterator.is_some() {
             return Ok(self.sync_outcome(0, None));
         }
-        let (Some(tracker), Some(root)) = (&self.tracker, &self.root) else {
+        let (Some(tracker), Some(root)) = (self.tracker.take(), self.root.clone()) else {
             return Ok(self.sync_outcome(0, Some(FullReason::NotTracked)));
         };
+        // From here a tracker that is not put back is dropped (no lock is
+        // held), so the next full open starts a fresh one.
         if tracker.failed() {
-            // The next full open starts a fresh tracker.
-            self.tracker = None;
             return Ok(self.sync_outcome(0, Some(FullReason::TrackerFailed)));
         }
         let pending = tracker.take();
-        let root_ok = tracker.root_matches(root);
-        let root = root.clone();
-        Ok(self.apply_changes(pending, root_ok, &mut |name| recheck_name(&root, name)))
+        // A failure while the names were gathered may have lost some.
+        if tracker.failed() {
+            return Ok(self.sync_outcome(0, Some(FullReason::TrackerFailed)));
+        }
+        let root_ok = tracker.root_matches(&root);
+        let outcome = self.apply_checked(
+            pending,
+            root_ok,
+            &mut |name| recheck_name(&root, name),
+            &mut || tracker.root_matches(&root),
+        );
+        if outcome.full_reason != Some(FullReason::TrackerFailed) {
+            self.tracker = Some(tracker);
+        }
+        Ok(outcome)
     }
 
     pub fn snapshot_bytes(&self) -> usize {

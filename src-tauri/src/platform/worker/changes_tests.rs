@@ -878,6 +878,10 @@ struct FakeSource {
     failed: Arc<AtomicBool>,
     moved: Arc<AtomicBool>,
     dropped: Arc<AtomicBool>,
+    /// Answers for the next `root_matches` calls, before `moved` decides.
+    root_answers: Arc<Mutex<std::collections::VecDeque<bool>>>,
+    /// `take` marks the source failed, as a read error while gathering would.
+    fail_on_take: Arc<AtomicBool>,
 }
 
 impl FakeSource {
@@ -891,13 +895,20 @@ impl FakeSource {
 impl ChangeSource for FakeSource {
     fn take(&self) -> PendingChanges {
         self.takes.fetch_add(1, Ordering::SeqCst);
+        if self.fail_on_take.load(Ordering::SeqCst) {
+            self.failed.store(true, Ordering::SeqCst);
+        }
         pending(&std::mem::take(&mut *self.names.lock().unwrap()))
     }
     fn failed(&self) -> bool {
         self.failed.load(Ordering::SeqCst)
     }
     fn root_matches(&self, _root: &std::path::Path) -> bool {
-        !self.moved.load(Ordering::SeqCst)
+        self.root_answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(!self.moved.load(Ordering::SeqCst))
     }
 }
 
@@ -1105,11 +1116,25 @@ fn a_recheck_builds_the_row_the_enumeration_builds() {
     std::fs::write(dir.path().join("empty"), b"").unwrap();
     std::fs::write(dir.path().join("한글 이름.txt"), vec![7u8; 70_000]).unwrap();
     std::fs::create_dir(dir.path().join("folder")).unwrap();
+    /// Clears the read-only flag even when an assertion fails, so the
+    /// temporary folder can be removed.
+    struct Writable(std::path::PathBuf);
+    impl Drop for Writable {
+        fn drop(&mut self) {
+            if let Ok(metadata) = std::fs::metadata(&self.0) {
+                let mut permissions = metadata.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                let _ = std::fs::set_permissions(&self.0, permissions);
+            }
+        }
+    }
     let readonly = dir.path().join("readonly.txt");
     std::fs::write(&readonly, b"r").unwrap();
+    let _writable = Writable(readonly.clone());
     let mut permissions = std::fs::metadata(&readonly).unwrap().permissions();
     permissions.set_readonly(true);
-    std::fs::set_permissions(&readonly, permissions.clone()).unwrap();
+    std::fs::set_permissions(&readonly, permissions).unwrap();
     let root = dir.path().to_path_buf().into_boxed_path();
     let mut checked = 0;
     for item in std::fs::read_dir(dir.path()).unwrap() {
@@ -1125,9 +1150,6 @@ fn a_recheck_builds_the_row_the_enumeration_builds() {
         checked += 1;
     }
     assert_eq!(checked, 5);
-    #[allow(clippy::permissions_set_readonly_false)]
-    permissions.set_readonly(false);
-    std::fs::set_permissions(&readonly, permissions).unwrap();
 }
 
 #[cfg(windows)]
@@ -1160,4 +1182,86 @@ fn a_recheck_answers_present_only_for_the_exact_spelling() {
             "{wildcard}"
         );
     }
+}
+
+#[test]
+fn a_root_moved_while_rechecking_applies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    let fake = FakeSource::with(&["a.txt", "b.txt"]);
+    // Matches before the rechecks, no longer after them.
+    fake.root_answers.lock().unwrap().extend([true, false]);
+    l.tracker = Some(Box::new(fake.clone()));
+    std::fs::remove_file(dir.path().join("a.txt")).unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"x").unwrap();
+    let before = l.revision();
+    let outcome = synced(&mut l);
+    assert_eq!(outcome.full_reason, Some(FullReason::RootChanged));
+    assert_eq!((outcome.applied, outcome.revision), (0, before));
+    assert_eq!(visible_names(&l), ["a.txt"]);
+    assert!(fake.root_answers.lock().unwrap().is_empty());
+    assert!(l.tracker.is_some());
+}
+
+#[test]
+fn a_source_failing_while_taking_applies_nothing_and_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    std::fs::write(dir.path().join("b.txt"), b"x").unwrap();
+    let fake = FakeSource::with(&["b.txt"]);
+    fake.fail_on_take.store(true, Ordering::SeqCst);
+    l.tracker = Some(Box::new(Held(fake.clone())));
+    let before = l.revision();
+    let outcome = synced(&mut l);
+    assert_eq!(outcome.full_reason, Some(FullReason::TrackerFailed));
+    assert_eq!((outcome.applied, outcome.revision), (0, before));
+    assert_eq!(fake.takes.load(Ordering::SeqCst), 1);
+    assert!(fake.dropped.load(Ordering::SeqCst));
+    assert!(l.tracker.is_none());
+    assert!(visible_names(&l).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_recheck_drops_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    std::fs::write(dir.path().join("b.txt"), b"x").unwrap();
+    // A wildcard cannot be checked exactly, so its recheck fails.
+    let fake = FakeSource::with(&["b.txt", "x*"]);
+    l.tracker = Some(Box::new(Held(fake.clone())));
+    let before = l.revision();
+    let outcome = synced(&mut l);
+    assert_eq!(outcome.full_reason, Some(FullReason::TrackerFailed));
+    assert_eq!((outcome.applied, outcome.revision), (0, before));
+    assert!(visible_names(&l).is_empty());
+    assert!(fake.dropped.load(Ordering::SeqCst));
+    assert_eq!(synced(&mut l).full_reason, Some(FullReason::NotTracked));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "creates names Win32 paths cannot reach"]
+fn a_recheck_tells_apart_names_that_differ_by_a_trailing_dot() {
+    let dir = tempfile::tempdir().unwrap();
+    let verbatim =
+        |name: &str| std::path::PathBuf::from(format!(r"\\?\{}\{name}", dir.path().display()));
+    std::fs::write(verbatim("same"), b"1").unwrap();
+    std::fs::write(verbatim("same."), b"22").unwrap();
+    let root = dir.path().to_path_buf().into_boxed_path();
+    for (name, size) in [("same", 1), ("same.", 2)] {
+        let Recheck::Present(entry) = super::recheck_name(&root, OsStr::new(name)) else {
+            panic!("{name} was not found");
+        };
+        assert_eq!((&*entry.name, entry.size_bytes), (OsStr::new(name), size));
+    }
+    std::fs::remove_file(verbatim("same.")).unwrap();
+    assert!(matches!(
+        super::recheck_name(&root, OsStr::new("same.")),
+        Recheck::Absent
+    ));
 }

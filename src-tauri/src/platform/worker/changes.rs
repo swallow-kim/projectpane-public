@@ -3,9 +3,11 @@
 
 use super::{Listing, entry::StoredEntry, view::compare};
 use crate::domain::*;
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
 use std::{
     collections::{HashMap, HashSet},
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     mem::size_of,
     path::Path,
 };
@@ -26,12 +28,18 @@ pub(super) trait ChangeSource: Send {
 #[derive(Default)]
 pub(super) struct PendingChanges {
     names: HashSet<Box<OsStr>>,
+    #[cfg_attr(
+        all(not(windows), not(test)),
+        expect(dead_code, reason = "only the Windows change tracker records names")
+    )]
     bytes: usize,
     overflow: bool,
     limit: bool,
 }
 
 impl PendingChanges {
+    /// Recording is reached only from the Windows tracker (and tests).
+    #[cfg(any(windows, test))]
     pub(super) fn record(&mut self, name: &OsStr) {
         if self.overflow || self.limit || self.names.contains(name) {
             return;
@@ -46,6 +54,7 @@ impl PendingChanges {
         self.bytes += bytes;
     }
 
+    #[cfg(any(windows, test))]
     pub(super) fn mark_overflow(&mut self) {
         self.clear();
         self.overflow = true;
@@ -60,6 +69,7 @@ impl PendingChanges {
         self.names.is_empty() && !self.overflow && !self.limit
     }
 
+    #[cfg(any(windows, test))]
     fn clear(&mut self) {
         self.names = HashSet::new();
         self.bytes = 0;
@@ -83,8 +93,8 @@ pub(super) enum Recheck {
 pub(super) fn recheck_name(root: &Path, name: &OsStr) -> Recheck {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
-        Foundation::INVALID_HANDLE_VALUE,
-        Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW},
+        Foundation::{ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW},
     };
     let wanted: Vec<u16> = name.encode_wide().collect();
     // `FindFirstFileW` reads its last component as a pattern (`<`, `>` and
@@ -108,6 +118,17 @@ pub(super) fn recheck_name(root: &Path, name: &OsStr) -> Recheck {
     }
     path.extend_from_slice(&wanted);
     path.push(0);
+    /// Closes the search handle exactly once, on every return.
+    struct Search(HANDLE);
+    impl Drop for Search {
+        fn drop(&mut self) {
+            // SAFETY: handle category 7: a live search handle returned by
+            // `FindFirstFileW`, owned by this guard and closed only here.
+            unsafe {
+                FindClose(self.0);
+            }
+        }
+    }
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: FFI category 8: `path` is an initialized NUL-terminated UTF-16
     // string and `data` an exclusive initialized output; neither is retained.
@@ -118,18 +139,27 @@ pub(super) fn recheck_name(root: &Path, name: &OsStr) -> Recheck {
             _ => Recheck::Failed,
         };
     }
-    // SAFETY: handle category 7: `search` is the live search handle that
-    // `FindFirstFileW` just returned; it is closed exactly once here.
-    unsafe {
-        FindClose(search);
-    }
-    let found = data
-        .cFileName
-        .iter()
-        .position(|unit| *unit == 0)
-        .map_or(&data.cFileName[..], |end| &data.cFileName[..end]);
-    if found != wanted.as_slice() {
-        return Recheck::Absent;
+    let search = Search(search);
+    // More than one entry can answer the same name (a case-sensitive folder
+    // holding `a.txt` and `A.txt`, or a short-name match); keep the one
+    // spelled exactly as asked.
+    loop {
+        let found = data
+            .cFileName
+            .iter()
+            .position(|unit| *unit == 0)
+            .map_or(&data.cFileName[..], |end| &data.cFileName[..end]);
+        if found == wanted.as_slice() {
+            break;
+        }
+        // SAFETY: FFI category 8: the live search handle held by `search`
+        // and an exclusive initialized output that the call does not retain.
+        if unsafe { FindNextFileW(search.0, &mut data) } == 0 {
+            return match std::io::Error::last_os_error().raw_os_error() {
+                Some(code) if code == ERROR_NO_MORE_FILES as i32 => Recheck::Absent,
+                _ => Recheck::Failed,
+            };
+        }
     }
     Recheck::Present(StoredEntry::from_find_data(
         name,
@@ -174,10 +204,13 @@ pub(super) fn recheck_name(root: &Path, name: &OsStr) -> Recheck {
     }
 }
 
+// Notification parsing feeds only the Windows tracker (and tests).
+#[cfg(any(windows, test))]
 const NOTIFY_HEADER: usize = 12;
 
 /// Reads a chain of `FILE_NOTIFY_INFORMATION` records. An empty buffer means
 /// the system dropped notifications; a malformed one is treated the same way.
+#[cfg(any(windows, test))]
 pub(super) fn parse_notifications(buffer: &[u8], pending: &mut PendingChanges) {
     if buffer.is_empty() {
         pending.mark_overflow();
@@ -205,6 +238,7 @@ pub(super) fn parse_notifications(buffer: &[u8], pending: &mut PendingChanges) {
     }
 }
 
+#[cfg(any(windows, test))]
 fn read_u32(bytes: &[u8], at: usize) -> Option<usize> {
     let raw = <[u8; 4]>::try_from(bytes.get(at..at.checked_add(4)?)?).ok()?;
     usize::try_from(u32::from_le_bytes(raw)).ok()
@@ -212,6 +246,7 @@ fn read_u32(bytes: &[u8], at: usize) -> Option<usize> {
 
 /// One record: the offset of the next record (0 for the last) and the name
 /// of the entry that changed, if the record names one.
+#[cfg(any(windows, test))]
 fn parse_record(record: &[u8]) -> Option<(usize, Option<OsString>)> {
     let next = read_u32(record, 0)?;
     let length = read_u32(record, 8)?;
@@ -262,14 +297,29 @@ struct Plan {
 impl Listing {
     /// Applies every pending name or none. With `root_ok` false nothing
     /// changes and the answer is `RootChanged`.
+    /// `apply_checked` without the second root check; tests use it.
+    #[cfg(test)]
     pub(super) fn apply_changes(
         &mut self,
         pending: PendingChanges,
         root_ok: bool,
         recheck: &mut dyn FnMut(&OsStr) -> Recheck,
     ) -> SyncOutcome {
+        self.apply_checked(pending, root_ok, recheck, &mut || true)
+    }
+
+    /// `apply_changes`, asking `root_still_ok` once more after every name is
+    /// checked again: a folder moved meanwhile makes the answers unreliable,
+    /// so nothing is applied and the answer is `RootChanged`.
+    pub(super) fn apply_checked(
+        &mut self,
+        pending: PendingChanges,
+        root_ok: bool,
+        recheck: &mut dyn FnMut(&OsStr) -> Recheck,
+        root_still_ok: &mut dyn FnMut() -> bool,
+    ) -> SyncOutcome {
         debug_assert!(self.iterator.is_none());
-        let plan = match self.plan_changes(&pending, root_ok, recheck) {
+        let plan = match self.plan_changes(&pending, root_ok, recheck, root_still_ok) {
             Ok(plan) => plan,
             Err(reason) => return self.sync_outcome(0, Some(reason)),
         };
@@ -301,6 +351,7 @@ impl Listing {
         pending: &PendingChanges,
         root_ok: bool,
         recheck: &mut dyn FnMut(&OsStr) -> Recheck,
+        root_still_ok: &mut dyn FnMut() -> bool,
     ) -> Result<Plan, FullReason> {
         if !root_ok {
             return Err(FullReason::RootChanged);
@@ -339,6 +390,9 @@ impl Listing {
                 Recheck::Failed => return Err(FullReason::TrackerFailed),
                 found => checked.push((index, found)),
             }
+        }
+        if !root_still_ok() {
+            return Err(FullReason::RootChanged);
         }
         let mut plan = Plan {
             removed: Vec::new(),

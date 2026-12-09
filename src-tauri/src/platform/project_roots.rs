@@ -27,6 +27,8 @@ pub fn classify_project_roots(paths: Vec<String>) -> Result<Vec<RootClassificati
 
 /// A folder on a local drive (removable, fixed, optical or RAM disk). UNC,
 /// WSL, mapped network drives and anything unclassified are not local.
+/// A `subst` drive reports the type of the drive it points into, so a
+/// substitute for a local folder counts as local.
 pub fn is_local_root(path: &str) -> bool {
     classify_with(vec![path.to_owned()], drive_type).is_ok_and(|kinds| {
         kinds
