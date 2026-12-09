@@ -27,6 +27,7 @@
     "allow-export-to-explorer",
     "allow-import-from-explorer",
     "allow-mark-cut-clipboard",
+    "allow-clipboard-sequence",
     "allow-clipboard-state",
     "allow-list-static-verbs",
     "allow-run-static-verb",

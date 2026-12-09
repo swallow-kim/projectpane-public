@@ -22,6 +22,7 @@ fn main() {
             "export_to_explorer",
             "import_from_explorer",
             "mark_cut_clipboard",
+            "clipboard_sequence",
             "clipboard_state",
             "list_static_verbs",
             "run_static_verb",

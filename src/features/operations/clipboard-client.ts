@@ -19,6 +19,10 @@ async function parsed<T>(command: string, args: Record<string, unknown>, schema:
 }
 /** The clipboard's number, this app's marker on it, whether it offers files and its drop effect; never the file list. */
 export function readClipboardState(): Promise<ClipboardState> {
+/** Only the clipboard's number; the backend never opens the clipboard for it. */
+export function clipboardSequence(): Promise<number> {
+  return parsed('clipboard_sequence', {}, sequenceSchema);
+}
   return parsed('clipboard_state', {}, clipboardStateSchema);
 }
 /**

@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 afterEach(() => vi.resetAllMocks());
-import { markCutClipboard, newClipboardMarker, publishCopyCapture, readClipboardState } from './clipboard-client';
+import { clipboardSequence, markCutClipboard, newClipboardMarker, publishCopyCapture, readClipboardState } from './clipboard-client';
 
 const invokeReturns = (value: unknown) => vi.mocked(invoke).mockResolvedValueOnce(value);
 const lastInvoke = () => vi.mocked(invoke).mock.calls.at(-1);
@@ -29,4 +29,11 @@ test('newClipboardMarker makes a fresh UUID each time', () => {
   const first = newClipboardMarker();
   expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   expect(newClipboardMarker()).not.toBe(first);
+});
+test('clipboardSequence reads only the clipboard number', async () => {
+  invokeReturns(12);
+  await expect(clipboardSequence()).resolves.toBe(12);
+  expect(lastInvoke()).toEqual(['clipboard_sequence', {}]);
+  invokeReturns(0);
+  await expect(clipboardSequence()).rejects.toMatchObject({ code: 'protocol_error' });
 });

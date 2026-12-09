@@ -4,7 +4,7 @@ import { beginCopyJob, captureCopyClipboard, discardCopyCapture, exportCopyCaptu
 import { useEffect, useRef, useState } from 'react';
 import type { FileActionDraft, OperationSelection, TransferMode, TransferPreview } from '../../shared/operations';
 import { captureTransfer, exportToExplorer, operationError, type ExplorerExportAction } from './operation-client';
-import { markCutClipboard, newClipboardMarker, publishCopyCapture, readClipboardState } from './clipboard-client';
+import { clipboardSequence, markCutClipboard, newClipboardMarker, publishCopyCapture, readClipboardState } from './clipboard-client';
 import { choosePasteSource, type ClipboardRecord } from './clipboard-record';
 import { trackPointerTransfer } from './pointer-transfer';
 import { canFallbackToCopy } from './cut-fallback';
@@ -96,7 +96,9 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     if (copyCapture.current && copyCapture.current !== copyId) void discardCopyCapture(copyCapture.current).catch(() => {});
     copyCapture.current = copyId; recordRef.current = record; setClipboard(record);
   };
-  const readSequence = () => readClipboardState().then(state => state.sequence, () => null);
+  // Copy and cut read only the clipboard number, never its content, so a clipboard another
+  // program left unreadable cannot block them. Paste reads the full state and fails closed.
+  const readSequence = () => clipboardSequence().catch(() => null);
   // Reads the clipboard number again, still before any write, and returns the number a record
   // that Windows did not take is matched against. Without a usable number the captures are discarded.
   const baseline = async (before: number | null, epoch: number, captures: readonly string[]) => {

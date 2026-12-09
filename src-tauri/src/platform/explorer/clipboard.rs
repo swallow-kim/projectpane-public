@@ -195,7 +195,8 @@ pub fn sequence_or_denied(sequence: u32) -> Result<u32, Fault> {
     }
 }
 
-fn current_sequence() -> Result<u32, Fault> {
+/// Reads only the window-station change counter, never clipboard content.
+pub fn current_sequence() -> Result<u32, Fault> {
     // SAFETY: reading the sequence number has no preconditions.
     sequence_or_denied(unsafe { GetClipboardSequenceNumber() })
 }

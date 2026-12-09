@@ -35,7 +35,7 @@ export async function installOperations(page: Page, entryCount = 1) {
       } },
     });
     bridge.invoke = async (command, args) => {
-      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'prepare_shell_menu', 'import_from_explorer', 'publish_copy_capture', 'mark_cut_clipboard', 'clipboard_state'].includes(command)) return previous(command, args);
+      if (!['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'describe_copy_capture', 'begin_delete_job', 'capture_copy_clipboard', 'export_copy_capture', 'begin_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'list_archive_tools', 'launch_archive_tool', 'get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'discard_operation', 'cancel_operation', 'get_operation_report', 'forget_operation', 'export_to_explorer', 'prepare_shell_menu', 'import_from_explorer', 'publish_copy_capture', 'mark_cut_clipboard', 'clipboard_sequence', 'clipboard_state'].includes(command)) return previous(command, args);
       calls.push({ command, args: structuredClone(args) });
       const request = (args as { request?: Request } | undefined)?.request;
       if (command === 'list_copy_jobs') return [...copyJobs.values()];
@@ -125,6 +125,10 @@ export async function installOperations(page: Page, entryCount = 1) {
         Reflect.set(window, 'p4ClipboardFiles', publish);
         Reflect.set(window, 'p4ClipboardIntent', publish ? 'copy' : 'unspecified');
         return sequence;
+      }
+      if (command === 'clipboard_sequence') {
+        if (Reflect.get(window, 'p4SequenceUnreadable')) throw { code: 'access_denied' };
+        return Reflect.get(window, 'p4ClipboardSequence') ?? 1;
       }
       if (command === 'clipboard_state') {
         if (Reflect.get(window, 'p4ClipboardUnreadable')) throw { code: 'access_denied' };

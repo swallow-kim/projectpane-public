@@ -67,6 +67,13 @@ pub async fn mark_cut_clipboard(window: WebviewWindow, marker: String) -> Result
         .map_err(|_| Fault::new(FaultCode::IoError))?
 }
 
+/// Only the clipboard's number; the clipboard itself is never opened.
+#[tauri::command]
+pub fn clipboard_sequence(window: WebviewWindow) -> Result<u32, Fault> {
+    main_window(&window)?;
+    clipboard::current_sequence()
+}
+
 /// The clipboard's number, this app's marker, whether files are offered and
 /// the drop effect. Never the file list.
 #[tauri::command]
