@@ -60,6 +60,60 @@ fn overflow_after_take_is_reported_by_the_next_take() {
 }
 
 #[test]
+fn a_thread_that_panics_marks_the_tracker_failed() {
+    let shared = Arc::new(Shared::default());
+    let thread_shared = Arc::clone(&shared);
+    let joined = std::thread::spawn(move || {
+        let _exit = FailUnlessClean {
+            shared: &thread_shared,
+            clean: false,
+        };
+        panic!("change tracker test panic");
+    })
+    .join();
+    assert!(joined.is_err());
+    assert!(shared.failed.load(Ordering::Acquire));
+}
+
+#[test]
+fn only_a_clean_exit_leaves_the_tracker_healthy() {
+    let shared = Shared::default();
+    drop(FailUnlessClean {
+        shared: &shared,
+        clean: true,
+    });
+    assert!(!shared.failed.load(Ordering::Acquire));
+    drop(FailUnlessClean {
+        shared: &shared,
+        clean: false,
+    });
+    assert!(shared.failed.load(Ordering::Acquire));
+}
+
+#[test]
+#[ignore = "uses ReadDirectoryChangesW on a real folder"]
+fn a_panic_with_a_read_pending_finishes_the_read_and_marks_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let tracker = ChangeTracker::start(dir.path()).unwrap();
+    tracker
+        .shared
+        .panic_after_rearm
+        .store(true, Ordering::Release);
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !tracker.failed() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(tracker.failed());
+    // The read re-armed before the panic was waited out by `Watch::drop`;
+    // more changes and the tracker's own drop must stay harmless.
+    std::fs::write(dir.path().join("b.txt"), b"x").unwrap();
+    let started = Instant::now();
+    drop(tracker);
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
 #[ignore = "uses ReadDirectoryChangesW on a real folder"]
 fn records_create_rename_and_delete_in_a_temp_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -82,7 +136,7 @@ fn records_create_rename_and_delete_in_a_temp_folder() {
 
 #[test]
 #[ignore = "uses ReadDirectoryChangesW on a real folder"]
-fn changes_made_before_start_returns_are_not_lost() {
+fn changes_made_right_after_start_returns_are_recorded() {
     let dir = tempfile::tempdir().unwrap();
     let tracker = ChangeTracker::start(dir.path()).unwrap();
     for index in 0..1_000 {
