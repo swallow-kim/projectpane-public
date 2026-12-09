@@ -18,7 +18,7 @@ use windows::{
         },
         UI::Shell::SHCreateDataObject,
     },
-    core::{PCWSTR, w},
+    core::{HRESULT, PCWSTR, w},
 };
 
 pub const MARKER_FORMAT: PCWSTR = w!("ProjectPane.Transfer");
@@ -95,18 +95,32 @@ fn set_bytes(object: &IDataObject, id: u16, bytes: &[u8]) -> Result<(), Fault> {
 }
 
 // Ok(None) when the object does not offer the format. Reads at most `limit` bytes.
-fn get_bytes(object: &IDataObject, id: u16, limit: usize) -> Result<Option<Vec<u8>>, Fault> {
+// Strict reads treat only DV_E_FORMATETC as absent; other failures and a
+// non-HGLOBAL medium are errors, so an unreadable value cannot pass as missing.
+fn get_bytes(
+    object: &IDataObject,
+    id: u16,
+    limit: usize,
+    strict: bool,
+) -> Result<Option<Vec<u8>>, Fault> {
+    let absent: &[HRESULT] = if strict {
+        &[DV_E_FORMATETC]
+    } else {
+        &[DV_E_FORMATETC, DV_E_CLIPFORMAT, DV_E_TYMED]
+    };
     // SAFETY: the object is alive and the FORMATETC is fully initialized.
     let mut medium = match unsafe { object.GetData(&format(id)) } {
         Ok(medium) => medium,
-        Err(error) if [DV_E_FORMATETC, DV_E_CLIPFORMAT, DV_E_TYMED].contains(&error.code()) => {
-            return Ok(None);
-        }
+        Err(error) if absent.contains(&error.code()) => return Ok(None),
         Err(error) => return Err(native_error(error)),
     };
     let result = (|| {
         if medium.tymed != TYMED_HGLOBAL.0 as u32 {
-            return Ok(None);
+            return if strict {
+                Err(Fault::new(FaultCode::InvalidRequest))
+            } else {
+                Ok(None)
+            };
         }
         // SAFETY: tymed says the union holds an HGLOBAL.
         let handle = unsafe { medium.u.hGlobal };
@@ -245,7 +259,7 @@ pub(crate) fn offers(object: &IDataObject, format_id: u16) -> bool {
 
 pub(crate) fn read_marker(object: &IDataObject) -> Result<Option<String>, Fault> {
     // A valid marker is 36 bytes plus NUL; anything longer is not ours.
-    let Some(bytes) = get_bytes(object, register(MARKER_FORMAT)?, 64)? else {
+    let Some(bytes) = get_bytes(object, register(MARKER_FORMAT)?, 64, false)? else {
         return Ok(None);
     };
     let text = bytes.split(|byte| *byte == 0).next().unwrap_or_default();
@@ -256,7 +270,7 @@ pub(crate) fn read_marker(object: &IDataObject) -> Result<Option<String>, Fault>
 }
 
 pub(crate) fn read_intent(object: &IDataObject) -> Result<DropIntent, Fault> {
-    let Some(bytes) = get_bytes(object, preferred_drop_effect()?, 4)? else {
+    let Some(bytes) = get_bytes(object, preferred_drop_effect()?, 4, true)? else {
         return Ok(DropIntent::Unspecified);
     };
     let bytes: [u8; 4] = bytes
@@ -274,9 +288,148 @@ pub(crate) fn read_intent(object: &IDataObject) -> Result<DropIntent, Fault> {
 mod tests {
     use super::*;
     use crate::platform::explorer::OleApartment;
-    use windows::Win32::System::Ole::OleGetClipboard;
+    use windows::Win32::{
+        Foundation::{E_NOTIMPL, OLE_E_ADVISENOTSUPPORTED},
+        System::{
+            Com::{
+                FORMATETC, IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, TYMED_NULL,
+            },
+            Ole::OleGetClipboard,
+        },
+    };
+    use windows::core::{BOOL, Ref, implement};
 
     const MARKER: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    // Offers CF_HDROP for one real file and answers the drop-effect format with a
+    // chosen failure or an empty (TYMED_NULL) medium; other formats are absent.
+    #[implement(IDataObject)]
+    struct EffectSource {
+        effect: Option<HRESULT>,
+        drop: Vec<u8>,
+    }
+
+    impl IDataObject_Impl for EffectSource_Impl {
+        fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+            // SAFETY: COM passes a valid FORMATETC for the duration of the call.
+            let id = unsafe { (*format).cfFormat };
+            if id == CF_HDROP {
+                // SAFETY: a movable allocation the caller releases with the medium.
+                let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, self.drop.len()) }?;
+                // SAFETY: the handle was just allocated and is not shared.
+                let pointer = unsafe { GlobalLock(handle) };
+                assert!(!pointer.is_null());
+                // SAFETY: the locked block holds drop.len() bytes and does not overlap.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        self.drop.as_ptr(),
+                        pointer.cast::<u8>(),
+                        self.drop.len(),
+                    )
+                };
+                // SAFETY: balances the GlobalLock above.
+                let _ = unsafe { GlobalUnlock(handle) };
+                return Ok(STGMEDIUM {
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    u: STGMEDIUM_0 { hGlobal: handle },
+                    ..Default::default()
+                });
+            }
+            if id != preferred_drop_effect().unwrap() {
+                return Err(DV_E_FORMATETC.into());
+            }
+            match self.effect {
+                Some(error) => Err(error.into()),
+                None => Ok(STGMEDIUM {
+                    tymed: TYMED_NULL.0 as u32,
+                    ..Default::default()
+                }),
+            }
+        }
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn QueryGetData(&self, _: *const FORMATETC) -> HRESULT {
+            E_NOTIMPL
+        }
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
+            E_NOTIMPL
+        }
+        fn SetData(
+            &self,
+            _: *const FORMATETC,
+            _: *const STGMEDIUM,
+            _: BOOL,
+        ) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn EnumFormatEtc(&self, _: u32) -> windows::core::Result<IEnumFORMATETC> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DAdvise(
+            &self,
+            _: *const FORMATETC,
+            _: u32,
+            _: Ref<IAdviseSink>,
+        ) -> windows::core::Result<u32> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+        fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+        fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+    }
+
+    // Runs the paste path over one real file; returns how many paths it accepted.
+    fn paste(effect: Option<HRESULT>) -> Result<usize, FaultCode> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        // DROPFILES: pFiles=20, pt, fNC, fWide=1, then a double-NUL-terminated wide list.
+        let mut drop = [20u32, 0, 0, 0, 1]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<u8>>();
+        for unit in file.to_str().unwrap().encode_utf16().chain([0, 0]) {
+            drop.extend(unit.to_le_bytes());
+        }
+        let object: IDataObject = EffectSource { effect, drop }.into();
+        let mut count = 0;
+        crate::platform::explorer::visit_object_paths(&object, true, |_| {
+            count += 1;
+            Ok(())
+        })
+        .map(|()| count)
+        .map_err(|fault| fault.code)
+    }
+
+    #[test]
+    fn paste_accepts_files_when_the_effect_is_missing() {
+        assert_eq!(paste(Some(DV_E_FORMATETC)), Ok(1));
+    }
+
+    #[test]
+    fn paste_refuses_an_effect_in_a_non_hglobal_medium() {
+        assert_eq!(paste(None), Err(FaultCode::InvalidRequest));
+    }
+
+    #[test]
+    fn paste_refuses_an_effect_that_fails_with_tymed_or_clipformat() {
+        assert_eq!(paste(Some(DV_E_TYMED)), Err(FaultCode::IoError));
+        assert_eq!(paste(Some(DV_E_CLIPFORMAT)), Err(FaultCode::IoError));
+    }
+
+    #[test]
+    fn a_missing_effect_is_unspecified() {
+        let object: IDataObject = EffectSource {
+            effect: Some(DV_E_FORMATETC),
+            drop: Vec::new(),
+        }
+        .into();
+        assert_eq!(read_intent(&object).unwrap(), DropIntent::Unspecified);
+    }
 
     #[test]
     fn transfer_object_round_trips_marker_and_copy_intent() {
