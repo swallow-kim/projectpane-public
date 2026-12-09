@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { bindWatchRefresh, watchablePath, WATCH_POLL_MS, WATCH_BUSY_REFRESH_MS, WATCH_QUIET_MS, WATCH_SAFETY_MS, WATCH_SYNC_BUSY_MS, type WatchTarget } from './watch-refresh';
+import { bindWatchRefresh, watchablePath, WATCH_POLL_MS, WATCH_BUSY_REFRESH_MS, WATCH_QUIET_MS, WATCH_SAFETY_MS, WATCH_SYNC_BUSY_MS, type WatchPane, type WatchTarget } from './watch-refresh';
 import type { WatchUpdate } from '../../shared/watch-contracts';
 
 beforeEach(() => vi.useFakeTimers());
@@ -192,9 +192,9 @@ it('a reload drops a first-bit read that waits for the pane', async () => {
 });
 
 // Push mode: the service polls and sends an event; the binding asks only when told.
-function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchUpdate | null>, busyRefreshMs?: number) {
+function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchUpdate | null>, busyRefreshMs?: number, read?: () => unknown) {
   let target: WatchTarget | null = { key: 'a', path: 'C:\\a', ready: true };
-  const refreshFiles = vi.fn();
+  const refreshFiles = vi.fn<NonNullable<WatchPane['refreshFiles']>>(read as NonNullable<WatchPane['refreshFiles']> | undefined);
   const failed = vi.fn();
   const watchStatus = vi.fn();
   const unlisten = vi.fn();
@@ -341,4 +341,71 @@ it('without busyRefreshMs a busy pane still waits 3000 ms', async () => {
   const times = await busyRun();
   expect(times.length).toBe(1);
   expect(times[0]).toBeGreaterThanOrEqual(2950);
+});
+
+it('the default timing is unchanged: a burst is read at 3000 ms and then again 3000 ms after the next mark', async () => {
+  const f = pushFixture(vi.fn().mockResolvedValueOnce(0).mockResolvedValue(1)); await settle();
+  const times: number[] = []; const start = Date.now();
+  f.refreshFiles.mockImplementation(() => { times.push(Date.now() - start); });
+  for (let elapsed = 0; elapsed < 6800; elapsed += 200) { f.emit(); await vi.advanceTimersByTimeAsync(200); }
+  f.binding.dispose();
+  expect(times).toEqual([3000, 6200]);
+});
+
+// A pane whose read answers busy is tried again later without a new change bit.
+async function busyRetry(answers: unknown[], busyRefreshMs?: number) {
+  const queue = [...answers];
+  const poll = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValue(0);
+  const f = pushFixture(poll, busyRefreshMs, () => queue.shift());
+  const times: number[] = []; const start = Date.now();
+  f.refreshFiles.mockImplementation(() => { times.push(Date.now() - start); return queue.shift() as never; });
+  await settle(); f.emit(); await settle();
+  return { f, times };
+}
+
+it('a read that finds the pane busy is retried on a later tick without a new change bit', async () => {
+  const { f, times } = await busyRetry(['busy', 'busy', 'applied'], WATCH_SYNC_BUSY_MS);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(times).toEqual([500, 1500, 2500]);
+  expect(f.watchStatus).toHaveBeenCalledWith('a', false, true);
+  expect(f.asked).toHaveBeenCalledTimes(2); f.binding.dispose();
+});
+
+it('a busy retry is never made more often than the busy interval', async () => {
+  const { f, times } = await busyRetry(['busy', 'busy', 'busy', 'busy', 'busy', 'busy']);
+  await vi.advanceTimersByTimeAsync(9000);
+  times.slice(1).forEach((time, index) => expect(time - times[index]).toBeGreaterThanOrEqual(WATCH_BUSY_REFRESH_MS));
+  expect(times.length).toBeGreaterThanOrEqual(3); f.binding.dispose();
+});
+
+it('a busy retry is dropped when the pane moves to another folder', async () => {
+  const { f, times } = await busyRetry(['busy'], WATCH_SYNC_BUSY_MS);
+  await vi.advanceTimersByTimeAsync(WATCH_QUIET_MS);
+  f.target({ key: 'b', path: 'C:\b', ready: true }); f.binding.check(); await settle();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(times.length).toBe(1); // only the first read: no retry for the folder left behind
+  f.binding.dispose();
+});
+
+it('a busy answer that arrives after the user reloaded the pane does not re-arm a read', async () => {
+  let answer: (value: 'busy') => void = () => {};
+  const { f, times } = await busyRetry([new Promise(resolve => { answer = resolve; })], WATCH_SYNC_BUSY_MS);
+  await vi.advanceTimersByTimeAsync(WATCH_QUIET_MS);
+  f.binding.reloaded(0); answer('busy'); await settle();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(times).toEqual([500]); f.binding.dispose();
+});
+
+it('a pane keeps the default busy interval after a full read until a read is applied item by item', async () => {
+  const f = pushFixture(vi.fn().mockResolvedValueOnce(0).mockResolvedValue(1), WATCH_SYNC_BUSY_MS);
+  const answers = ['full', 'applied', 'applied', 'applied'];
+  const times: number[] = []; const start = Date.now();
+  f.refreshFiles.mockImplementation(() => { times.push(Date.now() - start); return answers.shift() as never; });
+  await settle();
+  for (let elapsed = 0; elapsed < 6000; elapsed += 200) { f.emit(); await vi.advanceTimersByTimeAsync(200); }
+  f.binding.dispose();
+  // The first read comes after a second; its full answer holds the next read to three seconds, then the one-second pace returns.
+  expect(times[0]).toBe(1000);
+  expect(times[1] - times[0]).toBeGreaterThanOrEqual(3000);
+  expect(times[2] - times[1]).toBeLessThan(1500);
 });

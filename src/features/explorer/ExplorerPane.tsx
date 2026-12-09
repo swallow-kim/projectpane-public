@@ -17,7 +17,7 @@ import type { FileTransfer } from '../operations/use-file-transfer';
 import { prepareShellMenu } from '../operations/operation-client';
 import { navigationTiming } from './navigation-timing';
 import { usePreference } from '../../shared/preferences';
-import { watchablePath, type WatchTarget } from './watch-refresh';
+import { watchablePath, type WatchPane, type WatchTarget } from './watch-refresh';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
 import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
 import type { Identity } from '../../shared/contracts';
@@ -35,7 +35,7 @@ export type PaneHandle = {
   readonly watchTarget?: () => WatchTarget | null;
   readonly watched?: () => boolean;
   readonly watchStatus?: (key: string, unavailable: boolean, dirty?: boolean) => void;
-  readonly refreshFiles?: () => void;
+  readonly refreshFiles?: WatchPane['refreshFiles'];
   readonly snapshot: () => PaneState;
   readonly restore: (state: PaneState) => void;
   readonly focusAddress: () => void;
@@ -114,13 +114,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   };
   // The latest report, so a sync that ends after the pane moved on is dropped by the key check.
   const reportWatchLatest = useRef(reportWatch); reportWatchLatest.current = reportWatch;
-  // A watch change: item by item when the setting is on, else a full read. A sync that cannot run now
-  // keeps the change mark, so the next watch signal tries again.
-  const watchRead = () => {
+  // A watch change: item by item when the setting is on, else a full read. The answer goes to the watch
+  // binding, which tries again later when the listing was busy.
+  const watchRead = (): ReturnType<NonNullable<WatchPane['refreshFiles']>> => {
     if (!incrementalWatch) { nav.reload(); return; }
-    const key = watchKey;
-    const started = nav.sync();
-    if (started) void started.then(result => { if (result === 'busy') reportWatchLatest.current(key, false, true); }, () => { /* The listing reports its own failures. */ });
+    return nav.sync() || undefined;
   };
   useEffect(() => {
     if (pendingRefresh.current !== watchKey || !visible) { pendingRefresh.current = null; return; }
@@ -128,7 +126,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     // Automatic revalidation must not cancel a keyboard selection's page read.
     // Resume after its position update commits, and never on a different folder.
     pendingRefresh.current = null;
-    watchRead();
+    // The binding is not waiting for this read's answer, so a busy one only keeps the notice.
+    const key = watchKey, started = watchRead();
+    if (started instanceof Promise) void started.then(result => { if (result === 'busy') reportWatchLatest.current(key, false, true); }, () => { /* The listing reports its own failures. */ });
   }, [selectionPending, watchKey, visible]);
   // A reload the user asked for reads the folder now; a watch read still waiting for it is dropped.
   const reload = () => {
@@ -179,7 +179,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     focusAddress, cancelLoading, snapshot: nav.snapshot, restore: nav.restore,
     refreshFiles: () => {
       if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
-      watchRead();
+      return watchRead();
     },
     shortcut(shortcut) {
       if (!visible || composition.current) return false;

@@ -1,7 +1,11 @@
 import type { WatchUpdate } from '../../shared/watch-contracts';
 import { PUSH_SAFETY_MS, WATCH_EVENT, type PushListen } from '../../shared/push-events';
 export type WatchTarget = { readonly key: string; readonly path: string; readonly ready: boolean };
-export type WatchPane = { readonly watchTarget?: () => WatchTarget | null; readonly refreshFiles?: () => void;
+/** What a pane's read did: 'busy' = it could not start now; 'full' = a whole re-read; the others applied the changes item by item. */
+export type WatchReadResult = 'applied' | 'unchanged' | 'full' | 'busy';
+export type WatchPane = { readonly watchTarget?: () => WatchTarget | null;
+  /** Reads the changed folder. A result is optional: a read that returns nothing counts as started. */
+  readonly refreshFiles?: () => void | WatchReadResult | Promise<WatchReadResult | void>;
   readonly watchStatus?: (key: string, unavailable: boolean, dirty?: boolean) => void };
 export const WATCH_POLL_MS = 500;
 export const WATCH_BUSY_REFRESH_MS = 3000;
@@ -20,6 +24,11 @@ export type WatchRefreshOptions = { readonly mode: 'poll' | 'push'; readonly lis
 // One request and at most four pending invalidations; no event/filename queue.
 // A change bit only marks a pane as changed. The pane is read after one quiet poll,
 // or once WATCH_BUSY_REFRESH_MS has passed since the later of its last read and the mark.
+// With `busyRefreshMs` (the item-by-item setting) a pane that keeps changing is read every
+// `busyRefreshMs` (a change right after a read continues that burst), except a pane whose last read
+// was a full one, which keeps WATCH_BUSY_REFRESH_MS until a read of it is applied item by item.
+// A read that answers 'busy' re-arms the pane: it is tried again one busy interval later without a new
+// change bit, dropped when the pane's folder changes or the user reloads it.
 // The first bit for a folder a slot had not reported is the service's admission bit
 // (it closes the gap between the listing and the subscription): that pane is read as
 // soon as it is ready, and no change is reported for it.
@@ -37,6 +46,7 @@ export function bindWatchRefresh(
 ) {
   const listen = options?.mode === 'push' ? options.listen : undefined;
   const push = listen !== undefined;
+  const custom = options?.busyRefreshMs !== undefined;
   const busyMs = options?.busyRefreshMs ?? WATCH_BUSY_REFRESH_MS;
   let disposed = false;
   // Push mode: a failure ends the binding.
@@ -44,7 +54,14 @@ export function bindWatchRefresh(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let safety: ReturnType<typeof setTimeout> | undefined;
   let unlisten: (() => void) | undefined;
-  const pending = new Map<number, { readonly key: string; readonly markedAt: number; changedAt: number; readonly admission: boolean }>();
+  // `retry`: re-armed because the read found the pane busy; it waits one busy interval, with no quiet shortcut.
+  const pending = new Map<number, { readonly key: string; readonly markedAt: number; changedAt: number; readonly admission: boolean; readonly retry?: boolean }>();
+  // Per pane index, the folder key whose last read was a full one: that pane keeps the default busy interval
+  // until a read of it is applied item by item. Only used with a custom busyRefreshMs.
+  const slow = new Map<number, string>();
+  // Bumped when the user reloads a pane, so a busy answer still on its way does not re-arm a read.
+  const epoch = new Map<number, number>();
+  const intervalFor = (index: number, key: string) => custom && slow.get(index) !== key ? busyMs : WATCH_BUSY_REFRESH_MS;
   // Per pane index, the key its last report was for.
   const reported = new Map<number, string>();
   const lastRead = new Map<number, number>();
@@ -62,23 +79,48 @@ export function bindWatchRefresh(
       const target = current[index];
       if (!target || target.key !== entry.key) { pending.delete(index); continue; }
       if (!ready() || !target.ready) continue;
-      const quiet = push ? now - entry.changedAt >= WATCH_QUIET_MS : update && !bits.has(index);
-      const expedited = now < expediteUntil;
+      const retry = entry.retry === true;
+      const quiet = !retry && (push ? now - entry.changedAt >= WATCH_QUIET_MS : update && !bits.has(index));
+      const expedited = !retry && now < expediteUntil;
       const base = Math.max(lastRead.get(index) ?? 0, entry.markedAt);
-      if (entry.admission || quiet || expedited || now - base >= busyMs) {
+      if (entry.admission || quiet || expedited || now - base >= intervalFor(index, target.key)) {
         pending.delete(index);
         lastRead.set(index, now);
         panes()[index]?.watchStatus?.(target.key, false, false);
-        panes()[index]?.refreshFiles?.();
+        outcome(index, target.key, panes()[index]?.refreshFiles?.());
       }
     }
+  };
+  // Takes what a pane's read answered, now or later.
+  const outcome = (index: number, key: string, result: void | WatchReadResult | Promise<WatchReadResult | void>) => {
+    if (result === undefined || result === null) return;
+    const generation = epoch.get(index) ?? 0;
+    const apply = (value: WatchReadResult | void) => {
+      if (disposed || halted || !value) return;
+      if (value === 'full') slow.set(index, key);
+      else if (value === 'applied' || value === 'unchanged') slow.delete(index);
+      else if (value === 'busy') {
+        // Only for the same folder, and not after the user reloaded the pane.
+        if ((epoch.get(index) ?? 0) !== generation || pending.has(index) || panes()[index]?.watchTarget?.()?.key !== key) return;
+        const now = Date.now();
+        lastRead.set(index, now);
+        pending.set(index, { key, markedAt: now, changedAt: now, admission: false, retry: true });
+        panes()[index]?.watchStatus?.(key, false, true);
+        // Push mode wakes up for the retry; poll mode is already ticking.
+        if (push && unlisten && !running) { clearTimeout(timer); timer = setTimeout(check, quietDelay(now)); }
+      }
+    };
+    if (typeof result === 'string') apply(result);
+    else void result.then(apply, () => { /* The pane reports its own failures. */ });
   };
   const halt = () => { halted = true; clearTimeout(timer); clearTimeout(safety); unlisten?.(); unlisten = undefined; };
   // Push mode: until a pane's quiet time ends, or WATCH_QUIET_MS while it waits for the pane.
   const quietDelay = (now: number) => {
     let delay = WATCH_QUIET_MS;
-    for (const entry of pending.values()) {
-      const left = entry.changedAt + WATCH_QUIET_MS - now;
+    for (const [index, entry] of pending) {
+      const left = entry.retry
+        ? Math.max(lastRead.get(index) ?? 0, entry.markedAt) + intervalFor(index, entry.key) - now
+        : entry.changedAt + WATCH_QUIET_MS - now;
       if (left > 0) delay = Math.min(delay, left);
     }
     return delay;
@@ -131,7 +173,7 @@ export function bindWatchRefresh(
           const entry = pending.get(index);
           // A change right after a read continues that burst: the next read is due one busy interval after the last.
           const read = lastRead.get(index);
-          const markedAt = read !== undefined && now - read < busyMs ? read : now;
+          const markedAt = custom && read !== undefined && now - read < intervalFor(index, target.key) ? read : now;
           if (admission || !entry || entry.key !== target.key || entry.admission) pending.set(index, { key: target.key, markedAt, changedAt: now, admission });
           else entry.changedAt = now;
         }
@@ -172,6 +214,7 @@ export function bindWatchRefresh(
     check,
     // The user reloaded pane `index`: its waiting read is no longer needed, nor its notice.
     reloaded(index: number) {
+      epoch.set(index, (epoch.get(index) ?? 0) + 1);
       const entry = pending.get(index);
       if (!entry) return;
       pending.delete(index);

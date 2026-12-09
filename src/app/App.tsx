@@ -218,7 +218,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
         busyRefreshMs: incrementalWatch ? WATCH_SYNC_BUSY_MS : undefined });
     watchBinding.current = binding;
     return () => { binding.dispose(); watchBinding.current = null; };
-    // The binding is made again when the setting changes, so its busy interval follows it.
+    // The binding is made again when the setting changes, so its busy interval follows it;
+    // the new binding also reads each open pane once (admission), so toggling re-reads every open pane.
   }, [incrementalWatch]);
   // The layout shows or hides panes and watching pauses while a project loads or the app closes.
   useEffect(() => { watchBinding.current?.check(); }, [layout, watchOn]);
