@@ -11,7 +11,7 @@
 .column-heading .column-sort:not(:disabled):hover { background: transparent; color: var(--text); }
 .column-heading .column-sort:disabled { opacity: 1; cursor: default; }
 .column-heading .column-sort:focus-visible { outline-offset: -2px; }
-.column-heading [aria-sort] .column-sort { color: var(--text); }
-.column-heading [aria-sort] .column-sort::after { margin-left: 4px; font-size: 9px; }
-.column-heading [aria-sort=ascending] .column-sort::after { content: '▲' / ''; }
-.column-heading [aria-sort=descending] .column-sort::after { content: '▼' / ''; }
+.column-heading [data-sort] .column-sort { color: var(--text); }
+.column-heading [data-sort] .column-sort::after { margin-left: 4px; font-size: 9px; }
+.column-heading [data-sort=ascending] .column-sort::after { content: '▲' / ''; }
+.column-heading [data-sort=descending] .column-sort::after { content: '▼' / ''; }

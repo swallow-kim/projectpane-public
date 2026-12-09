@@ -21,6 +21,8 @@ export function useColumnWidths(pane: number) {
 /**
  * Column titles with their resize handles. A title sorts the list by its
  * column (`sort` chooses the direction); the handle beside it only resizes.
+ * The heading sits beside a listbox, not in a grid, so it has no row or
+ * column-header roles: the sorted title says its direction in its name.
  */
 export function ColumnHeading({ widths, change, view, sort, disabled = false }: {
   readonly widths: ColumnWidths;
@@ -40,12 +42,17 @@ export function ColumnHeading({ widths, change, view, sort, disabled = false }: 
     change(commit ? active.next : active.original, commit);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
-  return <div className="column-heading marquee-heading" role="row" data-resizing={resizing}>
-    {COLUMN_LABELS.map((labelKo, index) => <span className="column-label" role="columnheader" aria-sort={columnSortState(view, COLUMN_SORT[index])} key={labelKo} title={index === 3 ? t("PC 현지 시간", "PC local time") : undefined}>
+  return <div className="column-heading marquee-heading" data-resizing={resizing}>
+    {COLUMN_LABELS.map((labelKo, index) => {
+      const label = t(labelKo, COLUMN_LABELS_EN[index]);
+      const sorted = columnSortState(view, COLUMN_SORT[index]);
+      return <span className="column-label" data-sort={sorted} key={labelKo} title={index === 3 ? t("PC 현지 시간", "PC local time") : undefined}>
       {/* The handle is a sibling, so its clicks, double-clicks and drags never reach this button. */}
-      <button type="button" className="column-sort" disabled={disabled} onClick={() => { if (!drag.current) sort(COLUMN_SORT[index]); }}>{t(labelKo, COLUMN_LABELS_EN[index])}</button>
+      <button type="button" className="column-sort" disabled={disabled} onClick={() => { if (!drag.current) sort(COLUMN_SORT[index]); }}
+        aria-label={sorted === 'ascending' ? t('{label}, 오름차순 정렬됨', '{label}, sorted ascending', { label })
+          : sorted === 'descending' ? t('{label}, 내림차순 정렬됨', '{label}, sorted descending', { label }) : undefined}>{label}</button>
       <span className="column-resizer" role="separator" aria-orientation="vertical" tabIndex={0}
-        aria-label={t('{label} 열 너비', '{label} column width', { label: t(labelKo, COLUMN_LABELS_EN[index]) })} aria-valuemin={COLUMN_MIN[index]} aria-valuemax={COLUMN_MAX} aria-valuenow={widths[index] ?? COLUMN_MIN[index]} aria-valuetext={widths[index] === null ? t("자동 너비", "Automatic width") : t('{width} 픽셀', '{width} pixels', { width: widths[index] ?? 0 })}
+        aria-label={t('{label} 열 너비', '{label} column width', { label })} aria-valuemin={COLUMN_MIN[index]} aria-valuemax={COLUMN_MAX} aria-valuenow={widths[index] ?? COLUMN_MIN[index]} aria-valuetext={widths[index] === null ? t("자동 너비", "Automatic width") : t('{width} 픽셀', '{width} pixels', { width: widths[index] ?? 0 })}
         title={t("드래그 또는 좌우 화살표로 너비 조절 · 두 번 클릭하면 기본 너비", "Drag or use Left/Right arrows to resize · Double-click to reset")}
         onPointerDown={event => {
           if (event.button !== 0 || drag.current) return;
@@ -74,6 +81,7 @@ export function ColumnHeading({ widths, change, view, sort, disabled = false }: 
           const width = event.key === 'Home' ? COLUMN_MIN[index] : event.key === 'End' ? COLUMN_MAX : current + (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 1 : 10);
           const next = [...widths]; next[index] = clampColumn(index, width); change(next, true);
         }} />
-    </span>)}
+    </span>;
+    })}
   </div>;
 }
