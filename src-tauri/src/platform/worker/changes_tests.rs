@@ -311,9 +311,9 @@ fn a_failed_recheck_applies_nothing() {
 }
 
 #[test]
-fn more_than_2000_changes_require_full() {
+fn more_than_1500_changes_require_full() {
     let mut p = PendingChanges::default();
-    for i in 0..2_001 {
+    for i in 0..1_501 {
         p.record(OsStr::new(&format!("f{i:05}")));
     }
     let mut called = false;
@@ -326,8 +326,8 @@ fn more_than_2000_changes_require_full() {
 }
 
 #[test]
-fn exactly_2000_changes_are_applied() {
-    let names: Vec<String> = (0..2_000).map(|i| format!("f{i:05}")).collect();
+fn exactly_1500_changes_are_applied() {
+    let names: Vec<String> = (0..1_500).map(|i| format!("f{i:05}")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut l = listing(&[], name_asc());
     let out = l.apply_changes(pending(&refs), true, &mut |name: &OsStr| {
@@ -335,7 +335,7 @@ fn exactly_2000_changes_are_applied() {
     });
     assert_eq!(
         (out.applied, out.total, out.full_reason),
-        (2_000, 2_000, None)
+        (1_500, 1_500, None)
     );
     assert_eq!(visible_names(&l), names);
     assert_consistent(&l);

@@ -148,7 +148,7 @@ mod tests {
     fn sync_limits_are_the_approved_values() {
         assert_eq!(
             (MAX_SYNC_CHANGES, MAX_PENDING_NAMES, MAX_PENDING_NAME_BYTES),
-            (2_000, 4_096, 1_048_576)
+            (1_500, 4_096, 1_048_576)
         );
     }
 

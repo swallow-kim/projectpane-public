@@ -345,3 +345,158 @@ fn a_changed_file_gets_the_row_a_fresh_read_gives() {
     let a = synced.iter().find(|row| row.0 == "a.txt").unwrap();
     assert_eq!(a.1, Some(4_097));
 }
+
+// --- Cost of a sync against a full read; fixes `MAX_SYNC_CHANGES`. ---
+
+fn median(samples: &mut [f64]) -> f64 {
+    samples.sort_by(f64::total_cmp);
+    samples[samples.len() / 2]
+}
+
+fn millis(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+fn make_files(root: &Path, names: &[String]) {
+    for name in names {
+        std::fs::File::create(root.join(name)).unwrap();
+    }
+}
+
+fn remove_files(root: &Path, names: &[String]) {
+    for name in names {
+        std::fs::remove_file(root.join(name)).unwrap();
+    }
+}
+
+fn full_read_ms(root: &Path) -> f64 {
+    let started = Instant::now();
+    let mut listing = open_tracked(root);
+    finish(&mut listing);
+    let elapsed = millis(started);
+    assert!(listing.cap_reason.is_none());
+    elapsed
+}
+
+/// Reads one folder in full and then applies new files by `sync`, for the
+/// counts a threshold could take. Prints one line per measurement. The
+/// limit was set from this output: the largest count whose sync takes at
+/// most half the full read, for the slower of the two name positions.
+#[test]
+#[ignore = "measures a 96,000-file folder; run in release with --nocapture"]
+fn measure_sync_cost_against_a_full_read() {
+    const BASE: usize = 96_000;
+    const EXTRA: usize = 4_000;
+    const COUNTS: [usize; 8] = [500, 1_000, 1_500, 2_000, 2_500, 3_000, 3_500, 4_000];
+    const REPS: usize = 3;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base: Vec<String> = (0..BASE).map(|i| format!("f{i:06}.dat")).collect();
+    let started = Instant::now();
+    make_files(root, &base);
+    eprintln!("created {BASE} files in {:.0} ms", millis(started));
+
+    // The first read warms the file system cache and is not counted.
+    full_read_ms(root);
+    let mut full: Vec<f64> = (0..REPS).map(|_| full_read_ms(root)).collect();
+    let full_96k = median(&mut full);
+    eprintln!("full_ms[{BASE}]={full_96k:.1} samples={full:?}");
+    let extra: Vec<String> = (0..EXTRA).map(|i| format!("g{i:06}.dat")).collect();
+    make_files(root, &extra);
+    let mut full: Vec<f64> = (0..REPS).map(|_| full_read_ms(root)).collect();
+    let full_100k = median(&mut full);
+    eprintln!("full_ms[{}]={full_100k:.1} samples={full:?}", BASE + EXTRA);
+    remove_files(root, &extra);
+
+    // One recheck, as `sync` makes it, over known names.
+    let known: Vec<_> = base.iter().step_by(BASE / 10_000).collect();
+    let started = Instant::now();
+    for name in &known {
+        assert!(matches!(
+            super::super::changes::recheck_name(root, OsStr::new(name)),
+            Recheck::Present(_)
+        ));
+    }
+    let recheck_us = started.elapsed().as_secs_f64() * 1e6 / known.len() as f64;
+    eprintln!("recheck_us={recheck_us:.2} over {} names", known.len());
+
+    // Names that sort before every existing one, and after all of them.
+    for (shape, prefix) in [("front", "0000-new-"), ("end", "zzzz-new-")] {
+        for count in COUNTS {
+            let added: Vec<String> = (0..count).map(|i| format!("{prefix}{i:05}.dat")).collect();
+            // 1. The whole sync of a tracked listing.
+            let mut sync_ms = Vec::new();
+            for _ in 0..REPS {
+                let mut listing = open_tracked(root);
+                finish(&mut listing);
+                make_files(root, &added);
+                std::thread::sleep(Duration::from_millis(2_000));
+                let started = Instant::now();
+                let outcome = sync(&mut listing);
+                sync_ms.push(millis(started));
+                assert!(
+                    (outcome.applied == count && outcome.full_reason.is_none())
+                        || outcome.full_reason == Some(FullReason::TooMany),
+                    "{shape} {count}: {outcome:?}"
+                );
+                assert_eq!(outcome.total, BASE + outcome.applied);
+                drop(listing);
+                remove_files(root, &added);
+            }
+            // Above the limit a sync refuses at once; only a temporarily
+            // raised `MAX_SYNC_CHANGES` measures those counts.
+            if count > crate::domain::MAX_SYNC_CHANGES {
+                eprintln!("shape={shape} N={count} refused (above the limit)");
+                continue;
+            }
+            // 2. The same names, rechecked and applied apart.
+            let (mut recheck_ms, mut apply_ms) = (Vec::new(), Vec::new());
+            for _ in 0..REPS {
+                let mut listing = Listing::default();
+                listing
+                    .handle(Request::Open {
+                        path: root.to_str().unwrap().into(),
+                        view: ListingView::default(),
+                        track_changes: false,
+                    })
+                    .unwrap();
+                finish(&mut listing);
+                let tracker = ChangeTracker::start(root).unwrap();
+                make_files(root, &added);
+                std::thread::sleep(Duration::from_millis(2_000));
+                let pending = tracker.take();
+                assert_eq!(pending.len(), count);
+                let mut rechecked = std::collections::HashMap::new();
+                let started = Instant::now();
+                for name in &added {
+                    rechecked.insert(
+                        OsString::from(name),
+                        super::super::changes::recheck_name(root, OsStr::new(name)),
+                    );
+                }
+                recheck_ms.push(millis(started));
+                let started = Instant::now();
+                let outcome = listing.apply_checked(
+                    pending,
+                    true,
+                    &mut |name| rechecked.remove(name).unwrap_or(Recheck::Absent),
+                    &mut || true,
+                );
+                apply_ms.push(millis(started));
+                assert_eq!((outcome.applied, outcome.full_reason), (count, None));
+                drop(tracker);
+                drop(listing);
+                remove_files(root, &added);
+            }
+            let sync_median = median(&mut sync_ms);
+            eprintln!(
+                "shape={shape} N={count} sync_ms={sync_median:.1} samples={sync_ms:?} \
+                 recheck_ms={:.1} apply_ms={:.1} ratio96k={:.3} ratio100k={:.3}",
+                median(&mut recheck_ms),
+                median(&mut apply_ms),
+                sync_median / full_96k,
+                sync_median / full_100k,
+            );
+        }
+    }
+}
