@@ -1,6 +1,5 @@
 //! Records the names a directory change notification reports, on one thread
 //! that keeps an overlapped `ReadDirectoryChangesW` pending on the folder.
-#![cfg_attr(not(test), expect(dead_code, reason = "used once sync is wired"))]
 
 use super::changes::{PendingChanges, parse_notifications};
 use std::{
@@ -358,6 +357,20 @@ impl Watch<'_> {
                 return;
             }
         }
+    }
+}
+
+impl super::changes::ChangeSource for ChangeTracker {
+    fn take(&self) -> PendingChanges {
+        ChangeTracker::take(self)
+    }
+
+    fn failed(&self) -> bool {
+        ChangeTracker::failed(self)
+    }
+
+    fn root_matches(&self, root: &Path) -> bool {
+        ChangeTracker::root_matches(self, root)
     }
 }
 

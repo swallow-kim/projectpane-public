@@ -15,6 +15,7 @@ mod native_id;
 mod tracker;
 mod view;
 mod wire;
+use changes::{ChangeSource, recheck_name};
 use entry::StoredEntry;
 
 #[cfg(test)]
@@ -37,18 +38,35 @@ pub struct Listing {
     revision: u64,
     name_bytes: usize,
     cap_reason: Option<&'static str>,
+    /// Records changes to `root` from before the enumeration began; set
+    /// only for a local folder opened with change tracking.
+    tracker: Option<Box<dyn ChangeSource>>,
 }
 
 impl Listing {
     pub fn handle(&mut self, request: Request) -> Result<Batch, Fault> {
         match request {
-            Request::Open { path, view, .. } => {
+            Request::Open {
+                path,
+                view,
+                track_changes,
+            } => {
                 view.validate()?;
+                let track = track_changes && crate::platform::project_roots::is_local_root(&path);
                 let path = AbsolutePath::new(path)?;
+                // Drops the previous tracker before a new one opens the folder.
                 *self = Self::default();
                 self.view = view;
                 self.revision = 1;
+                // Started before the enumeration so no change between the
+                // two is missed; a folder that cannot be tracked still opens.
+                let tracker = if track {
+                    start_tracker(path.as_path())
+                } else {
+                    None
+                };
                 self.iterator = Some(fs::read_dir(path.as_path())?);
+                self.tracker = tracker;
                 self.root = Some(path.into_boxed_path());
                 self.advance(true)
             }
@@ -79,6 +97,26 @@ impl Listing {
                 self.batch(offset, limit)
             }
         }
+    }
+
+    /// Applies the names recorded since the last sync, or says why a full
+    /// read is needed. While enumerating, the names stay recorded for later.
+    pub(super) fn sync(&mut self) -> Result<SyncOutcome, Fault> {
+        if self.iterator.is_some() {
+            return Ok(self.sync_outcome(0, None));
+        }
+        let (Some(tracker), Some(root)) = (&self.tracker, &self.root) else {
+            return Ok(self.sync_outcome(0, Some(FullReason::NotTracked)));
+        };
+        if tracker.failed() {
+            // The next full open starts a fresh tracker.
+            self.tracker = None;
+            return Ok(self.sync_outcome(0, Some(FullReason::TrackerFailed)));
+        }
+        let pending = tracker.take();
+        let root_ok = tracker.root_matches(root);
+        let root = root.clone();
+        Ok(self.apply_changes(pending, root_ok, &mut |name| recheck_name(&root, name)))
     }
 
     pub fn snapshot_bytes(&self) -> usize {
@@ -218,6 +256,19 @@ impl Listing {
         }
         Ok(result)
     }
+}
+
+#[cfg(windows)]
+fn start_tracker(root: &Path) -> Option<Box<dyn ChangeSource>> {
+    tracker::ChangeTracker::start(root)
+        .ok()
+        .map(|tracker| Box::new(tracker) as Box<dyn ChangeSource>)
+}
+
+/// Change tracking is Windows-only; elsewhere every sync asks for a full read.
+#[cfg(not(windows))]
+fn start_tracker(_root: &Path) -> Option<Box<dyn ChangeSource>> {
+    None
 }
 
 pub fn run() -> io::Result<()> {

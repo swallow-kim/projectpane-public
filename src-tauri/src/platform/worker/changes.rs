@@ -1,6 +1,5 @@
 //! Names a change notification reported, applied to the finished listing one
 //! by one instead of reading the folder again.
-#![cfg_attr(not(test), expect(dead_code, reason = "used once sync is wired"))]
 
 use super::{Listing, entry::StoredEntry, view::compare};
 use crate::domain::*;
@@ -8,7 +7,19 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     mem::size_of,
+    path::Path,
 };
+
+/// Where a tracked listing takes the names that changed since the last take.
+/// The change tracker is the real one; tests put a fake in its place.
+pub(super) trait ChangeSource: Send {
+    /// Every recorded name, overflow and limit at once; the set starts empty.
+    fn take(&self) -> PendingChanges;
+    /// Recording stopped on an error; later changes are not recorded.
+    fn failed(&self) -> bool;
+    /// The watched folder is still the one at `root`.
+    fn root_matches(&self, root: &Path) -> bool;
+}
 
 /// Names to check again, deduplicated. Past either limit the names are
 /// dropped and only the fact that a full read is needed remains.
@@ -44,6 +55,7 @@ impl PendingChanges {
         self.names.len()
     }
 
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.names.is_empty() && !self.overflow && !self.limit
     }
@@ -62,6 +74,104 @@ pub(super) enum Recheck {
     Present(StoredEntry),
     Absent,
     Failed,
+}
+
+/// Looks one name up again under `root`, as the enumeration would list it.
+/// The name must match the on-disk spelling exactly: after a case-only
+/// rename the old spelling still finds the same file, but is `Absent`.
+#[cfg(windows)]
+pub(super) fn recheck_name(root: &Path, name: &OsStr) -> Recheck {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW},
+    };
+    let wanted: Vec<u16> = name.encode_wide().collect();
+    // `FindFirstFileW` reads its last component as a pattern (`<`, `>` and
+    // `"` are wildcards too). A file name never holds one of these, so such
+    // a name cannot be checked exactly.
+    if wanted.is_empty()
+        || wanted.iter().any(|unit| {
+            matches!(
+                char::from_u32(u32::from(*unit)),
+                Some('\0' | '"' | '*' | '/' | '<' | '>' | '?' | '\\')
+            )
+        })
+    {
+        return Recheck::Failed;
+    }
+    let Some(mut path) = verbatim(root) else {
+        return Recheck::Failed;
+    };
+    if path.last() != Some(&u16::from(b'\\')) {
+        path.push(u16::from(b'\\'));
+    }
+    path.extend_from_slice(&wanted);
+    path.push(0);
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: FFI category 8: `path` is an initialized NUL-terminated UTF-16
+    // string and `data` an exclusive initialized output; neither is retained.
+    let search = unsafe { FindFirstFileW(path.as_ptr(), &mut data) };
+    if search == INVALID_HANDLE_VALUE {
+        return match std::io::Error::last_os_error().kind() {
+            std::io::ErrorKind::NotFound => Recheck::Absent,
+            _ => Recheck::Failed,
+        };
+    }
+    // SAFETY: handle category 7: `search` is the live search handle that
+    // `FindFirstFileW` just returned; it is closed exactly once here.
+    unsafe {
+        FindClose(search);
+    }
+    let found = data
+        .cFileName
+        .iter()
+        .position(|unit| *unit == 0)
+        .map_or(&data.cFileName[..], |end| &data.cFileName[..end]);
+    if found != wanted.as_slice() {
+        return Recheck::Absent;
+    }
+    Recheck::Present(StoredEntry::from_find_data(
+        name,
+        data.dwFileAttributes,
+        data.dwReserved0,
+        (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow),
+        (u64::from(data.ftLastWriteTime.dwHighDateTime) << 32)
+            | u64::from(data.ftLastWriteTime.dwLowDateTime),
+    ))
+}
+
+/// `root` as an absolute verbatim (`\\?\`) path, so a name joined to it
+/// reaches the file system unchanged (no trailing dot or space trimming)
+/// and long paths work, as they do for the enumeration.
+#[cfg(windows)]
+fn verbatim(root: &Path) -> Option<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let absolute: Vec<u16> = std::path::absolute(root)
+        .ok()?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    Some(
+        if absolute.starts_with(&wide(r"\\?\")) || absolute.starts_with(&wide(r"\\.\")) {
+            absolute
+        } else if let Some(share) = absolute.strip_prefix(wide(r"\\").as_slice()) {
+            [wide(r"\\?\UNC\").as_slice(), share].concat()
+        } else {
+            [wide(r"\\?\").as_slice(), &absolute].concat()
+        },
+    )
+}
+
+/// Tracking never starts off Windows; this keeps a source usable in tests.
+#[cfg(not(windows))]
+pub(super) fn recheck_name(root: &Path, name: &OsStr) -> Recheck {
+    match std::fs::symlink_metadata(root.join(name)) {
+        Ok(metadata) => Recheck::Present(StoredEntry::from_metadata(name, &metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Recheck::Absent,
+        Err(_) => Recheck::Failed,
+    }
 }
 
 const NOTIFY_HEADER: usize = 12;
@@ -171,7 +281,11 @@ impl Listing {
         self.sync_outcome(applied, None)
     }
 
-    fn sync_outcome(&self, applied: usize, full_reason: Option<FullReason>) -> SyncOutcome {
+    pub(super) fn sync_outcome(
+        &self,
+        applied: usize,
+        full_reason: Option<FullReason>,
+    ) -> SyncOutcome {
         SyncOutcome {
             revision: self.revision.max(1),
             total: self.visible.len(),

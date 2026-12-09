@@ -21,6 +21,7 @@ impl Listing {
             Request::ActivateMany { entry_ids } => self
                 .activation_targets(&entry_ids)
                 .map(WorkerResponse::Targets),
+            Request::Sync => self.sync().map(WorkerResponse::Synced),
             other => self.handle(other).map(WorkerResponse::Batch),
         }
     }

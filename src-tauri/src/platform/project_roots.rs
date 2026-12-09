@@ -25,6 +25,16 @@ pub fn classify_project_roots(paths: Vec<String>) -> Result<Vec<RootClassificati
     classify_with(paths, drive_type)
 }
 
+/// A folder on a local drive (removable, fixed, optical or RAM disk). UNC,
+/// WSL, mapped network drives and anything unclassified are not local.
+pub fn is_local_root(path: &str) -> bool {
+    classify_with(vec![path.to_owned()], drive_type).is_ok_and(|kinds| {
+        kinds
+            .first()
+            .is_some_and(|root| root.kind == RootKind::Windows)
+    })
+}
+
 fn classify_with(
     paths: Vec<String>,
     mut query_drive: impl FnMut(u8) -> u32,

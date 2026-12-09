@@ -134,3 +134,160 @@ fn start_fails_for_a_missing_folder() {
     let dir = tempfile::tempdir().unwrap();
     assert!(ChangeTracker::start(&dir.path().join("missing")).is_err());
 }
+
+// --- The read worker: `Open` starts tracking, `Sync` applies the names. ---
+
+use crate::domain::{BATCH_SIZE, ListingView, Request, SyncOutcome, WorkerResponse};
+
+fn open_tracked(root: &Path) -> Listing {
+    let mut listing = Listing::default();
+    listing
+        .handle(Request::Open {
+            path: root.to_str().unwrap().into(),
+            view: ListingView::default(),
+            track_changes: true,
+        })
+        .unwrap();
+    listing
+}
+
+fn finish(listing: &mut Listing) {
+    while listing.iterator.is_some() {
+        listing.handle(Request::Advance).unwrap();
+    }
+}
+
+fn sync(listing: &mut Listing) -> SyncOutcome {
+    match listing.respond(Request::Sync).unwrap() {
+        WorkerResponse::Synced(outcome) => outcome,
+        other => panic!("unexpected response {other:?}"),
+    }
+}
+
+fn visible(listing: &Listing) -> Vec<String> {
+    listing
+        .visible
+        .iter()
+        .map(|index| listing.entries[*index].name.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn settle() {
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+#[ignore = "uses ReadDirectoryChangesW on a real folder"]
+fn a_file_created_after_open_is_applied_by_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    let mut listing = open_tracked(dir.path());
+    finish(&mut listing);
+    assert!(listing.tracker.is_some());
+    let before = listing.revision.max(1);
+    std::fs::write(dir.path().join("b.txt"), b"yy").unwrap();
+    settle();
+    let outcome = sync(&mut listing);
+    assert_eq!((outcome.applied, outcome.full_reason), (1, None));
+    assert_eq!(outcome.revision, before + 1);
+    assert_eq!(visible(&listing), ["a.txt", "b.txt"]);
+}
+
+#[test]
+#[ignore = "uses ReadDirectoryChangesW on a real folder"]
+fn a_file_created_during_enumeration_is_applied_after_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..=BATCH_SIZE {
+        std::fs::write(dir.path().join(format!("f{index:04}.txt")), b"").unwrap();
+    }
+    let mut listing = open_tracked(dir.path());
+    assert!(listing.iterator.is_some());
+    // Sorts before every listed name, so the running enumeration has
+    // already passed its place and only the tracker can report it.
+    std::fs::write(dir.path().join("a-new.txt"), b"x").unwrap();
+    settle();
+    let outcome = sync(&mut listing);
+    assert_eq!((outcome.applied, outcome.full_reason), (0, None));
+    finish(&mut listing);
+    assert!(!visible(&listing).contains(&"a-new.txt".to_owned()));
+    let outcome = sync(&mut listing);
+    assert_eq!((outcome.applied, outcome.full_reason), (1, None));
+    assert_eq!(visible(&listing)[0], "a-new.txt");
+    assert_eq!(outcome.total, BATCH_SIZE + 2);
+}
+
+#[test]
+#[ignore = "uses ReadDirectoryChangesW on a real folder"]
+fn renaming_the_watched_folder_requires_full() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("w");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("a.txt"), b"x").unwrap();
+    let mut listing = open_tracked(&root);
+    finish(&mut listing);
+    let renamed = parent.path().join("w2");
+    std::fs::rename(&root, &renamed).unwrap();
+    std::fs::write(renamed.join("b.txt"), b"x").unwrap();
+    settle();
+    let before = listing.revision.max(1);
+    let outcome = sync(&mut listing);
+    assert_eq!(outcome.full_reason, Some(FullReason::RootChanged));
+    assert_eq!((outcome.applied, outcome.revision), (0, before));
+    assert_eq!(visible(&listing), ["a.txt"]);
+}
+
+#[test]
+#[ignore = "uses ReadDirectoryChangesW on a real folder"]
+fn a_case_only_rename_leaves_one_row() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    let mut listing = open_tracked(dir.path());
+    finish(&mut listing);
+    std::fs::rename(dir.path().join("a.txt"), dir.path().join("A.txt")).unwrap();
+    settle();
+    let outcome = sync(&mut listing);
+    assert_eq!(outcome.full_reason, None);
+    assert_eq!(visible(&listing), ["A.txt"]);
+    assert_eq!(outcome.total, 1);
+}
+
+#[test]
+#[ignore = "uses ReadDirectoryChangesW on a real folder"]
+fn a_changed_file_gets_the_row_a_fresh_read_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"yy").unwrap();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    let mut listing = open_tracked(dir.path());
+    finish(&mut listing);
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(dir.path().join("a.txt"), vec![1u8; 4_097]).unwrap();
+    std::fs::write(dir.path().join("c.txt"), b"zzz").unwrap();
+    std::fs::remove_file(dir.path().join("b.txt")).unwrap();
+    settle();
+    let outcome = sync(&mut listing);
+    assert_eq!((outcome.applied, outcome.full_reason), (3, None));
+    let mut fresh = open_tracked(dir.path());
+    finish(&mut fresh);
+    let rows = |listing: &Listing| {
+        listing
+            .batch(0, BATCH_SIZE)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.name,
+                    entry.size_bytes,
+                    entry.modified_at_ms,
+                    entry.kind,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let synced = rows(&listing);
+    assert_eq!(synced, rows(&fresh));
+    assert_eq!(synced.len(), 3);
+    let a = synced.iter().find(|row| row.0 == "a.txt").unwrap();
+    assert_eq!(a.1, Some(4_097));
+}

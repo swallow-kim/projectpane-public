@@ -861,3 +861,303 @@ fn dot_entries_are_skipped() {
     assert!(!p.overflow);
     assert_eq!(pending_names(&p), ["...", ".hidden"]);
 }
+
+// --- Sync in the read worker: when names are taken and what answers. ---
+
+use crate::platform::project_roots::is_local_root;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+/// Stands in for the change tracker; counts how often each part is asked.
+#[derive(Clone, Default)]
+struct FakeSource {
+    names: Arc<Mutex<Vec<&'static str>>>,
+    takes: Arc<AtomicUsize>,
+    failed: Arc<AtomicBool>,
+    moved: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+}
+
+impl FakeSource {
+    fn with(names: &[&'static str]) -> Self {
+        let fake = Self::default();
+        fake.names.lock().unwrap().extend_from_slice(names);
+        fake
+    }
+}
+
+impl ChangeSource for FakeSource {
+    fn take(&self) -> PendingChanges {
+        self.takes.fetch_add(1, Ordering::SeqCst);
+        pending(&std::mem::take(&mut *self.names.lock().unwrap()))
+    }
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
+    fn root_matches(&self, _root: &std::path::Path) -> bool {
+        !self.moved.load(Ordering::SeqCst)
+    }
+}
+
+/// Only the last clone dropped is the one the listing held.
+struct Held(FakeSource);
+impl ChangeSource for Held {
+    fn take(&self) -> PendingChanges {
+        self.0.take()
+    }
+    fn failed(&self) -> bool {
+        self.0.failed()
+    }
+    fn root_matches(&self, root: &std::path::Path) -> bool {
+        self.0.root_matches(root)
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+fn open(listing: &mut Listing, root: &std::path::Path, track_changes: bool) -> Batch {
+    listing
+        .handle(Request::Open {
+            path: root.to_str().unwrap().into(),
+            view: name_asc(),
+            track_changes,
+        })
+        .unwrap()
+}
+
+fn finish(listing: &mut Listing) {
+    while listing.iterator.is_some() {
+        listing.handle(Request::Advance).unwrap();
+    }
+}
+
+fn synced(listing: &mut Listing) -> SyncOutcome {
+    match listing.respond(Request::Sync).unwrap() {
+        WorkerResponse::Synced(outcome) => outcome,
+        other => panic!("unexpected response {other:?}"),
+    }
+}
+
+#[test]
+fn sync_without_tracking_requires_full() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    finish(&mut l);
+    assert!(l.tracker.is_none());
+    let before = l.revision();
+    let outcome = synced(&mut l);
+    assert_eq!(outcome.full_reason, Some(FullReason::NotTracked));
+    assert_eq!(
+        (outcome.applied, outcome.total, outcome.revision),
+        (0, 1, before)
+    );
+    assert_eq!(l.sync().unwrap().full_reason, Some(FullReason::NotTracked));
+}
+
+#[test]
+fn sync_before_any_open_requires_full() {
+    let mut l = Listing::default();
+    assert_eq!(synced(&mut l).full_reason, Some(FullReason::NotTracked));
+}
+
+#[test]
+fn network_roots_are_never_tracked() {
+    assert!(!is_local_root(r"\\server\share\x"));
+    assert!(!is_local_root(r"\\wsl.localhost\Ubuntu"));
+    assert!(!is_local_root(r"\\wsl$\Ubuntu\home"));
+    assert!(!is_local_root(r"\\?\UNC\server\share"));
+    assert!(!is_local_root("relative"));
+    assert!(!is_local_root(""));
+}
+
+#[cfg(windows)]
+#[test]
+fn the_temp_folder_is_a_local_root() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(is_local_root(dir.path().to_str().unwrap()));
+}
+
+#[test]
+fn sync_while_loading_keeps_names_for_later() {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..=BATCH_SIZE {
+        std::fs::write(dir.path().join(format!("f{index:04}.txt")), b"").unwrap();
+    }
+    let mut l = Listing::default();
+    let first = open(&mut l, dir.path(), false);
+    assert!(!first.complete);
+    let fake = FakeSource::with(&["b"]);
+    l.tracker = Some(Box::new(fake.clone()));
+    let outcome = synced(&mut l);
+    assert_eq!(outcome.applied, 0);
+    assert_eq!(outcome.full_reason, None);
+    assert_eq!(outcome.revision, first.revision);
+    assert_eq!(outcome.total, first.total);
+    assert_eq!(fake.takes.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.names.lock().unwrap().len(), 1);
+    finish(&mut l);
+    // After the enumeration ends the name is taken and checked again; `b`
+    // does not exist, so nothing changes.
+    let outcome = synced(&mut l);
+    assert_eq!(fake.takes.load(Ordering::SeqCst), 1);
+    assert_eq!((outcome.applied, outcome.full_reason), (0, None));
+    assert_eq!(outcome.total, BATCH_SIZE + 1);
+}
+
+#[test]
+fn sync_applies_a_rechecked_name_from_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    finish(&mut l);
+    let fake = FakeSource::with(&["b.txt", "a.txt"]);
+    l.tracker = Some(Box::new(fake.clone()));
+    std::fs::write(dir.path().join("b.txt"), b"yy").unwrap();
+    std::fs::remove_file(dir.path().join("a.txt")).unwrap();
+    let before = l.revision();
+    let outcome = synced(&mut l);
+    assert_eq!((outcome.applied, outcome.full_reason), (2, None));
+    assert_eq!((outcome.revision, outcome.total), (before + 1, 1));
+    assert_eq!(visible_names(&l), ["b.txt"]);
+    assert_eq!(l.entries[l.visible[0]].size_bytes, 2);
+    // Nothing more recorded: nothing changes and the revision stays.
+    let outcome = synced(&mut l);
+    assert_eq!((outcome.applied, outcome.revision), (0, before + 1));
+}
+
+#[test]
+fn a_failed_source_requires_full_and_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    let fake = FakeSource::with(&["a.txt"]);
+    fake.failed.store(true, Ordering::SeqCst);
+    l.tracker = Some(Box::new(Held(fake.clone())));
+    assert_eq!(synced(&mut l).full_reason, Some(FullReason::TrackerFailed));
+    assert!(fake.dropped.load(Ordering::SeqCst));
+    assert!(l.tracker.is_none());
+    assert_eq!(fake.takes.load(Ordering::SeqCst), 0);
+    assert_eq!(synced(&mut l).full_reason, Some(FullReason::NotTracked));
+}
+
+#[test]
+fn a_moved_root_applies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    let fake = FakeSource::with(&["a.txt", "b.txt"]);
+    fake.moved.store(true, Ordering::SeqCst);
+    l.tracker = Some(Box::new(fake.clone()));
+    std::fs::remove_file(dir.path().join("a.txt")).unwrap();
+    let before = l.revision();
+    let outcome = synced(&mut l);
+    assert_eq!(outcome.full_reason, Some(FullReason::RootChanged));
+    assert_eq!((outcome.applied, outcome.revision), (0, before));
+    assert_eq!(visible_names(&l), ["a.txt"]);
+}
+
+#[test]
+fn a_new_open_drops_the_previous_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    let fake = FakeSource::default();
+    l.tracker = Some(Box::new(Held(fake.clone())));
+    open(&mut l, dir.path(), false);
+    assert!(fake.dropped.load(Ordering::SeqCst));
+    assert!(l.tracker.is_none());
+}
+
+#[test]
+fn a_failed_open_keeps_no_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = Listing::default();
+    open(&mut l, dir.path(), false);
+    let fake = FakeSource::default();
+    l.tracker = Some(Box::new(Held(fake.clone())));
+    let missing = dir.path().join("missing");
+    assert!(
+        l.handle(Request::Open {
+            path: missing.to_str().unwrap().into(),
+            view: name_asc(),
+            track_changes: true,
+        })
+        .is_err()
+    );
+    assert!(fake.dropped.load(Ordering::SeqCst));
+    assert!(l.tracker.is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_recheck_builds_the_row_the_enumeration_builds() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file.txt"), b"hello").unwrap();
+    std::fs::write(dir.path().join("empty"), b"").unwrap();
+    std::fs::write(dir.path().join("한글 이름.txt"), vec![7u8; 70_000]).unwrap();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    let readonly = dir.path().join("readonly.txt");
+    std::fs::write(&readonly, b"r").unwrap();
+    let mut permissions = std::fs::metadata(&readonly).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&readonly, permissions.clone()).unwrap();
+    let root = dir.path().to_path_buf().into_boxed_path();
+    let mut checked = 0;
+    for item in std::fs::read_dir(dir.path()).unwrap() {
+        let item = item.unwrap();
+        let listed = StoredEntry::from_dir_entry(&item);
+        let Recheck::Present(rechecked) = super::recheck_name(&root, &item.file_name()) else {
+            panic!("{:?} was not found", item.file_name());
+        };
+        assert_eq!(listed.name, rechecked.name);
+        assert_eq!(listed.kind, rechecked.kind);
+        assert_eq!(listed.size_bytes, rechecked.size_bytes);
+        assert_eq!(listed.modified_at_ms, rechecked.modified_at_ms);
+        checked += 1;
+    }
+    assert_eq!(checked, 5);
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&readonly, permissions).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_recheck_answers_present_only_for_the_exact_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("A.txt"), b"x").unwrap();
+    std::fs::write(dir.path().join("trail"), b"x").unwrap();
+    let root = dir.path().to_path_buf().into_boxed_path();
+    assert!(matches!(
+        super::recheck_name(&root, OsStr::new("A.txt")),
+        Recheck::Present(entry) if &*entry.name == OsStr::new("A.txt")
+    ));
+    for other in ["a.txt", "A.TXT", "missing.txt", "trail.", "trail "] {
+        assert!(
+            matches!(
+                super::recheck_name(&root, OsStr::new(other)),
+                Recheck::Absent
+            ),
+            "{other}"
+        );
+    }
+    // A wildcard is never a file name; it must not match another entry.
+    for wildcard in ["*", "A.tx?", "A<", "A\"txt"] {
+        assert!(
+            matches!(
+                super::recheck_name(&root, OsStr::new(wildcard)),
+                Recheck::Failed
+            ),
+            "{wildcard}"
+        );
+    }
+}

@@ -30,9 +30,63 @@ impl StoredEntry {
 
     /// The values a listing read gives, from the `symlink_metadata` of one
     /// name checked again after a change notification.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used once sync is wired"))]
+    /// Windows checks a name again with `FindFirstFileW` (`from_find_data`).
+    #[cfg(any(test, not(windows)))]
     pub(super) fn from_metadata(name: &OsStr, metadata: &Metadata) -> Self {
         Self::from_parts(name.into(), Ok(metadata.file_type()), Some(metadata))
+    }
+
+    /// The values `from_dir_entry` gives on Windows, from the same directory
+    /// record fields the enumeration reads (`WIN32_FIND_DATAW`): a reparse
+    /// point whose tag is a name surrogate is a link, as `FileType` decides;
+    /// `last_write` counts 100 ns intervals since 1601.
+    #[cfg(windows)]
+    pub(super) fn from_find_data(
+        name: &OsStr,
+        attributes: u32,
+        reparse_tag: u32,
+        size: u64,
+        last_write: u64,
+    ) -> Self {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        // `IsReparseTagNameSurrogate`.
+        const NAME_SURROGATE: u32 = 0x2000_0000;
+        const INTERVALS_PER_SECOND: u64 = 10_000_000;
+        const INTERVALS_TO_UNIX_EPOCH: u64 = 11_644_473_600 * INTERVALS_PER_SECOND;
+        let kind = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && reparse_tag & NAME_SURROGATE != 0
+        {
+            EntryKind::Link
+        } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            EntryKind::Folder
+        } else {
+            EntryKind::File
+        };
+        let intervals = |count: u64| {
+            // The remainder is below 10^7, so the nanoseconds fit in u32.
+            Duration::new(
+                count / INTERVALS_PER_SECOND,
+                (count % INTERVALS_PER_SECOND) as u32 * 100,
+            )
+        };
+        // The same truncation toward zero `modified_at_ms` applies.
+        let modified = if last_write >= INTERVALS_TO_UNIX_EPOCH {
+            duration_ms(intervals(last_write - INTERVALS_TO_UNIX_EPOCH))
+        } else {
+            duration_ms(intervals(INTERVALS_TO_UNIX_EPOCH - last_write)).map(|millis| -millis)
+        };
+        Self {
+            name: name.into(),
+            kind,
+            modified_at_ms: modified.unwrap_or(UNKNOWN_MODIFIED_AT_MS),
+            size_bytes: if kind == EntryKind::File && size <= 9_007_199_254_740_991 {
+                size
+            } else {
+                u64::MAX
+            },
+        }
     }
 
     fn from_parts(
