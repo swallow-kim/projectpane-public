@@ -164,3 +164,24 @@ test('with the setting off a watch change reads the folder in full and never syn
   expect(await calls(page, 'sync_listing')).toBe(0);
   expect(await calls(page, 'start_listing')).toBe(starts + 1);
 });
+
+test('turning the setting on does not re-read an open folder; its first change is read in full once, then synced', async ({ page }) => {
+  const { list } = await open(page, false);
+  const starts = await calls(page, 'start_listing');
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  await dialog.getByRole('checkbox', { name: /바뀐 항목만 반영/ }).check();
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await watchQuiet(page, WATCH_SYNC_BUSY_MS);
+  expect(await calls(page, 'start_listing')).toBe(starts);
+  expect(await calls(page, 'sync_listing')).toBe(0);
+  // The open list was read without tracking, so the backend answers 'not tracked' to the first sync.
+  await page.evaluate(() => { Reflect.set(window, 'p3NotTrackedOnce', true); Reflect.set(window, 'p3Sync', { insertAt: 0, name: 'Aaa-new' }); });
+  await change(page);
+  await expect.poll(() => calls(page, 'start_listing')).toBe(starts + 1);
+  await expect(list).toHaveAttribute('aria-busy', 'false');
+  expect(await page.evaluate(() => (Reflect.get(window, 'p3Calls') as { command: string; args: { trackChanges?: boolean } }[]).filter(call => call.command === 'start_listing').at(-1)?.args.trackChanges)).toBe(true);
+  expect(await calls(page, 'sync_listing')).toBe(1);
+  await expectOneRevision(list, afterInsert);
+});
