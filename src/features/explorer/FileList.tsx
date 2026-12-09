@@ -216,7 +216,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     // Like other actions, a search needs the current, settled rows: retained
     // rows and a view being applied are not the list the worker searches.
     if (!current || !count || listing.state.viewPending || listing.state.refreshing || !['complete', 'capped'].includes(listing.state.status)) return;
-    void listing.findPrefix(typed.prefix, typed.fromFocus ? selection.focusIndex() : null).then(found => {
+    void listing.findPrefix(typed.prefix, typed.fromFocus ? selection.jumpOrigin() : null).then(found => {
       if (!found || token !== jump.current.token) return;
       scroll.interrupt();
       void selection.select(found.index, NO_MODIFIERS);

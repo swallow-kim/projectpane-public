@@ -11,7 +11,10 @@ async function fixture(page: Page) {
     const views = new Map<string, { filter: string; revision: number }>();
     const calls: { pane: number; filter: string }[] = [];
     const finds: { prefix: string; after: number | null; index: number | null }[] = [];
-    Object.assign(window, { filterCalls: calls, findCalls: finds, filterWaiting: false, filterRelease: () => {} });
+    // `dropEntry(id)` removes an entry from the folder for every later read.
+    const dropped = new Set<string>();
+    const rowsOf = (filter: string) => entries.filter(e => !dropped.has(e.id) && e.name.toLowerCase().includes(filter.toLowerCase()));
+    Object.assign(window, { filterCalls: calls, findCalls: finds, filterWaiting: false, filterRelease: () => {}, dropEntry: (id: string) => dropped.add(id) });
     api.invoke = async (command: string, args: Record<string, any>) => {
       if (command === 'load_project') {
         const result = await invoke(command, args);
@@ -24,7 +27,7 @@ async function fixture(page: Page) {
         const previous = views.get(key) ?? { filter: '', revision: 0 };
         const view = command === 'read_listing' ? previous : { filter: args.view.filter, revision: previous.revision + (command === 'set_listing_view' ? 1 : 0) };
         views.set(key, view);
-        const rows = entries.filter(e => e.name.toLowerCase().includes(view.filter.toLowerCase()));
+        const rows = rowsOf(view.filter);
         const result = { identity: args.identity, batch: { offset: args.offset ?? 0, entries: rows.slice(args.offset ?? 0, (args.offset ?? 0) + 64), total: rows.length, complete: true, capped: false, snapshotBytes: 128, capReason: null, revision: view.revision } };
         if (command === 'set_listing_view') {
           calls.push({ pane: args.identity.pane, filter: view.filter });
@@ -38,7 +41,7 @@ async function fixture(page: Page) {
       // Finds by name in the shown view like the worker: after `after`, wrapping around once.
       if (command === 'find_entry') {
         const view = views.get(JSON.stringify(args.identity)) ?? { filter: '', revision: 0 };
-        const rows = entries.filter(e => e.name.toLowerCase().includes(view.filter.toLowerCase()));
+        const rows = rowsOf(view.filter);
         const start = args.after === null || args.after >= rows.length ? 0 : args.after + 1;
         let index: number | null = null;
         for (let step = 0; step < rows.length && index === null; step++) {
@@ -47,6 +50,11 @@ async function fixture(page: Page) {
         }
         finds.push({ prefix: args.prefix, after: args.after, index });
         return { identity: args.identity, revision: view.revision, index, entryId: index === null ? null : rows[index].id };
+      }
+      if (command === 'locate_entry' && dropped.size) {
+        const view = views.get(JSON.stringify(args.identity)) ?? { filter: '', revision: 0 };
+        const index = rowsOf(view.filter).findIndex(e => e.id === args.entryId);
+        return { identity: args.identity, revision: view.revision, index: index < 0 ? null : index };
       }
       return invoke(command, args);
     };
@@ -209,6 +217,19 @@ test('jump typing moves focus instead of filtering', async ({ page }) => {
   await page.waitForTimeout(1100);
   await page.keyboard.type('q');
   await expect.poll(async () => (await finds()).at(-1)).toEqual({ prefix: 'q', after: 0, index: null });
+  await expect(list(page).locator('[data-entry-id="entry-0"]')).toHaveAttribute('aria-selected', 'true');
+  // With no row focused, here because the focused row vanished in a refresh, a single letter
+  // searches from the top, so a matching first row is not skipped.
+  await list(page).press('ArrowDown'); await list(page).press('ArrowDown');
+  await expect(list(page).locator('[data-entry-id="entry-2"]')).toHaveAttribute('data-focused', 'true');
+  await page.evaluate(() => Reflect.get(window, 'dropEntry')('entry-2'));
+  await list(page).press('F5');
+  await expect(list(page).getByRole('option').first()).toHaveAttribute('aria-setsize', '139');
+  await expect(list(page).locator('[data-focused="true"]')).toHaveCount(0);
+  await expect(list(page).locator('[aria-selected="true"]')).toHaveCount(0);
+  await page.waitForTimeout(1100);
+  await page.keyboard.type('a');
+  await expect.poll(async () => (await finds()).at(-1)).toEqual({ prefix: 'a', after: null, index: 0 });
   await expect(list(page).locator('[data-entry-id="entry-0"]')).toHaveAttribute('aria-selected', 'true');
   await expect(filter(page)).toHaveValue('');
   expect(await page.evaluate(() => Reflect.get(window, 'filterCalls'))).toEqual([]);

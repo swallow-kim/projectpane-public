@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY_JUMP, JUMP_BUFFER_MS, typeJump } from './jump-typing';
+import { EMPTY_JUMP, JUMP_BUFFER_MS, jumpOrigin, typeJump } from './jump-typing';
 
 describe('jump-to-name typing', () => {
   it('collects characters typed within a second into one prefix searched from the top', () => {
@@ -14,6 +14,20 @@ describe('jump-to-name typing', () => {
     expect(typeJump(EMPTY_JUMP, 'a', 0)).toMatchObject({ prefix: 'a', fromFocus: true });
     const typed = typeJump(typeJump(EMPTY_JUMP, 'b', 0).buffer, 'a', JUMP_BUFFER_MS + 1);
     expect(typed).toMatchObject({ prefix: 'a', fromFocus: true });
+  });
+
+  it('searches a single letter from the top when no row is focused', () => {
+    expect(typeJump(EMPTY_JUMP, 'a', 0)).toMatchObject({ prefix: 'a', fromFocus: true });
+    // A focused row: the search moves on from it (the worker wraps at the end).
+    expect(jumpOrigin(null, { focusedId: 'entry-2', focusedIndex: 2 })).toBe(2);
+    expect(jumpOrigin(null, { focusedId: 'entry-0', focusedIndex: 0 })).toBe(0);
+    // The focused row vanished in a refresh, or a restored tab's focused row is gone: the
+    // position keeps an index without a focused row, and a matching row 0 must not be skipped.
+    expect(jumpOrigin(null, { focusedId: null, focusedIndex: 0 })).toBeNull();
+    expect(jumpOrigin(null, { focusedId: null, focusedIndex: 5 })).toBeNull();
+    // A row being selected by an earlier answer is where the next letter moves on from.
+    expect(jumpOrigin(1, { focusedId: null, focusedIndex: 0 })).toBe(1);
+    expect(jumpOrigin(1, { focusedId: 'entry-0', focusedIndex: 0 })).toBe(1);
   });
 
   it('moves on from the focused row when one character is repeated, in either case', () => {

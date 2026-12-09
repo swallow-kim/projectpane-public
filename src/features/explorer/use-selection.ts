@@ -4,6 +4,7 @@ import type { ListingController } from './listing';
 import type { ListPosition, PositionUpdate } from './navigation';
 import { syntheticRow } from './synthetic';
 import type { MarqueeSelection } from './marquee';
+import { jumpOrigin } from './jump-typing';
 
 type SelectionOptions = {
   readonly synthetic: boolean;
@@ -131,5 +132,6 @@ export function useSelection(options: SelectionOptions) {
       if (token === sequence.current && code !== 'stale_request' && code !== 'cancelled') setError(code);
     } finally { if (token === sequence.current) setPending(false); }
   };
-  return { select, all, marquee, cancel, pending, error: error ? faultMessage(error) : null, focusIndex };
+  return { select, all, marquee, cancel, pending, error: error ? faultMessage(error) : null, focusIndex,
+    jumpOrigin: () => jumpOrigin(requestedIndex.current, latest.current.position) };
 }
