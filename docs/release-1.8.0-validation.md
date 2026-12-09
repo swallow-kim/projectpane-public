@@ -58,6 +58,12 @@ Everything under this heading is 하지 않음 and is the owner's desktop checkl
 - 하지 않음: ZIP creation and extraction in a real FAT32 or exFAT destination (the native tests used WSL only), and pasting a downloaded file into a WSL folder in the desktop app.
 - 하지 않음: clean-machine install, upgrading an installed app through the updater, memory and performance measurements of the installed app, and Windows 11.
 
+## Publication
+
+[Release and downloads](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.8.0).
+
+All four draft assets were downloaded and matched the staged bytes before publication. After publication on 2026-12-09, the tag pointed to the product build commit, and anonymous downloads of the installer, signature, latest.json and SHA256SUMS.txt matched exactly; the latest-release feed points to 1.8.0. The actual updater downloaded the public package and matched the verified local installer (1 passed), without installing it.
+
 ## Deferred to a later release
 
 - Per-file icons for `.exe`, `.lnk` and `.ico` files. Their rows show the generic icon for the extension, because a file's own icon needs the file read on the body side and a per-entry request; it is left out of this release.
