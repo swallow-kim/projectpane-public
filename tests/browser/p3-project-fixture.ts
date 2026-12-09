@@ -25,11 +25,19 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
     let releaseCloseReply: (() => void) | null = null;
     let callbackId = 0;
     const emit = (event: string, payload: unknown) => { const id = listeners.get(event); if (id !== undefined) callbacks.get(id)?.({ event, id, payload }); };
-    // The folder's rows; a p3Sync hook inserts into them and moves the revision.
+    // The folder's rows; a p3Sync hook changes them and moves the revision.
+    type Change = { insertAt: number; name: string } | { removeAt: number };
+    type Hook = { insertAt?: number; name?: string; removeAt?: number; fullReason?: string };
     const rows = Array.from({ length: entryCount }, (_, index) => ({ id: `entry-${index}`, name: index === 0 ? '한글.txt' : `파일-${index}.txt`, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 }));
     let revision = 0;
-    let pendingInsert: { insertAt: number; name: string } | null = null;
-    const applyInsert = (change: { insertAt: number; name: string }) => { rows.splice(change.insertAt, 0, { id: `inserted-${change.name}`, name: change.name, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 }); revision++; };
+    let tracked = false;
+    let pendingChange: Change | null = null;
+    const changeOf = (hook: Hook): Change | null => hook.removeAt !== undefined ? { removeAt: hook.removeAt } : hook.insertAt !== undefined ? { insertAt: hook.insertAt, name: hook.name ?? 'inserted' } : null;
+    const applyChange = (change: Change) => {
+      if ('removeAt' in change) rows.splice(change.removeAt, 1);
+      else rows.splice(change.insertAt, 0, { id: `inserted-${change.name}`, name: change.name, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 });
+      revision++;
+    };
     let lastProjectId: string | null = 'alpha';
     let restoredOrder = false;
     const orderStorageKey = 'projectpane.test.project-order';
@@ -139,21 +147,25 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
           return { identity: args.identity, revision, index: withEntry && index >= 0 ? index : null };
         }
         if (command === 'start_listing' && args.path?.endsWith('missing')) throw { code: 'not_found' };
-        // Opt-in incremental sync: a spec sets window.p3Sync = { insertAt, name } (answered by sync_listing as one applied
-        // change) or { fullReason, insertAt?, name? } (sync_listing says to read the folder in full). A change not yet
-        // applied by a sync reaches the rows with the next start_listing. Each hook answers once.
+        // Opt-in incremental sync: a spec sets window.p3Sync = { insertAt, name } or { removeAt } (answered by sync_listing as
+        // one applied change) or { fullReason, insertAt?, name?, removeAt? } (sync_listing says to read the folder in full).
+        // A change not yet applied by a sync reaches the rows with the next start_listing. Each hook answers once; with
+        // none set sync_listing reports nothing changed. A listing started without trackChanges is "not_tracked".
         if (command === 'sync_listing') {
-          const hook = Reflect.get(window, 'p3Sync') as { insertAt?: number; name?: string; fullReason?: string } | undefined;
-          if (!hook) throw { code: 'unavailable' };
+          if (!tracked) return { identity: args.identity, revision, total: rows.length, applied: 0, fullReason: 'not_tracked' };
+          const hook = Reflect.get(window, 'p3Sync') as Hook | undefined;
+          if (!hook) return { identity: args.identity, revision, total: rows.length, applied: 0, fullReason: null };
           Reflect.deleteProperty(window, 'p3Sync');
-          if (hook.fullReason) { pendingInsert = hook.insertAt === undefined ? null : { insertAt: hook.insertAt, name: hook.name ?? 'inserted' }; return { identity: args.identity, revision, total: rows.length, applied: 0, fullReason: hook.fullReason }; }
-          applyInsert({ insertAt: hook.insertAt ?? 0, name: hook.name ?? 'inserted' });
-          return { identity: args.identity, revision, total: rows.length, applied: 1, fullReason: null };
+          const change = changeOf(hook);
+          if (hook.fullReason) { pendingChange = change; return { identity: args.identity, revision, total: rows.length, applied: 0, fullReason: hook.fullReason }; }
+          if (change) applyChange(change);
+          return { identity: args.identity, revision, total: rows.length, applied: change ? 1 : 0, fullReason: null };
         }
         if (command === 'start_listing' && !args.path?.endsWith('missing')) {
-          const hook = Reflect.get(window, 'p3Sync') as { insertAt?: number; name?: string; fullReason?: string } | undefined;
-          if (hook && hook.insertAt !== undefined && !hook.fullReason) { Reflect.deleteProperty(window, 'p3Sync'); pendingInsert = { insertAt: hook.insertAt, name: hook.name ?? 'inserted' }; }
-          if (pendingInsert) { applyInsert(pendingInsert); pendingInsert = null; }
+          tracked = (args as { trackChanges?: boolean }).trackChanges === true;
+          const hook = Reflect.get(window, 'p3Sync') as Hook | undefined;
+          if (hook && !hook.fullReason && changeOf(hook)) { Reflect.deleteProperty(window, 'p3Sync'); pendingChange = changeOf(hook); }
+          if (pendingChange) { applyChange(pendingChange); pendingChange = null; }
         }
         if (command === 'start_listing' || command === 'read_listing' || command === 'set_listing_view') return { identity: args.identity, batch: { offset: args.offset ?? 0,
           entries: withEntry ? rows.slice(args.offset ?? 0, (args.offset ?? 0) + 64) : [],
