@@ -16,6 +16,7 @@ fn main() {
             "read_listing",
             "cancel_listing",
             "set_listing_view",
+            "sync_listing",
             "locate_entry",
             "find_entry",
             "activate_entry",

@@ -222,7 +222,12 @@ async fn reuse_latency_report() {
         let folder = if generation % 2 == 0 { "b" } else { "a" };
         let started = Instant::now();
         broker
-            .start_view(next.clone(), path(&root, folder), ListingView::default())
+            .start_view(
+                next.clone(),
+                path(&root, folder),
+                ListingView::default(),
+                false,
+            )
             .await
             .unwrap();
         timings.push(started.elapsed());

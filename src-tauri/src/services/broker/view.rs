@@ -24,6 +24,21 @@ impl Broker {
         Ok(response)
     }
 
+    /// Applies the folder changes the worker has gathered to the current
+    /// listing and reports what it did.
+    pub async fn sync(&self, identity: Identity) -> Result<SyncReply, Fault> {
+        match self.query(&identity, Request::Sync).await? {
+            WorkerResponse::Synced(outcome) => Ok(SyncReply {
+                identity,
+                revision: outcome.revision,
+                total: outcome.total,
+                applied: outcome.applied,
+                full_reason: outcome.full_reason,
+            }),
+            _ => Err(Fault::new(FaultCode::ProtocolError)),
+        }
+    }
+
     pub async fn locate(&self, identity: Identity, entry_id: String) -> Result<LocateReply, Fault> {
         match self.query(&identity, Request::Locate { entry_id }).await? {
             WorkerResponse::Located(location) => Ok(LocateReply {

@@ -15,8 +15,9 @@ impl Broker {
         identity: Identity,
         path: String,
         view: ListingView,
+        track_changes: bool,
     ) -> Result<Reply, Fault> {
-        let mut reply = self.start_view(identity, path, view).await?;
+        let mut reply = self.start_view(identity, path, view, track_changes).await?;
         reply.batch.entries.truncate(DISPLAY_PAGE_SIZE);
         Ok(reply)
     }

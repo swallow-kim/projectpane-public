@@ -49,6 +49,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::start_listing,
             commands::read_listing,
             commands::cancel_listing,
+            commands::sync_listing,
             commands::set_listing_view,
             commands::locate_entry,
             commands::find_entry,

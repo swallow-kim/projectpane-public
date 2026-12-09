@@ -5,6 +5,7 @@ use super::{
 use projectpane_core::{
     domain::{
         ActivationReply, Fault, FoundEntry, Identity, LaunchVerb, ListingView, LocateReply, Reply,
+        SyncReply,
     },
     persistence::{EventKind, LogEvent},
     services::Broker,
@@ -24,10 +25,16 @@ pub async fn start_listing(
     identity: Identity,
     path: String,
     view: Option<ListingView>,
+    track_changes: Option<bool>,
 ) -> Result<Reply, Fault> {
     let pane = identity.pane;
     let result = broker
-        .start_visible_view(identity, path, view.unwrap_or_default())
+        .start_visible_view(
+            identity,
+            path,
+            view.unwrap_or_default(),
+            track_changes.unwrap_or(false),
+        )
         .await;
     log_result(
         &desktop,
@@ -46,6 +53,15 @@ pub async fn set_listing_view(
     view: ListingView,
 ) -> Result<Reply, Fault> {
     broker.set_view(identity, view).await
+}
+
+/// Applies the recorded folder changes to the listing of `identity`.
+#[tauri::command]
+pub async fn sync_listing(
+    broker: tauri::State<'_, Broker>,
+    identity: Identity,
+) -> Result<SyncReply, Fault> {
+    broker.sync(identity).await
 }
 
 #[tauri::command]

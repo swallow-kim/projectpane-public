@@ -21,6 +21,7 @@
     "allow-read-listing",
     "allow-cancel-listing",
     "allow-set-listing-view",
+    "allow-sync-listing",
     "allow-locate-entry",
     "allow-find-entry",
     "allow-activate-entry",

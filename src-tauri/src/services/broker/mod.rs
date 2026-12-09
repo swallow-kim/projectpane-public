@@ -78,7 +78,7 @@ impl Broker {
     }
 
     pub async fn start(&self, identity: Identity, path: String) -> Result<Reply, Fault> {
-        self.start_view(identity, path, ListingView::default())
+        self.start_view(identity, path, ListingView::default(), false)
             .await
     }
 
@@ -87,6 +87,7 @@ impl Broker {
         identity: Identity,
         path: String,
         view: ListingView,
+        track_changes: bool,
     ) -> Result<Reply, Fault> {
         identity.validate()?;
         view.validate()?;
@@ -114,7 +115,7 @@ impl Broker {
             match old.try_claim(identity.clone(), path.clone()) {
                 Some(claim) => {
                     self.put(identity.pane, &old)?;
-                    match claim.open(view.clone(), false, self.deadline).await {
+                    match claim.open(view.clone(), track_changes, self.deadline).await {
                         // The idle worker died between listings: replace it once.
                         Err(failed) if failed.transport => {
                             old.stop().await;
@@ -144,7 +145,7 @@ impl Broker {
                 Request::Open {
                     path,
                     view,
-                    track_changes: false,
+                    track_changes,
                 },
                 self.deadline,
             )
