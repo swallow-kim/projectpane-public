@@ -120,6 +120,10 @@ The real Shell data-object round-trip also passed 129/1025 Unicode files on WSL 
 
 The final 1.4.0 package at product commit `f7c0deb5ea7a039ad7b8505348dd809db792d141` passed 17 native acceptance groups using its extracted app and worker. The signed installer was [published](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.4.0) on 2026-11-09 at 07:04:39 UTC. All four anonymous asset downloads matched the staged bytes, the latest feed returned 1.4.0, and the actual updater public-feed test passed 1/1. Exact hashes, final package tests and remaining limits are recorded in [1.4.0 release validation](release-1.4.0-validation.md). Earlier attempts and limitations above remain part of the record.
 
+## 1.7.1 change to ADS on destinations without streams
+
+Since 1.7.1, an item with alternate data streams copied to a destination that cannot store them (a WSL folder, a FAT32/exFAT drive) is copied without the streams instead of failing before its target is created; the source keeps its streams and no `name:stream` side files are created. The ADS statements in the sections above describe 1.4.0 through 1.7.0. See the [1.7.1 validation record](release-1.7.1-validation.md).
+
 ## 1.6.0 fast copy changes
 
 These describe the 1.6.0 code. The measured sections above remain records of their own releases.

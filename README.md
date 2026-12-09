@@ -93,7 +93,7 @@ For ZIP copies, extract the new version into a separate folder and preserve `dat
 
 The main development and validation environment is Windows 10 x64. Windows ↔ WSL copying and rename-based moves within the same WSL distribution and volume are supported. Cross-drive folder moves are limited to ordinary folders on local fixed NTFS volumes at both ends. Link, conflict, metadata and operation-limit checks remain in place.
 
-External cut/MOVE operations, Windows ↔ WSL moves, moves between WSL distributions or general network locations, folder merging, overwriting, permanent deletion and general Undo are not supported. Cancellation does not roll back completed work. Operations with an uncertain outcome are not automatically retried. SSH/SFTP support is not included.
+External cut/MOVE operations, Windows ↔ WSL moves, moves between WSL distributions or general network locations, folder merging, overwriting and general Undo are not supported. Cancellation does not roll back completed work. Operations with an uncertain outcome are not automatically retried. SSH/SFTP support is not included.
 
 Windows 11, physical Korean IME input, Snap, multi-monitor DPI, physical Explorer drag-and-drop and real system-clipboard round trips have not completed validation. An earlier eight-hour functional test passed, but exceeding the 250 MiB memory target during repeated large-folder browsing remains a known issue. See the [validation scope](docs/validation.md).
 
