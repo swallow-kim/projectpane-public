@@ -2,7 +2,7 @@ import { t, useLanguage, locale } from '../../shared/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Entry } from '../../shared/contracts';
 import { SETTLE_WAIT_MS, type ListingController } from './listing';
-import type { ListPosition, PositionUpdate } from './navigation';
+import type { ListPosition, PositionUpdate, TabView } from './navigation';
 import { syntheticRow } from './synthetic';
 import { formatModifiedAt, formatSize, typeLabel } from './metadata';
 import { useFixedList } from './use-fixed-list';
@@ -18,6 +18,7 @@ import { usePreference } from '../../shared/preferences';
 import { useMarquee } from './use-marquee';
 import './marquee.css';
 import { filterTypingKey } from './filter-typing';
+import { EMPTY_JUMP, typeJump } from './jump-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
 import type { ActivateOptions, KeptDropReason } from './use-pane-navigation';
 import { navigationTiming } from './navigation-timing';
@@ -25,7 +26,9 @@ import { navigationTiming } from './navigation-timing';
 /** A menu item chosen during a refresh and waiting for the swap. `name` is set for "Open". */
 export type MenuWait = { readonly label: string; readonly name?: string };
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange }: {
+const NO_MODIFIERS = { ctrlKey: false, shiftKey: false, metaKey: false } as const;
+
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, view, sort }: {
   // The folder and tab shown here. Until the pane's listing is for both, it is
   // still the one being left and this list neither reads nor shows it.
   readonly path: string;
@@ -35,6 +38,10 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly onMenuDropped?: (reason: KeptDropReason | null) => void;
   readonly onMenuOpenChange?: (open: boolean) => void;
   readonly typeFilter?: (key: string) => boolean;
+  /** The tab's sort and filter, shown on the column titles. */
+  readonly view: TabView;
+  /** Sorts by a column title; absent where the list cannot be sorted. */
+  readonly sort?: (key: TabView['sort']) => void;
   readonly onNativeMenu?: (at: { x: number; y: number }, entryId?: string) => boolean;
   readonly onBack?: () => void;
   readonly eraseFilter?: () => boolean;
@@ -72,6 +79,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   // With the Windows menu as the default, a plain right-click on a row asks
   // Windows first and Shift+right-click opens this app's menu.
   const contextMenu = usePreference('contextMenu');
+  // With "jump", characters typed in the list move to a matching name instead of starting a filter.
+  const typing = usePreference('typing');
+  const jump = useRef({ buffer: EMPTY_JUMP, token: 0 });
   const latestMenuActions = useRef(menuActions);
   latestMenuActions.current = menuActions;
   const latestPosition = useRef(position);
@@ -195,9 +205,24 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     const entry = current ? listing.cache.row(position.focusedIndex) : undefined;
     return entry?.id === id ? entry : undefined;
   };
+  // Leaving the folder or tab drops a search still running.
+  useEffect(() => () => { jump.current.token++; }, []);
+  const jumpTo = (key: string) => {
+    const typed = typeJump(jump.current.buffer, key, performance.now());
+    const token = jump.current.token + 1;
+    jump.current = { buffer: typed.buffer, token };
+    // Like other actions, a search needs the current, settled rows: retained
+    // rows and a view being applied are not the list the worker searches.
+    if (!current || !count || listing.state.viewPending || listing.state.refreshing || !['complete', 'capped'].includes(listing.state.status)) return;
+    void listing.findPrefix(typed.prefix, typed.fromFocus ? selection.focusIndex() : null).then(found => {
+      if (!found || token !== jump.current.token) return;
+      scroll.interrupt();
+      void selection.select(found.index, NO_MODIFIERS);
+    }, () => { /* A changed or busy listing: the next character searches again. */ });
+  };
 
   return <><div className="listing-table" style={columns.style}>
-    <ColumnHeading widths={columns.widths} change={columns.change} />
+    <ColumnHeading widths={columns.widths} change={columns.change} view={view} sort={key => sort?.(key)} disabled={!sort} />
     <div ref={scroller} className="file-list marquee-list" data-marquee={marquee.active} role="listbox" aria-label={t('패널 {number} 파일 목록', 'Pane {number} file list', { number: pane + 1 })}
       onBlur={() => marquee.cancel()}
       onPointerMove={marquee.move} onPointerUp={marquee.up} onPointerCancel={() => marquee.cancel()} onLostPointerCapture={() => marquee.cancel()}
@@ -230,11 +255,16 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           if (!eraseFilter?.()) onBack?.();
           return;
         }
-        // Redirect one printable key, including when the current filter has no
-        // results. The original key's default insertion must not run twice.
-        if (visible && event.target === event.currentTarget && !document.querySelector('dialog[open]')
-          && filterTypingKey(event) && typeFilter?.(event.key)) {
-          event.preventDefault(); event.stopPropagation(); selection.cancel(); scroll.interrupt(); return;
+        if (visible && event.target === event.currentTarget && !document.querySelector('dialog[open]') && filterTypingKey(event)) {
+          // Jump to a matching name. Over rows that are not settled the key is dropped.
+          if (typing === 'jump' && !synthetic) {
+            event.preventDefault(); event.stopPropagation(); scroll.interrupt(); jumpTo(event.key); return;
+          }
+          // Redirect one printable key, including when the current filter has no
+          // results. The original key's default insertion must not run twice.
+          if (typeFilter?.(event.key)) {
+            event.preventDefault(); event.stopPropagation(); selection.cancel(); scroll.interrupt(); return;
+          }
         }
         // Before the refresh guard: the browser would otherwise send its own
         // contextmenu event, which opens the empty-area menu and clears the selection.

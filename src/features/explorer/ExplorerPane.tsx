@@ -20,6 +20,7 @@ import { watchablePath, type WatchTarget } from './watch-refresh';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
 import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
 import type { Identity } from '../../shared/contracts';
+import { sortByColumn } from './column-sort';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
@@ -342,6 +343,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       <div className="pane-list">
       {!synthetic && <ListingFeedback state={listing.state} retry={reload} />}
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
+        view={tab.view} sort={canNavigate ? key => nav.changeView(sortByColumn(tab.view, key)) : undefined}
         typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({
           selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,

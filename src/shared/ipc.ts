@@ -1,12 +1,13 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { launchVerbSchema, parseActivation, parseIdentity, parseLocated, parseOffset, parsePath, parseReply, parseStaticVerbs, parseVerbId, type Identity, type StaticVerb, type Transport } from './contracts';
+import { launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseOffset, parsePath, parseReply, parseStaticVerbs, parseVerbId, type Identity, type StaticVerb, type Transport } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 import { beginIpcObservation, type IpcCommand } from './ipc-observation';
 import { DEFAULT_VIEW, parseEntryId, parseView } from './listing-view';
 
 export const desktop = isTauri();
-async function request(command: IpcCommand, args: Readonly<Record<string, unknown>> & { readonly identity: Identity }): Promise<unknown> {
-  const complete = beginIpcObservation(command, args.identity);
+// Finding by name is a typing aid, not one of the observed listing commands.
+async function request(command: IpcCommand | 'find_entry', args: Readonly<Record<string, unknown>> & { readonly identity: Identity }): Promise<unknown> {
+  const complete = command === 'find_entry' ? undefined : beginIpcObservation(command, args.identity);
   try {
     const result = await invoke<unknown>(command, args);
     complete?.('success');
@@ -37,6 +38,10 @@ export const transport: Transport = {
   async locate(identity, entryId) {
     const expected = parseIdentity(identity);
     return parseLocated(await request('locate_entry', { identity: expected, entryId: parseEntryId(entryId) }), expected);
+  },
+  async find(identity, prefix, after) {
+    const expected = parseIdentity(identity);
+    return parseFound(await request('find_entry', { identity: expected, prefix: parseFindPrefix(prefix), after: parseOffset(after) }), expected);
   },
   async activate(identity, entryId, verb = 'default') {
     const expected = parseIdentity(identity);

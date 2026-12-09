@@ -15,6 +15,7 @@ function apiWith(overrides: Partial<Transport> = {}): Transport {
     start: vi.fn(async identity => page(identity)), read: vi.fn(async (identity, offset) => page(identity, 0, offset ?? 0)),
     cancel: vi.fn(async () => {}), setView: vi.fn(async identity => page(identity, 1)),
     locate: vi.fn(async identity => ({ identity, revision: 0, index: 0 })),
+    find: vi.fn(async identity => ({ identity, revision: 0, index: 2, entryId: 'synthetic-2' })),
     activate: vi.fn(async (identity: Identity): Promise<Activation> => ({ identity, kind: 'file', path: null })), ...overrides,
   };
 }
@@ -88,6 +89,41 @@ describe('view revisions and auxiliary listing operations', () => {
     const other = new ListingController(1, newer, () => {});
     other.navigate('/fixture'); await settle();
     await expect(other.selectRange(0, 129)).rejects.toEqual(new IpcFault('stale_request'));
+  });
+
+  it('finds a name prefix in the current revision and drops an answer for another one', async () => {
+    const api = apiWith();
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/fixture'); await settle();
+    await expect(listing.findPrefix('syn', null)).resolves.toEqual({ index: 2, entryId: 'synthetic-2' });
+    expect(api.find).toHaveBeenLastCalledWith(expect.objectContaining({ pane: 0 }), 'syn', null);
+    vi.mocked(api.find).mockImplementationOnce(async identity => ({ identity, revision: 0, index: null, entryId: null }));
+    await expect(listing.findPrefix('zz', 4)).resolves.toBeNull();
+    expect(api.find).toHaveBeenLastCalledWith(expect.objectContaining({ pane: 0 }), 'zz', 4);
+    // An index of another revision points into a different view.
+    vi.mocked(api.find).mockImplementationOnce(async identity => ({ identity, revision: 1, index: 3, entryId: 'synthetic-3' }));
+    await expect(listing.findPrefix('syn', null)).rejects.toEqual(new IpcFault('stale_request'));
+    listing.dispose();
+  });
+
+  it('keeps only the latest pending prefix search and refuses one during a view change', async () => {
+    let finish: ((reply: Reply) => void) | undefined;
+    let request: Identity | undefined;
+    const api = apiWith({ start: vi.fn(identity => new Promise<Reply>(resolve => { request = identity; finish = resolve; })) });
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/fixture');
+    const first = listing.findPrefix('a', null);
+    const cancelled = expect(first).rejects.toEqual(new IpcFault('cancelled'));
+    const last = listing.findPrefix('ab', null);
+    if (!finish || !request) throw new Error('missing pending start');
+    finish(page(request)); await cancelled;
+    await expect(last).resolves.toEqual({ index: 2, entryId: 'synthetic-2' });
+    expect(api.find).toHaveBeenCalledTimes(1);
+    expect(api.find).toHaveBeenCalledWith(request, 'ab', null);
+    const change = listing.setView({ ...DEFAULT_VIEW, direction: 'desc' });
+    await expect(listing.findPrefix('a', null)).rejects.toEqual(new IpcFault('busy'));
+    await change;
+    listing.dispose();
   });
 
   it('retains only the newest pending view without letting a stopped controller apply it', async () => {

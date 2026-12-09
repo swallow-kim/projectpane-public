@@ -3,7 +3,9 @@ use super::{
     startup::{StartupResponse, StartupState},
 };
 use projectpane_core::{
-    domain::{ActivationReply, Fault, Identity, LaunchVerb, ListingView, LocateReply, Reply},
+    domain::{
+        ActivationReply, Fault, FoundEntry, Identity, LaunchVerb, ListingView, LocateReply, Reply,
+    },
     persistence::{EventKind, LogEvent},
     services::Broker,
 };
@@ -53,6 +55,17 @@ pub async fn locate_entry(
     entry_id: String,
 ) -> Result<LocateReply, Fault> {
     broker.locate(identity, entry_id).await
+}
+
+/// Finds the next entry of the shown view whose name starts with `prefix`.
+#[tauri::command]
+pub async fn find_entry(
+    broker: tauri::State<'_, Broker>,
+    identity: Identity,
+    prefix: String,
+    after: Option<usize>,
+) -> Result<FoundEntry, Fault> {
+    broker.find(identity, prefix, after).await
 }
 
 #[tauri::command]

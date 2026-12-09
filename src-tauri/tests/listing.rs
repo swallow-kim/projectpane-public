@@ -1,6 +1,6 @@
 use projectpane_core::domain::FaultCode;
 use projectpane_core::{
-    domain::{BATCH_SIZE, Identity, Request},
+    domain::{BATCH_SIZE, Identity, ListingView, Request, SortColumn, SortDirection},
     platform::worker::Listing,
     services::Broker,
 };
@@ -252,6 +252,131 @@ async fn resolve_selection_handles_more_than_one_batch() {
     ids[200] = missing;
     assert!(broker.resolve_selection(&id, ids).await.is_err());
     broker.cancel(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn find_prefix_moves_through_the_view_and_wraps_around() {
+    let dir = tempdir().unwrap();
+    for name in ["apple", "Avocado", "banana"] {
+        fs::write(dir.path().join(name), b"unchanged").unwrap();
+    }
+    let broker = broker();
+    let id = identity(0, 1);
+    let first = broker
+        .start(id.clone(), dir.path().to_string_lossy().into())
+        .await
+        .unwrap();
+    // Three entries fit the first batch, so no wait loop is needed.
+    assert!(first.batch.complete);
+    let names: Vec<_> = first
+        .batch
+        .entries
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(names, ["apple", "Avocado", "banana"]);
+    let position = |name: &str| names.iter().position(|n| *n == name).unwrap();
+    let find = |prefix: &str, after: Option<usize>| broker.find(id.clone(), prefix.into(), after);
+    let apple = find("a", None).await.unwrap();
+    assert_eq!(apple.identity, id);
+    assert_eq!(apple.revision, first.batch.revision);
+    assert_eq!(apple.index, Some(position("apple")));
+    assert_eq!(
+        apple.entry_id.as_deref(),
+        Some(first.batch.entries[position("apple")].id.as_str())
+    );
+    let avocado = find("a", apple.index).await.unwrap();
+    assert_eq!(avocado.index, Some(position("Avocado")));
+    assert_eq!(
+        avocado.entry_id.as_deref(),
+        Some(first.batch.entries[position("Avocado")].id.as_str())
+    );
+    // Past the last match the search starts again from the top.
+    let wrapped = find("A", avocado.index).await.unwrap();
+    assert_eq!(wrapped.index, Some(position("apple")));
+    let missing = find("z", None).await.unwrap();
+    assert_eq!((missing.index, missing.entry_id), (None, None));
+    assert_eq!(missing.revision, first.batch.revision);
+    assert_eq!(
+        find("", None).await.unwrap_err().code,
+        FaultCode::InvalidRequest
+    );
+    // A refused request leaves the worker serving the same listing.
+    assert_eq!(
+        find("b", None).await.unwrap().index,
+        Some(position("banana"))
+    );
+    broker.cancel(&id).await.unwrap();
+}
+
+#[test]
+fn find_prefix_follows_the_sorted_and_filtered_view() {
+    let dir = tempdir().unwrap();
+    for name in [
+        "apple",
+        "Avocado",
+        "banana",
+        "apricot.txt",
+        "Éclair",
+        "한글.txt",
+    ] {
+        fs::write(dir.path().join(name), b"unchanged").unwrap();
+    }
+    let mut listing = Listing::default();
+    let opened = listing
+        .handle(Request::Open {
+            path: dir.path().to_string_lossy().into(),
+            view: ListingView {
+                sort: SortColumn::Name,
+                direction: SortDirection::Desc,
+                folders_first: true,
+                filter: "o".into(),
+            },
+        })
+        .unwrap();
+    let names: Vec<_> = opened.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Avocado", "apricot.txt"]);
+    let found = listing.find_prefix("a", None).unwrap();
+    assert_eq!(found.index, Some(0));
+    assert_eq!(
+        found.entry_id.as_deref(),
+        Some(opened.entries[0].id.as_str())
+    );
+    assert_eq!(listing.find_prefix("a", Some(0)).unwrap().index, Some(1));
+    assert_eq!(listing.find_prefix("AP", Some(1)).unwrap().index, Some(1));
+    // Filtered out: not found, even though the folder has it.
+    let banana = listing.find_prefix("b", None).unwrap();
+    assert_eq!((banana.index, banana.entry_id), (None, None));
+    // An index past the view starts from the top.
+    assert_eq!(listing.find_prefix("a", Some(7)).unwrap().index, Some(0));
+    listing
+        .handle(Request::SetView {
+            view: ListingView::default(),
+        })
+        .unwrap();
+    assert_eq!(listing.find_prefix("é", None).unwrap().index, Some(4));
+    assert_eq!(listing.find_prefix("한", None).unwrap().index, Some(5));
+    for prefix in [String::new(), "a".repeat(65)] {
+        assert_eq!(
+            listing.find_prefix(&prefix, None).unwrap_err().code,
+            FaultCode::InvalidRequest
+        );
+    }
+    assert_eq!(
+        listing.find_prefix(&"가".repeat(64), None).unwrap().index,
+        None
+    );
+    // Only the wire reply carries a found entry; `handle` answers with batches.
+    assert_eq!(
+        listing
+            .handle(Request::FindPrefix {
+                prefix: "a".into(),
+                after: None
+            })
+            .unwrap_err()
+            .code,
+        FaultCode::InvalidRequest
+    );
 }
 
 #[test]

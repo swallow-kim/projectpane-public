@@ -64,9 +64,10 @@ impl Listing {
                 }
                 self.batch(0, BATCH_SIZE)
             }
-            Request::Locate { .. } | Request::Activate { .. } | Request::ActivateMany { .. } => {
-                Err(Fault::new(FaultCode::InvalidRequest))
-            }
+            Request::Locate { .. }
+            | Request::FindPrefix { .. }
+            | Request::Activate { .. }
+            | Request::ActivateMany { .. } => Err(Fault::new(FaultCode::InvalidRequest)),
             Request::Window { offset, limit } => {
                 if limit == 0 || limit > BATCH_SIZE || offset > self.visible.len() {
                     return Err(Fault::new(FaultCode::InvalidRequest));

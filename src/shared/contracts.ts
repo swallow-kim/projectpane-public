@@ -60,6 +60,24 @@ export function parseLocated(value: unknown, expected: Identity): LocatedEntry {
   if (!sameRequest(parsed.data.identity, expected)) throw new IpcFault('stale_request');
   return parsed.data;
 }
+/** The longest name prefix, in characters, a find-by-name request may carry. */
+export const MAX_FIND_PREFIX = 64;
+const findPrefixSchema = z.string().refine(value => { const length = Array.from(value).length; return length >= 1 && length <= MAX_FIND_PREFIX; });
+export function parseFindPrefix(value: unknown): string {
+  const parsed = findPrefixSchema.safeParse(value);
+  if (!parsed.success) throw new IpcFault('invalid_request');
+  return parsed.data;
+}
+// The position and id of the entry found are both null when no name matches.
+const foundSchema = z.strictObject({ identity: identitySchema, revision: integer(Number.MAX_SAFE_INTEGER), index: integer(MAX_ENTRIES - 1).nullable(), entryId: entryIdSchema.nullable() })
+  .refine(found => (found.index === null) === (found.entryId === null)).readonly();
+export type FoundEntry = z.infer<typeof foundSchema>;
+export function parseFound(value: unknown, expected: Identity): FoundEntry {
+  const parsed = foundSchema.safeParse(value);
+  if (!parsed.success) throw new IpcFault('protocol_error');
+  if (!sameRequest(parsed.data.identity, expected)) throw new IpcFault('stale_request');
+  return parsed.data;
+}
 const activationSchema = z.discriminatedUnion('kind', [
   z.strictObject({ identity: identitySchema, kind: z.literal('file'), path: z.null() }),
   z.strictObject({ identity: identitySchema, kind: z.literal('folder'), path: z.string().min(1).max(32_768) }),
@@ -131,5 +149,7 @@ export interface Transport {
   cancel(identity: Identity): Promise<void>;
   setView(identity: Identity, view: ListingView): Promise<Reply>;
   locate(identity: Identity, entryId: string): Promise<LocatedEntry>;
+  /** The first entry of the shown view after index `after`, wrapping around, whose name starts with `prefix`. */
+  find(identity: Identity, prefix: string, after: number | null): Promise<FoundEntry>;
   activate(identity: Identity, entryId: string, verb?: LaunchVerb): Promise<Activation>;
 }

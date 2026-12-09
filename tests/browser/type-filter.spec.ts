@@ -10,7 +10,8 @@ async function fixture(page: Page) {
     const entries = Array.from({ length: 140 }, (_, i) => ({ id: `entry-${i}`, name: i === 0 ? 'Alpha.txt' : i === 1 ? 'alpine.txt' : i === 2 ? 'Beta.txt' : i === 100 ? 'Bravo.txt' : i === 130 ? '한글.txt' : `item-${i}.txt`, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 }));
     const views = new Map<string, { filter: string; revision: number }>();
     const calls: { pane: number; filter: string }[] = [];
-    Object.assign(window, { filterCalls: calls, filterWaiting: false, filterRelease: () => {} });
+    const finds: { prefix: string; after: number | null; index: number | null }[] = [];
+    Object.assign(window, { filterCalls: calls, findCalls: finds, filterWaiting: false, filterRelease: () => {} });
     api.invoke = async (command: string, args: Record<string, any>) => {
       if (command === 'load_project') {
         const result = await invoke(command, args);
@@ -33,6 +34,19 @@ async function fixture(page: Page) {
           }
         }
         return result;
+      }
+      // Finds by name in the shown view like the worker: after `after`, wrapping around once.
+      if (command === 'find_entry') {
+        const view = views.get(JSON.stringify(args.identity)) ?? { filter: '', revision: 0 };
+        const rows = entries.filter(e => e.name.toLowerCase().includes(view.filter.toLowerCase()));
+        const start = args.after === null || args.after >= rows.length ? 0 : args.after + 1;
+        let index: number | null = null;
+        for (let step = 0; step < rows.length && index === null; step++) {
+          const at = (start + step) % rows.length;
+          if (rows[at].name.toLowerCase().startsWith(args.prefix.toLowerCase())) index = at;
+        }
+        finds.push({ prefix: args.prefix, after: args.after, index });
+        return { identity: args.identity, revision: view.revision, index, entryId: index === null ? null : rows[index].id };
       }
       return invoke(command, args);
     };
@@ -150,4 +164,44 @@ test('rapid filter input is immediate but sends only the latest coalesced query'
   await expect(list(page).getByRole('option')).toHaveCount(1);
   expect(await page.evaluate(() => Reflect.get(window, 'filterCalls').map((call: { filter: string }) => call.filter))).toEqual(['Bravo']);
   await expect(filter(page)).toBeFocused();
+});
+
+test('jump typing moves focus instead of filtering', async ({ page }) => {
+  const errors = await fixture(page);
+  const settings = page.getByRole('button', { name: '설정', exact: true });
+  await settings.click();
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  await expect(dialog.getByRole('radio', { name: '필터 시작', exact: true })).toBeChecked();
+  await dialog.getByRole('radio', { name: '해당 항목으로 이동', exact: true }).check();
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(settings).toBeFocused();
+  const finds = () => page.evaluate(() => Reflect.get(window, 'findCalls') as { prefix: string; after: number | null; index: number | null }[]);
+  await list(page).focus();
+  // Characters typed within a second search together from the top.
+  await page.keyboard.type('br');
+  const bravo = list(page).locator('[data-entry-id="entry-100"]');
+  await expect(bravo).toHaveAttribute('aria-selected', 'true');
+  await expect(bravo).toHaveAttribute('data-focused', 'true');
+  await expect(bravo).toBeInViewport();
+  await expect(list(page).locator('[aria-selected="true"]')).toHaveCount(1);
+  expect((await finds()).at(-1)).toEqual({ prefix: 'br', after: null, index: 100 });
+  await expect(list(page)).toBeFocused();
+  await expect(filter(page)).toHaveValue('');
+  await expect(list(page).getByRole('option').first()).toHaveAttribute('aria-setsize', '140');
+  // After a pause a repeated letter moves on from the focused row.
+  await list(page).press('Home');
+  await expect(list(page).locator('[data-entry-id="entry-0"]')).toHaveAttribute('aria-selected', 'true');
+  await page.waitForTimeout(1100);
+  await page.keyboard.type('aa');
+  await expect(list(page).locator('[data-entry-id="entry-1"]')).toHaveAttribute('aria-selected', 'true');
+  expect((await finds()).at(-1)).toEqual({ prefix: 'a', after: 0, index: 1 });
+  // No match leaves the selection where it was.
+  await page.waitForTimeout(1100);
+  await page.keyboard.type('q');
+  await expect.poll(async () => (await finds()).at(-1)).toEqual({ prefix: 'q', after: null, index: null });
+  await expect(list(page).locator('[data-entry-id="entry-1"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(filter(page)).toHaveValue('');
+  expect(await page.evaluate(() => Reflect.get(window, 'filterCalls'))).toEqual([]);
+  expect(errors).toEqual([]);
 });

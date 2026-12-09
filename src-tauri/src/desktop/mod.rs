@@ -50,6 +50,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::cancel_listing,
             commands::set_listing_view,
             commands::locate_entry,
+            commands::find_entry,
             commands::activate_entry,
             explorer::export_to_explorer,
             explorer::import_from_explorer,

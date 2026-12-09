@@ -22,6 +22,7 @@
     "allow-cancel-listing",
     "allow-set-listing-view",
     "allow-locate-entry",
+    "allow-find-entry",
     "allow-activate-entry",
     "allow-export-to-explorer",
     "allow-import-from-explorer",

@@ -9,7 +9,7 @@ const page = (identity: Identity, offset = 0, total = 640, revision = 0, complet
     entries: Array.from({ length: Math.min(PAGE_SIZE, Math.max(0, total - offset)) }, (_, index) => ({ id: `${prefix}-${offset + index}`, name: `${prefix}-${offset + index}.txt`, kind: 'file', sizeBytes: 12, modifiedAtMs: null })) } });
 function fixture() {
   const api: Transport = { start: vi.fn(async identity => page(identity)), read: vi.fn(async (identity, offset) => page(identity, offset ?? 0)),
-    cancel: vi.fn(async () => {}), setView: vi.fn(), locate: vi.fn(), activate: vi.fn() };
+    cancel: vi.fn(async () => {}), setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn() };
   const changed = vi.fn();
   return { api, changed, listing: new ListingController(0, api, changed) };
 }

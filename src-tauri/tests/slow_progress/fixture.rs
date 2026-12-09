@@ -41,6 +41,7 @@ pub fn run() {
             Request::Advance
             | Request::SetView { .. }
             | Request::Locate { .. }
+            | Request::FindPrefix { .. }
             | Request::Activate { .. }
             | Request::ActivateMany { .. } => panic!("unexpected fixture request"),
         };

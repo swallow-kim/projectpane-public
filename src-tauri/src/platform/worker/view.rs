@@ -20,6 +20,34 @@ impl Listing {
         self.revision += 1;
     }
 
+    /// The first entry of the current view after position `after`, wrapping
+    /// around once, whose name starts with `prefix` ignoring case. A position
+    /// outside the view searches from the top.
+    pub fn find_prefix(&self, prefix: &str, after: Option<usize>) -> Result<PrefixMatch, Fault> {
+        validate_find_prefix(prefix)?;
+        let lowered = prefix.to_lowercase();
+        let count = self.visible.len();
+        let start = after
+            .filter(|after| *after < count)
+            .map_or(0, |after| after + 1);
+        let index = (0..count)
+            .map(|step| (start + step) % count)
+            .find(|position| {
+                starts_with_ignore_case(
+                    &self.entries[self.visible[*position]].name,
+                    prefix,
+                    &lowered,
+                )
+            });
+        Ok(PrefixMatch {
+            revision: self.revision.max(1),
+            index,
+            entry_id: index.map(|position| {
+                super::native_id::encode(&self.entries[self.visible[position]].name)
+            }),
+        })
+    }
+
     pub(super) fn matches_filter(&self, entry: &StoredEntry) -> bool {
         let filter = &self.view.filter;
         if filter.is_empty() {
@@ -148,6 +176,17 @@ fn contains_ascii_ignore_case(name: &[u8], filter: &[u8]) -> bool {
         || name
             .windows(filter.len())
             .any(|part| part.eq_ignore_ascii_case(filter))
+}
+// Like the filter: ASCII compares bytes, anything else lower-cases the name.
+fn starts_with_ignore_case(name: &OsStr, prefix: &str, lowered: &str) -> bool {
+    let bytes = name.as_encoded_bytes();
+    if bytes.is_ascii() && prefix.is_ascii() {
+        bytes
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    } else {
+        name.to_string_lossy().to_lowercase().starts_with(lowered)
+    }
 }
 fn matches_normalized_filter(name: &OsStr, filter: &str) -> bool {
     if filter.is_empty() {

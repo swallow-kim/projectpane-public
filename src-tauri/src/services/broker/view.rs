@@ -31,9 +31,33 @@ impl Broker {
                 revision: location.revision,
                 index: location.index,
             }),
-            WorkerResponse::Batch(_) | WorkerResponse::Target(_) | WorkerResponse::Targets(_) => {
-                Err(Fault::new(FaultCode::ProtocolError))
-            }
+            WorkerResponse::Batch(_)
+            | WorkerResponse::Target(_)
+            | WorkerResponse::Targets(_)
+            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError)),
+        }
+    }
+
+    /// The first entry of the current view after position `after`, wrapping
+    /// around, whose name starts with `prefix` ignoring case.
+    pub async fn find(
+        &self,
+        identity: Identity,
+        prefix: String,
+        after: Option<usize>,
+    ) -> Result<FoundEntry, Fault> {
+        validate_find_prefix(&prefix)?;
+        match self
+            .query(&identity, Request::FindPrefix { prefix, after })
+            .await?
+        {
+            WorkerResponse::Found(found) => Ok(FoundEntry {
+                identity,
+                revision: found.revision,
+                index: found.index,
+                entry_id: found.entry_id,
+            }),
+            _ => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 
@@ -44,9 +68,10 @@ impl Broker {
     ) -> Result<ActivationTarget, Fault> {
         match self.query(identity, Request::Activate { entry_id }).await? {
             WorkerResponse::Target(target) => Ok(target),
-            WorkerResponse::Batch(_) | WorkerResponse::Located(_) | WorkerResponse::Targets(_) => {
-                Err(Fault::new(FaultCode::ProtocolError))
-            }
+            WorkerResponse::Batch(_)
+            | WorkerResponse::Located(_)
+            | WorkerResponse::Targets(_)
+            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 

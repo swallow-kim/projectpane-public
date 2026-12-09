@@ -17,6 +17,7 @@ fn main() {
             "cancel_listing",
             "set_listing_view",
             "locate_entry",
+            "find_entry",
             "activate_entry",
             "export_to_explorer",
             "import_from_explorer",

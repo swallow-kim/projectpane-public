@@ -205,6 +205,18 @@ export class ListingController {
       return result.index;
     });
   }
+  /** The entry of the shown view, after index `after` and wrapping around, whose name starts with `prefix`; null when none does. */
+  async findPrefix(prefix: string, after: number | null): Promise<{ index: number; entryId: string } | null> {
+    if (this.state.viewPending || this.replacement) throw new IpcFault('busy');
+    const identity = this.identity(), revision = this.state.revision;
+    // Only the latest search of a burst of typing is sent.
+    return this.actions.enqueue(identity, async () => {
+      const found = await this.api.find(identity, prefix, after);
+      // An index of another revision points into a different view.
+      if (found.revision !== revision || this.state.revision !== revision) throw new IpcFault('stale_request');
+      return found.index === null || found.entryId === null ? null : { index: found.index, entryId: found.entryId };
+    }, 'find');
+  }
   async activate(entryId: string, verb?: LaunchVerb) {
     if (this.state.viewPending || this.replacement) throw new IpcFault('busy');
     const identity = this.identity();

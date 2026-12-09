@@ -89,9 +89,10 @@ impl Batch {
         };
         let matches_request = match request {
             Request::Open { .. } | Request::SetView { .. } => self.offset == 0,
-            Request::Locate { .. } | Request::Activate { .. } | Request::ActivateMany { .. } => {
-                false
-            }
+            Request::Locate { .. }
+            | Request::FindPrefix { .. }
+            | Request::Activate { .. }
+            | Request::ActivateMany { .. } => false,
             Request::Advance => true,
             Request::Progress => self.entries.is_empty(),
             Request::Window { offset, limit } => {
@@ -146,6 +147,13 @@ pub enum Request {
     Locate {
         #[serde(rename = "entryId")]
         entry_id: String,
+    },
+    /// The first entry of the current view after `after`, wrapping around,
+    /// whose name starts with `prefix` ignoring case.
+    FindPrefix {
+        prefix: String,
+        #[serde(default)]
+        after: Option<usize>,
     },
     Activate {
         #[serde(rename = "entryId")]

@@ -9,9 +9,15 @@ export function PreferencesDialog({ close }: { readonly close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   const contextMenu = usePreference('contextMenu');
+  const typing = usePreference('typing');
   const diagnostics = usePreference('diagnostics');
   const [saveFailed, setSaveFailed] = useState(false);
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    // Closing returns focus to the control that opened the dialog.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.current?.showModal();
+    return () => { if (opener?.isConnected) opener.focus({ preventScroll: true }); };
+  }, []);
   const save = <K extends keyof Preferences>(key: K, value: Preferences[K]) => setSaveFailed(!writePreference(key, value));
   return createPortal(<dialog ref={dialog} className="operation-dialog preferences-dialog" aria-labelledby={`${id}-title`}
     onCancel={event => { event.preventDefault(); close(); }} onKeyDown={event => event.stopPropagation()}>
@@ -22,6 +28,12 @@ export function PreferencesDialog({ close }: { readonly close: () => void }) {
       <label><input type="radio" name={`${id}-context-menu`} checked={contextMenu === 'app'} onChange={() => save('contextMenu', 'app')} />ProjectPane</label>
       <label><input type="radio" name={`${id}-context-menu`} checked={contextMenu === 'windows'} onChange={() => save('contextMenu', 'windows')} />Windows</label>
       <p>{t("Windows를 고르면 항목을 우클릭할 때 Windows 메뉴가 열리고, Shift+우클릭으로 ProjectPane 메뉴가 열립니다.", "With Windows, right-clicking an item opens the Windows menu and Shift+right-click opens the ProjectPane menu.")}</p>
+    </fieldset>
+    <fieldset className="preferences-group">
+      <legend>{t("목록에서 글자를 치면", "When you type in the list")}</legend>
+      <label><input type="radio" name={`${id}-typing`} checked={typing === 'filter'} onChange={() => save('typing', 'filter')} />{t("필터 시작", "Start a filter")}</label>
+      <label><input type="radio" name={`${id}-typing`} checked={typing === 'jump'} onChange={() => save('typing', 'jump')} />{t("해당 항목으로 이동", "Go to the matching item")}</label>
+      <p>{t("이동을 고르면 1초 안에 친 글자로 이름이 시작하는 항목으로 이동하고, 같은 글자를 거듭 치면 다음 항목으로 넘어갑니다.", "When set to go to the matching item, the list moves to the first name that starts with the characters typed within a second; typing the same letter again moves to the next one.")}</p>
     </fieldset>
     <label className="preferences-check"><input type="checkbox" checked={diagnostics} onChange={event => save('diagnostics', event.target.checked)} />{t("상태 표시줄에 탐색 시간 표시 (진단)", "Show navigation times in the status bar (diagnostics)")}</label>
     <div className="operation-dialog__actions"><button type="button" onClick={close}>{t("닫기", "Close")}</button></div>

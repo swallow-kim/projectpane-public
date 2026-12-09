@@ -1,7 +1,11 @@
 import { t, useLanguage } from '../../shared/i18n';
 import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { clampColumn, COLUMN_LABELS, COLUMN_MAX, COLUMN_MIN, columnMinimumWidth, columnStorageKey, columnTemplate, DEFAULT_COLUMNS, parseColumns, type ColumnWidths } from './column-widths';
+import { COLUMN_SORT, columnSortState } from './column-sort';
+import type { TabView } from './navigation';
 import './columns.css';
+
+const COLUMN_LABELS_EN = ['Name', 'Type', 'Size', 'Date modified'] as const;
 
 export function useColumnWidths(pane: number) {
   const [widths, setWidths] = useState<ColumnWidths>(() => {
@@ -14,7 +18,18 @@ export function useColumnWidths(pane: number) {
   return { widths, change, style: { '--file-columns': columnTemplate(widths), '--file-columns-min': `${columnMinimumWidth(widths)}px` } as CSSProperties };
 }
 
-export function ColumnHeading({ widths, change }: { widths: ColumnWidths; change: (next: ColumnWidths, persist: boolean) => void }) {
+/**
+ * Column titles with their resize handles. A title sorts the list by its
+ * column (`sort` chooses the direction); the handle beside it only resizes.
+ */
+export function ColumnHeading({ widths, change, view, sort, disabled = false }: {
+  readonly widths: ColumnWidths;
+  readonly change: (next: ColumnWidths, persist: boolean) => void;
+  readonly view: TabView;
+  readonly sort: (key: TabView['sort']) => void;
+  /** Sorting is unavailable, as for the synthetic list. */
+  readonly disabled?: boolean;
+}) {
   useLanguage();
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; index: number; original: ColumnWidths; next: ColumnWidths } | null>(null);
   const [resizing, setResizing] = useState(false);
@@ -25,11 +40,12 @@ export function ColumnHeading({ widths, change }: { widths: ColumnWidths; change
     change(commit ? active.next : active.original, commit);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
-  return <div className="column-heading marquee-heading" data-resizing={resizing}>
-    {COLUMN_LABELS.map((labelKo, index) => <span className="column-label" key={labelKo} title={index === 3 ? t("PC 현지 시간", "PC local time") : undefined}>
-      {t(labelKo, ['Name', 'Type', 'Size', 'Date modified'][index])}
+  return <div className="column-heading marquee-heading" role="row" data-resizing={resizing}>
+    {COLUMN_LABELS.map((labelKo, index) => <span className="column-label" role="columnheader" aria-sort={columnSortState(view, COLUMN_SORT[index])} key={labelKo} title={index === 3 ? t("PC 현지 시간", "PC local time") : undefined}>
+      {/* The handle is a sibling, so its clicks, double-clicks and drags never reach this button. */}
+      <button type="button" className="column-sort" disabled={disabled} onClick={() => { if (!drag.current) sort(COLUMN_SORT[index]); }}>{t(labelKo, COLUMN_LABELS_EN[index])}</button>
       <span className="column-resizer" role="separator" aria-orientation="vertical" tabIndex={0}
-        aria-label={t('{label} 열 너비', '{label} column width', { label: t(labelKo, ['Name', 'Type', 'Size', 'Date modified'][index]) })} aria-valuemin={COLUMN_MIN[index]} aria-valuemax={COLUMN_MAX} aria-valuenow={widths[index] ?? COLUMN_MIN[index]} aria-valuetext={widths[index] === null ? t("자동 너비", "Automatic width") : t('{width} 픽셀', '{width} pixels', { width: widths[index] ?? 0 })}
+        aria-label={t('{label} 열 너비', '{label} column width', { label: t(labelKo, COLUMN_LABELS_EN[index]) })} aria-valuemin={COLUMN_MIN[index]} aria-valuemax={COLUMN_MAX} aria-valuenow={widths[index] ?? COLUMN_MIN[index]} aria-valuetext={widths[index] === null ? t("자동 너비", "Automatic width") : t('{width} 픽셀', '{width} pixels', { width: widths[index] ?? 0 })}
         title={t("드래그 또는 좌우 화살표로 너비 조절 · 두 번 클릭하면 기본 너비", "Drag or use Left/Right arrows to resize · Double-click to reset")}
         onPointerDown={event => {
           if (event.button !== 0 || drag.current) return;

@@ -9,7 +9,7 @@ const reply = (identity: Identity, name = 'file'): Reply => ({ identity, batch: 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 describe('bounded listing state', () => {
   it('counts how many times the pane called api.start', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
     expect(listing.starts).toBe(0);
     listing.navigate('/one', 'tab-1'); await settle();
@@ -18,7 +18,7 @@ describe('bounded listing state', () => {
     listing.dispose();
   });
   it('only captures file operation identity for the settled current tab and path', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
     expect(() => listing.operationIdentity('tab-1', '/one')).toThrow();
     listing.navigate('/one', 'tab-1'); await settle();
@@ -33,7 +33,7 @@ describe('bounded listing state', () => {
     let finishStart: ((value: Reply) => void) | undefined;
     let firstIdentity: Identity | undefined;
     let finishCancel: (() => void) | undefined;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn((identity, path) => path === '/first' ? new Promise<Reply>(resolve => { firstIdentity = identity; finishStart = resolve; }) : Promise.resolve(reply(identity, path))),
       read: vi.fn(),
       cancel: vi.fn(() => new Promise<void>(resolve => { finishCancel = resolve; })),
@@ -58,7 +58,7 @@ describe('bounded listing state', () => {
     let finish: ((value: Reply) => void) | undefined;
     let request: Identity | undefined;
     const changed = vi.fn();
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(identity => new Promise<Reply>(resolve => { request = identity; finish = resolve; })), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(identity => new Promise<Reply>(resolve => { request = identity; finish = resolve; })), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, changed);
     listing.navigate('/first');
     listing.dispose();
@@ -71,7 +71,7 @@ describe('bounded listing state', () => {
     expect(listing.cache.size).toBe(0);
   });
   it('surfaces a current cancellation failure without copying private rejection text', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => { throw new Error('private-fixture-path'); }) };
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => { throw new Error('private-fixture-path'); }) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/first'); await settle();
     listing.stop(); await settle();
@@ -93,7 +93,7 @@ describe('bounded listing state', () => {
     let pendingIdentity!: Identity;
     let defer = false;
     const page = (identity: Identity, offset: number): Reply => ({ identity, batch: { offset, entries: Array.from({ length: Math.min(64, 1001 - offset) }, (_, i) => syntheticRow(offset + i)), total: 1001, complete: true, capped: false, snapshotBytes: 256000, capReason: null, revision: 0 } });
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn(async identity => page(identity, 0)),
       read: vi.fn((identity, offset) => defer ? new Promise<Reply>(resolve => { finishWindow = resolve; pendingIdentity = identity; }) : Promise.resolve(page(identity, offset ?? 0))),
       cancel: vi.fn(async () => {}),
@@ -126,7 +126,7 @@ describe('bounded listing state', () => {
   it('coalesces A→B→C and discards late A; idle tabs make no request', async () => {
     let finishA!: (value: Reply) => void;
     let idA!: Identity;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn((identity: Identity, path: string) => path === '/A' ? new Promise<Reply>(resolve => { finishA = resolve; idA = identity; }) : Promise.resolve(reply(identity, path))),
       read: vi.fn(), cancel: vi.fn(async () => {}),
     };
@@ -142,7 +142,7 @@ describe('bounded listing state', () => {
     expect(listing.cache.size).toBe(0);
   });
   it('settled is true at once when the listing is complete', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => reply(identity)), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/one', 'tab-1'); await settle();
     expect(listing.state.status).toBe('complete');
@@ -153,7 +153,7 @@ describe('bounded listing state', () => {
     let finish: ((value: Reply) => void) | undefined;
     let held: Identity | undefined;
     let hold = false;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn(identity => hold ? new Promise<Reply>(resolve => { held = identity; finish = resolve; }) : Promise.resolve(reply(identity))),
       read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
@@ -174,7 +174,7 @@ describe('bounded listing state', () => {
   it('settled resolves false when the path changes', async () => {
     let finish: ((value: Reply) => void) | undefined;
     let held: Identity | undefined;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(),
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
       start: vi.fn((identity, path) => path === '/one' ? new Promise<Reply>(resolve => { held = identity; finish = resolve; }) : Promise.resolve(reply(identity, path))),
       read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
@@ -189,7 +189,7 @@ describe('bounded listing state', () => {
   it('settled resolves false after the timeout', async () => {
     vi.useFakeTimers();
     try {
-      const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn(() => new Promise<Reply>(() => {})), read: vi.fn(), cancel: vi.fn(async () => {}) };
+      const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn(() => new Promise<Reply>(() => {})), read: vi.fn(), cancel: vi.fn(async () => {}) };
       const listing = new ListingController(0, api, () => {});
       listing.navigate('/one', 'tab-1');
       let verdict: boolean | undefined;
@@ -204,7 +204,7 @@ describe('bounded listing state', () => {
   it('does not resurrect a stopped tab after pending start resolves', async () => {
     let finish!: (value: Reply) => void;
     let id!: Identity;
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), start: vi.fn((identity: Identity) => new Promise<Reply>(resolve => { id = identity; finish = resolve; })), read: vi.fn(), cancel: vi.fn(async () => {}) };
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), start: vi.fn((identity: Identity) => new Promise<Reply>(resolve => { id = identity; finish = resolve; })), read: vi.fn(), cancel: vi.fn(async () => {}) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/A'); listing.stop(); finish(reply(id)); await settle();
     expect(listing.state.status).toBe('idle');
@@ -223,7 +223,7 @@ const seedOf = (offsets: readonly number[], total = 200, first = 70, last = 140)
 function heldListing() {
   const starts: { identity: Identity; answer: (value: Reply | Error) => void }[] = [];
   const reads: { identity: Identity; offset: number | null; answer: (value: Reply) => void }[] = [];
-  const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+  const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
     start: vi.fn(identity => new Promise<Reply>((resolve, reject) => { starts.push({ identity, answer: value => value instanceof Error ? reject(value) : resolve(value) }); })),
     read: vi.fn((identity, offset) => new Promise<Reply>(resolve => { reads.push({ identity, offset, answer: resolve }); })) };
   return { api, starts, reads, listing: new ListingController(0, api, () => {}) };
@@ -231,7 +231,7 @@ function heldListing() {
 
 describe('remembered rows', () => {
   it('snapshot returns the pages under the viewport', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
       start: vi.fn(async identity => rows(identity, 0, 200, 'a')), read: vi.fn(async (identity, offset) => rows(identity, offset ?? 0, 200, 'a')) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/a', 'tab'); await settle();
@@ -272,7 +272,7 @@ describe('remembered rows', () => {
     listing.dispose();
   });
   it('a seeded navigation swaps to the real listing when it completes', async () => {
-    const api: Transport = { setView: vi.fn(), locate: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+    const api: Transport = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
       start: vi.fn(async identity => rows(identity, 0, 200, 'new')), read: vi.fn(async (identity, offset) => rows(identity, offset ?? 0, 200, 'new')) };
     const listing = new ListingController(0, api, () => {});
     listing.navigate('/a', 'tab', DEFAULT_VIEW, seedOf([64, 128])); await settle();

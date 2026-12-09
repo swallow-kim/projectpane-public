@@ -62,6 +62,40 @@ pub struct LocateReply {
     pub revision: u64,
     pub index: Option<usize>,
 }
+
+/// The longest name prefix, in characters, a find-by-name request may carry.
+pub const MAX_FIND_PREFIX: usize = 64;
+
+/// A find-by-name prefix holds 1 to 64 characters.
+pub fn validate_find_prefix(prefix: &str) -> Result<(), Fault> {
+    if !(1..=MAX_FIND_PREFIX).contains(&prefix.chars().count()) {
+        return Err(Fault::new(FaultCode::InvalidRequest));
+    }
+    Ok(())
+}
+
+/// The worker's answer to a find-by-name request: the position and id of the
+/// entry found in the current view, both null when none matches.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrefixMatch {
+    pub revision: u64,
+    // Both fields are always written, null included: without `entryId` the
+    // untagged worker reply would read as a located entry.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub index: Option<usize>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub entry_id: Option<String>,
+}
+/// The entry a find-by-name request found for the listing of `identity`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundEntry {
+    pub identity: Identity,
+    pub revision: u64,
+    pub index: Option<usize>,
+    pub entry_id: Option<String>,
+}
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ActivationKind {

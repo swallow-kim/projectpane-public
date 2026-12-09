@@ -5,6 +5,9 @@ impl Listing {
     pub(super) fn respond(&mut self, request: Request) -> Result<WorkerResponse, Fault> {
         match request {
             Request::Locate { entry_id } => self.locate(&entry_id).map(WorkerResponse::Located),
+            Request::FindPrefix { prefix, after } => {
+                self.find_prefix(&prefix, after).map(WorkerResponse::Found)
+            }
             Request::Activate { entry_id } => self
                 .activation_target(&entry_id)
                 .map(WorkerResponse::Target),

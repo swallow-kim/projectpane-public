@@ -95,9 +95,10 @@ impl Claim<'_> {
                 identity: self.identity,
                 batch,
             }),
-            WorkerResponse::Located(_) | WorkerResponse::Target(_) | WorkerResponse::Targets(_) => {
-                Err(Fault::new(FaultCode::ProtocolError).into())
-            }
+            WorkerResponse::Located(_)
+            | WorkerResponse::Target(_)
+            | WorkerResponse::Targets(_)
+            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError).into()),
         }
     }
 }
@@ -244,9 +245,10 @@ impl Session {
                 identity: expected.clone(),
                 batch,
             }),
-            WorkerResponse::Located(_) | WorkerResponse::Target(_) | WorkerResponse::Targets(_) => {
-                Err(Fault::new(FaultCode::ProtocolError))
-            }
+            WorkerResponse::Located(_)
+            | WorkerResponse::Target(_)
+            | WorkerResponse::Targets(_)
+            | WorkerResponse::Found(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 

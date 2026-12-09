@@ -6,3 +6,12 @@
 .column-resizer:hover::after, .column-resizer:focus-visible::after { background: var(--accent); width: 2px; }
 .column-resizer:focus-visible { outline: 2px solid var(--accent); }
 .column-heading[data-resizing=true] { user-select: none; cursor: col-resize; }
+/* A title fills its cell and sorts by its column; the arrow is drawn, so the title's text and name stay the label alone. */
+.column-heading .column-sort { display: block; width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.column-heading .column-sort:not(:disabled):hover { background: transparent; color: var(--text); }
+.column-heading .column-sort:disabled { opacity: 1; cursor: default; }
+.column-heading .column-sort:focus-visible { outline-offset: -2px; }
+.column-heading [aria-sort] .column-sort { color: var(--text); }
+.column-heading [aria-sort] .column-sort::after { margin-left: 4px; font-size: 9px; }
+.column-heading [aria-sort=ascending] .column-sort::after { content: '▲' / ''; }
+.column-heading [aria-sort=descending] .column-sort::after { content: '▼' / ''; }
