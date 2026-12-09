@@ -432,6 +432,106 @@ describe('syncing a watched listing', () => {
     expect(failing.api.start).toHaveBeenCalledTimes(2);
     failing.listing.dispose();
   });
+  const deferred = () => { let resolve!: (value: SyncReply) => void; const promise = new Promise<SyncReply>(r => { resolve = r; }); return { promise, resolve }; };
+  it('a full-read answer that arrives during a view change is kept for the next sync', async () => {
+    const { api, listing } = syncing();
+    listing.navigate(path, tab); await settle();
+    const held = deferred();
+    api.sync.mockImplementationOnce(() => held.promise);
+    const first = listing.sync(path, tab, DEFAULT_VIEW);
+    await settle();
+    let finishView: ((value: Reply) => void) | undefined;
+    api.setView.mockImplementation((identity: Identity) => new Promise<Reply>(resolve => { finishView = value => resolve(value); void identity; }));
+    void listing.setView(DEFAULT_VIEW).catch(() => {});
+    await settle();
+    expect(listing.state.viewPending).toBe(true);
+    held.resolve(syncAnswer(api.start.mock.calls.at(-1)![0], { applied: 0, revision: 2, fullReason: 'overflow' }));
+    expect(await first).toBe('busy');
+    finishView?.(page(api.start.mock.calls.at(-1)![0], 3, 2, 'old')); await settle();
+    expect(listing.state.viewPending).toBe(false);
+    api.start.mockImplementationOnce(() => new Promise<Reply>(() => {}));
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('full');
+    expect(api.sync).toHaveBeenCalledTimes(1);
+    expect(api.start).toHaveBeenCalledTimes(2);
+    expect(listing.state.refreshing).toBe(true);
+    listing.dispose();
+  });
+  it('overlapping syncs send one request to the backend', async () => {
+    const { api, listing } = syncing();
+    listing.navigate(path, tab); await settle();
+    const held = deferred();
+    api.sync.mockImplementationOnce(() => held.promise);
+    const first = listing.sync(path, tab, DEFAULT_VIEW);
+    await settle();
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('busy');
+    expect(api.sync).toHaveBeenCalledTimes(1);
+    held.resolve(syncAnswer(api.start.mock.calls.at(-1)![0], { applied: 0, revision: 2 }));
+    expect(await first).toBe('unchanged');
+    api.sync.mockImplementationOnce(async identity => syncAnswer(identity, { applied: 0, revision: 2 }));
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('unchanged');
+    expect(api.sync).toHaveBeenCalledTimes(2);
+    listing.dispose();
+  });
+  it('an answer for a folder that was left does not refresh the old path', async () => {
+    const { api, listing } = syncing();
+    listing.navigate(path, tab); await settle();
+    const held = deferred();
+    api.sync.mockImplementationOnce(() => held.promise);
+    const old = api.start.mock.calls.at(-1)![0];
+    const first = listing.sync(path, tab, DEFAULT_VIEW);
+    await settle();
+    listing.navigate('/elsewhere', tab); await settle();
+    held.resolve(syncAnswer(old, { applied: 0, fullReason: 'overflow' }));
+    expect(await first).toBe('busy'); await settle();
+    expect(api.start).toHaveBeenCalledTimes(2);
+    expect(api.start.mock.calls.map(call => call[1])).toEqual([path, '/elsewhere']);
+    api.sync.mockImplementationOnce(async identity => syncAnswer(identity, { applied: 0, revision: 2 }));
+    expect(await listing.sync('/elsewhere', tab, DEFAULT_VIEW)).toBe('unchanged');
+    listing.dispose();
+  });
+  it('a failed first read falls back to a retained refresh and keeps the old rows', async () => {
+    const { api, listing } = syncing();
+    listing.navigate(path, tab); await settle();
+    api.read.mockImplementationOnce(async () => { throw new IpcFault('ipc_error'); });
+    api.start.mockImplementationOnce(() => new Promise<Reply>(() => {}));
+    expect(await listing.sync(path, tab, DEFAULT_VIEW)).toBe('full');
+    expect(api.start).toHaveBeenCalledTimes(2);
+    expect(listing.state.refreshing).toBe(true);
+    expect(listing.cache.row(0)?.id).toBe('old-0');
+    listing.dispose();
+  });
+  it('reads the page under the scrolled viewport and swaps the pages together, clamped to a shrunk total', async () => {
+    const reads: { offset: number | null; answer: (value: Reply) => void }[] = [];
+    const api = { setView: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(), cancel: vi.fn(async () => {}),
+      start: vi.fn(async (identity: Identity) => page(identity, 200, 2, 'old')),
+      sync: vi.fn(async (identity: Identity) => syncAnswer(identity, { revision: 3, total: 70 })),
+      read: vi.fn((identity: Identity, offset: number | null) => new Promise<Reply>(resolve => { reads.push({ offset, answer: value => resolve(value) }); void identity; })),
+    } satisfies Transport;
+    const listing = new ListingController(0, api as Transport, () => {});
+    listing.navigate(path, tab); await settle();
+    listing.window(150, 160); await settle();
+    expect(reads.map(read => read.offset)).toEqual([128]);
+    const identity = api.start.mock.calls.at(-1)![0];
+    const rows = (offset: number, total: number, revision: number, prefix: string): Reply => ({ identity, batch: { ...page(identity, total, revision, prefix).batch,
+      offset, entries: Array.from({ length: Math.min(PAGE_SIZE, total - offset) }, (_, i) => ({ id: `${prefix}-${offset + i}`, name: 'n', kind: 'file' as const, modifiedAtMs: null, sizeBytes: null })) } });
+    reads[0]!.answer(rows(128, 200, 2, 'old')); await settle();
+    const pending = listing.sync(path, tab, DEFAULT_VIEW);
+    await settle();
+    // The viewport's page is clamped to the last page of the new total.
+    expect(reads.map(read => read.offset)).toEqual([128, 64]);
+    reads[1]!.answer(rows(64, 70, 3, 'new')); await settle();
+    // Page 0 is still needed because the viewport clamps to the shorter list; nothing is swapped yet.
+    expect(reads.map(read => read.offset)).toEqual([128, 64, 0]);
+    expect(listing.state).toMatchObject({ revision: 2, total: 200, refreshing: true });
+    expect(listing.cache.row(128)?.id).toBe('old-128');
+    reads[2]!.answer(rows(0, 70, 3, 'new')); await settle();
+    expect(await pending).toBe('applied');
+    expect(listing.state).toMatchObject({ revision: 3, total: 70 });
+    expect(listing.state.refreshing).toBeUndefined();
+    expect(listing.cache.row(5)?.id).toBe('new-5');
+    expect(listing.cache.row(69)?.id).toBe('new-69');
+    listing.dispose();
+  });
   it('track changes is passed to start only when switched on', async () => {
     const { api, listing } = syncing();
     listing.navigate(path, tab); await settle();

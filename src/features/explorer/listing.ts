@@ -42,7 +42,10 @@ export class ListingController {
   get path() { return this.currentPath; }
   /** The tab the current listing belongs to. */
   get tabId() { return this.current?.tabId; }
-  private desired?: { identity: Identity; path: string; view: ListingView };
+  private desired?: { identity: Identity; path: string; view: ListingView; trackChanges: boolean };
+  // The listing the backend said must be read in full (its answer is given once), and the one a sync is in flight for.
+  private fullNeeded?: Identity;
+  private syncing?: Identity;
   private running = false;
   private windows: number[] = [];
   private generation = Date.now();
@@ -111,23 +114,38 @@ export class ListingController {
   /**
    * Applies the changes the backend recorded to the settled listing. The new
    * revision replaces the rows through the same retained replacement as a
-   * refresh, so the old rows stay until the visible pages are ready. 'busy'
-   * means nothing was sent: the caller should try again later.
+   * refresh, so the old rows stay until the visible pages are ready.
+   * 'busy' is returned when the listing is not settled for this path and tab
+   * (loading, replacing, view change pending, stopped), when a sync of it is
+   * already in flight, or when the listing changed while the answer was on its
+   * way. The caller should try again later. A call that returns 'busy' after
+   * reaching the backend may have been told to read the folder in full; that is
+   * kept, and the next call reads it again without asking the backend.
    */
   async sync(path: string, tabId: string, view: ListingView = DEFAULT_VIEW): Promise<SyncResult> {
     const ready = () => !this.disposed && !!this.current && this.currentPath === path && this.current.tabId === tabId
       && !this.replacement && !this.state.viewPending && ['complete', 'capped'].includes(this.state.status);
     if (!ready()) return 'busy';
     const identity = this.identity(), epoch = this.viewEpoch, revision = this.state.revision;
+    if (this.syncing && sameRequest(this.syncing, identity)) return 'busy';
+    if (this.fullNeeded && sameRequest(this.fullNeeded, identity)) return this.refresh(path, tabId, view) ? 'full' : 'busy';
+    const keepFull = () => { this.fullNeeded = identity; return 'busy' as const; };
+    const readFull = (): SyncResult => {
+      if (!this.current || !sameRequest(this.current, identity)) return 'busy';
+      if (!ready()) return keepFull();
+      return this.refresh(path, tabId, view) ? 'full' : keepFull();
+    };
     type Step = SyncResult | 'failed';
     let step: Step;
+    this.syncing = identity;
     try {
       step = await this.actions.enqueue<Step>(identity, async () => {
         const answer = await this.api.sync(identity);
-        // A navigation, view change or refresh started meanwhile.
-        if (epoch !== this.viewEpoch || !ready() || !sameRequest(this.identity(), identity)) return 'busy';
-        if (!sameRequest(answer.identity, identity)) return 'busy';
+        if (!this.current || !sameRequest(this.current, identity) || !sameRequest(answer.identity, identity)) return 'busy';
+        // The backend reports this once: keep it even when the listing cannot be read right now.
         if (answer.fullReason !== null) return 'full';
+        // A navigation, view change or refresh started meanwhile.
+        if (epoch !== this.viewEpoch || !ready()) return 'busy';
         if (answer.applied === 0 && answer.revision === revision) return 'unchanged';
         this.replacement = { cache: new PageCache() };
         this.state = { ...this.state, refreshing: true };
@@ -139,7 +157,11 @@ export class ListingController {
           if (epoch !== this.viewEpoch) return 'busy';
           if (!this.accept(reply, true)) throw new IpcFault('stale_request');
         } catch (error) {
-          if (epoch === this.viewEpoch) { this.replacement = undefined; this.state = { ...this.state, refreshing: false }; this.notify(); }
+          if (epoch === this.viewEpoch) {
+            // Leave `refreshing` unset, as a swap does.
+            const { refreshing: _refreshing, ...rest } = this.state;
+            this.replacement = undefined; this.state = rest; this.notify();
+          }
           throw error;
         }
         return 'applied';
@@ -148,11 +170,10 @@ export class ListingController {
       // The request went away under us: nothing to retry. Anything else: read the folder again.
       if (!this.current || !sameRequest(this.current, identity) || ['stale_request', 'cancelled'].includes(toFaultCode(error))) return 'busy';
       step = 'failed';
+    } finally {
+      if (this.syncing && sameRequest(this.syncing, identity)) this.syncing = undefined;
     }
-    if (step === 'failed' || step === 'full') {
-      return this.refresh(path, tabId, view) || step === 'failed' ? 'full' : 'busy';
-    }
-    return step;
+    return step === 'failed' || step === 'full' ? readFull() : step;
   }
 
   /** Reads the folder again; false when a read of it that keeps the shown rows is already running. */
@@ -183,7 +204,8 @@ export class ListingController {
     const previous = this.current;
     this.current = identity;
     this.currentPath = path;
-    this.desired = { identity, path, view };
+    this.desired = { identity, path, view, trackChanges: this.trackChanges };
+    this.fullNeeded = undefined;
     this.actions.clear();
     this.viewEpoch++;
     this.windows = [];
@@ -210,6 +232,7 @@ export class ListingController {
     this.current = undefined;
     this.currentPath = '';
     this.desired = undefined;
+    this.fullNeeded = undefined;
     this.actions.clear();
     this.viewEpoch++;
     this.windows = [];
@@ -429,7 +452,7 @@ export class ListingController {
             this.desired = undefined;
             this.started = performance.now();
             this.startCount++;
-            const reply = await this.api.start(next.identity, next.path, next.view, this.trackChanges);
+            const reply = await this.api.start(next.identity, next.path, next.view, next.trackChanges);
             if (!this.accept(reply, true)) this.cancelDetached(next.identity);
           } else if (action) {
             await action.run();

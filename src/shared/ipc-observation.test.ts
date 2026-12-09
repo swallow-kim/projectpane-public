@@ -230,3 +230,15 @@ it('still invokes the application transport when begin observation throws', asyn
   expect(invoke).toHaveBeenCalledExactlyOnceWith('cancel_listing', { identity });
   expect(observer().snapshot()).toMatchObject({ enabled: false, events: [], observerErrors: 1 });
 });
+
+it('sends trackChanges to start_listing only when it is on', async () => {
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockResolvedValue(fixture.validReply);
+  await transport.start(identity, '/a');
+  await transport.start(identity, '/a', DEFAULT_VIEW, false);
+  await transport.start(identity, '/a', DEFAULT_VIEW, true);
+  const args = vi.mocked(invoke).mock.calls.map(call => call[1] as Record<string, unknown>);
+  expect('trackChanges' in args[0]!).toBe(false);
+  expect('trackChanges' in args[1]!).toBe(false);
+  expect(args[2]!.trackChanges).toBe(true);
+});
