@@ -58,3 +58,13 @@ describe('preferences', () => {
     unsubscribe();
   });
 });
+
+describe('incremental watch preference', () => {
+  it('incremental watch defaults off and accepts only booleans', () => {
+    expect(DEFAULT_PREFERENCES.incrementalWatch).toBe(false);
+    store.set('projectpane.pref.incrementalWatch', '"yes"');
+    expect(readPreference('incrementalWatch')).toBe(false);
+    store.set('projectpane.pref.incrementalWatch', 'true');
+    expect(readPreference('incrementalWatch')).toBe(true);
+  });
+});

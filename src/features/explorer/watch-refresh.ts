@@ -5,13 +5,17 @@ export type WatchPane = { readonly watchTarget?: () => WatchTarget | null; reado
   readonly watchStatus?: (key: string, unavailable: boolean, dirty?: boolean) => void };
 export const WATCH_POLL_MS = 500;
 export const WATCH_BUSY_REFRESH_MS = 3000;
+/** Busy interval for panes whose changes are applied item by item (the incremental watch setting). */
+export const WATCH_SYNC_BUSY_MS = 1000;
 export const WATCH_EXPEDITE_MS = 1500;
 const EXPEDITED_POLL_MS = 450;
 /** Push mode: a changed pane is read once no change came for this long. */
 export const WATCH_QUIET_MS = 500;
 /** Push mode: the service is asked this often without an event. */
 export const WATCH_SAFETY_MS = PUSH_SAFETY_MS;
-export type WatchRefreshOptions = { readonly mode: 'poll' | 'push'; readonly listen?: PushListen };
+export type WatchRefreshOptions = { readonly mode: 'poll' | 'push'; readonly listen?: PushListen;
+  /** A changed pane is read at least this often while it keeps changing; WATCH_BUSY_REFRESH_MS when absent. */
+  readonly busyRefreshMs?: number };
 
 // One request and at most four pending invalidations; no event/filename queue.
 // A change bit only marks a pane as changed. The pane is read after one quiet poll,
@@ -33,6 +37,7 @@ export function bindWatchRefresh(
 ) {
   const listen = options?.mode === 'push' ? options.listen : undefined;
   const push = listen !== undefined;
+  const busyMs = options?.busyRefreshMs ?? WATCH_BUSY_REFRESH_MS;
   let disposed = false;
   // Push mode: a failure ends the binding.
   let halted = false;
@@ -60,7 +65,7 @@ export function bindWatchRefresh(
       const quiet = push ? now - entry.changedAt >= WATCH_QUIET_MS : update && !bits.has(index);
       const expedited = now < expediteUntil;
       const base = Math.max(lastRead.get(index) ?? 0, entry.markedAt);
-      if (entry.admission || quiet || expedited || now - base >= WATCH_BUSY_REFRESH_MS) {
+      if (entry.admission || quiet || expedited || now - base >= busyMs) {
         pending.delete(index);
         lastRead.set(index, now);
         panes()[index]?.watchStatus?.(target.key, false, false);
@@ -124,7 +129,10 @@ export function bindWatchRefresh(
         if (marked) {
           bit.add(index);
           const entry = pending.get(index);
-          if (admission || !entry || entry.key !== target.key || entry.admission) pending.set(index, { key: target.key, markedAt: now, changedAt: now, admission });
+          // A change right after a read continues that burst: the next read is due one busy interval after the last.
+          const read = lastRead.get(index);
+          const markedAt = read !== undefined && now - read < busyMs ? read : now;
+          if (admission || !entry || entry.key !== target.key || entry.admission) pending.set(index, { key: target.key, markedAt, changedAt: now, admission });
           else entry.changedAt = now;
         }
         available.push({ index, key: target.key });

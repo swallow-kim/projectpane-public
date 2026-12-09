@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { bindWatchRefresh, watchablePath, WATCH_POLL_MS, WATCH_BUSY_REFRESH_MS, WATCH_QUIET_MS, WATCH_SAFETY_MS, type WatchTarget } from './watch-refresh';
+import { bindWatchRefresh, watchablePath, WATCH_POLL_MS, WATCH_BUSY_REFRESH_MS, WATCH_QUIET_MS, WATCH_SAFETY_MS, WATCH_SYNC_BUSY_MS, type WatchTarget } from './watch-refresh';
 import type { WatchUpdate } from '../../shared/watch-contracts';
 
 beforeEach(() => vi.useFakeTimers());
@@ -192,7 +192,7 @@ it('a reload drops a first-bit read that waits for the pane', async () => {
 });
 
 // Push mode: the service polls and sends an event; the binding asks only when told.
-function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchUpdate | null>) {
+function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchUpdate | null>, busyRefreshMs?: number) {
   let target: WatchTarget | null = { key: 'a', path: 'C:\\a', ready: true };
   const refreshFiles = vi.fn();
   const failed = vi.fn();
@@ -201,7 +201,7 @@ function pushFixture(poll: (paths: readonly string[]) => Promise<number | WatchU
   const handlers = new Map<string, () => void>();
   const listen = vi.fn(async (event: string, handler: () => void) => { handlers.set(event, handler); return unlisten; });
   const asked = vi.fn(async (paths: readonly string[]) => { const result = await poll(paths); return typeof result === 'number' ? { changed: result, unavailable: 0 } : result; });
-  const binding = bindWatchRefresh(() => [{ watchTarget: () => target, refreshFiles, watchStatus }], () => true, () => true, asked, failed, { mode: 'push', listen });
+  const binding = bindWatchRefresh(() => [{ watchTarget: () => target, refreshFiles, watchStatus }], () => true, () => true, asked, failed, { mode: 'push', listen, busyRefreshMs });
   return { binding, asked, refreshFiles, failed, watchStatus, unlisten, listen,
     emit: () => handlers.get('projectpane-watch')?.(), target: (value: WatchTarget | null) => { target = value; } };
 }
@@ -318,4 +318,27 @@ it('push mode asks again later when the service is busy', async () => {
   await vi.advanceTimersByTimeAsync(WATCH_POLL_MS);
   expect(f.asked).toHaveBeenCalledTimes(2); expect(f.refreshFiles).toHaveBeenCalledTimes(1);
   expect(dirtyReports(f.watchStatus)).toBe(0); f.binding.dispose();
+});
+
+// A change event every 200 ms for 3.4 seconds keeps the pane from ever going quiet.
+async function busyRun(busyRefreshMs?: number) {
+  const f = pushFixture(vi.fn().mockResolvedValueOnce(0).mockResolvedValue(1), busyRefreshMs); await settle();
+  const times: number[] = []; const start = Date.now();
+  f.refreshFiles.mockImplementation(() => { times.push(Date.now() - start); });
+  for (let elapsed = 0; elapsed < 3400; elapsed += 200) { f.emit(); await vi.advanceTimersByTimeAsync(200); }
+  f.binding.dispose();
+  return times;
+}
+
+it('a busy pane is refreshed every second when busyRefreshMs is 1000', async () => {
+  expect(WATCH_SYNC_BUSY_MS).toBe(1000);
+  const times = await busyRun(WATCH_SYNC_BUSY_MS);
+  expect(times.length).toBe(3);
+  times.slice(1).forEach((time, index) => expect(Math.abs(time - times[index] - 1000)).toBeLessThanOrEqual(50));
+});
+
+it('without busyRefreshMs a busy pane still waits 3000 ms', async () => {
+  const times = await busyRun();
+  expect(times.length).toBe(1);
+  expect(times[0]).toBeGreaterThanOrEqual(2950);
 });

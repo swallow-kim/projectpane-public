@@ -24,7 +24,7 @@ import { nativeDrop } from '../features/operations/native-drop';
 import { bindFocusRefresh, unwatchedPanes } from '../features/explorer/focus-refresh';
 import { bindShellMenuPhase } from '../features/explorer/shell-menu-phase';
 import { bindMouseNavigation } from '../features/explorer/mouse-navigation';
-import { bindWatchRefresh } from '../features/explorer/watch-refresh';
+import { bindWatchRefresh, WATCH_SYNC_BUSY_MS } from '../features/explorer/watch-refresh';
 import { pollWatch } from '../shared/watch-ipc';
 import { listen } from '@tauri-apps/api/event';
 import type { PushListen } from '../shared/push-events';
@@ -35,7 +35,7 @@ import { QuickPalette } from '../features/navigation/QuickPalette';
 import { paletteItems, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
 import { UpdateControl } from '../features/updates/UpdateControl';
 import { warmShellMenu } from '../features/operations/operation-client';
-import { readPreference } from '../shared/preferences';
+import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
 
 // The Windows menu is warmed after the first listing and this long without input.
@@ -206,6 +206,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     else pane?.shortcut(action.command);
   };
   refreshBusy.current = !projects.ready || projects.busy || transfer.busy || closing;
+  const incrementalWatch = usePreference('incrementalWatch');
   const watchOn = projects.ready && !projects.busy && !closing;
   watchEnabled.current = watchOn;
   useEffect(() => {
@@ -213,10 +214,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     const binding = bindWatchRefresh(() => panes.current, () => watchEnabled.current,
       () => !refreshBusy.current && !composing.current && !document.hidden && !document.querySelector('dialog[open]'),
       pollWatch, () => { watchFailedRef.current = true; setWatchFailed(true); },
-      startup.push?.watch ? { mode: 'push', listen: pushListen } : undefined);
+      { mode: startup.push?.watch ? 'push' : 'poll', listen: startup.push?.watch ? pushListen : undefined,
+        busyRefreshMs: incrementalWatch ? WATCH_SYNC_BUSY_MS : undefined });
     watchBinding.current = binding;
     return () => { binding.dispose(); watchBinding.current = null; };
-  }, []);
+    // The binding is made again when the setting changes, so its busy interval follows it.
+  }, [incrementalWatch]);
   // The layout shows or hides panes and watching pauses while a project loads or the app closes.
   useEffect(() => { watchBinding.current?.check(); }, [layout, watchOn]);
   useEffect(() => {

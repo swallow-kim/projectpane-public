@@ -5,7 +5,7 @@ import { toFaultCode, type FaultCode } from '../../shared/fault';
 import { addTab, childPath, closeTab, createPane, currentLocation, emptyPosition, isPlainName, navigateTab, upTarget, rememberPosition, travelTab, travelToTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
 import type { ScrollHandle } from './use-list-position';
 import { useListing } from './use-listing';
-import { SETTLE_WAIT_MS, type ListingSeed } from './listing';
+import { SETTLE_WAIT_MS, type ListingSeed, type SyncResult } from './listing';
 import { reopenTab, protectTab, initializePaneRoot } from './navigation';
 import { navigationTiming } from './navigation-timing';
 import type { Entry, LaunchVerb } from '../../shared/contracts';
@@ -235,6 +235,12 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
       // Stored while the rows it was read from are still the current ones.
       flushScroll();
       return listing.refresh(path, id, view.current);
+    },
+    // Applies the folder's changes item by item. Starts under the same conditions as `reload`.
+    sync: (): Promise<SyncResult> | false => {
+      if (!desktop || source !== 'real' || !path || !visible) return false;
+      flushScroll();
+      return listing.sync(path, id, view.current);
     },
   };
 }

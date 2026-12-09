@@ -103,13 +103,32 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
     selectionPendingRef.current = pending;
     setSelectionPending(pending);
   }, []);
+  const incrementalWatch = usePreference('incrementalWatch');
+  // Before the listing effects start a read, so the next listing already records the folder's changes.
+  useLayoutEffect(() => { nav.listing.setTrackChanges(incrementalWatch); }, [nav.listing, incrementalWatch]);
+  const reportWatch = (key: string, unavailable: boolean, dirty = false) => {
+    if (key !== watchKey) return;
+    watchReport.current = { key, unavailable };
+    setUnavailableWatch(unavailable ? key : null);
+    setChangedWatch(dirty && !unavailable ? key : null);
+  };
+  // The latest report, so a sync that ends after the pane moved on is dropped by the key check.
+  const reportWatchLatest = useRef(reportWatch); reportWatchLatest.current = reportWatch;
+  // A watch change: item by item when the setting is on, else a full read. A sync that cannot run now
+  // keeps the change mark, so the next watch signal tries again.
+  const watchRead = () => {
+    if (!incrementalWatch) { nav.reload(); return; }
+    const key = watchKey;
+    const started = nav.sync();
+    if (started) void started.then(result => { if (result === 'busy') reportWatchLatest.current(key, false, true); }, () => { /* The listing reports its own failures. */ });
+  };
   useEffect(() => {
     if (pendingRefresh.current !== watchKey || !visible) { pendingRefresh.current = null; return; }
     if (selectionPending) return;
     // Automatic revalidation must not cancel a keyboard selection's page read.
     // Resume after its position update commits, and never on a different folder.
     pendingRefresh.current = null;
-    nav.reload();
+    watchRead();
   }, [selectionPending, watchKey, visible]);
   // A reload the user asked for reads the folder now; a watch read still waiting for it is dropped.
   const reload = () => {
@@ -156,16 +175,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       : null,
     watched: () => visible && tab.source === 'real' && watchablePath(location.path)
       && watchReport.current?.key === watchKey && !watchReport.current.unavailable,
-    watchStatus: (key, unavailable, dirty = false) => {
-      if (key !== watchKey) return;
-      watchReport.current = { key, unavailable };
-      setUnavailableWatch(unavailable ? key : null);
-      setChangedWatch(dirty && !unavailable ? key : null);
-    },
+    watchStatus: reportWatch,
     focusAddress, cancelLoading, snapshot: nav.snapshot, restore: nav.restore,
     refreshFiles: () => {
       if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
-      nav.reload();
+      watchRead();
     },
     shortcut(shortcut) {
       if (!visible || composition.current) return false;
