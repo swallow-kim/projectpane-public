@@ -6,7 +6,8 @@ use std::{
 };
 use tokio::process::Child;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
@@ -14,7 +15,20 @@ use windows_sys::Win32::System::JobObjects::{
 pub(crate) struct WorkerJob(OwnedHandle);
 
 impl WorkerJob {
+    /// Every process in the job, and every process they start, ends when the
+    /// job handle closes.
     pub(crate) fn new() -> io::Result<Self> {
+        Self::with_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    }
+
+    /// The assigned process ends when the job handle closes, but processes it
+    /// starts stay out of the job and outlive it: programs the Windows menu
+    /// opens must keep running after the app closes.
+    pub(crate) fn new_with_silent_breakaway() -> io::Result<Self> {
+        Self::with_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
+    }
+
+    fn with_limits(flags: JOB_OBJECT_LIMIT) -> io::Result<Self> {
         // SAFETY: null attributes/name create an unnamed, non-inheritable job.
         // No other process receives a handle that could keep the job alive.
         let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
@@ -25,7 +39,7 @@ impl WorkerJob {
         // transferred exactly once, and OwnedHandle closes it on every exit path.
         let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
         let length = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
             .map_err(io::Error::other)?;
         // SAFETY: the live job has SET_ATTRIBUTES rights; the initialized SDK

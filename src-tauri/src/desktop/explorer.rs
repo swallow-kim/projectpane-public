@@ -178,14 +178,16 @@ pub async fn export_to_explorer(
                 let _ = events.emit("projectpane-shell-menu", phase);
             })
             .await;
-        drop(lease);
-        drop(_permit);
         let phase = match &result {
             Ok(true) => explorer::context_menu::MenuPhase::Invoked,
             Ok(false) => explorer::context_menu::MenuPhase::Cancelled,
             Err(_) => explorer::context_menu::MenuPhase::Failed,
         };
+        // The final phase goes out while the lease is still held, so a new
+        // request cannot start before the page has seen this one end.
         let _ = window.emit("projectpane-shell-menu", phase);
+        drop(lease);
+        drop(_permit);
         return result;
     }
     if matches!(action, ExportAction::Drag) {

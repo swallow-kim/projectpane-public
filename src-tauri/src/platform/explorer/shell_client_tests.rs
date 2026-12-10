@@ -510,3 +510,68 @@ async fn exit_after_invoking_stays_interrupted_past_the_crash_limit() {
         Err(fault(FaultCode::ShellCommandInterrupted))
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn show_without_preparing_in_10s_is_unresponsive() {
+    let mut fake = Fake::new();
+    let (show, _) = fake.show();
+    let mut host = fake.host().await;
+    show_id(&mut host).await;
+    // A host stuck in an earlier warm-up never says `Preparing`.
+    tokio::time::advance(BUILD_TIMEOUT + Duration::from_millis(1)).await;
+    // Bounded, so a missing deadline fails here instead of hanging.
+    let result = tokio::time::timeout(Duration::from_secs(60), show)
+        .await
+        .expect("show returned");
+    assert_eq!(
+        result.unwrap(),
+        Err(fault(FaultCode::ShellHostUnresponsive))
+    );
+    assert_eq!(host.request().await, None);
+    settle().await;
+    assert_eq!(fake.client.crashes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn preparing_restarts_the_deadline() {
+    let mut fake = Fake::new();
+    let (show, phases) = fake.show();
+    let mut host = fake.host().await;
+    let id = show_id(&mut host).await;
+    tokio::time::advance(Duration::from_secs(9)).await;
+    host.phase(id, MenuPhase::Preparing).await;
+    seen(&phases, 1).await;
+    // 10 s + 1 ms after the request, 1 s + 1 ms after `Preparing`.
+    tokio::time::advance(Duration::from_millis(1001)).await;
+    settle().await;
+    assert!(!show.is_finished());
+    // 10 s + 1 ms after `Preparing`.
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert_eq!(
+        show.await.unwrap(),
+        Err(fault(FaultCode::ShellHostUnresponsive))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn end_host_returns_the_show_without_counting_a_crash() {
+    let mut fake = Fake::new();
+    let (show, phases) = fake.show();
+    let mut host = fake.host().await;
+    let id = show_id(&mut host).await;
+    host.phase(id, MenuPhase::Tracking).await;
+    seen(&phases, 1).await;
+    fake.client.end_host().await;
+    assert_eq!(show.await.unwrap(), Err(fault(FaultCode::ShellHostExited)));
+    assert_eq!(host.request().await, None);
+    settle().await;
+    assert_eq!(fake.client.crashes.load(Ordering::SeqCst), 0);
+    // Nothing running: nothing to end.
+    fake.client.end_host().await;
+    let (show, _) = fake.show();
+    let mut host = fake.host().await;
+    let id = show_id(&mut host).await;
+    assert_eq!(fake.starts(), 2);
+    host.done(id, Ok(false)).await;
+    assert_eq!(show.await.unwrap(), Ok(false));
+}

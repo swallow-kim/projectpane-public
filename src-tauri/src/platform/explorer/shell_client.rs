@@ -260,7 +260,9 @@ impl ShellHostClient {
             slot.lines = Some(host.lines.clone());
         }
         let mut last = None;
-        let mut deadline = None;
+        // From the request: a host stuck in an earlier warm-up or prepare
+        // never reaches `Preparing` for this menu.
+        let mut deadline = Some(Instant::now() + BUILD_TIMEOUT);
         loop {
             let event = match deadline {
                 Some(deadline) => tokio::select! {
@@ -277,7 +279,7 @@ impl ShellHostClient {
                 Some(ShellEvent::Phase { phase: seen, .. }) => {
                     match seen {
                         MenuPhase::Preparing => {
-                            deadline.get_or_insert(Instant::now() + BUILD_TIMEOUT);
+                            deadline = Some(Instant::now() + BUILD_TIMEOUT);
                         }
                         MenuPhase::Tracking | MenuPhase::Invoking | MenuPhase::Inactive => {
                             deadline = None;
@@ -301,6 +303,16 @@ impl ShellHostClient {
                 }
                 None => return Err(self.exited()),
             }
+        }
+    }
+
+    /// Ends the running host, if any, without counting it as an abnormal
+    /// exit. A request in flight returns as for a host that exited; the next
+    /// request starts a new host. For closing the app while a menu request
+    /// has not returned.
+    pub async fn end_host(&self) {
+        if let Some(host) = self.host.lock().await.take() {
+            host.end(false);
         }
     }
 
@@ -412,7 +424,13 @@ impl ShellHostClient {
     async fn start(&self) -> Option<Host> {
         let (input, output, pid, child, job): (Input, Output, _, _, _) = match &self.launcher {
             Launcher::Process(executable) => {
-                let (mut child, job) = spawn_process(executable).await.ok()?;
+                let (mut child, job) = match spawn_process(executable).await {
+                    Ok(started) => started,
+                    Err(error) => {
+                        eprintln!("shell_menu_host_start_failed kind={:?}", error.kind());
+                        return None;
+                    }
+                };
                 let pid = child.id()?;
                 let input = child.stdin.take()?;
                 let output = child.stdout.take()?;
@@ -487,7 +505,9 @@ async fn spawn_process(executable: &Path) -> io::Result<(Child, WorkerJob)> {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .creation_flags(DETACHED_PROCESS);
-    let job = WorkerJob::new()?;
+    // The host dies with the app, but programs its menu commands start leave
+    // the job and keep running, as they did when the menu ran in the app.
+    let job = WorkerJob::new_with_silent_breakaway()?;
     let mut child = command.spawn()?;
     job.assign(&mut child).await?;
     Ok((child, job))

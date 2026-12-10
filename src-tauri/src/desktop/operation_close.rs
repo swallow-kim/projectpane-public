@@ -56,6 +56,15 @@ fn finish(app: &AppHandle) {
     projects::request_close(app);
 }
 
+/// How long closing waits for a Windows menu request before ending the host.
+const SHELL_HOST_END_AFTER: Duration = Duration::from_secs(5);
+
+/// Whether the close wait ends the Windows menu host now: once, after the wait
+/// has lasted `SHELL_HOST_END_AFTER`.
+fn should_end_shell_host(waited: Duration, ended: bool) -> bool {
+    !ended && waited >= SHELL_HOST_END_AFTER
+}
+
 pub fn request_close(app: &AppHandle) {
     if exit_allowed(app) {
         projects::request_close(app);
@@ -81,10 +90,17 @@ pub fn request_close(app: &AppHandle) {
                     close_state: OperationCloseState::Waiting,
                 },
             );
+            let mut host_ended = false;
             while state.shell_menu.active() && state.closing.load(Ordering::Acquire) {
                 // Again for a menu whose request reached the host after the
                 // first cancel; the host ignores a cancel with nothing showing.
                 state.shell_host.cancel();
+                if should_end_shell_host(started.elapsed(), host_ended) {
+                    // A host that does not answer would hold the menu lease
+                    // and this close forever; the request returns once it ends.
+                    host_ended = true;
+                    state.shell_host.end_host().await;
+                }
                 if super::updates::pending(&app) && started.elapsed() >= Duration::from_secs(5) {
                     super::updates::fail_pending(&app, "shell_menu_busy");
                     state.closing.store(false, Ordering::Release);
@@ -285,5 +301,18 @@ mod copy_close_tests {
         assert!(copies.begin_capture().is_ok());
         assert!(!copy_close_fallback(&copies, CloseChoice::Wait).unwrap());
         assert!(copies.begin_capture().is_err());
+    }
+}
+
+#[cfg(test)]
+mod shell_host_end_tests {
+    use super::*;
+
+    #[test]
+    fn the_host_is_ended_once_after_5s_of_waiting() {
+        assert!(!should_end_shell_host(Duration::from_millis(4_999), false));
+        assert!(should_end_shell_host(Duration::from_secs(5), false));
+        assert!(should_end_shell_host(Duration::from_secs(9), false));
+        assert!(!should_end_shell_host(Duration::from_secs(9), true));
     }
 }
