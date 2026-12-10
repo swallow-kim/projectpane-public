@@ -30,7 +30,7 @@ use windows_sys::Win32::{
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
 /// How long a menu built by `prepare` waits for its show.
-const PREPARED_TTL: Duration = Duration::from_secs(10);
+pub(crate) const PREPARED_TTL: Duration = Duration::from_secs(10);
 
 /// Runs Shell menu work on one thread, created on the first request.
 pub struct ShellMenuHost {

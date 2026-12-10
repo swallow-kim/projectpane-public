@@ -292,3 +292,26 @@ fn eof_ends_the_host_within_2s() {
     let status = host.wait_exit(Duration::from_secs(2));
     assert!(status.is_some_and(|status| status.success()), "{status:?}");
 }
+
+#[tokio::test]
+async fn dropping_the_client_ends_the_host_process() {
+    use projectpane_core::platform::explorer::shell_client::ShellHostClient;
+    use windows::Win32::{
+        Foundation::{CloseHandle, WAIT_OBJECT_0},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    let (_root, path) = text_fixture();
+    let client = ShellHostClient::new(env!("CARGO_BIN_EXE_projectpane-read-worker").into());
+    assert_eq!(client.host_pid(), None);
+    assert_eq!(client.warm(path).await, Ok(()));
+    let pid = client.host_pid().expect("a running host");
+    // SAFETY: a query by pid; the handle, if any, is closed below.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.unwrap();
+    drop(client);
+    // SAFETY: the handle is live until closed right after.
+    let waited = unsafe { WaitForSingleObject(process, 2000) };
+    // SAFETY: closed once.
+    let _ = unsafe { CloseHandle(process) };
+    assert_eq!(waited, WAIT_OBJECT_0, "host {pid} still running after 2s");
+}
