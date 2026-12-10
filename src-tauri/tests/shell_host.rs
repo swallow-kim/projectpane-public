@@ -315,3 +315,76 @@ async fn dropping_the_client_ends_the_host_process() {
     let _ = unsafe { CloseHandle(process) };
     assert_eq!(waited, WAIT_OBJECT_0, "host {pid} still running after 2s");
 }
+
+/// Working set and private bytes of one process, in bytes.
+fn process_memory(pid: u32) -> (usize, usize) {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+
+    // SAFETY: a query by pid with the least access that
+    // `GetProcessMemoryInfo` accepts; the handle is closed below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    assert!(!process.is_null(), "cannot open host {pid}");
+    // SAFETY: an all-zero counters struct is valid plain data.
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    counters.cb = size;
+    // SAFETY: the handle is live; `counters` is writable and `size` is its
+    // exact size (the EX layout begins with the base counters).
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            process,
+            (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+            size,
+        )
+    };
+    // SAFETY: closed once.
+    unsafe { CloseHandle(process) };
+    assert_ne!(ok, 0, "GetProcessMemoryInfo failed for host {pid}");
+    (counters.WorkingSetSize, counters.PrivateUsage)
+}
+
+/// Prints one JSON line with the host's memory after `Ready` and after each of
+/// two `Warm` round trips. Run by hand, in release mode, with `--ignored`.
+#[test]
+#[ignore = "measurement: run by hand with --release --ignored --nocapture"]
+fn shell_host_memory_after_warm() {
+    let (_root, path) = text_fixture();
+    let mut host = Host::spawn();
+    let pid = host.ready();
+    let ready = process_memory(pid);
+    let mut round = |id: u64| {
+        let started = Instant::now();
+        host.send(&ShellRequest::Warm {
+            id,
+            path: path.clone(),
+        });
+        let (_, result) = host.finish(id, DONE_TIMEOUT);
+        assert_eq!(result, Ok(false));
+        (started.elapsed(), process_memory(pid))
+    };
+    let (first_time, first) = round(1);
+    let (second_time, second) = round(2);
+    let mb = |bytes: usize| (bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0;
+    let ms = |time: Duration| (time.as_secs_f64() * 10_000.0).round() / 10.0;
+    println!(
+        "{{\"after_ready\":{{\"working_set_mb\":{},\"private_mb\":{}}},\"after_warm_1\":{{\"working_set_mb\":{},\"private_mb\":{},\"warm_ms\":{}}},\"after_warm_2\":{{\"working_set_mb\":{},\"private_mb\":{},\"warm_ms\":{}}}}}",
+        mb(ready.0),
+        mb(ready.1),
+        mb(first.0),
+        mb(first.1),
+        ms(first_time),
+        mb(second.0),
+        mb(second.1),
+        ms(second_time),
+    );
+    assert!(
+        second_time < first_time,
+        "{second_time:?} !< {first_time:?}"
+    );
+}
