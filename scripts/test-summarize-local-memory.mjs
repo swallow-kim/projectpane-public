@@ -5,14 +5,16 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-for (const invalid of ['none', 'worker-mode', 'null-row', 'wrong-total', 'missing-child', 'unknown-run', 'failed-idle', 'navigated-idle', 'worker-mode-unknown', 'worker-mode-no-watch', 'worker-mode-extra-read']) {
-  test(`local memory publication ${invalid === 'none' ? 'redacts and reconciles' : invalid === 'worker-mode' ? 'accepts 4 read and 1 watch workers by workerMode' : 'rejects ' + invalid}`, () => {
+for (const invalid of ['none', 'worker-mode', 'null-row', 'wrong-total', 'missing-child', 'unknown-run', 'failed-idle', 'navigated-idle', 'worker-mode-unknown', 'worker-mode-no-watch', 'worker-mode-extra-read', 'worker-mode-shell', 'worker-mode-two-shells']) {
+  test(`local memory publication ${invalid === 'none' ? 'redacts and reconciles' : invalid === 'worker-mode' ? 'accepts 4 read and 1 watch workers by workerMode' : invalid === 'worker-mode-shell' ? 'accepts 4 read, 1 watch and 1 shell worker by workerMode' : 'rejects ' + invalid}`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'projectpane-summary-'));
     try {
       const run = join(directory, 'local-current-real');
       mkdirSync(run);
       const modes = {
         'worker-mode': ['read', 'read', 'read', 'read', 'watch'],
+        'worker-mode-shell': ['read', 'read', 'read', 'read', 'watch', 'shell'],
+        'worker-mode-two-shells': ['read', 'read', 'read', 'read', 'watch', 'shell', 'shell'],
         'worker-mode-unknown': ['read', 'read', 'read', 'unknown', 'watch'],
         'worker-mode-no-watch': ['read', 'read', 'read', 'read', 'read'],
         'worker-mode-extra-read': ['read', 'read', 'read', 'read', 'read', 'watch'],
@@ -39,7 +41,7 @@ for (const invalid of ['none', 'worker-mode', 'null-row', 'wrong-total', 'missin
       const args = [resolve('scripts/summarize-local-memory.mjs'), '--input', directory, '--output', output];
       if (invalid === 'unknown-run') args.push('--runs', 'local-final-real');
       const result = spawnSync(process.execPath, args, { encoding: 'utf8' });
-      if (invalid === 'none' || invalid === 'worker-mode') {
+      if (invalid === 'none' || invalid === 'worker-mode' || invalid === 'worker-mode-shell') {
         assert.equal(result.status, 0, result.stderr);
         const text = readFileSync(output, 'utf8');
         assert.ok(!text.includes('34567') && !text.includes('appProcessId') && !text.includes('PRIVATE-PATH'));
@@ -47,6 +49,10 @@ for (const invalid of ['none', 'worker-mode', 'null-row', 'wrong-total', 'missin
         assert.equal(report.runs[0].blocks[0].summary.privateBytes.median, sample.privateBytes);
         if (invalid === 'none') assert.equal(sample.privateBytes, 510);
         assert.ok(!text.includes('workerMode'));
+        const shellHost = report.runs[0].blocks[0].shellHost;
+        assert.equal(shellHost.present, invalid === 'worker-mode-shell');
+        if (shellHost.present) assert.equal(shellHost.privateBytes.median, 106);
+        else assert.equal(shellHost.privateBytes, null);
         assert.equal(report.runs[0].blocks[0].afterSampling.ipcCallbacks, 0);
         assert.equal(report.runs[0].blocks[0].afterSampling.jsHeap.usedSize, 1024);
       } else assert.notEqual(result.status, 0);

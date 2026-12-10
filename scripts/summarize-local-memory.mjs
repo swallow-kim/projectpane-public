@@ -45,23 +45,26 @@ for (const folder of readdirSync(values.input, { withFileTypes: true }).filter(d
       assert.equal(sample.processes.filter(p => p.name === 'projectpane').length, 1);
       const workers = sample.processes.filter(p => p.name === 'projectpane-read-worker');
       if (workers.some(p => p.workerMode !== undefined)) {
-        // Samples that classify each helper process: 4 read workers (one per pane) and 1 watch worker.
-        assert.ok(workers.every(p => p.workerMode === 'read' || p.workerMode === 'watch'), 'every helper process must be classified as read or watch');
+        // Samples that classify each helper process: 4 read workers (one per pane), 1 watch worker and 0 or 1 Windows menu host.
+        assert.ok(workers.every(p => p.workerMode === 'read' || p.workerMode === 'watch' || p.workerMode === 'shell'), 'every helper process must be classified as read, watch or shell');
         assert.equal(workers.filter(p => p.workerMode === 'read').length, 4);
         assert.equal(workers.filter(p => p.workerMode === 'watch').length, 1);
+        assert.ok(workers.filter(p => p.workerMode === 'shell').length <= 1, 'at most one menu host process');
       } else assert.equal(workers.length, 4);
       const processes = sample.processes.map(p => {
         assert.ok(allowedNames.has(p.name) && allowedRoles.has(p.role));
         return [p.name, p.role, p.privateBytes, p.workingSetBytes, p.handles];
       });
-      return { utc: sample.utc, privateBytes: sample.privateBytes, workingSetBytes: sample.workingSetBytes, handles: sample.handles, processes };
+      const shellBytes = sample.processes.filter(p => p.workerMode === 'shell').map(p => p.privateBytes);
+      return { shellBytes, utc: sample.utc, privateBytes: sample.privateBytes, workingSetBytes: sample.workingSetBytes, handles: sample.handles, processes };
     });
     const roles = [...new Set(samples.flatMap(s => s.processes.map(p => p[1])))];
     blocks.push({ block, cumulativeCyclesPerPane: block * run.cyclesPerBlock, sourceSha256: digest(samplePath), cpu: data.cpu, ramBytes: data.ramBytes, os: data.os, build: data.build,
       ui: { cycles: ui.cycles, stress: ui.stress, rowDom: ui.rowDom, webviewBrowserVersion: ui.webviewBrowserVersion, jsHeap: ui.jsHeap, dom: ui.dom, ipcCallbacks: ui.ipcCallbacks, diagnosticCondition: ui.diagnosticCondition },
       afterSampling: idle ? { sourceSha256: digest(idlePath), rowDom: idle.rowDom, jsHeap: idle.jsHeap, dom: idle.dom, ipcCallbacks: idle.ipcCallbacks, diagnosticCondition: idle.diagnosticCondition, observationPoint: idle.observationPoint } : undefined,
+      shellHost: (shellSamples => ({ present: shellSamples.length > 0, privateBytes: shellSamples.length ? stats(shellSamples.map(s => s.shellBytes[0])) : null }))(samples.filter(s => s.shellBytes.length)),
       summary: Object.fromEntries(['privateBytes', 'workingSetBytes', 'handles'].map(key => [key, stats(samples.map(s => s[key]))])),
-      roles: Object.fromEntries(roles.map(role => [role, { privateBytes: stats(samples.map(s => s.processes.filter(p => p[1] === role).reduce((sum, p) => sum + p[2], 0))), counts: [...new Set(samples.map(s => s.processes.filter(p => p[1] === role).length))] }])), samples });
+      roles: Object.fromEntries(roles.map(role => [role, { privateBytes: stats(samples.map(s => s.processes.filter(p => p[1] === role).reduce((sum, p) => sum + p[2], 0))), counts: [...new Set(samples.map(s => s.processes.filter(p => p[1] === role).length))] }])), samples: samples.map(({ shellBytes, ...rest }) => rest) });
   }
   if (run.shutdown) {
     assert.equal(run.shutdown.forcedHost, false);
