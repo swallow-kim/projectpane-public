@@ -1,0 +1,294 @@
+#![cfg(windows)]
+//! Runs the helper executable in its `--shell-menu` host mode and talks to it
+//! over pipes. Nothing here puts a window or a menu on screen.
+
+use projectpane_core::{
+    domain::{Fault, FaultCode},
+    platform::explorer::{
+        context_menu::MenuPhase,
+        shell_protocol::{ShellEvent, ShellRequest},
+    },
+};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
+    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetForegroundWindow, WINDOW_EX_STYLE,
+            WS_OVERLAPPEDWINDOW,
+        },
+    },
+    core::w,
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
+const DONE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One `--shell-menu` host child. Its stdout lines arrive on `events` from a
+/// reader thread. Dropping it kills and reaps the child.
+pub struct Host {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    events: Receiver<Result<ShellEvent, String>>,
+}
+
+impl Host {
+    pub fn spawn() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_projectpane-read-worker"))
+            .arg("--shell-menu")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stdin = child.stdin.take();
+        let (sender, events) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { return };
+                let event = serde_json::from_str::<ShellEvent>(&line)
+                    .map_err(|_| format!("not a shell event: {line}"));
+                if sender.send(event).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            events,
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn send_line(&mut self, line: &str) {
+        let stdin = self.stdin.as_mut().expect("stdin is open");
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    pub fn send(&mut self, request: &ShellRequest) {
+        self.send_line(&serde_json::to_string(request).unwrap());
+    }
+
+    /// The next event, or `None` when none came within `timeout` or the host
+    /// closed its stdout.
+    pub fn next(&self, timeout: Duration) -> Option<ShellEvent> {
+        match self.events.recv_timeout(timeout) {
+            Ok(event) => Some(event.unwrap()),
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
+        }
+    }
+
+    /// Reads up to `Ready` and returns its pid.
+    pub fn ready(&self) -> u32 {
+        match self.next(READY_TIMEOUT) {
+            Some(ShellEvent::Ready { pid }) => pid,
+            other => panic!("expected ready, got {other:?}"),
+        }
+    }
+
+    /// The phases reported for `id` and its result, up to its `Done`. Events
+    /// for other ids are skipped.
+    pub fn finish(&self, id: u64, timeout: Duration) -> (Vec<MenuPhase>, Result<bool, Fault>) {
+        let deadline = Instant::now() + timeout;
+        let mut phases = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.next(left) {
+                Some(ShellEvent::Phase { id: seen, phase }) if seen == id => phases.push(phase),
+                Some(ShellEvent::Done { id: seen, result }) if seen == id => {
+                    return (phases, result);
+                }
+                Some(_) => {}
+                None => panic!("no done for request {id} within {timeout:?}"),
+            }
+        }
+    }
+
+    pub fn close_stdin(&mut self) {
+        drop(self.stdin.take());
+    }
+
+    /// The exit status once the host ends within `timeout`.
+    pub fn wait_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A `.txt` fixture in a fresh temporary folder.
+pub fn text_fixture() -> (tempfile::TempDir, String) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.txt");
+    std::fs::write(&path, b"shell host fixture").unwrap();
+    let path = path.to_str().unwrap().to_owned();
+    (root, path)
+}
+
+/// A hidden top-level window of this process, destroyed on drop.
+struct HiddenWindow(HWND);
+
+impl HiddenWindow {
+    fn new() -> Self {
+        // SAFETY: the system STATIC class needs no registration; the window is
+        // created without WS_VISIBLE and destroyed by `Drop` on this thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("shell host test parent"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                200,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        Self(hwnd)
+    }
+}
+
+impl Drop for HiddenWindow {
+    fn drop(&mut self) {
+        // SAFETY: the window was created on this thread and is destroyed once.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
+#[test]
+fn host_says_ready_with_its_pid() {
+    let host = Host::spawn();
+    assert_eq!(host.ready(), host.pid());
+}
+
+#[test]
+fn warm_on_a_temp_text_file_is_done_ok() {
+    let (_root, path) = text_fixture();
+    let mut host = Host::spawn();
+    host.ready();
+    host.send(&ShellRequest::Warm { id: 1, path });
+    let (_, result) = host.finish(1, DONE_TIMEOUT);
+    assert_eq!(result, Ok(false));
+}
+
+#[test]
+fn prepare_rejects_129_paths_with_resource_limit() {
+    let (_root, path) = text_fixture();
+    let mut host = Host::spawn();
+    host.ready();
+    host.send(&ShellRequest::Prepare {
+        id: 2,
+        key: 9,
+        paths: vec![path.clone(); 129],
+    });
+    let (_, result) = host.finish(2, DONE_TIMEOUT);
+    assert_eq!(result, Err(Fault::new(FaultCode::ResourceLimit)));
+    // Still serving.
+    host.send(&ShellRequest::Warm { id: 3, path });
+    assert_eq!(host.finish(3, DONE_TIMEOUT).1, Ok(false));
+}
+
+#[test]
+fn malformed_lines_are_answered_or_skipped_and_the_host_stays() {
+    let (_root, path) = text_fixture();
+    let mut host = Host::spawn();
+    host.ready();
+    // No readable id: skipped.
+    host.send_line("not json");
+    host.send_line("{\"type\":\"warm\"}");
+    // A readable id with a bad body: answered with invalid_request.
+    host.send_line("{\"type\":\"launch\",\"id\":4}");
+    // The skipped lines were not answered: the first event is for id 4.
+    assert_eq!(
+        host.next(DONE_TIMEOUT),
+        Some(ShellEvent::Done {
+            id: 4,
+            result: Err(Fault::new(FaultCode::InvalidRequest)),
+        })
+    );
+    // An empty path fails validation.
+    host.send(&ShellRequest::Warm {
+        id: 5,
+        path: String::new(),
+    });
+    let (_, result) = host.finish(5, DONE_TIMEOUT);
+    assert_eq!(result, Err(Fault::new(FaultCode::InvalidRequest)));
+    // A line past the frame limit is dropped whole, id or not.
+    let long = format!(
+        "{{\"type\":\"warm\",\"id\":6,\"path\":\"{}\"}}",
+        "a".repeat(300 * 1024)
+    );
+    host.send_line(&long);
+    host.send(&ShellRequest::Warm { id: 7, path });
+    assert_eq!(
+        host.next(DONE_TIMEOUT),
+        Some(ShellEvent::Done {
+            id: 7,
+            result: Ok(false),
+        })
+    );
+}
+
+#[test]
+fn show_over_a_background_parent_is_inactive_without_tracking() {
+    let (_root, path) = text_fixture();
+    let parent = HiddenWindow::new();
+    // SAFETY: a plain query with no arguments.
+    assert_ne!(unsafe { GetForegroundWindow() }, parent.0);
+    let mut host = Host::spawn();
+    host.ready();
+    host.send(&ShellRequest::Show {
+        id: 3,
+        key: None,
+        parent: parent.0.0 as usize as u64,
+        paths: vec![path],
+    });
+    let (phases, result) = host.finish(3, DONE_TIMEOUT);
+    assert_eq!(phases, [MenuPhase::Inactive]);
+    assert_eq!(result, Ok(false));
+}
+
+#[test]
+fn eof_ends_the_host_within_2s() {
+    let mut host = Host::spawn();
+    host.ready();
+    host.close_stdin();
+    let status = host.wait_exit(Duration::from_secs(2));
+    assert!(status.is_some_and(|status| status.success()), "{status:?}");
+}
