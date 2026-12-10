@@ -46,9 +46,12 @@ impl ProjectService {
         self.transaction(|tx| {
             known(tx, &request.project_id)?;
             let (project, project_repaired) = read_project(tx, &request.project_id)?;
+            if request.source == Source::Preset && project.preset.is_none() {
+                return Err(api::fail("no_preset"));
+            }
             let mut loaded = Loaded {
                 project: metadata(&project),
-                workspace: project.preset,
+                workspace: project.preset.clone().unwrap_or_else(Workspace::initial),
                 session_revision: 0,
                 source: Source::Preset,
                 read_only: project_repaired,
@@ -141,7 +144,9 @@ fn read_project(tx: &Transaction<'_>, id: &str) -> io::Result<(Project, bool)> {
         let value =
             serde_json::to_value(&project.preset).map_err(|_| api::fail("invalid_document"))?;
         if let Ok(recovered) = recover_workspace(&value) {
-            project.preset = recovered.workspace;
+            project.preset = Some(recovered.workspace);
+            // The typed parse above skips `parse_project`, so upgrade here as well.
+            project.upgrade();
             if project.id == id && project.root_path == root && serialize_project(&project).is_ok()
             {
                 return Ok((project, true));

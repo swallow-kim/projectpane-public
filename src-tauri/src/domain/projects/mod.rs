@@ -10,6 +10,13 @@ pub use path::*;
 pub use recovery::*;
 
 pub const MAX_PROJECT_BYTES: usize = 256 * 1024;
+/// The version every project and session document is written with. Version 1
+/// documents are still read: see `parse_project`.
+pub const SCHEMA_VERSION: u32 = 2;
+/// The colors a project can take.
+pub const PROJECT_COLORS: [&str; 8] = [
+    "teal", "blue", "violet", "pink", "red", "amber", "green", "slate",
+];
 pub const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -19,8 +19,8 @@ fn catalog(directory: &tempfile::TempDir) -> std::path::PathBuf {
 fn reorder_persists_only_manifest_order_and_preserves_selection_and_documents() {
     let _guard = TEST_LOCK.lock().unwrap();
     let (directory, service, preset) = fixture();
-    let a = create(&service, preset.clone());
-    let b = create(&service, preset.clone());
+    let a = create(&service);
+    let b = create(&service);
     service
         .save_session(SessionRequest {
             project_id: a.project.id.clone(),
@@ -62,9 +62,9 @@ fn reorder_persists_only_manifest_order_and_preserves_selection_and_documents() 
 #[test]
 fn reorder_rejects_stale_or_invalid_permutations_without_changing_manifest() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let (directory, service, preset) = fixture();
-    let a = create(&service, preset.clone());
-    let b = create(&service, preset);
+    let (directory, service, _preset) = fixture();
+    let a = create(&service);
+    let b = create(&service);
     let expected = ids(&service);
     let before = std::fs::read(catalog(&directory)).unwrap();
     for project_ids in [
@@ -112,11 +112,11 @@ fn reorder_rejects_stale_or_invalid_permutations_without_changing_manifest() {
 #[test]
 fn reorder_refuses_catalog_membership_changes_and_write_failure_preserves_order() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let (directory, service, preset) = fixture();
-    create(&service, preset.clone());
-    create(&service, preset.clone());
+    let (directory, service, _preset) = fixture();
+    create(&service);
+    create(&service);
     let stale = ids(&service);
-    create(&service, preset);
+    create(&service);
     let before = std::fs::read(catalog(&directory)).unwrap();
     assert_eq!(
         service
@@ -150,8 +150,8 @@ fn reorder_refuses_catalog_membership_changes_and_write_failure_preserves_order(
 #[test]
 fn reorder_noop_does_not_rewrite_or_require_a_backup() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let (directory, service, preset) = fixture();
-    create(&service, preset);
+    let (directory, service, _preset) = fixture();
+    create(&service);
     let expected = ids(&service);
     let before = std::fs::read(catalog(&directory)).unwrap();
     service
@@ -168,10 +168,10 @@ fn reorder_noop_does_not_rewrite_or_require_a_backup() {
 #[test]
 fn concurrent_reorders_cannot_overwrite_each_others_order() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let (_directory, service, preset) = fixture();
-    create(&service, preset.clone());
-    create(&service, preset.clone());
-    create(&service, preset);
+    let (_directory, service, _preset) = fixture();
+    create(&service);
+    create(&service);
+    create(&service);
     let expected = ids(&service);
     let first = vec![
         expected[2].clone(),

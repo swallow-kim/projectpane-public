@@ -76,6 +76,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             projects::duplicate_project,
             projects::remove_project,
             projects::save_project_preset,
+            projects::delete_project_preset,
+            projects::set_project_color,
             projects::save_project_session,
             projects::project_close_ready,
             copy_jobs::begin_copy_capture,

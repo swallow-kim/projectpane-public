@@ -35,7 +35,7 @@ pub fn recover_workspace(original: &Value) -> Result<WorkspaceRecovery, ProjectC
     if let (Some(active), Some(layout)) = (
         value.get("activePane").and_then(Value::as_f64),
         value.get("layout").and_then(Value::as_f64),
-    ) && [1.0, 2.0, 4.0].contains(&layout)
+    ) && [1.0, 2.0, 3.0, 4.0].contains(&layout)
         && active.is_finite()
         && active.fract() == 0.0
         && active.abs() <= 9_007_199_254_740_991.0

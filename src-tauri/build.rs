@@ -58,6 +58,8 @@ fn main() {
             "duplicate_project",
             "remove_project",
             "save_project_preset",
+            "delete_project_preset",
+            "set_project_color",
             "save_project_session",
             "project_close_ready",
             "begin_copy_capture",

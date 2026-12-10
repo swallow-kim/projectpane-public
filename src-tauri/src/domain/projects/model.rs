@@ -12,7 +12,12 @@ pub struct Project {
     pub revision: u64,
     pub name: String,
     pub root_path: String,
-    pub preset: Workspace,
+    /// `None` until the person saves one: a project without a saved preset has nothing to restore.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub preset: Option<Workspace>,
+    /// One of `PROJECT_COLORS`; `None` follows the Windows accent color.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -43,7 +48,46 @@ pub struct Workspace {
     pub rows: f64,
     #[serde(deserialize_with = "integer")]
     pub active_pane: usize,
+    /// Which column holds the tall pane of the three-pane layout. Kept for the other layouts too.
+    #[serde(default)]
+    pub tall_side: TallSide,
     pub panes: [Pane; 4],
+}
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TallSide {
+    #[default]
+    Left,
+    Right,
+}
+impl Workspace {
+    /// What a project without a session or preset opens with: two panes at the project root.
+    pub fn initial() -> Self {
+        let pane = |index: usize| Pane {
+            id: format!("pane-{index}"),
+            active_tab_id: format!("tab-{index}"),
+            tabs: vec![Tab {
+                id: format!("tab-{index}"),
+                path: PathRef::Relative {
+                    value: String::new(),
+                },
+                view: ListingView::default(),
+                scroll: Scroll {
+                    entry_id: None,
+                    index: 0,
+                    intra_row_offset: 0.0,
+                },
+            }],
+        };
+        Self {
+            layout: 2,
+            columns: 50.0,
+            rows: 50.0,
+            active_pane: 0,
+            tall_side: TallSide::Left,
+            panes: [pane(0), pane(1), pane(2), pane(3)],
+        }
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

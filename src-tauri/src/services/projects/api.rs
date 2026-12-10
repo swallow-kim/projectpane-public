@@ -8,6 +8,8 @@ pub struct Metadata {
     pub name: String,
     pub root_path: String,
     pub revision: u64,
+    pub has_preset: bool,
+    pub color: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -56,7 +58,12 @@ pub struct Removed {
 pub struct CreateRequest {
     pub name: String,
     pub root_path: String,
-    pub preset: Workspace,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// The working state to open with (a recovered workspace saved as a new project).
+    /// It is stored as the project's session, never as its preset.
+    #[serde(default)]
+    pub workspace: Option<Workspace>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -99,6 +106,14 @@ pub struct SessionRequest {
     pub expected_project_revision: u64,
     pub expected_session_revision: u64,
     pub workspace: Workspace,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ColorRequest {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

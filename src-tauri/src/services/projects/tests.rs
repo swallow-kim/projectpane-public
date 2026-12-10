@@ -5,19 +5,52 @@ fn fixture() -> (tempfile::TempDir, ProjectService, Workspace) {
     let directory = tempfile::tempdir().unwrap();
     let store = ProjectStore::new(directory.path(), None).unwrap();
     let project = parse_project(include_bytes!(
-        "../../../../tests/fixtures/projects/project-v1.json"
+        "../../../../tests/fixtures/projects/project-v2.json"
     ))
     .unwrap();
-    (directory, ProjectService::new(store), project.preset)
+    (
+        directory,
+        ProjectService::new(store),
+        project.preset.unwrap(),
+    )
 }
-fn create(service: &ProjectService, preset: Workspace) -> Loaded {
+/// A new project: no preset, no session, revision 0.
+fn create(service: &ProjectService) -> Loaded {
     service
         .create(CreateRequest {
             name: "original".into(),
             root_path: "C:\\source".into(),
-            preset,
+            color: None,
+            workspace: None,
         })
         .unwrap()
+}
+/// A project whose preset was saved once: revision 1, no session.
+fn create_with_preset(service: &ProjectService, preset: Workspace) -> Loaded {
+    let mut created = create(service);
+    created.project = service
+        .save_preset(PresetRequest {
+            project_id: created.project.id.clone(),
+            expected_revision: 0,
+            workspace: preset.clone(),
+        })
+        .unwrap();
+    assert_eq!(created.project.revision, 1);
+    assert!(created.project.has_preset);
+    created.workspace = preset;
+    created
+}
+fn load(service: &ProjectService, id: &str, source: Source) -> Result<Loaded, ProjectError> {
+    service.load(LoadRequest {
+        project_id: id.into(),
+        source,
+    })
+}
+fn read_json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+fn write_json(path: &std::path::Path, value: &serde_json::Value) {
+    std::fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
 }
 fn document(directory: &tempfile::TempDir, id: &str, kind: &str) -> std::path::PathBuf {
     directory
@@ -33,16 +66,27 @@ fn create_load_and_session_keep_preset_separate() {
         .create(CreateRequest {
             name: "한글".into(),
             root_path: "C:\\자료".into(),
-            preset: preset.clone(),
+            color: None,
+            workspace: None,
         })
         .unwrap();
     let id = created.project.id.clone();
+    assert_eq!(created.project.name, "한글");
+    assert_eq!(created.project.root_path, "C:\\자료");
+    let with_preset = service
+        .save_preset(PresetRequest {
+            project_id: id.clone(),
+            expected_revision: 0,
+            workspace: preset.clone(),
+        })
+        .unwrap();
+    assert_eq!(with_preset.revision, 1);
     let mut workspace = preset.clone();
     workspace.columns = 65.0;
     let saved = service
         .save_session(SessionRequest {
             project_id: id.clone(),
-            expected_project_revision: 0,
+            expected_project_revision: 1,
             expected_session_revision: 0,
             workspace: workspace.clone(),
         })
@@ -55,6 +99,7 @@ fn create_load_and_session_keep_preset_separate() {
         })
         .unwrap();
     assert_eq!(session.workspace, workspace);
+    assert_eq!(session.source, Source::Session);
     let original = service
         .load(LoadRequest {
             project_id: id,
@@ -62,13 +107,14 @@ fn create_load_and_session_keep_preset_separate() {
         })
         .unwrap();
     assert_eq!(original.workspace, preset);
+    assert_eq!(original.source, Source::Preset);
     assert_eq!(original.session_revision, 1);
 }
 
 #[test]
 fn rename_duplicate_remove_preserve_source_and_orphan_documents() {
     let _guard = TEST_LOCK.lock().unwrap();
-    let (directory, service, preset) = fixture();
+    let (directory, service, _preset) = fixture();
     let source = directory.path().join("user-source");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("keep.txt"), b"source bytes").unwrap();
@@ -76,7 +122,8 @@ fn rename_duplicate_remove_preserve_source_and_orphan_documents() {
         .create(CreateRequest {
             name: "original".into(),
             root_path: source.to_str().unwrap().into(),
-            preset,
+            color: None,
+            workspace: None,
         })
         .unwrap();
     let renamed = service
@@ -118,7 +165,7 @@ fn rename_duplicate_remove_preserve_source_and_orphan_documents() {
 fn session_and_project_compare_and_swap_reject_stale_concurrent_writes() {
     let _guard = TEST_LOCK.lock().unwrap();
     let (_directory, service, preset) = fixture();
-    let id = create(&service, preset.clone()).project.id;
+    let id = create(&service).project.id;
     let service = std::sync::Arc::new(service);
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let handles: Vec<_> = [60.0, 70.0]
@@ -187,7 +234,7 @@ mod safety;
 fn rename_and_preset_save_keep_distinct_last_session_workspace() {
     let _guard = TEST_LOCK.lock().unwrap();
     let (_directory, service, preset) = fixture();
-    let id = create(&service, preset.clone()).project.id;
+    let id = create(&service).project.id;
     let mut workspace = preset.clone();
     workspace.columns = 67.0;
     service
@@ -238,3 +285,4 @@ fn rename_and_preset_save_keep_distinct_last_session_workspace() {
 }
 
 mod ordering;
+mod presets;

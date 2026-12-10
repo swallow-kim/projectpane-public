@@ -145,6 +145,8 @@ pub(super) fn metadata(value: &Project) -> Metadata {
         name: value.name.clone(),
         root_path: value.root_path.clone(),
         revision: value.revision,
+        has_preset: value.preset.is_some(),
+        color: value.color.clone(),
     }
 }
 pub(super) fn expect(actual: u64, expected: u64) -> io::Result<()> {

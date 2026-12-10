@@ -4,8 +4,17 @@ use std::io;
 
 impl ProjectService {
     pub fn create(&self, request: CreateRequest) -> Result<Loaded, ProjectError> {
-        self.transaction(|tx| create(tx, request))
-            .map_err(Into::into)
+        self.transaction(|tx| {
+            create(
+                tx,
+                request.name,
+                request.root_path,
+                None,
+                request.color,
+                request.workspace,
+            )
+        })
+        .map_err(Into::into)
     }
     pub fn rename(&self, request: NameRequest) -> Result<Metadata, ProjectError> {
         self.transaction(|tx| {
@@ -22,13 +31,20 @@ impl ProjectService {
         self.transaction(|tx| {
             let value = project(tx, &request.project_id)?;
             expect(value.revision, request.expected_revision)?;
+            // The copy opens with the original's working state and keeps its preset.
+            // A session that cannot be read must not block the copy.
+            let working = session(tx, &value.id)
+                .ok()
+                .flatten()
+                .filter(|saved| saved.project_revision <= value.revision)
+                .map(|saved| saved.workspace);
             create(
                 tx,
-                CreateRequest {
-                    name: request.name,
-                    root_path: value.root_path,
-                    preset: value.preset,
-                },
+                request.name,
+                value.root_path,
+                value.preset,
+                value.color,
+                working,
             )
         })
         .map_err(Into::into)
@@ -58,7 +74,32 @@ impl ProjectService {
         self.transaction(|tx| {
             let mut value = project(tx, &request.project_id)?;
             expect(value.revision, request.expected_revision)?;
-            value.preset = request.workspace;
+            value.preset = Some(request.workspace);
+            value.revision = next(value.revision)?;
+            write_project(tx, &value)?;
+            Ok(metadata(&value))
+        })
+        .map_err(Into::into)
+    }
+    pub fn delete_preset(&self, request: RemoveRequest) -> Result<Metadata, ProjectError> {
+        self.transaction(|tx| {
+            let mut value = project(tx, &request.project_id)?;
+            expect(value.revision, request.expected_revision)?;
+            if value.preset.is_none() {
+                return Err(api::fail("no_preset"));
+            }
+            value.preset = None;
+            value.revision = next(value.revision)?;
+            write_project(tx, &value)?;
+            Ok(metadata(&value))
+        })
+        .map_err(Into::into)
+    }
+    pub fn set_color(&self, request: ColorRequest) -> Result<Metadata, ProjectError> {
+        self.transaction(|tx| {
+            let mut value = project(tx, &request.project_id)?;
+            expect(value.revision, request.expected_revision)?;
+            value.color = request.color;
             value.revision = next(value.revision)?;
             write_project(tx, &value)?;
             Ok(metadata(&value))
@@ -76,7 +117,7 @@ impl ProjectService {
                 return Err(api::fail("revision_conflict"));
             }
             let saved = Session {
-                schema_version: 1,
+                schema_version: SCHEMA_VERSION,
                 project_id: value.id.clone(),
                 project_revision: value.revision,
                 revision: next(revision)?,
@@ -100,7 +141,14 @@ impl ProjectService {
     }
 }
 
-fn create(tx: &Transaction<'_>, request: CreateRequest) -> io::Result<Loaded> {
+fn create(
+    tx: &Transaction<'_>,
+    name: String,
+    root_path: String,
+    preset: Option<Workspace>,
+    color: Option<String>,
+    working: Option<Workspace>,
+) -> io::Result<Loaded> {
     let mut catalog = manifest(tx)?;
     if catalog.projects.len() >= MAX_PROJECTS {
         return Err(api::fail("catalog_limit"));
@@ -114,23 +162,55 @@ fn create(tx: &Transaction<'_>, request: CreateRequest) -> io::Result<Loaded> {
         return Err(api::fail("revision_conflict"));
     }
     let value = Project {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         id: id.clone(),
         revision: 0,
-        name: request.name,
-        root_path: request.root_path,
-        preset: request.preset,
+        name,
+        root_path,
+        preset,
+        color,
     };
+    // A given working state is stored as the first session, so it survives a close
+    // before the first autosave without becoming a preset.
+    let first = working
+        .map(|workspace| Session {
+            schema_version: SCHEMA_VERSION,
+            project_id: id.clone(),
+            project_revision: 0,
+            revision: 1,
+            workspace,
+        })
+        .map(|session| serialize_session(&session).map(|bytes| (session, bytes)))
+        .transpose()
+        .map_err(contract)?;
     let mut loaded = Loaded {
         project: metadata(&value),
-        workspace: value.preset.clone(),
-        session_revision: 0,
-        source: Source::Preset,
+        workspace: first.as_ref().map_or_else(
+            || value.preset.clone().unwrap_or_else(Workspace::initial),
+            |(session, _)| session.workspace.clone(),
+        ),
+        session_revision: first.as_ref().map_or(0, |_| 1),
+        source: if first.is_some() {
+            Source::Session
+        } else {
+            Source::Preset
+        },
         read_only: false,
         warnings: Vec::new(),
     };
     loading::bounded(&loaded)?;
     write_project(tx, &value)?;
+    if let Some((_, bytes)) = &first {
+        // The store validates the new bytes with this too, so it must accept them.
+        // No session exists under this id: that was checked above.
+        tx.write(&format!("{id}.session.json"), bytes, |bytes| {
+            let written = parse_session(bytes).map_err(contract)?;
+            if written.project_id != id {
+                return Err(api::fail("invalid_document"));
+            }
+            Ok(())
+        })?;
+    }
     catalog.projects.push(ManifestProject {
         id: id.clone(),
         root_path: value.root_path.clone(),

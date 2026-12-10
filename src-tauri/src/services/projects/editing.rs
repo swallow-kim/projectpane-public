@@ -85,7 +85,9 @@ fn prepare(
     }
     let new_revision = next(intent.revision)?;
     if value.revision == intent.revision && value.root_path == intent.old_root {
-        rebase(&mut value.preset, &intent.old_root, &intent.new_root)?;
+        if let Some(preset) = &mut value.preset {
+            rebase(preset, &intent.old_root, &intent.new_root)?;
+        }
         value.root_path.clone_from(&intent.new_root);
         value.name.clone_from(&intent.name);
         value.revision = new_revision;
@@ -128,7 +130,10 @@ fn prepare(
 fn loaded(value: &Project, saved: Option<&Session>) -> Loaded {
     Loaded {
         project: metadata(value),
-        workspace: saved.map_or_else(|| value.preset.clone(), |s| s.workspace.clone()),
+        workspace: saved.map_or_else(
+            || value.preset.clone().unwrap_or_else(Workspace::initial),
+            |s| s.workspace.clone(),
+        ),
         session_revision: saved.map_or(0, |s| s.revision),
         source: if saved.is_some() {
             Source::Session

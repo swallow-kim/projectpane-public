@@ -62,7 +62,9 @@ impl<'de> Visitor<'de> for UniqueValueVisitor {
     }
 }
 
-fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ProjectContractError> {
+// `supported` is the newest version of this document kind: settings stay at 1
+// while projects and sessions are at `SCHEMA_VERSION`.
+fn parse<T: DeserializeOwned>(bytes: &[u8], supported: u32) -> Result<T, ProjectContractError> {
     if bytes.len() > MAX_PROJECT_BYTES {
         return Err(ProjectContractError::PayloadLimit);
     }
@@ -72,7 +74,9 @@ fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ProjectContractError> {
         .get("schemaVersion")
         .and_then(serde_json::Value::as_f64)
         .is_some_and(|version| {
-            version.fract() == 0.0 && (2.0..=9_007_199_254_740_991.0).contains(&version)
+            version.fract() == 0.0
+                && version > f64::from(supported)
+                && version <= 9_007_199_254_740_991.0
         })
     {
         return Err(ProjectContractError::UnsupportedSchema);
@@ -88,17 +92,33 @@ fn serialize<T: Serialize>(value: &T) -> Result<Vec<u8>, ProjectContractError> {
     Ok(bytes)
 }
 pub fn parse_project(bytes: &[u8]) -> Result<Project, ProjectContractError> {
-    let value: Project = parse(bytes)?;
+    let mut value: Project = parse(bytes, SCHEMA_VERSION)?;
     value.validate()?;
+    value.upgrade();
     Ok(value)
 }
+impl Project {
+    /// Brings a version 1 document to the current version in memory.
+    pub fn upgrade(&mut self) {
+        if self.schema_version == 1 {
+            // Version 1 always held a preset, copied from the screen when the project
+            // was made, and never recorded whether the person saved one. Revision 0
+            // means nothing was ever saved or renamed, so that copy is not a saved preset.
+            if self.revision == 0 {
+                self.preset = None;
+            }
+            self.schema_version = SCHEMA_VERSION;
+        }
+    }
+}
 pub fn parse_session(bytes: &[u8]) -> Result<Session, ProjectContractError> {
-    let value: Session = parse(bytes)?;
+    let mut value: Session = parse(bytes, SCHEMA_VERSION)?;
     value.validate()?;
+    value.schema_version = SCHEMA_VERSION;
     Ok(value)
 }
 pub fn parse_settings(bytes: &[u8]) -> Result<Settings, ProjectContractError> {
-    let value: Settings = parse(bytes)?;
+    let value: Settings = parse(bytes, 1)?;
     value.validate()?;
     Ok(value)
 }

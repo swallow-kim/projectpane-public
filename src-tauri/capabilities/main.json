@@ -47,6 +47,8 @@
     "allow-duplicate-project",
     "allow-remove-project",
     "allow-save-project-preset",
+    "allow-delete-project-preset",
+    "allow-set-project-color",
     "allow-save-project-session",
     "allow-project-close-ready",
     "allow-begin-copy-capture",

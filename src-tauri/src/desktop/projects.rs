@@ -1,6 +1,7 @@
 //! Desktop IPC contract (camelCase JSON). All CRUD/load calls wrap fields in `{request}`.
 //! `list_projects()` -> `{projects: Metadata[], lastProjectId, warnings}`.
-//! `create_project({name,rootPath,preset})` -> Loaded.
+//! `create_project({name,rootPath,color?,workspace?})` -> Loaded. A new project has no preset;
+//! a given workspace becomes its first session (`source: "session"`, `sessionRevision: 1`).
 //! `load_project({projectId,source: "preset"|"session"})` -> Loaded.
 //! `edit_project({projectId,expectedRevision,name,rootPath})` -> Loaded.
 //! `rename_project({projectId,expectedRevision,name})` -> Metadata.
@@ -9,7 +10,10 @@
 //! `save_project_preset({projectId,expectedRevision,workspace})` -> Metadata.
 //! `save_project_session({projectId,expectedProjectRevision,expectedSessionRevision,workspace})`
 //! -> `{projectId,projectRevision,sessionRevision}`. Missing session revision is 0.
-//! Metadata = `{id,name,rootPath,revision}`; Warning = `{code,projectId: string|null}`.
+//! `delete_project_preset({projectId,expectedRevision})` -> Metadata; `no_preset` when none is saved.
+//! `set_project_color({projectId,expectedRevision,color: string|null})` -> Metadata.
+//! Loading `source: "preset"` rejects with `no_preset` when none is saved.
+//! Metadata = `{id,name,rootPath,revision,hasPreset,color}`; Warning = `{code,projectId: string|null}`.
 //! Loaded = `{project: Metadata,workspace,sessionRevision,source,readOnly,warnings}`.
 //! Service failures reject with `{code}`; malformed Tauri arguments may reject before dispatch.
 //! Recovered documents are read-only; explicit create with the returned workspace saves a copy.
@@ -140,6 +144,22 @@ pub async fn save_project_preset(
     request: PresetRequest,
 ) -> Result<Metadata, ProjectError> {
     execute(window, state, |service| service.save_preset(request)).await
+}
+#[tauri::command]
+pub async fn delete_project_preset(
+    window: WebviewWindow,
+    state: tauri::State<'_, DesktopProjects>,
+    request: RemoveRequest,
+) -> Result<Metadata, ProjectError> {
+    execute(window, state, |service| service.delete_preset(request)).await
+}
+#[tauri::command]
+pub async fn set_project_color(
+    window: WebviewWindow,
+    state: tauri::State<'_, DesktopProjects>,
+    request: ColorRequest,
+) -> Result<Metadata, ProjectError> {
+    execute(window, state, |service| service.set_color(request)).await
 }
 #[tauri::command]
 pub async fn save_project_session(

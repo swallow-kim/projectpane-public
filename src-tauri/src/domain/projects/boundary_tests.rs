@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::{Value, json};
-const FIXTURE: &str = include_str!("../../../../tests/fixtures/projects/project-v1.json");
+const FIXTURE: &str = include_str!("../../../../tests/fixtures/projects/project-v2.json");
 
 #[test]
 fn supplementary_unicode_limits_use_utf16_units() {
@@ -28,10 +28,10 @@ fn supplementary_unicode_limits_use_utf16_units() {
 #[test]
 fn duplicate_properties_are_rejected_recursively_before_future_dispatch() {
     for input in [
-        r#"{"schemaVersion":1,"schemaVersion":2,"lastProjectId":null}"#,
-        r#"{"schemaVersion":2,"lastProjectId":null,"lastProject\u0049d":"other"}"#,
-        r#"{"schemaVersion":2,"future":{"key":null,"key":true}}"#,
-        r#"{"schemaVersion":2,"future":[{"key":null,"\u006bey":true}]}"#,
+        r#"{"schemaVersion":1,"schemaVersion":3,"lastProjectId":null}"#,
+        r#"{"schemaVersion":3,"lastProjectId":null,"lastProject\u0049d":"other"}"#,
+        r#"{"schemaVersion":3,"future":{"key":null,"key":true}}"#,
+        r#"{"schemaVersion":3,"future":[{"key":null,"\u006bey":true}]}"#,
     ] {
         for error in [
             parse_project(input.as_bytes()).unwrap_err(),
@@ -44,10 +44,13 @@ fn duplicate_properties_are_rejected_recursively_before_future_dispatch() {
 }
 #[test]
 fn well_formed_future_schema_with_unknown_fields_stays_unsupported() {
-    for version in ["2", "2e0", "2.0", "9007199254740991"] {
-        let input = format!(
+    let document = |version: &str| {
+        format!(
             r#"{{"schemaVersion":{version},"future":[{{"key":null}},{{"key":true}}],"other":{{"key":"value"}}}}"#
-        );
+        )
+    };
+    for version in ["3", "3e0", "3.0", "9007199254740991"] {
+        let input = document(version);
         for error in [
             parse_project(input.as_bytes()).unwrap_err(),
             parse_session(input.as_bytes()).unwrap_err(),
@@ -56,6 +59,34 @@ fn well_formed_future_schema_with_unknown_fields_stays_unsupported() {
             assert_eq!(error, ProjectContractError::UnsupportedSchema, "{input}");
         }
     }
+    // Version 2 is current for projects and sessions, so unknown fields there are
+    // corruption. Settings stay at version 1, where 2 is still a future format.
+    for version in ["2", "2e0", "2.0"] {
+        let input = document(version);
+        for error in [
+            parse_project(input.as_bytes()).unwrap_err(),
+            parse_session(input.as_bytes()).unwrap_err(),
+        ] {
+            assert_eq!(error, ProjectContractError::InvalidDocument, "{input}");
+        }
+        assert_eq!(
+            parse_settings(input.as_bytes()).unwrap_err(),
+            ProjectContractError::UnsupportedSchema,
+            "{input}"
+        );
+    }
+    assert_eq!(
+        parse_settings(br#"{"schemaVersion":2,"lastProjectId":null}"#).unwrap_err(),
+        ProjectContractError::UnsupportedSchema
+    );
+    assert_eq!(
+        serialize_settings(&Settings {
+            schema_version: 2,
+            last_project_id: None,
+        })
+        .unwrap_err(),
+        ProjectContractError::UnsupportedSchema
+    );
 }
 
 #[test]
@@ -159,11 +190,11 @@ fn paths_distinguish_root_empty_and_prefix() {
 fn session_and_settings_round_trip() {
     let project = parse_project(FIXTURE.as_bytes()).unwrap();
     let session = Session {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         project_id: project.id,
         project_revision: 0,
         revision: 1,
-        workspace: project.preset,
+        workspace: project.preset.unwrap(),
     };
     assert_eq!(
         parse_session(&serialize_session(&session).unwrap()).unwrap(),
@@ -211,8 +242,13 @@ fn exact_byte_bound_is_allowed_but_next_byte_rejected() {
 #[test]
 fn lone_surrogate_and_future_schema_are_distinct() {
     assert_eq!(
-        parse_project(br#"{"schemaVersion":2}"#).unwrap_err(),
+        parse_project(br#"{"schemaVersion":3}"#).unwrap_err(),
         ProjectContractError::UnsupportedSchema
+    );
+    // Version 2 is known, so an incomplete version 2 document is corrupt, not future.
+    assert_eq!(
+        parse_project(br#"{"schemaVersion":2}"#).unwrap_err(),
+        ProjectContractError::InvalidDocument
     );
     let input = FIXTURE.replace("\"Example\"", r#""\ud800""#);
     assert_eq!(
@@ -233,7 +269,7 @@ fn recovery_preserves_original_and_warns_without_renumbering() {
     assert_eq!(result.original, before);
     assert_eq!(
         result.workspace,
-        parse_project(FIXTURE.as_bytes()).unwrap().preset
+        parse_project(FIXTURE.as_bytes()).unwrap().preset.unwrap()
     );
     assert_eq!(
         result.warnings,

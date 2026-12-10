@@ -11,16 +11,16 @@ pub(super) fn token(value: &str) -> bool {
 fn invalid() -> ProjectContractError {
     ProjectContractError::InvalidDocument
 }
-fn version(value: u32) -> Result<(), ProjectContractError> {
+fn version(value: u32, supported: u32) -> Result<(), ProjectContractError> {
     match value {
-        1 => Ok(()),
-        2.. => Err(ProjectContractError::UnsupportedSchema),
         0 => Err(invalid()),
+        value if value > supported => Err(ProjectContractError::UnsupportedSchema),
+        _ => Ok(()),
     }
 }
 impl Workspace {
     pub fn validate(&self) -> Result<(), ProjectContractError> {
-        if !matches!(self.layout, 1 | 2 | 4)
+        if !matches!(self.layout, 1..=4)
             || self.active_pane >= usize::from(self.layout)
             || !self.columns.is_finite()
             || !(20.0..=80.0).contains(&self.columns)
@@ -64,7 +64,7 @@ impl Workspace {
 }
 impl Project {
     pub fn validate(&self) -> Result<(), ProjectContractError> {
-        version(self.schema_version)?;
+        version(self.schema_version, SCHEMA_VERSION)?;
         // Match ECMAScript whitespace explicitly (Rust trim also strips U+0085).
         let blank = self.name.chars().all(|c| {
             matches!(c,
@@ -81,12 +81,19 @@ impl Project {
             return Err(invalid());
         }
         normalize_absolute_path(&self.root_path).map_err(|_| invalid())?;
-        self.preset.validate()
+        if self
+            .color
+            .as_deref()
+            .is_some_and(|color| !PROJECT_COLORS.contains(&color))
+        {
+            return Err(invalid());
+        }
+        self.preset.as_ref().map_or(Ok(()), Workspace::validate)
     }
 }
 impl Session {
     pub fn validate(&self) -> Result<(), ProjectContractError> {
-        version(self.schema_version)?;
+        version(self.schema_version, SCHEMA_VERSION)?;
         if !token(&self.project_id)
             || self.revision > MAX_SAFE_REVISION
             || self.project_revision > MAX_SAFE_REVISION
@@ -98,7 +105,8 @@ impl Session {
 }
 impl Settings {
     pub fn validate(&self) -> Result<(), ProjectContractError> {
-        version(self.schema_version)?;
+        // Settings stay at version 1.
+        version(self.schema_version, 1)?;
         if self.last_project_id.as_ref().is_some_and(|id| !token(id)) {
             return Err(invalid());
         }
