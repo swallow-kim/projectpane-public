@@ -213,7 +213,15 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
       const update = flushScroll(), previous = location.position, next = update?.(previous);
       return !next || next === previous || state.activeId !== tab.id ? state : updateTab(state, rememberPosition(tab, next));
     },
-    restore: (next: PaneState) => { flushScroll(); generation.current += 1; listing.stop(); seeds.current.clear(); seedNext.current = null; setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setState(next); setRefresh(value => value + 1); },
+    // A project switch. The rows on screen are remembered like a history move's,
+    // so coming back to this project shows them at once while the folder is read
+    // again; the incoming project's shown tab uses its own remembered rows.
+    restore: (next: PaneState) => {
+      flushScroll(); rememberRows(); generation.current += 1; listing.stop();
+      const shown = next.tabs.find(item => item.id === next.activeId) ?? next.tabs[0];
+      seedNext.current = shown ? currentLocation(shown).path : null;
+      setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setState(next); setRefresh(value => value + 1);
+    },
     select: (tabId: string) => { flushScroll(); setState(value => value.tabs.some(item => item.id === tabId) ? { ...value, activeId: tabId } : value); },
     add: (path?: string) => { flushScroll(); setState(value => addTab(value, path ?? projectRoot)); },
     initializeRoot: (root: string) => setState(value => initializePaneRoot(value, root)),

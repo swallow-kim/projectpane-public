@@ -193,7 +193,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   useEffect(() => {
     if (initialized.current || !firstEntry || !count) return;
     initialized.current = true;
-    onPosition(current => ({ ...current, selected: new Set([firstEntry.id]), focusedId: firstEntry.id, anchorId: firstEntry.id }));
+    // Focus the first row without selecting it, as File Explorer does: a selected
+    // first row flashed on every project switch before the saved position applied.
+    onPosition(current => ({ ...current, focusedId: firstEntry.id, anchorId: firstEntry.id }));
   }, [firstEntry, count, onPosition, position]);
   const focusedRowPoint = () => {
     const element = scroller.current?.querySelector('[data-focused="true"]') ?? scroller.current;

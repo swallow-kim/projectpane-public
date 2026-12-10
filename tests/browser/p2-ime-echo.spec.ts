@@ -116,7 +116,10 @@ test('window blur releases an IME latch even when compositionend and keyup are l
 
 test('FileList respects an already prevented keydown before selecting or activating', async ({ page }) => {
   const list = page.getByRole('listbox').first();
-  await list.focus();
+  // Select the row first: a prevented Ctrl+Space must not toggle it off.
+  await list.locator('[data-entry-id="child"]').click();
+  await expect(list.locator('[data-entry-id="child"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(list).toBeFocused();
 
   await list.evaluate(element => {
     for (const key of ['Enter', ' ']) {

@@ -28,7 +28,8 @@ async function setup(page: Page, preferences: Record<string, boolean>, options: 
   }, { preferences, menu: options.menu ?? 'accepted' });
   await page.goto('/');
   await expect(list(page).getByRole('option')).toHaveCount(3);
-  await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  // Ready without a click: the warm-up timer counts from the last input.
+  await expect(page.getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
 }
 
 const pauseNow = async (page: Page) => page.clock.pauseAt(await page.evaluate(() => Date.now() + 50));

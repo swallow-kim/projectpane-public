@@ -82,7 +82,8 @@ async function installListing(page: Page) {
   await page.goto('/');
   const pane = page.getByRole('region', { name: '패널 1', exact: true });
   await expect(pane.locator('footer [role=status]')).toContainText('조회 완료 · 192개');
-  await expect(pane.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(pane.locator('[data-entry-id="item-0"]')).toHaveAttribute('data-focused', 'true');
+  await expect(pane.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'false');
   return pane;
 }
 

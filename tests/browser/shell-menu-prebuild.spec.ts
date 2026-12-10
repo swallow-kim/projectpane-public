@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
 type Call = { readonly identity?: unknown; readonly entryIds?: readonly string[]; readonly action?: string; readonly selection?: unknown };
 
@@ -15,7 +16,7 @@ async function setup(page: Page, prebuild?: boolean) {
   if (prebuild !== undefined) await page.addInitScript(value => localStorage.setItem('projectpane.pref.shellMenuPrebuild', JSON.stringify(value)), prebuild);
   await page.goto('/');
   await expect(list(page).getByRole('option')).toHaveCount(3);
-  await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
 }
 
 test('with the setting off, opening the app menu prepares no Windows menu', async ({ page }) => {

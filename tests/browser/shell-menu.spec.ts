@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
 const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
 const calls = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p4Calls').filter((call: { command: string }) => call.command === command), command);
@@ -21,7 +22,7 @@ async function setup(page: Page, result: 'accepted' | 'cancelled' | 'failed' | `
     };
   }, result);
   await page.goto('/');
-  await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
 }
 
 test('right click keeps the app menu; Shell integration is an explicit action with preserved multi-selection', async ({ page }) => {

@@ -1,6 +1,7 @@
 import { expandOperations } from './compact-ui-fixture';
 import { expect, test } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
 test.beforeEach(async ({ page }) => {
   await installOperations(page); await page.goto('/');
@@ -30,6 +31,7 @@ test('new folder previews exact paths before submit and displays completion resu
 
 test('selection is bound to opaque entries and cancelling pending copy preparation never submits', async ({ page }) => {
   const rename = page.getByRole('button', { name: '패널 1 이름 변경', exact: true });
+  await selectFirstRow(page);
   await page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true }).getByRole('option').first().click({ modifiers: ['Control'] });
   await expect(rename).toBeDisabled();
   await page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true }).getByRole('option').first().click();

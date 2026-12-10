@@ -1,8 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
 test('completion refresh waits until the open file action releases its listing snapshot', async ({ page }) => {
   await installOperations(page); await page.goto('/');
+  await selectFirstRow(page);
   await page.getByRole('button', { name: '패널 1 새 폴더', exact: true }).click();
   const folder = page.getByRole('dialog', { name: '새 폴더', exact: true });
   await folder.getByRole('textbox').fill('queued');

@@ -4,6 +4,7 @@ import { installRaceListing } from './p2-race-fixture';
 test('rapid Ctrl clicks accumulate cached selection before React commits', async ({ page }) => {
   await installRaceListing(page, 512);
   const pane = page.locator('[data-pane="0"]');
+  await pane.locator('[data-entry-id="item-0"]').click();
   await expect(pane.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'true');
   await pane.evaluate(element => {
     for (const index of [1, 2, 3]) element.querySelector(`[data-entry-id="item-${index}"]`)!
@@ -16,7 +17,8 @@ test('rapid Ctrl clicks accumulate cached selection before React commits', async
 test('keyboard movement accumulates before React commits cached selection', async ({ page }) => {
   await installRaceListing(page, 512);
   const list = page.getByRole('region', { name: '패널 1', exact: true }).getByRole('listbox');
-  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('data-focused', 'true');
+  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'false');
   await list.focus();
   await list.evaluate(element => {
     for (let index = 0; index < 12; index++) element.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
@@ -28,7 +30,8 @@ test('delayed page reads preserve the final keyboard target without flooding IPC
   await installRaceListing(page, 512);
   const pane = page.getByRole('region', { name: '패널 1', exact: true });
   const list = pane.getByRole('listbox');
-  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('data-focused', 'true');
+  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'false');
   await page.evaluate(() => window.auditHold('0:read_listing:64'));
   await list.focus();
   await list.evaluate(element => {
@@ -46,7 +49,8 @@ test('filter invalidates an in-flight keyboard selection even when that item sur
   await installRaceListing(page, 512);
   const pane = page.getByRole('region', { name: '패널 1', exact: true });
   const list = pane.getByRole('listbox');
-  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('data-focused', 'true');
+  await expect(list.locator('[data-entry-id="item-0"]')).toHaveAttribute('aria-selected', 'false');
   await page.evaluate(() => { window.auditHold('0:read_listing:448'); window.auditHold('0:set_listing_view:0'); });
   await list.focus();
   await page.keyboard.press('End');

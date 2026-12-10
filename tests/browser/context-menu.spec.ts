@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
-const ready = (page: Page) => expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+const ready = async (page: Page) => { await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled(); };
 test.beforeEach(async ({ page }) => { await installOperations(page, 3); await page.goto('/'); await ready(page); });
 
 const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });

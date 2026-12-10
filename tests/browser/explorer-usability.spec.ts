@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
 const list = (page: Page, pane = 1) => page.getByRole('listbox', { name: `패널 ${pane} 파일 목록`, exact: true });
 const calls = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p4Calls').filter((call: { command: string }) => call.command === command), command);
 test.beforeEach(async ({ page }) => {
   await installOperations(page, 3); await page.goto('/');
-  await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
 });
 
 test('F2, Delete and Shift+Delete open explicit confirmations and never submit a deletion', async ({ page }) => {

@@ -38,6 +38,7 @@ test('empty gutter marquee replaces, adds and toggles while row clicks and right
 
 test('Escape before threshold, active Escape, blur and view refresh cancel without committing preview', async ({ page }) => {
   await installRaceListing(page, 512);
+  await list(page).locator('[data-entry-id="item-0"]').click();
   const box = (await list(page).boundingBox())!;
   const width = await list(page).evaluate(e => e.clientWidth);
   await page.mouse.move(box.x + width - 5, box.y + 30); await page.mouse.down();
@@ -192,7 +193,7 @@ test('protected tabs cannot close, restored tabs retain view but not selection, 
   await page.keyboard.press('Control+Shift+t'); await expect(pane(page).getByRole('tab')).toHaveCount(2);
   await expect(address).toHaveValue('C:\\Temporary'); await expect(pane(page).getByRole('searchbox')).toHaveValue('파일');
   await expect(list(page).getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'false');
-  await expect(status(page)).toHaveText('1개 선택');
+  await expect(status(page)).toHaveText('0개 선택');
   await page.keyboard.press('Control+w');
   await page.getByRole('tab', { name: 'Beta', exact: true }).click();
   await expect(pane(page).getByRole('button', { name: '닫은 탭 복원', exact: true })).toBeDisabled();

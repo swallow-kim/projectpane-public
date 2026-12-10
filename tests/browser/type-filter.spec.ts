@@ -62,7 +62,8 @@ async function fixture(page: Page) {
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto('/');
-  await expect(list(page).getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
+  await expect(list(page).getByRole('option').first()).toHaveAttribute('data-focused', 'true');
+  await expect(list(page).getByRole('option').first()).toHaveAttribute('aria-selected', 'false');
   return errors;
 }
 

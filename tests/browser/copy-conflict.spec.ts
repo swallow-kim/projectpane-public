@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
 for (const option of ['skip', 'name'] as const) test(`paste collision offers ${option} without overwriting or re-reading clipboard`, async ({ page }) => {
   await installOperations(page); await page.goto('/');
-  await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
   await page.evaluate(() => Reflect.set(window, 'p4TransferError', 'destination_exists'));
   await page.getByRole('listbox', { name: '패널 1 파일 목록' }).press('Control+v');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
@@ -26,7 +27,7 @@ for (const option of ['skip', 'name'] as const) test(`paste collision offers ${o
 
 test('queue busy is not misidentified as a destination collision', async ({ page }) => {
   await installOperations(page); await page.goto('/');
-  await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
   await page.evaluate(() => Reflect.set(window, 'p4TransferError', 'busy'));
   await page.getByRole('listbox', { name: '패널 1 파일 목록' }).press('Control+v');
   await expect(page.getByRole('alert')).toBeVisible();

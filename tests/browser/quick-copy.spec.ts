@@ -1,12 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
 // Clipboard reads/writes are mocked; only the React/native IPC contract runs.
 const calls = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p4Calls').filter((item: { command: string }) => item.command === command), command);
 const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
 test.beforeEach(async ({ page }) => {
   await installOperations(page); await page.goto('/');
-  await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
 });
 
 test('repeated paste while validation is pending submits only once without a popup', async ({ page }) => {

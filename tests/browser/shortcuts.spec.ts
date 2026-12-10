@@ -47,7 +47,8 @@ test('Ctrl+L and row navigation respect IME composition guards', async ({ page }
   await expect(list).toBeFocused();
   await list.dispatchEvent('keydown', { key: 'End', isComposing: true });
   await list.dispatchEvent('keydown', { key: 'End', keyCode: 229 });
-  await expect(list.locator('[aria-posinset="1"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(list.locator('[aria-posinset="1"]')).toHaveAttribute('data-focused', 'true');
+  await expect(list.locator('[aria-selected="true"]')).toHaveCount(0);
   await page.keyboard.press('Control+l');
   await expect(pane.getByRole('textbox')).toBeFocused();
 });

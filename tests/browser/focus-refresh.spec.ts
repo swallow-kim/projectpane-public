@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { selectFirstRow } from './first-row-fixture';
 
 const starts = (page: Page) => page.evaluate(() => Reflect.get(window, 'p3Calls').filter((call: { command: string }) => call.command === 'start_listing').length);
 async function returnToApp(page: Page) {
@@ -29,6 +30,7 @@ test('a return burst refreshes the visible real pane once and keeps the address 
 });
 
 test('focus revalidation preserves an open file action snapshot until it closes', async ({ page }) => {
+  await selectFirstRow(page);
   await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await expect(dialog).toBeVisible();
@@ -50,6 +52,7 @@ test('synthetic composition defers revalidation until compositionend', async ({ 
 });
 
 test('clipboard capture keeps its snapshot until the held IPC completes', async ({ page }) => {
+  await selectFirstRow(page);
   await page.evaluate(() => Reflect.set(window, 'p4HoldCopyCapture', true));
   const before = await starts(page);
   await page.getByRole('group', { name: '패널 1 파일 작업', exact: true }).getByRole('button', { name: '복사', exact: true }).click();
@@ -71,6 +74,7 @@ test('a pending close decision defers new listing requests until continuing', as
 });
 
 test('one reload releases combined completion and focus invalidations', async ({ page }) => {
+  await selectFirstRow(page);
   await page.getByRole('button', { name: '패널 1 새 폴더', exact: true }).click();
   const folder = page.getByRole('dialog', { name: '새 폴더', exact: true });
   await folder.getByRole('textbox').fill('queued');

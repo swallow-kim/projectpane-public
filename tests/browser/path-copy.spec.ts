@@ -12,6 +12,7 @@ test.describe('ten items', () => {
     // This fixture intentionally has no watch service. Its delayed notice moves
     // the rows and can close an already-open context menu on the resulting scroll.
     await expect(page.getByText('자동 갱신을 사용할 수 없습니다.', { exact: false })).toBeVisible();
+    await rows(page).first().click();
     await expect(rows(page).first()).toHaveAttribute('aria-selected', 'true');
   });
 
@@ -82,6 +83,7 @@ test.describe('more items than a path copy takes', () => {
   test.beforeEach(async ({ page }) => {
     await installOperations(page, 129); await page.goto('/');
     await expect(page.getByText('자동 갱신을 사용할 수 없습니다.', { exact: false })).toBeVisible();
+    await rows(page).first().click();
     await expect(rows(page).first()).toHaveAttribute('aria-selected', 'true');
   });
 
