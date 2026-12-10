@@ -1,4 +1,19 @@
 fn main() {
+    // The helper is built without the `desktop` feature (see scripts/prepare-worker.mjs). With the
+    // feature on, the Tauri resource file already carries a manifest and a second one would be a
+    // duplicate-resource link error.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        && std::env::var_os("CARGO_FEATURE_DESKTOP").is_none()
+    {
+        let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("read-worker.manifest");
+        println!("cargo:rerun-if-changed=read-worker.manifest");
+        println!("cargo:rustc-link-arg-bin=projectpane-read-worker=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=projectpane-read-worker=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
+    }
     #[cfg(feature = "desktop")]
     if tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
