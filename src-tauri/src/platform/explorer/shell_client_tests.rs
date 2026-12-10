@@ -74,8 +74,22 @@ impl Fake {
         };
         let allowed = Arc::clone(&log);
         let allow = move |pid: u32| allowed.lock().unwrap().push(format!("allow({pid})"));
+        let mut client = ShellHostClient::with_transport(factory, allow);
+        // Logged when the line is queued, inside the same call as `allow`, so
+        // the log shows their order.
+        let queued = Arc::clone(&log);
+        client.queued = Some(Box::new(move |line: &[u8]| {
+            let request: ShellRequest = serde_json::from_slice(line).unwrap();
+            let kind = match request {
+                ShellRequest::Warm { .. } => "warm",
+                ShellRequest::Prepare { .. } => "prepare",
+                ShellRequest::Show { .. } => "show",
+                ShellRequest::Cancel { .. } => "cancel",
+            };
+            queued.lock().unwrap().push(format!("queue({kind})"));
+        }));
         Self {
-            client: Arc::new(ShellHostClient::with_transport(factory, allow)),
+            client: Arc::new(client),
             starts,
             hosts,
             log,
@@ -196,12 +210,11 @@ async fn show_calls_allow_set_foreground_before_writing_show() {
     else {
         panic!("expected show");
     };
-    fake.log.lock().unwrap().push("show".into());
     assert_eq!(
         (key, parent, paths),
         (Some(7), 0x1234, vec![PATH.to_string()])
     );
-    assert_eq!(*fake.log.lock().unwrap(), ["allow(4242)", "show"]);
+    assert_eq!(*fake.log.lock().unwrap(), ["allow(4242)", "queue(show)"]);
     host.done(id, Ok(true)).await;
     assert_eq!(show.await.unwrap(), Ok(true));
 }
@@ -222,7 +235,9 @@ async fn build_over_10s_kills_host_and_is_shell_host_unresponsive() {
     // The host was ended once: its stdin is closed.
     assert_eq!(host.request().await, None);
     assert_eq!(fake.starts(), 1);
-    assert!(fake.client.prebuild_allowed());
+    // Counted once, not again when its stdout ends.
+    settle().await;
+    assert_eq!(fake.client.crashes.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -472,4 +487,26 @@ fn crash_count_does_not_wrap() {
     let crashes = AtomicU8::new(u8::MAX);
     count_crash(&crashes);
     assert_eq!(crashes.load(Ordering::SeqCst), u8::MAX);
+}
+
+#[tokio::test(start_paused = true)]
+async fn exit_after_invoking_stays_interrupted_past_the_crash_limit() {
+    let mut fake = Fake::new();
+    for _ in 0..3 {
+        let warm = fake.warm();
+        drop(fake.host().await);
+        assert!(warm.await.unwrap().is_err());
+    }
+    assert!(!fake.client.prebuild_allowed());
+    let (show, phases) = fake.show();
+    let mut host = fake.host().await;
+    let id = show_id(&mut host).await;
+    host.phase(id, MenuPhase::Tracking).await;
+    host.phase(id, MenuPhase::Invoking).await;
+    seen(&phases, 2).await;
+    drop(host);
+    assert_eq!(
+        show.await.unwrap(),
+        Err(fault(FaultCode::ShellCommandInterrupted))
+    );
 }

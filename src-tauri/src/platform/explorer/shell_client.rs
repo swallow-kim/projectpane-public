@@ -47,6 +47,8 @@ type Output = Box<dyn AsyncRead + Send + Unpin>;
 type Duplex = tokio::io::DuplexStream;
 #[cfg(test)]
 type Factory = Box<dyn Fn() -> Result<(Duplex, Duplex, u32), Fault> + Send + Sync>;
+#[cfg(test)]
+type Queued = Box<dyn Fn(&[u8]) + Send + Sync>;
 
 /// How a host is started.
 enum Launcher {
@@ -145,6 +147,9 @@ pub struct ShellHostClient {
     showing: Mutex<Option<ShowSlot>>,
     crashes: Arc<AtomicU8>,
     next_id: AtomicU64,
+    /// Sees each request line as it is queued for the host.
+    #[cfg(test)]
+    queued: Option<Queued>,
 }
 
 fn allow_set_foreground(pid: u32) {
@@ -183,6 +188,8 @@ impl ShellHostClient {
             showing: Mutex::new(None),
             crashes: Arc::new(AtomicU8::new(0)),
             next_id: AtomicU64::new(1),
+            #[cfg(test)]
+            queued: None,
         }
     }
 
@@ -238,6 +245,7 @@ impl ShellHostClient {
         {
             let mut showing = lock(&self.showing);
             let Some(slot) = showing.as_mut().filter(|slot| slot.id == id) else {
+                // Defensive: `_claim` holds the slot for this id until return.
                 return Err(Fault::new(FaultCode::InvalidState));
             };
             if slot.cancelled {
@@ -246,7 +254,7 @@ impl ShellHostClient {
             // Right before the line goes out, so the host's menu may take the
             // foreground; under the slot lock, so a `Cancel` queues after it.
             (self.allow_foreground)(host.pid);
-            if host.lines.send(line).is_err() {
+            if !self.queue(&host, line) {
                 return Err(self.exited());
             }
             slot.lines = Some(host.lines.clone());
@@ -287,6 +295,7 @@ impl ShellHostClient {
                     return result;
                 }
                 Some(ShellEvent::Ready { .. }) => {}
+                // Kept even past the crash limit: the command may have run.
                 None if last == Some(MenuPhase::Invoking) => {
                     return Err(Fault::new(FaultCode::ShellCommandInterrupted));
                 }
@@ -312,6 +321,15 @@ impl ShellHostClient {
         }
     }
 
+    /// Queues one request line for `host`; `false` once its stdin is gone.
+    fn queue(&self, host: &Host, line: Vec<u8>) -> bool {
+        #[cfg(test)]
+        if let Some(queued) = &self.queued {
+            queued(&line);
+        }
+        host.lines.send(line).is_ok()
+    }
+
     fn id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
@@ -332,7 +350,7 @@ impl ShellHostClient {
             return Err(self.exited());
         };
         let _registered = Registered { host: &host, id };
-        if host.lines.send(line).is_err() {
+        if !self.queue(&host, line) {
             return Err(self.exited());
         }
         loop {
