@@ -31,11 +31,12 @@ use windows::{
 const FIRST_COMMAND: u32 = 1;
 const LAST_COMMAND: u32 = 0x7fff;
 
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MenuPhase {
     Preparing,
     Tracking,
+    Invoking,
     Invoked,
     Cancelled,
     Inactive,
@@ -408,8 +409,10 @@ fn display(
         return Ok(false);
     }
     let _ = unsafe { ShowWindow(owner.hwnd, SW_SHOWNOACTIVATE) };
-    if !unsafe { SetForegroundWindow(owner.hwnd) }.as_bool() {
-        return Err(Fault::new(FaultCode::Busy));
+    // SAFETY: `owner.hwnd` is the live owner window created on this thread.
+    let granted = unsafe { SetForegroundWindow(owner.hwnd) }.as_bool();
+    if let Some(outcome) = foreground_outcome(granted, phase) {
+        return outcome;
     }
     let command = {
         let _tracking = Tracking::new(session, owner.hwnd);
@@ -446,19 +449,76 @@ fn display(
         return Ok(false);
     }
     let info = invocation(parent, point, offset);
-    unsafe {
-        built
-            .menu
-            .InvokeCommand((&info as *const CMINVOKECOMMANDINFOEX).cast::<CMINVOKECOMMANDINFO>())
-    }
-    .map_err(native_error)?;
+    invoke_chosen(phase, || {
+        // SAFETY: `info` outlives the call and `built.menu` is the menu this offset came from.
+        unsafe {
+            built.menu.InvokeCommand(
+                (&info as *const CMINVOKECOMMANDINFOEX).cast::<CMINVOKECOMMANDINFO>(),
+            )
+        }
+        .map_err(native_error)
+    })
+}
+
+/// Reports `Invoking` before `invoke` runs so a host that dies mid-command is
+/// distinguishable from one that never got that far.
+fn invoke_chosen(
+    phase: &impl Fn(MenuPhase),
+    invoke: impl FnOnce() -> Result<(), Fault>,
+) -> Result<bool, Fault> {
+    phase(MenuPhase::Invoking);
+    invoke()?;
     Ok(true)
+}
+
+/// A refused foreground request means the window is no longer ours to use:
+/// the menu is inactive, not an error. `None` means carry on.
+fn foreground_outcome(granted: bool, phase: &impl Fn(MenuPhase)) -> Option<Result<bool, Fault>> {
+    if granted {
+        return None;
+    }
+    phase(MenuPhase::Inactive);
+    Some(Ok(false))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::OleApartment;
     use super::*;
+    #[test]
+    fn invoking_phase_is_reported_before_the_command_runs() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let phase = |p| seen.borrow_mut().push(p);
+        let at_invoke = std::cell::Cell::new(0);
+        let result = invoke_chosen(&phase, || {
+            at_invoke.set(seen.borrow().len());
+            Ok(())
+        });
+        assert_eq!(result, Ok(true));
+        assert_eq!(*seen.borrow(), [MenuPhase::Invoking]);
+        assert_eq!(at_invoke.get(), 1);
+        let failed = invoke_chosen(&|_| {}, || Err(Fault::new(FaultCode::IoError)));
+        assert_eq!(failed, Err(Fault::new(FaultCode::IoError)));
+    }
+
+    #[test]
+    fn invoking_serializes_as_invoking() {
+        assert_eq!(
+            serde_json::to_string(&MenuPhase::Invoking).unwrap(),
+            "\"invoking\""
+        );
+    }
+
+    #[test]
+    fn foreground_refusal_is_inactive_not_busy() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let phase = |p| seen.borrow_mut().push(p);
+        assert_eq!(foreground_outcome(false, &phase), Some(Ok(false)));
+        assert_eq!(*seen.borrow(), [MenuPhase::Inactive]);
+        assert_eq!(foreground_outcome(true, &phase), None);
+        assert_eq!(seen.borrow().len(), 1);
+    }
+
     #[test]
     fn cancellation_and_command_offsets_never_invoke_an_unselected_verb() {
         assert_eq!(command_offset(0, 4).unwrap(), None);

@@ -25,6 +25,10 @@ pub enum FaultCode {
     NoAssociation,
     LaunchCancelled,
     LaunchFailed,
+    ShellHostExited,
+    ShellHostUnresponsive,
+    ShellHostExitsRepeatedly,
+    ShellCommandInterrupted,
 }
 
 impl FaultCode {
@@ -51,6 +55,10 @@ impl FaultCode {
             Self::NoAssociation => "no_association",
             Self::LaunchCancelled => "launch_cancelled",
             Self::LaunchFailed => "launch_failed",
+            Self::ShellHostExited => "shell_host_exited",
+            Self::ShellHostUnresponsive => "shell_host_unresponsive",
+            Self::ShellHostExitsRepeatedly => "shell_host_exits_repeatedly",
+            Self::ShellCommandInterrupted => "shell_command_interrupted",
         }
     }
 }
@@ -92,6 +100,25 @@ mod tests {
             let json = serde_json::json!({ "code": code.as_str() });
             assert_eq!(serde_json::to_value(&fault).unwrap(), json);
             assert_eq!(serde_json::from_value::<Fault>(json).unwrap(), fault);
+        }
+    }
+
+    #[test]
+    fn shell_fault_codes_have_stable_names() {
+        for (code, name) in [
+            (FaultCode::ShellHostExited, "shell_host_exited"),
+            (FaultCode::ShellHostUnresponsive, "shell_host_unresponsive"),
+            (
+                FaultCode::ShellHostExitsRepeatedly,
+                "shell_host_exits_repeatedly",
+            ),
+            (
+                FaultCode::ShellCommandInterrupted,
+                "shell_command_interrupted",
+            ),
+        ] {
+            assert_eq!(code.as_str(), name);
+            assert_eq!(serde_json::to_value(code).unwrap(), name);
         }
     }
 }

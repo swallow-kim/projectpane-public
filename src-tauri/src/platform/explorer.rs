@@ -4,6 +4,7 @@ pub mod context_menu;
 pub mod icons;
 pub mod menu_host;
 pub mod path_text;
+pub mod shell_protocol;
 pub mod static_verbs;
 // Research implementation only. No desktop command, feature flag, or clipboard
 // entry point can enable external moves until recovery integration is complete.

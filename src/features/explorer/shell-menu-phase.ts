@@ -1,6 +1,6 @@
-export type ShellMenuPhase = 'preparing' | 'tracking' | 'invoked' | 'cancelled' | 'inactive' | 'failed';
+export type ShellMenuPhase = 'preparing' | 'tracking' | 'invoking' | 'invoked' | 'cancelled' | 'inactive' | 'failed';
 
-const PHASES: readonly string[] = ['preparing', 'tracking', 'invoked', 'cancelled', 'inactive', 'failed'];
+const PHASES: readonly string[] = ['preparing', 'tracking', 'invoking', 'invoked', 'cancelled', 'inactive', 'failed'];
 
 export function bindShellMenuPhase(
   listen: (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>,

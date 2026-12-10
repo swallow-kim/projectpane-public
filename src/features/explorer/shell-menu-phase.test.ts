@@ -22,6 +22,14 @@ describe('bindShellMenuPhase', () => {
     expect(changed.mock.calls.map(call => call[0])).toEqual(['preparing', 'tracking', 'invoked', 'cancelled', 'inactive', 'failed']);
   });
 
+  it('accepts the invoking phase', () => {
+    const { state, listen } = fakeListen();
+    const changed = vi.fn();
+    bindShellMenuPhase(listen, changed);
+    state.handler?.({ payload: 'invoking' });
+    expect(changed).toHaveBeenCalledWith('invoking');
+  });
+
   it('ignores payloads that are not a known phase', () => {
     const { state, listen } = fakeListen();
     const changed = vi.fn();
