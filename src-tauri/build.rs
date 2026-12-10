@@ -38,6 +38,7 @@ fn main() {
             "activate_entry",
             "release_info",
             "set_window_project",
+            "set_window_theme",
             "start_name_search",
             "read_name_search",
             "cancel_name_search",

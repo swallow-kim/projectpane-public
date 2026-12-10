@@ -8,6 +8,8 @@ import { ListingQueue } from './listing-queue';
 // refresh to swap in before it is dropped.
 export const SETTLE_WAIT_MS = 3000;
 
+type EntryScan = { readonly identity: Identity; readonly revision: number; readonly epoch: number; readonly total: number; readonly entries: Entry[];
+  readonly signal?: AbortSignal; readonly resolve: (entries: readonly Entry[]) => void; readonly reject: (error: IpcFault) => void };
 type SettleWaiter = { readonly path: string; readonly tabId: string | undefined; readonly resolve: (ready: boolean) => void; timer?: ReturnType<typeof setTimeout> };
 
 // How long a folder load runs before its "Reading…" notice appears.
@@ -61,6 +63,8 @@ export class ListingController {
   private trackChanges = false;
   private readonly actions = new ListingQueue(() => this.current, () => { void this.run(); });
   private readonly waiters = new Set<SettleWaiter>();
+  // A read of every row for a comparison, one page at a time, behind everything else the pane asks for.
+  private scan?: EntryScan;
   constructor(private pane: number, private api: Transport, private changed: () => void) {}
 
   // Resolves true once the current tab and path hold an actionable snapshot:
@@ -213,6 +217,7 @@ export class ListingController {
     this.desired = { identity, path, view, trackChanges: this.trackChanges };
     this.fullNeeded = undefined;
     this.actions.clear();
+    this.endScan('stale_request');
     this.viewEpoch++;
     this.windows = [];
     if (seed) {
@@ -240,6 +245,7 @@ export class ListingController {
     this.desired = undefined;
     this.fullNeeded = undefined;
     this.actions.clear();
+    this.endScan('stale_request');
     this.viewEpoch++;
     this.windows = [];
     this.replacement = undefined;
@@ -343,6 +349,53 @@ export class ListingController {
       }
     }
     return selected;
+  }
+
+  /**
+   * Every entry of the settled view, in view order, for comparing folders. The
+   * pages are read one at a time and are not kept in the display cache; window
+   * reads, actions and navigation all go first, so the list stays as responsive
+   * as without it. Nothing is read unless this is called.
+   * Rejects with 'busy' when the listing is not settled, 'stale_request' when
+   * it changes before the last page, and 'cancelled' when `signal` aborts or
+   * another call replaces this one.
+   */
+  readAll(signal?: AbortSignal): Promise<readonly Entry[]> {
+    if (this.disposed || !this.current || this.replacement || this.state.viewPending || !['complete', 'capped'].includes(this.state.status)) return Promise.reject(new IpcFault('busy'));
+    const identity = this.current;
+    this.endScan('cancelled');
+    return new Promise((resolve, reject) => {
+      this.scan = { identity, revision: this.state.revision, epoch: this.viewEpoch, total: this.state.total, entries: [], signal, resolve, reject };
+      void this.run();
+    });
+  }
+
+  private endScan(code: FaultCode) {
+    const scan = this.scan;
+    this.scan = undefined;
+    scan?.reject(new IpcFault(code));
+  }
+
+  // One page of the scan. Its failure ends the scan only: the listing on screen is not touched.
+  private async scanStep(scan: EntryScan) {
+    const same = () => !!this.current && sameRequest(this.current, scan.identity) && scan.epoch === this.viewEpoch && !this.replacement && this.state.revision === scan.revision;
+    if (scan.signal?.aborted) { this.endScan('cancelled'); return; }
+    if (!same()) { this.endScan('stale_request'); return; }
+    if (scan.entries.length >= scan.total) { this.scan = undefined; scan.resolve(scan.entries); return; }
+    try {
+      const reply = await this.api.read(scan.identity, scan.entries.length);
+      if (this.scan !== scan) return;
+      if (!same() || reply.batch.revision !== scan.revision || reply.batch.total !== scan.total) {
+        // A newer revision reaches the list as any read's answer does.
+        if (this.current && sameRequest(this.current, scan.identity) && scan.epoch === this.viewEpoch && !this.replacement) this.accept(reply, false);
+        this.endScan('stale_request');
+        return;
+      }
+      if (!reply.batch.entries.length) { this.endScan('protocol_error'); return; }
+      for (const entry of reply.batch.entries) scan.entries.push(entry);
+    } catch (error) {
+      if (this.scan === scan) this.endScan(toFaultCode(error));
+    }
   }
 
   private cancelDetached(identity: Identity) {
@@ -467,12 +520,15 @@ export class ListingController {
             if (offset !== undefined) this.accept(await this.api.read(identity, offset), true);
           } else if (this.state.status === 'loading') {
             this.accept(await this.api.read(identity, null), false);
+          } else if (this.scan) {
+            await this.scanStep(this.scan);
           } else break;
         } catch (error) {
           if (this.current && sameRequest(this.current, identity)) {
             if (this.replacement) { this.cache.clear(); this.state = { total: 0, revision: 0, status: 'loading' }; }
             this.replacement = undefined;
             this.actions.clear();
+            this.endScan('stale_request');
             this.windows = [];
             this.state = { ...this.state, refreshing: false, status: 'error', error: toFaultCode(error) };
             this.notify();

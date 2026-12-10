@@ -26,12 +26,16 @@ const rows = metadata.packages.filter(p => p.source).map(p => ({
   source: `https://static.crates.io/crates/${p.name}/${p.name}-${p.version}.crate`,
   dir: path.dirname(p.manifest_path),
 }));
+// Development packages whose content is compiled into the app: the icon shapes are part of the shipped page.
+const bundled = new Set(['@fluentui/svg-icons']);
 for (const [name, value] of Object.entries(JSON.parse(fs.readFileSync('package-lock.json')).packages)) {
   if (!name) continue;
   rows.push({ ecosystem: 'npm', name: value.name ?? name.split('node_modules/').at(-1), version: value.version,
-    license: value.license, scope: value.dev ? 'build/test' : 'runtime', source: value.resolved, dir: path.resolve(name) });
+    license: value.license, scope: value.dev && !bundled.has(value.name ?? name.split('node_modules/').at(-1)) ? 'build/test' : 'runtime', source: value.resolved, dir: path.resolve(name) });
 }
 const supplemental = {
+  // The npm package ships no license file; this is the LICENSE of its repository, microsoft/fluentui-system-icons.
+  '@fluentui/svg-icons': ['docs/fluent-icons-license.txt'],
   'alloc-stdlib': ['docs/licenses/alloc-stdlib-BSD.txt'],
   'webview2-com': ['docs/licenses/webview2-rs-MIT.txt'],
   'webview2-com-sys': ['docs/licenses/webview2-rs-MIT.txt'],

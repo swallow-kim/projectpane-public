@@ -39,7 +39,7 @@
       "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
       "../docs/dependency-licenses-1.11.0.md": "licenses/docs/dependency-licenses-1.11.0.md",
       "../docs/third-party-license-texts.md": "licenses/docs/third-party-license-texts.md",
-      "../docs/lucide-license.txt": "licenses/docs/lucide-license.txt",
+      "../docs/fluent-icons-license.txt": "licenses/docs/fluent-icons-license.txt",
       "../docs/licenses/": "licenses/docs/licenses/",
       "installer/LICENSE-MIT": "licenses/src-tauri/installer/LICENSE-MIT"
     },

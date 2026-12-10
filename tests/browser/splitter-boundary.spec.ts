@@ -11,14 +11,19 @@ for (const width of [800, 1200]) for (const layout of [2, 4]) {
       return { gapX: rect(1).left - rect(0).right, gapY: rect(2).top - rect(0).bottom };
     });
     // Panes are apart by exactly the splitter between them.
-    expect(Math.abs(geometry.gapX - 6)).toBeLessThanOrEqual(1);
-    if (layout === 4) expect(Math.abs(geometry.gapY - 6)).toBeLessThanOrEqual(1);
+    expect(Math.abs(geometry.gapX - 2)).toBeLessThanOrEqual(1);
+    if (layout === 4) expect(Math.abs(geometry.gapY - 2)).toBeLessThanOrEqual(1);
     const columns = page.getByRole('separator', { name: '좌우 패널 비율' });
     const quiet = () => columns.evaluate(element => ({ background: getComputedStyle(element).backgroundColor,
       after: getComputedStyle(element, '::after').content, outline: getComputedStyle(element).outlineStyle }));
     const initial = await quiet();
     const bounds = (await columns.boundingBox())!;
-    expect(bounds.width).toBe(6);
+    expect(bounds.width).toBe(2);
+    // The area that takes the pointer is 8px wide, centred on the 2px gap, and draws nothing.
+    const hit = await columns.evaluate(element => { const style = getComputedStyle(element, '::before'); return { left: style.left, right: style.right, background: style.backgroundColor }; });
+    expect(hit).toEqual({ left: '-3px', right: '-3px', background: 'rgba(0, 0, 0, 0)' });
+    for (const offset of [-3, 4]) expect(await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.getAttribute('role'), [bounds.x + offset + 0.5, bounds.y + 30])).toBe('separator');
+    for (const offset of [-5, 6]) expect(await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.getAttribute('role'), [bounds.x + offset + 0.5, bounds.y + 30])).not.toBe('separator');
     for (const delta of [-12, 0, 12, 0, -12, 0]) await page.mouse.move(bounds.x + bounds.width / 2 + delta, bounds.y + 30);
     expect(await quiet()).toEqual(initial);
     expect(initial.background).toBe('rgba(0, 0, 0, 0)');
@@ -33,7 +38,8 @@ for (const width of [800, 1200]) for (const layout of [2, 4]) {
     await expect(columns).toHaveAttribute('aria-valuenow', '20');
     const grid = (await panes.boundingBox())!;
     const grip = (await columns.boundingBox())!;
-    await page.mouse.move(grip.x + 3, grip.y + 40); await page.mouse.down();
+    // The drag starts beside the gap, inside the wider hit area.
+    await page.mouse.move(grip.x + 4, grip.y + 40); await page.mouse.down();
     await page.mouse.move(grid.x + grid.width / 2, grip.y + 40); await page.mouse.up();
     await expect(columns).toHaveAttribute('aria-valuenow', '50');
     await page.mouse.move(grid.x + grid.width * .7, grip.y + 40);
@@ -41,7 +47,7 @@ for (const width of [800, 1200]) for (const layout of [2, 4]) {
     if (layout === 4) {
       const rows = page.getByRole('separator', { name: '상하 패널 비율' });
       await expect(rows).toHaveCSS('cursor', 'row-resize');
-      expect((await rows.boundingBox())!.height).toBe(6);
+      expect((await rows.boundingBox())!.height).toBe(2);
       await rows.focus(); await page.keyboard.press('Home'); await page.keyboard.press('Shift+ArrowDown');
       await expect(rows).toHaveAttribute('aria-valuenow', '30');
     }

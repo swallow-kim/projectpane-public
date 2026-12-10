@@ -20,7 +20,7 @@ const geometry = (page: Page) => page.locator('.panes').evaluate(grid => {
 });
 const near = (actual: number, expected: number, tolerance = 1.5) => expect(Math.abs(actual - expected), `${actual} is not near ${expected}`).toBeLessThanOrEqual(tolerance);
 // Panes are apart by the splitter between them.
-const GAP = 6;
+const GAP = 2;
 // The tall pane (pane 1) fills the chosen column; panes 2 and 3 are stacked, 2 on top, in the other.
 function expectThreePanes(found: Awaited<ReturnType<typeof geometry>>, side: 'left' | 'right') {
   expect(found.panes.map(item => item.index)).toEqual([0, 1, 2]);

@@ -35,3 +35,13 @@ it('limits display while still searching items beyond the first display page', (
   expect(searchPalette(items, 'project-299')[0]?.action).toEqual({ kind: 'project', id: '299' });
   expect(searchPalette(items, 'missing')).toEqual([]);
 });
+it('offers "compare two panes" as a command that says why it cannot run with one pane', () => {
+  const find = (visible: number, on: boolean) => paletteItems([], [createPane('C:\a'), createPane('C:\b')], [], 0, visible, { on, available: visible >= 2 }).find(item => item.id === 'command-compare')!;
+  expect(find(2, false)).toMatchObject({ label: '두 패널 비교 켜기', detail: 'Ctrl+Shift+D', action: { kind: 'command', command: 'compare' } });
+  expect(find(2, false).disabled).toBeFalsy();
+  expect(find(2, true).label).toBe('두 패널 비교 끄기');
+  expect(find(1, false)).toMatchObject({ disabled: true, detail: '패널이 둘 이상 보일 때 사용할 수 있습니다' });
+  // Turning it off is always possible.
+  expect(find(1, true).disabled).toBeFalsy();
+  expect(paletteItems([], [createPane('C:\a')], [], 0).some(item => item.id === 'command-compare')).toBe(false);
+});

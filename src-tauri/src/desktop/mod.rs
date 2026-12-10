@@ -56,6 +56,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::activate_entry,
             commands::release_info,
             commands::set_window_project,
+            commands::set_window_theme,
             commands::start_name_search,
             commands::read_name_search,
             commands::cancel_name_search,

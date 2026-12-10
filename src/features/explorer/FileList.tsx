@@ -21,6 +21,8 @@ import { EMPTY_JUMP, typeJump } from './jump-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
 import type { ActivateOptions, KeptDropReason } from './use-pane-navigation';
 import { navigationTiming } from './navigation-timing';
+import { CompareBadge, compareMarkText } from '../compare/CompareStrip';
+import type { CompareMarks } from '../compare/compare-runner';
 
 /**
  * A file's name with its extension drawn fainter. The two parts are inline
@@ -37,7 +39,9 @@ export type MenuWait = { readonly label: string; readonly name?: string };
 
 const NO_MODIFIERS = { ctrlKey: false, shiftKey: false, metaKey: false } as const;
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, view, sort, toggleFoldersFirst }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, view, sort, toggleFoldersFirst, compareMarks }: {
+  /** With "compare two panes" on: this folder's entries that differ from the other pane's, by entry id. */
+  readonly compareMarks?: CompareMarks;
   // The folder and tab shown here. Until the pane's listing is for both, it is
   // still the one being left and this list neither reads nor shows it.
   readonly path: string;
@@ -355,7 +359,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           const type = entry ? typeLabel(entry.kind, entry.name, typeKey === null ? undefined : fileIcons.get(typeKey)?.typeName) : '';
           const modified = entry ? formatModifiedAt(entry.modifiedAtMs) : '';
           const size = entry ? formatSize(entry.sizeBytes) : '';
-          return <div role="option" id={`row-${pane}-${row.index}`} aria-selected={entry ? marquee.selected(row.index, entry.id) : false}
+          // The mark is the row's description, not part of its name, so the row is still found by its name.
+          const mark = entry ? compareMarks?.get(entry.id) : undefined;
+          return <div role="option" id={`row-${pane}-${row.index}`} aria-selected={entry ? marquee.selected(row.index, entry.id) : false} aria-description={mark && compareMarkText(mark)}
             onContextMenu={event => {
               if (!menuActions) return;
               event.preventDefault(); event.stopPropagation();
@@ -395,10 +401,12 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
             }}
             onDoubleClick={() => { if (entry) activate(entry.id, entry); }}
             style={{ height: row.size, transform: `translateY(${row.start}px)` }}>
-            <span className="file-name" title={entry?.name}>
+            {entry && mark ? <span className="file-name" title={entry.name} data-compare={mark}>
+              <span className="file-name__text"><EntryIcon kind={entry.kind} name={entry.name} /><EntryName kind={entry.kind} name={entry.name} /></span><CompareBadge kind={mark} />
+            </span> : <span className="file-name" title={entry?.name}>
               {entry && <EntryIcon kind={entry.kind} name={entry.name} />}
               {entry ? <EntryName kind={entry.kind} name={entry.name} /> : (listing.state.viewPending ? t("정렬·필터 적용 중…", "Applying sort and filter…") : listing.state.status === 'error' ? t("항목을 불러오지 못했습니다", "Could not load this item") : t("불러오는 중…", "Loading…"))}
-            </span>
+            </span>}
             <span className="kind" title={type}>{type}</span>
             <span className="size" title={entry?.sizeBytes === null ? t("폴더 또는 확인할 수 없는 크기", "Folder or unavailable size") : entry?.sizeBytes !== undefined ? `${entry.sizeBytes.toLocaleString(locale())} bytes` : undefined}>{size}</span>
             <span className="modified" title={modified === '—' ? t("수정한 날짜를 확인할 수 없습니다", "Date modified is unavailable") : modified ? t('{date} (PC 현지 시간)', '{date} (PC local time)', { date: modified }) : undefined}>{modified}</span>

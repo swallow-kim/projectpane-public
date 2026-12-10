@@ -37,6 +37,8 @@ export function NameFilter({ pane, view, disabled, change, ref, returnToList }: 
     if (immediate) apply(); else timer.current = setTimeout(apply, 120);
   };
   useEffect(() => () => cancelFilter(), []);
+  // The pane can clear the filter itself, to show a file that was searched for; the field follows unless typed text is still on its way.
+  useEffect(() => { if (timer.current === null && !composing.current) setFilter(view.filter); }, [view.filter]);
   useImperativeHandle(ref, () => ({ typeFilter(key) {
     if (disabled || composing.current || !input.current) return false;
     // Starting from the list starts a fresh query; direct input editing keeps

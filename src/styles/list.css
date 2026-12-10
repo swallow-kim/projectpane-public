@@ -38,6 +38,13 @@
 .size, .modified { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .size { text-align: end; }
 
+/* Compare two panes: the mark after the name of an entry that differs. Each kind has its own icon and words; color only groups them. */
+.file-name[data-compare] { display: flex; align-items: center; gap: var(--space-3); }
+.file-name__text { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.compare-badge { display: inline-flex; flex: none; align-items: center; gap: 3px; height: 18px; padding: 0 5px 0 3px; border: 1px solid var(--accent); border-radius: var(--r-control); font-size: var(--fs-2); line-height: 1; color: var(--accent-ink); }
+.compare-badge:is([data-kind=size], [data-kind=kind]) { border-color: var(--warn); color: var(--warn); }
+.file-row[aria-selected=true] .compare-badge { color: var(--text); }
+
 /* Selection: a soft accent tint in the active pane, gray in the others; the focused row has a ring. */
 .file-row[aria-selected=true] { background: var(--sel-idle); }
 .pane[data-active] .file-row[aria-selected=true] { background: var(--accent-sel); }
@@ -67,7 +74,7 @@
 
 @media (forced-colors: active) {
   .file-row[aria-selected=true], .pane[data-active] .file-row[aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
-  .file-row[aria-selected=true] :is(.kind, .size, .modified, .file-ext, .entry-icon) { color: HighlightText; }
+  .file-row[aria-selected=true] :is(.kind, .size, .modified, .file-ext, .entry-icon, .compare-badge) { color: HighlightText; border-color: HighlightText; }
   .file-list:focus .file-row[data-focused=true] { outline: 2px solid CanvasText; outline-offset: -2px; }
   .file-row:hover { outline: 1px solid CanvasText; outline-offset: -1px; }
 }

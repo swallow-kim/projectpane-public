@@ -5,7 +5,7 @@ import { usePreference, writePreference, type Preferences } from '../shared/pref
 import { LanguageControl } from '../shared/LanguageControl';
 
 /** App settings that take effect at once, without a reload. */
-export function PreferencesDialog({ close }: { readonly close: () => void }) {
+export function PreferencesDialog({ close, version }: { readonly close: () => void; /** The running version and its release date, as the status bar shows them. */ readonly version?: string | null }) {
   useLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -51,6 +51,6 @@ export function PreferencesDialog({ close }: { readonly close: () => void }) {
     <label className="preferences-check"><input type="checkbox" checked={incrementalWatch} onChange={event => save('incrementalWatch', event.target.checked)} />{t('폴더 변경을 바뀐 항목만 반영 (실험 기능, 로컬 드라이브만)', 'Apply folder changes item by item (experimental, local drives only)')}</label>
     <p>{t('켜면 감시 중인 폴더가 바뀔 때 전체를 다시 읽지 않고 바뀐 항목만 목록에 넣거나 뺍니다. 변경이 많거나 네트워크 경로이면 지금처럼 전체를 다시 읽습니다.', 'When on, a watched folder that changes is not read again in full; only the changed items are added to or removed from the list. Many changes at once and network paths are still read in full.')}</p>
     <label className="preferences-check"><input type="checkbox" checked={diagnostics} onChange={event => save('diagnostics', event.target.checked)} />{t("상태 표시줄에 탐색 시간 표시 (진단)", "Show navigation times in the status bar (diagnostics)")}</label>
-    <div className="operation-dialog__actions"><button type="button" onClick={close}>{t("닫기", "Close")}</button></div>
+    <div className="operation-dialog__actions">{version && <span className="preferences-version">ProjectPane <span className="sr-only">{t("버전", "Version")} </span><span className="app-version">{version}</span></span>}<button type="button" onClick={close}>{t("닫기", "Close")}</button></div>
   </dialog>, document.body);
 }

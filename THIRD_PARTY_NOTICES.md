@@ -7,7 +7,7 @@ ProjectPane-owned code and documentation are licensed under [MIT](LICENSE). This
 The [locked dependency inventory](docs/dependency-licenses-1.11.0.md) records 377 npm/Rust packages from the Windows desktop dependency graph, including build/test tools. It is not a claim that every listed package is linked into the executable. The [collected license texts](docs/third-party-license-texts.md) retain upstream notices for the conservatively classified runtime graph. Optional npm packages for other platforms are listed even when not installed locally. The updater is Tauri updater 2.14.1 (Apache-2.0 OR MIT); it does not relicense the application or the TLS/signature libraries.
 
 - React, React DOM, scheduler, Zod and the Tauri API retain their upstream licenses and copyright notices.
-- Lucide uses ISC and includes Feather-derived icons under MIT. [The complete upstream notice](docs/lucide-license.txt) is preserved, including the Feather attribution. `public/lucide-license.txt` is the same text.
+- The icons are from Fluent UI System Icons (`@fluentui/svg-icons`, Microsoft Corporation) under MIT. The npm package ships no license file, so [the license of its repository](docs/fluent-icons-license.txt) is preserved here. `public/fluent-icons-license.txt` is the same text.
 - The modified NSIS template is derived from Tauri CLI 2.12.1. Its source version and original hash are recorded in the template header; [Tauri's original MIT notice](src-tauri/installer/LICENSE-MIT) remains unchanged.
 - The simple four-pane application artwork originates in this repository's initial implementation. There is no bundled font file; the UI uses system fonts. Repository provenance is not independent proof of ownership or a trademark clearance.
 

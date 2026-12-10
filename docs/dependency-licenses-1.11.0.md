@@ -293,6 +293,7 @@ ProjectPane 1.11.0. Exact lockfiles and Windows x64 desktop dependency graph. Sc
 | cargo | zerovec-derive 0.11.6 | Unicode-3.0 | build | [source](https://static.crates.io/crates/zerovec-derive/zerovec-derive-0.11.6.crate) |
 | cargo | zlib-rs 0.6.8 | Zlib | build | [source](https://static.crates.io/crates/zlib-rs/zlib-rs-0.6.8.crate) |
 | cargo | zmij 1.0.23 | MIT | build+runtime | [source](https://static.crates.io/crates/zmij/zmij-1.0.23.crate) |
+| npm | @fluentui/svg-icons 1.1.348 | MIT | runtime | [source](https://registry.npmjs.org/@fluentui/svg-icons/-/svg-icons-1.1.348.tgz) |
 | npm | @jridgewell/resolve-uri 3.1.2 | MIT | build/test | [source](https://registry.npmjs.org/@jridgewell/resolve-uri/-/resolve-uri-3.1.2.tgz) |
 | npm | @jridgewell/sourcemap-codec 1.6.0 | MIT | build/test | [source](https://registry.npmjs.org/@jridgewell/sourcemap-codec/-/sourcemap-codec-1.6.0.tgz) |
 | npm | @jridgewell/trace-mapping 0.3.31 | MIT | build/test | [source](https://registry.npmjs.org/@jridgewell/trace-mapping/-/trace-mapping-0.3.31.tgz) |
@@ -331,14 +332,14 @@ ProjectPane 1.11.0. Exact lockfiles and Windows x64 desktop dependency graph. Sc
 | npm | @types/deep-eql 4.0.2 | MIT | build/test | [source](https://registry.npmjs.org/@types/deep-eql/-/deep-eql-4.0.2.tgz) |
 | npm | @types/estree 1.0.9 | MIT | build/test | [source](https://registry.npmjs.org/@types/estree/-/estree-1.0.9.tgz) |
 | npm | @types/node 24.10.1 | MIT | build/test | [source](https://registry.npmjs.org/@types/node/-/node-24.10.1.tgz) |
-| npm | @types/react 19.2.7 | MIT | runtime | [source](https://registry.npmjs.org/@types/react/-/react-19.2.7.tgz) |
+| npm | @types/react 19.2.7 | MIT | build/test | [source](https://registry.npmjs.org/@types/react/-/react-19.2.7.tgz) |
 | npm | @types/react-dom 19.2.3 | MIT | build/test | [source](https://registry.npmjs.org/@types/react-dom/-/react-dom-19.2.3.tgz) |
 | npm | @vitejs/plugin-react 6.1.1 | MIT | build/test | [source](https://registry.npmjs.org/@vitejs/plugin-react/-/plugin-react-6.1.1.tgz) |
 | npm | @vitest/mocker 5.0.3 | MIT | build/test | [source](https://registry.npmjs.org/@vitest/mocker/-/mocker-5.0.3.tgz) |
 | npm | @vitest/spy 5.0.3 | MIT | build/test | [source](https://registry.npmjs.org/@vitest/spy/-/spy-5.0.3.tgz) |
 | npm | assertion-error 2.0.1 | MIT | build/test | [source](https://registry.npmjs.org/assertion-error/-/assertion-error-2.0.1.tgz) |
 | npm | chai 6.3.0 | MIT | build/test | [source](https://registry.npmjs.org/chai/-/chai-6.3.0.tgz) |
-| npm | csstype 3.2.3 | MIT | runtime | [source](https://registry.npmjs.org/csstype/-/csstype-3.2.3.tgz) |
+| npm | csstype 3.2.3 | MIT | build/test | [source](https://registry.npmjs.org/csstype/-/csstype-3.2.3.tgz) |
 | npm | detect-libc 2.1.2 | Apache-2.0 | build/test | [source](https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz) |
 | npm | es-module-lexer 2.3.2 | MIT | build/test | [source](https://registry.npmjs.org/es-module-lexer/-/es-module-lexer-2.3.2.tgz) |
 | npm | estree-walker 3.0.3 | MIT | build/test | [source](https://registry.npmjs.org/estree-walker/-/estree-walker-3.0.3.tgz) |
@@ -357,7 +358,6 @@ ProjectPane 1.11.0. Exact lockfiles and Windows x64 desktop dependency graph. Sc
 | npm | lightningcss-linux-x64-musl 1.33.0 | MPL-2.0 | build/test | [source](https://registry.npmjs.org/lightningcss-linux-x64-musl/-/lightningcss-linux-x64-musl-1.33.0.tgz) |
 | npm | lightningcss-win32-arm64-msvc 1.33.0 | MPL-2.0 | build/test | [source](https://registry.npmjs.org/lightningcss-win32-arm64-msvc/-/lightningcss-win32-arm64-msvc-1.33.0.tgz) |
 | npm | lightningcss-win32-x64-msvc 1.33.0 | MPL-2.0 | build/test | [source](https://registry.npmjs.org/lightningcss-win32-x64-msvc/-/lightningcss-win32-x64-msvc-1.33.0.tgz) |
-| npm | lucide-react 1.61.0 | ISC | runtime | [source](https://registry.npmjs.org/lucide-react/-/lucide-react-1.61.0.tgz) |
 | npm | magic-string 1.4.2 | MIT | build/test | [source](https://registry.npmjs.org/magic-string/-/magic-string-1.4.2.tgz) |
 | npm | nanoid 3.3.19 | MIT | build/test | [source](https://registry.npmjs.org/nanoid/-/nanoid-3.3.19.tgz) |
 | npm | obug 2.2.1 | MIT | build/test | [source](https://registry.npmjs.org/obug/-/obug-2.2.1.tgz) |

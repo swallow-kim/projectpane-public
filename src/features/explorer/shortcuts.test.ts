@@ -41,6 +41,8 @@ it.each([
   [{ ...key, key: 't', ctrlKey: true }, 'new-tab'],
   [{ ...key, key: 'T', ctrlKey: true, shiftKey: true }, 'reopen-tab'],
   [{ ...key, key: 'P', ctrlKey: true, shiftKey: true }, 'palette'],
+  [{ ...key, key: 'F', ctrlKey: true, shiftKey: true }, 'find-files'],
+  [{ ...key, key: 'd', ctrlKey: true, shiftKey: true }, 'compare'],
   [{ ...key, key: 'w', ctrlKey: true }, 'close-tab'],
   [{ ...key, key: 'ArrowLeft', altKey: true }, 'back'],
   [{ ...key, key: 'ArrowRight', altKey: true }, 'forward'],

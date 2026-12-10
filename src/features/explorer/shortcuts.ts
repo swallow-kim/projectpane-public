@@ -9,7 +9,8 @@ export type ShortcutKey = {
   readonly defaultPrevented?: boolean;
 };
 
-export type PaneShortcut = 'address' | 'next' | 'previous' | 'cancel' | 'new-tab' | 'close-tab' | 'reopen-tab' | 'palette' | 'back' | 'forward' | 'up' | 'refresh';
+// 'palette', 'find-files' and 'compare' belong to the window, not to a pane; the app handles them before any pane does.
+export type PaneShortcut = 'address' | 'next' | 'previous' | 'cancel' | 'new-tab' | 'close-tab' | 'reopen-tab' | 'palette' | 'find-files' | 'compare' | 'back' | 'forward' | 'up' | 'refresh';
 
 export function paneShortcut(event: ShortcutKey, composing: boolean): PaneShortcut | null {
   if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229 || event.metaKey) return null;
@@ -23,7 +24,15 @@ export function paneShortcut(event: ShortcutKey, composing: boolean): PaneShortc
     }
   }
   if (event.ctrlKey) {
-    if (event.shiftKey) return event.key.toLowerCase() === 't' ? 'reopen-tab' : event.key.toLowerCase() === 'p' ? 'palette' : null;
+    if (event.shiftKey) {
+      switch (event.key.toLowerCase()) {
+        case 't': return 'reopen-tab';
+        case 'p': return 'palette';
+        case 'f': return 'find-files';
+        case 'd': return 'compare';
+        default: return null;
+      }
+    }
     switch (event.key.toLowerCase()) {
       case 'l': return 'address';
       case 't': return 'new-tab';

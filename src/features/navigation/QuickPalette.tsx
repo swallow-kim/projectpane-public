@@ -1,19 +1,48 @@
 import { t, useLanguage } from '../../shared/i18n';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { localizePalette, searchPalette, type PaletteAction, type PaletteItem } from './palette';
+import { FindFiles } from './FindFiles';
 
-export function QuickPalette({ items, dismiss, run }: { readonly items: readonly PaletteItem[]; readonly dismiss: () => void; readonly run: (action: PaletteAction) => void }) {
+/** "Go": projects, tabs, folders and commands of the open workspace. "Find": file names under the project folder. */
+export type PaletteMode = 'go' | 'find';
+const MODES = [['go', 'Ctrl+Shift+P', 'Control+Shift+P'], ['find', 'Ctrl+Shift+F', 'Control+Shift+F']] as const;
+
+export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, dismiss, run }: {
+  readonly items: readonly PaletteItem[];
+  /** The mode the palette opens in; the switch at its top and both shortcuts change it. */
+  readonly mode?: PaletteMode;
+  /** The open project's folder, searched by the "Find files" mode; null when no project is open. */
+  readonly findRoot?: string | null;
+  readonly dismiss: () => void; readonly run: (action: PaletteAction) => void;
+}) {
   useLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef(document.activeElement);
   const input = useRef<HTMLInputElement>(null);
   const composition = useRef(false), settling = useRef(false), leaving = useRef(false);
   const [query, setQuery] = useState(''), [index, setIndex] = useState(0);
+  const [mode, setMode] = useState<PaletteMode>(openedIn);
+  // Each mode keeps its own text, so switching back finds it as it was left.
+  const [findQuery, setFindQuery] = useState('');
+  const findKeys = useRef<((event: KeyboardEvent<HTMLElement>) => void) | null>(null);
+  const modes = useRef<HTMLDivElement>(null);
   const id = useId();
   const results = searchPalette(localizePalette(items), query);
   const active = Math.min(index, Math.max(0, results.length - 1));
-  useEffect(() => { dialog.current?.showModal(); input.current?.focus(); }, []);
+  // The search field takes the focus in either mode; where it is disabled, the mode switch does.
+  const focusField = () => {
+    if (input.current && !input.current.disabled) input.current.focus();
+    else modes.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
+  };
+  const focusedMode = useRef<PaletteMode | null>(null);
+  useLayoutEffect(() => {
+    if (leaving.current) return;
+    if (!dialog.current?.open) dialog.current?.showModal();
+    if (focusedMode.current === mode) return;
+    focusedMode.current = mode;
+    focusField();
+  });
   useEffect(() => { document.getElementById(`${id}-${active}`)?.scrollIntoView({ block: 'nearest' }); }, [id, active, query]);
   const close = (action?: PaletteAction) => {
     if (leaving.current) return;
@@ -37,24 +66,46 @@ export function QuickPalette({ items, dismiss, run }: { readonly items: readonly
         return;
       }
       if (event.key === 'Escape') { event.preventDefault(); close(); }
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && (event.key.toLowerCase() === 'p' || event.key.toLowerCase() === 'f')) {
+        event.preventDefault();
+        if (!event.repeat) setMode(event.key.toLowerCase() === 'p' ? 'go' : 'find');
+        return;
+      }
+      if (mode === 'find') { if (event.target === input.current) findKeys.current?.(event); return; }
       if (event.target === input.current) {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault(); setIndex(results.length ? (active + (event.key === 'ArrowDown' ? 1 : results.length - 1)) % results.length : 0);
         }
-        if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat && results[active]) close(results[active].action); }
+        if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat && results[active] && !results[active].disabled) close(results[active].action); }
       }
     }}>
     <h2 id={`${id}-title`}>{t("빠른 이동과 명령", "Quick navigation and commands")}</h2>
+    {/* The two modes. One is always chosen; the arrow keys and both shortcuts move between them. */}
+    <div ref={modes} className="palette-modes" role="tablist" aria-label={t("찾을 대상", "What to find")}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        focusedMode.current = mode === 'go' ? 'find' : 'go';
+        setMode(focusedMode.current);
+        requestAnimationFrame(() => modes.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus());
+      }}>
+      {MODES.map(([value, keys, aria]) => <button type="button" role="tab" key={value} id={`${id}-mode-${value}`} aria-selected={mode === value} aria-controls={`${id}-panel`} aria-keyshortcuts={aria}
+        tabIndex={mode === value ? 0 : -1} onClick={() => setMode(value)}>{value === 'go' ? t("이동", "Go to") : t("파일 찾기", "Find files")}<kbd>{keys}</kbd></button>)}
+    </div>
+    <div className="palette-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-mode-${mode}`}>
+    {mode === 'find' ? <FindFiles id={id} root={findRoot} query={findQuery} changeQuery={setFindQuery} input={input} keys={findKeys} close={close} /> : <>
     <input ref={input} role="combobox" aria-label={t("빠른 이동 검색", "Search quick navigation")} aria-autocomplete="list" aria-expanded="true" aria-controls={`${id}-results`}
       aria-activedescendant={results.length ? `${id}-${active}` : undefined} autoComplete="off" maxLength={256} value={query}
       placeholder={t("프로젝트, 탭, 즐겨찾기, 최근 폴더, 명령", "Projects, tabs, favorites, recent folders, commands")} onChange={event => { setQuery(event.target.value); setIndex(0); }} />
     <p>{t("열린 작업 공간의 정보만 검색합니다. 최근 폴더는 열린 탭의 탐색 이력이며, 디스크를 검색하지 않습니다.", "Searches only the open workspace. Recent folders come from open tabs’ navigation history; this does not search the disk.")}</p>
     <div role="listbox" aria-label={t("빠른 이동 결과", "Quick navigation results")} id={`${id}-results`} className="palette-results">
-      {results.map((item, position) => <button type="button" role="option" id={`${id}-${position}`} key={item.id} tabIndex={-1} aria-selected={position === active}
-        title={`${item.label} · ${item.detail}`} onMouseDown={event => event.preventDefault()} onClick={() => { if (!composition.current) close(item.action); }}>
+      {results.map((item, position) => <button type="button" role="option" id={`${id}-${position}`} key={item.id} tabIndex={-1} aria-selected={position === active} aria-disabled={item.disabled || undefined}
+        title={`${item.label} · ${item.detail}`} onMouseDown={event => event.preventDefault()} onClick={() => { if (!composition.current && !item.disabled) close(item.action); }}>
         <span className="palette-group">{item.group}</span><strong>{item.label}</strong><span className="palette-detail">{item.detail}</span>
       </button>)}
     </div>
     <div className="palette-footer"><span role="status">{results.length ? t('{count}개 표시 · 최대 100개', '{count} shown · Up to 100', { count: results.length }) : t("일치하는 항목이 없습니다.", "No matching items.")}</span><button onClick={() => close()}>{t("닫기", "Close")}</button></div>
+    </>}
+    </div>
   </dialog>, document.body);
 }

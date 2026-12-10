@@ -27,6 +27,7 @@
     "allow-activate-entry",
     "allow-release-info",
     "allow-set-window-project",
+    "allow-set-window-theme",
     "allow-start-name-search",
     "allow-read-name-search",
     "allow-cancel-name-search",

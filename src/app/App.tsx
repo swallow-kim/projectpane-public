@@ -33,8 +33,11 @@ import type { PushListen } from '../shared/push-events';
 import { FavoritesContext, useFavoritesStore } from '../features/favorites/use-favorites';
 import { FavoritesDialog } from '../features/favorites/FavoritesDialog';
 import { PreferencesDialog } from './PreferencesDialog';
-import { QuickPalette } from '../features/navigation/QuickPalette';
-import { paletteItems, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
+import { QuickPalette, type PaletteMode } from '../features/navigation/QuickPalette';
+import { COMPARE_SHORTCUT, compareLabel, compareUnavailable, paletteItems, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
+import { comparePair } from '../features/compare/compare-diff';
+import { CompareRunner, type CompareResult } from '../features/compare/compare-runner';
+import { releaseInfo, releaseText, setWindowProject, type ReleaseInfo } from '../shared/window-ipc';
 import { UpdateControl, type UpdateSummary } from '../features/updates/UpdateControl';
 import { MenuButton } from './MenuButton';
 import { JobsButton } from './JobsButton';
@@ -96,12 +99,24 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const shellMenuWarmed = useRef(false);
   const [listed, setListed] = useState(false);
   const listingComplete = useCallback(() => setListed(true), []);
-  const [palette, setPalette] = useState<readonly PaletteItem[] | null>(null);
+  const [palette, setPalette] = useState<{ readonly items: readonly PaletteItem[]; readonly mode: PaletteMode } | null>(null);
   const panes = useRef<Array<PaneHandle | null>>([]);
   const active = useRef<number | null>(null);
+  // The pane that was active before the active one; "compare two panes" pairs the two.
+  const previousActive = useRef<number | null>(null);
   // The same pane as `active`, as state: the active pane is drawn with the accent color.
   const [activePane, setActivePane] = useState(0);
-  const setActive = (pane: number | null) => { active.current = pane; setActivePane(pane ?? 0); };
+  const setActive = (pane: number | null) => {
+    if (pane !== null && active.current !== null && active.current !== pane) previousActive.current = active.current;
+    active.current = pane; setActivePane(pane ?? 0);
+  };
+  // Compare two panes: the two panes, the active one first, and what the comparison has found. Not saved with the project.
+  const [compare, setCompare] = useState<{ readonly panes: readonly [number, number]; readonly result: CompareResult } | null>(null);
+  const compareRunner = useRef<CompareRunner | null>(null);
+  const compareChanged = useCallback(() => { compareRunner.current?.check(); }, []);
+  const stopCompare = useCallback(() => { compareRunner.current?.dispose(); compareRunner.current = null; setCompare(null); }, []);
+  useEffect(() => () => compareRunner.current?.dispose(), []);
+  const [release, setRelease] = useState<ReleaseInfo | null>(null);
   const composing = useRef(false);
   const [layout, setLayout] = useState<LayoutCount>(4);
   const [columns, setColumns] = useState(50);
@@ -219,11 +234,26 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const watchEnabled = useRef(false);
   const [watchFailed, setWatchFailed] = useState(false);
   const closing = operations.state !== null && operations.state.closeState !== 'open';
-  const openPalette = () => {
+  const openPalette = (mode: PaletteMode = 'go') => {
     if (!projects.ready || projects.busy || closing || composing.current || document.querySelector('dialog[open]')) return;
-    setPalette(paletteItems(projects.toolbar.projects, panes.current.map(pane => pane?.snapshot()), favorites.folders, Math.min(active.current ?? 0, layout - 1), layout));
+    setPalette({ mode, items: paletteItems(projects.toolbar.projects, panes.current.map(pane => pane?.snapshot()), favorites.folders, Math.min(active.current ?? 0, layout - 1), layout,
+      { on: compare !== null, available: layout >= 2 }) });
   };
   const paletteOpen = useRef(openPalette); paletteOpen.current = openPalette;
+  // Turns "compare two panes" on for the active pane and one other visible pane, or off.
+  const toggleCompare = () => {
+    if (compare) { stopCompare(); return; }
+    if (!projects.ready || projects.busy || closing) return;
+    const pair = comparePair(Math.min(active.current ?? 0, layout - 1), previousActive.current, layout);
+    if (!pair) return;
+    compareRunner.current?.dispose();
+    const runner = new CompareRunner(() => [panes.current[pair[0]]?.compareSource?.() ?? null, panes.current[pair[1]]?.compareSource?.() ?? null],
+      result => setCompare(current => current && current.panes === pair ? { panes: pair, result } : current));
+    compareRunner.current = runner;
+    // The two panes report their listings once they are drawn as compared; that first report starts the reading.
+    setCompare({ panes: pair, result: runner.result });
+  };
+  const compareToggle = useRef(toggleCompare); compareToggle.current = toggleCompare;
   const runPalette = (action: PaletteAction) => {
     if (projects.busy || closing) return;
     const pane = panes.current[Math.min(active.current ?? 0, layout - 1)];
@@ -233,6 +263,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       setActive(action.pane); panes.current[action.pane]?.selectTab?.(action.id); return;
     }
     if (action.kind === 'folder') { pane?.openFolder?.(action.path); return; }
+    if (action.kind === 'reveal') { pane?.reveal?.(action.path, action.name); return; }
+    if (action.command === 'compare') { toggleCompare(); return; }
     if (action.command === 'protect') pane?.protectTab?.();
     else pane?.shortcut(action.command);
   };
@@ -264,7 +296,21 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   useEffect(() => { focusRefresh.current?.resume(); }, [projects.ready, projects.busy, transfer.busy, closing, fileAction]);
   useEffect(() => { projects.capture(); }, [layout, columns, rows, tallSide, projects.capture]);
   useEffect(() => { changeFileAction(null); setProjectAction(null); }, [projects.toolbar.selectedId, changeFileAction]);
+  // A comparison ends by itself when the project changes or the layout hides one of its two panes.
+  useEffect(() => { stopCompare(); }, [projects.toolbar.selectedId, stopCompare]);
+  useEffect(() => { if (compare && compare.panes.some(pane => pane >= layout)) stopCompare(); }, [layout, compare, stopCompare]);
   const project = selectedProject(projects.toolbar);
+  // The native title bar names the open project; without one it shows the app name alone.
+  // It is told once the projects are loaded, and again whenever the open project or its name changes.
+  const projectName = project?.name ?? null;
+  const projectsReady = projects.ready;
+  useEffect(() => { if (desktop && projectsReady) void setWindowProject(projectName); }, [projectName, projectsReady]);
+  useEffect(() => {
+    if (!desktop) return;
+    let current = true;
+    void releaseInfo().then(info => { if (current) setRelease(info); });
+    return () => { current = false; };
+  }, []);
   // The selected project's color is the accent of the whole window; none follows the Windows accent color.
   useEffect(() => { applyAccent(project?.color); }, [project?.color]);
   useEffect(() => {
@@ -275,10 +321,14 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     const guard = new ImeShortcutGuard();
     const captureKeydown = (event: KeyboardEvent) => {
       if (guard.shouldSuppress(event, composing.current)) { event.preventDefault(); return; }
-      // The project toolbar isolates its own keyboard events. Only the global
-      // palette command crosses that boundary; dialogs and IME still own input.
-      if (paneShortcut(event, composing.current) === 'palette' && !document.querySelector('dialog[open]')) {
-        event.preventDefault(); if (!event.repeat) paletteOpen.current();
+      // The project toolbar isolates its own keyboard events. Only the window's own
+      // commands cross that boundary: the palette in either mode and "compare two
+      // panes". Dialogs and IME still own input.
+      const shortcut = paneShortcut(event, composing.current);
+      if ((shortcut === 'palette' || shortcut === 'find-files' || shortcut === 'compare') && !document.querySelector('dialog[open]')) {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (shortcut === 'compare') compareToggle.current(); else paletteOpen.current(shortcut === 'palette' ? 'go' : 'find');
       }
     };
     const keyup = (event: KeyboardEvent) => { guard.keyup(event.code); };
@@ -335,6 +385,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     run: () => setProjectAction(action),
   }));
   const moreItems: FileMenuAction[] = [
+    // With one pane the item says in its own words why it cannot run: a disabled item shows no tooltip.
+    { id: 'compare', group: 'organize', label: !compare && layout < 2 ? `${compareLabel(false)} (${t("패널 2개 이상 필요", "needs two panes")})` : compareLabel(compare !== null), shortcut: COMPARE_SHORTCUT, disabled: !compare && layout < 2,
+      description: !compare && layout < 2 ? compareUnavailable() : t("두 패널에 보이는 폴더에서 서로 다른 항목을 표시합니다", "Marks the entries that differ between the folders shown in two panes"), run: toggleCompare },
     { id: 'settings', group: 'open', label: t("설정", "Settings"), run: () => setShowPreferences(true) },
     ...(desktop ? [{ id: 'favorites', group: 'open' as const, label: t("즐겨찾기 관리", "Manage favorites"), run: () => setShowFavorites(true) },
       { id: 'update', group: 'info' as const, label: update.available ? t("새 업데이트", "Update available") : t("업데이트 확인", "Check for updates"), attention: update.available, run: () => setShowUpdate(true) }] : []),
@@ -358,6 +411,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     ...(desktop && transfer.error ? [{ id: 'transfer-error', role: 'alert' as const, text: transfer.error }] : []),
   ];
   const shownActive = Math.min(activePane, layout - 1);
+  // The status bar and Settings show the same text: the version and, for a released build, its date.
+  const versionText = release ? releaseText(release) : update.currentVersion ?? packageVersion;
   const findLabel = t("프로젝트, 폴더, 명령 찾기", "Find projects, folders, commands");
 
   return <FavoritesContext.Provider value={favorites}><main onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }}
@@ -365,9 +420,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {shellMenuPending && <div className="shell-menu-pending" role="status" style={{ left: shellMenuPending.x, top: shellMenuPending.y }}>{t("Windows 메뉴 준비 중…", "Preparing the Windows menu…")}</div>}
     {desktop && <OperationCloseDialog updating={updatePreparing} />}
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
-    {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} />}
+    {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} version={versionText} />}
     {showHelp && <HelpDialog close={() => setShowHelp(false)} />}
-    {palette && <QuickPalette items={palette} dismiss={() => setPalette(null)} run={runPalette} />}
+    {palette && <QuickPalette items={palette.items} mode={palette.mode} findRoot={projectsShown && projects.rootPath ? projects.rootPath : null} dismiss={() => setPalette(null)} run={runPalette} />}
     {projectsShown && projectAction && <ProjectActionDialog key={`${projectAction}-${project?.id ?? ''}`} {...projects.toolbar} action={projectAction} close={() => setProjectAction(null)} />}
     {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing}
       open={showUpdate} close={closeUpdate} onSummary={setUpdate} />}
@@ -385,7 +440,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
         </div>
         {projectsShown && <MenuButton className="tool-button" label={t("배치", "Layout")} title={t("배치 · 프리셋 저장, 복원, 삭제", "Layout · Save, restore or delete the preset")} items={presetItems}>{t("배치", "Layout")}<ChevronDownIcon className="tool-button__chevron" /></MenuButton>}
         <button type="button" className="tool-button find-button" disabled={!projects.ready || projects.busy || closing} aria-label={`${findLabel} · Ctrl+Shift+P`} aria-keyshortcuts="Control+Shift+P"
-          title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={openPalette}>
+          title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={() => openPalette()}>
           <SearchIcon /><span className="find-button__label">{findLabel}</span><kbd>Ctrl+Shift+P</kbd></button>
         {desktop && <JobsButton attention={copyJobs.attention || operationJobs.attention} empty={!copyJobs.present && !operationJobs.present}>
           <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />
@@ -402,15 +457,16 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) var(--pane-gap) minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) var(--pane-gap) minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath} projectName={project?.name}
         restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead}
+        compare={compare && compare.panes.includes(pane) ? { other: compare.panes[compare.panes[0] === pane ? 1 : 0], status: compare.result.status, marks: compare.result.marks[compare.panes[0] === pane ? 0 : 1], changed: compareChanged, off: stopCompare } : undefined}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { if (active.current !== pane) setActive(pane); projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}
       {layout >= 3 && <Splitter axis="rows" value={rows} change={setRows} />}
     </div>
     </div>
-    <StatusBar notices={notices} running={copyJobs.running} version={update.currentVersion ?? packageVersion}
+    <StatusBar notices={notices} running={copyJobs.running} version={versionText}
       saveStatus={projectsShown ? { title: projects.toolbar.saveStatusText,
         text: (projects.toolbar.saving ? t("저장 중…", "Saving…") : projects.toolbar.error ? t("저장 실패", "Save failed") : projects.toolbar.saveStatusText ?? t("저장 상태 없음", "No save status")) + (projects.toolbar.readOnly ? t(" · 읽기 전용", " · Read-only") : '') } : null}>
-      {desktop && <div className="transfer-status" role="status">{transfer.busy ? (transfer.stage ?? t("파일 요청 처리 중…", "Processing file request…")) : [transfer.notice, recordStatus(transfer.clipboard)].filter(Boolean).join(' · ') || t("준비됨", "Ready")}</div>}
+      {desktop && <div className="transfer-status" role="status">{transfer.busy ? (transfer.stage ?? t("파일 요청 처리 중…", "Processing file request…")) : [transfer.notice, recordStatus(transfer.clipboard)].filter(Boolean).join(' · ')}</div>}
       {desktop && transfer.canCancelPreparing && <button type="button" className="text-button" onClick={transfer.cancelPreparing}>{t("항목 수집 취소", "Cancel collection")}</button>}
     </StatusBar>
   </main></FavoritesContext.Provider>;

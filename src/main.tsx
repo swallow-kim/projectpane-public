@@ -2,6 +2,8 @@ import { createRoot } from 'react-dom/client';
 import { App } from './app/App';
 import { loadStartupConfig } from './shared/startup';
 import { bindTheme } from './shared/theme';
+import { desktop } from './shared/ipc';
+import { bindWindowTheme } from './shared/window-ipc';
 // One file of tokens, then one file per area. No file relies on overriding another.
 import './styles/tokens.css';
 import './styles/base.css';
@@ -14,6 +16,8 @@ import './styles/dialogs.css';
 import './styles/status-bar.css';
 
 bindTheme();
+// The native title bar is drawn light or dark like the page, at startup and whenever Settings changes the theme.
+if (desktop) bindWindowTheme();
 
 void loadStartupConfig().then(startup => {
   const root = document.getElementById('root');

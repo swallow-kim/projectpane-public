@@ -29,8 +29,13 @@
 
 /* Quick palette. */
 .operation-dialog.quick-palette { width: min(640px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); }
-.quick-palette > input { width: 100%; min-height: 32px; }
-.quick-palette > p { font-size: var(--fs-2); color: var(--text-2); }
+/* Its two modes: a two-option switch above the search field. The chosen one is marked by its surface, weight and rule. */
+.palette-modes { display: inline-flex; gap: var(--space-1); margin-bottom: var(--space-4); padding: var(--space-1); background: var(--field); border-radius: var(--r-control); }
+.palette-modes button { display: inline-flex; align-items: center; gap: var(--space-4); min-height: var(--pane-control-h); padding: 0 var(--space-5); border-color: transparent; background: transparent; color: var(--text-2); }
+.palette-modes button[aria-selected=true] { background: var(--surface); border-color: var(--line); color: var(--text); font-weight: 600; box-shadow: inset 0 -2px var(--accent); }
+.palette-modes kbd { font-size: var(--fs-2); font-weight: 400; color: var(--text-2); }
+.palette-panel > input { width: 100%; min-height: 32px; }
+.palette-panel > p { font-size: var(--fs-2); color: var(--text-2); }
 .palette-results { max-height: min(52vh, 480px); overflow: auto; }
 .palette-results button { display: grid; grid-template-columns: 75px minmax(0, 1fr); gap: 2px var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-color: transparent; background: transparent; text-align: start; }
 .palette-results button[aria-selected=true] { background: var(--accent-soft); border-color: var(--accent); }
@@ -38,7 +43,21 @@
 .palette-results strong { font-weight: 400; }
 .palette-detail { grid-column: 2; font-size: var(--fs-2); color: var(--text-2); }
 .palette-group { font-size: var(--fs-2); color: var(--text-2); }
+.palette-results button[aria-disabled=true] :is(strong, .palette-group) { color: var(--text-2); }
+.palette-results button[aria-disabled=true] { cursor: default; }
 .palette-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-top: var(--space-4); }
+.palette-footer > button { flex: none; }
+/* Find files: one row per match, drawn only for the rows in view (var(--row-h) each, as in the file list). */
+.find-results { position: relative; overflow-x: hidden; overflow-y: auto; contain: strict; }
+.find-row { position: absolute; inset: 0 0 auto 0; display: flex; align-items: center; gap: var(--space-5); padding: 0 var(--space-4); border: 1px solid transparent; border-radius: var(--r-control); white-space: nowrap; cursor: pointer; }
+.find-row:hover { background: var(--hover); }
+.find-row[aria-selected=true] { background: var(--accent-soft); border-color: var(--accent); }
+.find-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The matched part is heavier, in the same color. */
+.find-name mark { font-weight: 700; color: inherit; background: none; }
+.find-folder { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-2); color: var(--text-2); }
+.find-status { min-width: 0; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
+.find-status[data-level=warn] { color: var(--warn); }
 
 /* Settings. */
 .operation-dialog.preferences-dialog { width: min(520px, calc(100vw - 32px)); }
@@ -46,6 +65,8 @@
 .preferences-group legend { padding: 0 var(--space-2); font-weight: 600; }
 .preferences-group label { display: flex; align-items: center; gap: var(--space-3); }
 .preferences-group p { margin: 0; font-size: var(--fs-2); color: var(--text-2); }
+/* The running version, at the start of the row that holds the Close button. */
+.preferences-version { margin-right: auto; align-self: center; font-size: var(--fs-2); color: var(--text-2); }
 /* A label long enough to wrap must not squeeze its box away. */
 .preferences-group label > input { flex: none; }
 .language-control { margin: 0 0 var(--space-5); }
@@ -92,8 +113,8 @@
   .operation-dialog[open] { animation: none; }
 }
 @media (forced-colors: active) {
-  .palette-results button[aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
-  .palette-results button[aria-selected=true] :is(.palette-detail, .palette-group) { color: HighlightText; }
+  .palette-results button[aria-selected=true], .find-row[aria-selected=true], .palette-modes button[aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .palette-results button[aria-selected=true] :is(.palette-detail, .palette-group), .find-row[aria-selected=true] :is(.find-folder, .entry-icon), .palette-modes button[aria-selected=true] kbd { color: HighlightText; }
   .color-swatch__dot { border: 1px solid CanvasText; }
   .color-swatch:has(input:checked) { border-color: Highlight; }
 }

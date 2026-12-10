@@ -1,6 +1,9 @@
 // Fluent System Icons (MIT). Each icon is one SVG file imported by name, so the
 // bundle holds only the drawings listed here.
 import addSvg from '@fluentui/svg-icons/icons/add_16_regular.svg?raw';
+import addCircleSmallSvg from '@fluentui/svg-icons/icons/add_circle_12_regular.svg?raw';
+import arrowBidirectionalSmallSvg from '@fluentui/svg-icons/icons/arrow_bidirectional_up_down_12_regular.svg?raw';
+import arrowCircleUpSmallSvg from '@fluentui/svg-icons/icons/arrow_circle_up_12_regular.svg?raw';
 import arrowClockwiseSvg from '@fluentui/svg-icons/icons/arrow_clockwise_16_regular.svg?raw';
 import arrowDownloadSvg from '@fluentui/svg-icons/icons/arrow_download_16_regular.svg?raw';
 import arrowEnterSvg from '@fluentui/svg-icons/icons/arrow_enter_16_regular.svg?raw';
@@ -9,6 +12,7 @@ import arrowRightSvg from '@fluentui/svg-icons/icons/arrow_right_16_regular.svg?
 import arrowUndoSvg from '@fluentui/svg-icons/icons/arrow_undo_16_regular.svg?raw';
 import arrowUpSvg from '@fluentui/svg-icons/icons/arrow_up_16_regular.svg?raw';
 import checkmarkSvg from '@fluentui/svg-icons/icons/checkmark_16_regular.svg?raw';
+import circleHalfSmallSvg from '@fluentui/svg-icons/icons/circle_half_fill_12_regular.svg?raw';
 import chevronDownSvg from '@fluentui/svg-icons/icons/chevron_down_12_regular.svg?raw';
 import chevronLeftSvg from '@fluentui/svg-icons/icons/chevron_left_16_regular.svg?raw';
 import chevronRightSvg from '@fluentui/svg-icons/icons/chevron_right_16_regular.svg?raw';
@@ -75,3 +79,8 @@ export const SearchIcon = icon(searchSvg);
 export const StarIcon = icon(starSvg);
 export const StarFilledIcon = icon(starFilledSvg);
 export const FavoritesIcon = icon(starListSvg);
+// Compare two panes: one shape for each way an entry can differ.
+export const CompareOnlyIcon = icon(addCircleSmallSvg);
+export const CompareNewerIcon = icon(arrowCircleUpSmallSvg);
+export const CompareSizeIcon = icon(arrowBidirectionalSmallSvg);
+export const CompareKindIcon = icon(circleHalfSmallSvg);

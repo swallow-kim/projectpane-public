@@ -39,6 +39,34 @@ pub fn set_window_project(window: tauri::WebviewWindow, name: Option<String>) ->
         .map_err(|_| Fault::new(projectpane_core::domain::FaultCode::IoError))
 }
 
+/// What the Settings theme choice asks of the native title bar.
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowTheme {
+    /// Follow the light or dark mode of Windows.
+    System,
+    Light,
+    Dark,
+}
+
+/// Draws the native title bar light or dark, or as Windows does for `System`.
+#[tauri::command]
+pub fn set_window_theme(window: tauri::WebviewWindow, theme: WindowTheme) -> Result<(), Fault> {
+    if window.label() != "main" {
+        return Err(Fault::new(
+            projectpane_core::domain::FaultCode::InvalidRequest,
+        ));
+    }
+    let theme = match theme {
+        WindowTheme::System => None,
+        WindowTheme::Light => Some(tauri::Theme::Light),
+        WindowTheme::Dark => Some(tauri::Theme::Dark),
+    };
+    window
+        .set_theme(theme)
+        .map_err(|_| Fault::new(projectpane_core::domain::FaultCode::IoError))
+}
+
 #[tauri::command]
 pub async fn start_listing(
     broker: tauri::State<'_, Broker>,

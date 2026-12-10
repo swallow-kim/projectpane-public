@@ -4,7 +4,7 @@ import { desktop, listStaticVerbs, runStaticVerb } from '../../shared/ipc';
 import { faultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
-import { currentLocation, folderName, moveTab, parentPath, rememberPosition, updateTab, type PaneState } from './navigation';
+import { currentLocation, entryIdForName, folderName, moveTab, parentPath, rememberPosition, updateTab, type ListPosition, type PaneState, type PositionUpdate } from './navigation';
 import type { PaneShortcut } from './shortcuts';
 import { TabBar } from './TabBar';
 import { NameFilter, type NameFilterHandle } from './NameFilter';
@@ -23,6 +23,9 @@ import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
 import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
 import type { Identity } from '../../shared/contracts';
 import { sortByColumn } from './column-sort';
+import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
+import type { CompareSource } from '../compare/compare-runner';
+import { MAX_COMPARE_ENTRIES } from '../compare/compare-diff';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
@@ -31,6 +34,10 @@ export type PaneHandle = {
   readonly initializeRoot?: (root: string) => void;
   readonly selectTab?: (id: string) => void;
   readonly openFolder?: (path: string) => void;
+  /** Opens `path` and selects the entry `name` in it, with the keyboard focus in the list. */
+  readonly reveal?: (path: string, name: string) => void;
+  /** The shown folder for "compare two panes"; null when the pane shows no folder listing. */
+  readonly compareSource?: () => CompareSource | null;
   readonly protectTab?: () => void;
   readonly transferTarget?: () => string | null;
   readonly watchTarget?: () => WatchTarget | null;
@@ -44,7 +51,9 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, projectName, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, projectName, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare }: {
+  /** Set while this pane is one of the two being compared. */
+  readonly compare?: PaneCompare;
   readonly onShellMenuPending?: (at: { x: number; y: number } | null) => void;
   /** The user reloaded this pane (F5 or its refresh button, menu item or retry). */
   readonly onReload?: (pane: number) => void;
@@ -151,6 +160,42 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     fulfilledFocusRequest.current = tabFocusRequest;
     address.current?.focus(); address.current?.select();
   }, [visible, tabFocusRequest]);
+  // A request to put the keyboard focus in the list, kept until the list of the folder it was made for is drawn.
+  const [listFocusRequest, setListFocusRequest] = useState(0);
+  const fulfilledListFocus = useRef(0);
+  const focusList = () => content.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus({ preventScroll: true });
+  useLayoutEffect(() => {
+    if (!visible || listFocusRequest === fulfilledListFocus.current) return;
+    fulfilledListFocus.current = listFocusRequest;
+    focusList();
+  }, [visible, listFocusRequest, tab.id, location.path]);
+  // Changes the shown folder's selection, focus and scroll place; a change made for a folder or tab already left is dropped.
+  const changePosition = (change: PositionUpdate) => nav.setState(state => {
+    if (!visible || state.activeId !== tab.id) return state;
+    const target = state.tabs.find(value => value.id === tab.id);
+    if (!target || currentLocation(target).path !== location.path) return state;
+    const previous = currentLocation(target).position;
+    const next = change(previous);
+    return next === previous ? state : updateTab(state, rememberPosition(target, next));
+  });
+  // Compare two panes: tell the comparison whenever what this pane lists may have changed.
+  const listingShown = listing.path === location.path && listing.tabId === tab.id;
+  const compareReady = listingShown && !listing.state.viewPending && !listing.state.refreshing && ['complete', 'capped'].includes(listing.state.status);
+  const compareFolder = JSON.stringify([tab.id, location.path, tab.view.filter]);
+  const compareKey = JSON.stringify([listing.requestId ?? null, listing.state.revision, compareFolder]);
+  const compared = compare !== undefined;
+  const compareChanged = compare?.changed;
+  const compareError = listingShown && listing.state.status === 'error';
+  const compareTooMany = listingShown && listing.state.total > MAX_COMPARE_ENTRIES;
+  useEffect(() => { if (compared) compareChanged?.(); }, [compared, compareChanged, compareKey, compareReady, compareError, compareTooMany, visible, tab.source]);
+  // A narrow pane shortens this with an ellipsis; its tooltip keeps the whole text.
+  const selectionText = t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) });
+  const selectDiffering = () => {
+    if (compare?.status !== 'ready') return;
+    const selected = new Set(compare.marks.keys());
+    changePosition(current => ({ ...current, selected }));
+    focusList();
+  };
   useEffect(() => {
     const reset = () => { composition.current = false; setComposing(false); };
     window.addEventListener('blur', reset);
@@ -171,6 +216,26 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
       } else nav.navigate(path);
       requestAnimationFrame(focusAddress);
     },
+    reveal: (path, name) => {
+      if (tab.source === 'synthetic') {
+        if (nav.state.tabs.length >= 32) { setTabNotice(["탭이 32개입니다. 실제 폴더 탭에서 열거나 탭을 닫으세요.", "There are 32 tabs. Open this folder in an existing folder tab or close a tab."]); return; }
+        nav.add(path);
+      } else {
+        // The same place the pane goes to when it moves up: the entry is selected, focused and scrolled to.
+        const id = entryIdForName(name);
+        const shown: ListPosition = { ...location.position, selected: new Set([id]), focusedId: id, anchorId: id, scrollId: id };
+        if (path === location.path) {
+          // Already here: read the folder again without its name filter, which may hide the entry, and place the list on it.
+          nav.scroll.current?.flush();
+          const view = { ...tab.view, filter: '' };
+          nav.update(value => ({ ...rememberPosition(value, shown), view }));
+          listing.refresh(location.path, tab.id, view);
+        } else nav.navigate(path, id);
+      }
+      setListFocusRequest(value => value + 1);
+    },
+    compareSource: () => !desktop || !visible || tab.source !== 'real' || !location.path || compareError ? null
+      : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, readAll: signal => listing.readAll(signal) },
     protectTab: nav.protect,
     transferTarget: () => visible && filesReady && !composition.current ? location.path : null,
     watchTarget: () => visible && tab.source === 'real' && watchablePath(location.path)
@@ -194,7 +259,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
           if (tab.protected) { setTabNotice(["닫기 보호된 탭입니다. 자물쇠 버튼으로 보호를 해제하세요.", "This tab is protected from closing. Use the lock button to unlock it."]); break; }
           nav.close(tab.id); requestAnimationFrame(focusAddress); break;
         case 'reopen-tab': nav.reopen(); requestAnimationFrame(focusAddress); break;
-        case 'palette': return false;
+        case 'palette': case 'find-files': case 'compare': return false;
         case 'back': nav.travel(-1); break;
         case 'forward': nav.travel(1); break;
         case 'up': nav.up(); break;
@@ -397,21 +462,16 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
         beginDrag={() => { const selection = captureSelection(); return selection ? transfer?.beginDrag(selection) ?? null : null; }}
         canDrop={() => filesReady && !composition.current && (transfer?.canDrop() ?? false)} endDrag={() => transfer?.endDrag()}
         drop={(token, mode) => { if (filesReady && !composition.current) transfer?.drop(token, mode, location.path); }}
-        position={location.position} onPosition={change => nav.setState(state => {
-          if (!visible || state.activeId !== tab.id) return state;
-          const target = state.tabs.find(value => value.id === tab.id);
-          if (!target || currentLocation(target).path !== location.path) return state;
-          const previous = currentLocation(target).position;
-          const next = change(previous);
-          return next === previous ? state : updateTab(state, rememberPosition(target, next));
-        })} onActivate={nav.activate} />
+        compareMarks={compare?.marks}
+        position={location.position} onPosition={changePosition} onActivate={nav.activate} />
       {notices.length > 0 && <div className="pane-notices">{notices.map((notice, index) => <Fragment key={index}>{notice}</Fragment>)}</div>}
       </div>
     </div>
     {historyMenu && <FileContextMenu x={historyMenu.x} y={historyMenu.y} label={t("탐색 기록", "History")} actions={historyActions} close={closeHistory} />}
+    {compare && <CompareStrip pane={pane} compare={compare} selectDiffering={selectDiffering} />}
     {/* The bottom row: what the list holds on the left, the file actions on the right. */}
     <footer><div className="pane-status"><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
-        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined}>{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
+        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined} title={selectionText}>{selectionText}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}
     </footer>

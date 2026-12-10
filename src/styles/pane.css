@@ -66,11 +66,19 @@
 .name-filter[data-active]:not(:focus-within) input { border-color: var(--accent); }
 .name-filter[data-active] .name-filter__icon { color: var(--accent); }
 
+/* Compare two panes: a row above the bottom row of each compared pane. The rule at its start marks it; its words say what it is. */
+.compare-strip { display: flex; flex: none; align-items: center; gap: var(--space-3); min-width: 0; height: 26px; padding: 0 var(--space-2) 0 var(--space-4); border-top: 1px solid var(--line-2); background: var(--chrome); box-shadow: inset 3px 0 var(--accent); font-size: var(--fs-2); color: var(--text); }
+.compare-status { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.compare-status[data-level=warn] { color: var(--warn); }
+
 /* Bottom row: what the list holds on the left, the file actions on the right. */
 .pane > footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-4); min-width: 0; height: 28px; padding: 0 var(--space-2) 0 var(--space-4); border-top: 1px solid var(--line-2); font-size: var(--fs-2); color: var(--text-2); }
 .pane-status { display: flex; align-items: center; gap: var(--space-4); min-width: 0; overflow: hidden; white-space: nowrap; }
 .pane-status > * { flex: none; }
 .pane-status > .listing-feedback { display: block; flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; }
+/* In a narrow pane the listing state gives way first, then the selection count; both end in an ellipsis, never cut mid-letter. */
+.pane-status > [role=status]:first-child { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pane-status > .selection-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .selection-status[data-some] { color: var(--accent-ink); font-weight: 600; }
 .watch-changed { color: var(--warn); }
 .listing-first-batch:not(.shown) { display: none; }
