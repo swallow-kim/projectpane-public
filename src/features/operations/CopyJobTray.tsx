@@ -10,6 +10,7 @@ import { operationStatusText } from '../../shared/operations';
 import { formatSize } from '../explorer/metadata';
 import { formatRemaining, remainingSeconds, transferRate, type RateSample } from './transfer-rate';
 import { COPY_JOBS_EVENT, PUSH_SAFETY_MS } from '../../shared/push-events';
+import { ownChanges } from './own-changes';
 
 const RATE_WINDOW_MS = 2000;
 
@@ -79,6 +80,8 @@ export function CopyJobTray({ revision, refresh, push = false, onState }: { read
         const version = actionRevision.current;
         const next = await listCopyJobs();
         if (disposed) return;
+        // First the finished jobs' folders stop being the app's own, then the app reads them at once.
+        ownChanges.settle('job', next.map(job => ({ id: job.id, active: copyJobActive(job) })));
         finishes(next);
         const now = Date.now();
         const kept = new Map<string, RateSample[]>();

@@ -382,24 +382,22 @@ impl super::update_handoff::Handoff for LiveHandoff {
                     .map_err(|_| "save_failed")?;
             }
             Step::StopWorkers => {
-                tokio::time::timeout(Duration::from_secs(12), async {
-                    app.state::<projectpane_core::services::Broker>()
-                        .shutdown()
-                        .await
-                        .map_err(|_| "workers_unconfirmed")?;
-                    app.state::<projectpane_core::services::NameSearch>()
-                        .shutdown()
-                        .await
-                        .map_err(|_| "workers_unconfirmed")?;
-                    #[cfg(windows)]
-                    app.state::<projectpane_core::services::watch::WatchHub>()
-                        .shutdown()
-                        .await
-                        .map_err(|_| "workers_unconfirmed")?;
-                    Ok::<(), &'static str>(())
-                })
+                // Every helper that runs the helper executable, the Windows menu
+                // host included: a host left from an earlier menu kept the file
+                // in use, so `workers_closed` refused every such update.
+                tokio::time::timeout(
+                    Duration::from_secs(12),
+                    projectpane_core::services::stop_helpers(
+                        &app.state::<projectpane_core::services::Broker>(),
+                        &app.state::<projectpane_core::services::NameSearch>(),
+                        &app.state::<projectpane_core::services::watch::WatchHub>(),
+                        &app.state::<super::operation_runtime::DesktopOperations>()
+                            .shell_host,
+                    ),
+                )
                 .await
-                .map_err(|_| "workers_unconfirmed")??;
+                .map_err(|_| "workers_unconfirmed")?
+                .map_err(|_| "workers_unconfirmed")?;
                 if !update_installation::workers_closed() {
                     return Err("workers_unconfirmed");
                 }

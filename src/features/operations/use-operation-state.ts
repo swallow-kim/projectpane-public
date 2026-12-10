@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { desktop } from '../../shared/ipc';
 import { parseOperationState, terminalOperation, type OperationState } from '../../shared/operations';
 import { OPERATION_STATE_EVENT, PUSH_SAFETY_MS } from '../../shared/push-events';
+import { ownChanges } from './own-changes';
 
 // Reads the state every 2 s, or every 250 ms while an operation is unfinished. With `push` the
 // service sends OPERATION_STATE_EVENT on each change: the state is read once per event, and
@@ -33,6 +34,7 @@ export function useOperationState(onFinished: () => void, push = false) {
       try {
         const next = parseOperationState(await invoke<unknown>('get_operation_state'));
         if (stopped) return;
+        ownChanges.settle('operation', next.operations.map(item => ({ id: item.id, active: !terminalOperation(item.status) })));
         const finished = next.operations.filter(item => terminalOperation(item.status)).map(item => item.id);
         if (seen.current && finished.some(id => !seen.current?.has(id))) latest.current();
         seen.current = new Set(finished);

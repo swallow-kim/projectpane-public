@@ -63,13 +63,24 @@ impl Transaction<'_> {
         atomic::read(&self.path(name)?.with_extension("json.bak"))
     }
 
+    /// Writes a document. The first write over a project or session document
+    /// that is still version 1 first keeps the original bytes next to it as
+    /// `<id>.project.v1.json` or `<id>.session.v1.json`; that copy is never
+    /// overwritten, and the write does not happen unless the copy is durable.
     pub fn write(
         &self,
         name: &str,
         bytes: &[u8],
         validate: impl Fn(&[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
-        atomic::write_json(&self.path(name)?, bytes, validate)
+        let path = self.path(name)?;
+        if let Some(copy) = version_one_copy_name(name)
+            && let Some(original) = atomic::read(&path)?
+            && schema_version(&original) == Some(1)
+        {
+            atomic::write_once(&self.directory.join(copy), &original)?;
+        }
+        atomic::write_json(&path, bytes, validate)
     }
 
     fn path(&self, name: &str) -> io::Result<PathBuf> {
@@ -95,5 +106,58 @@ impl Transaction<'_> {
             ));
         }
         Ok(self.directory.join(name))
+    }
+}
+
+/// The one-time copy kept before a version 1 project or session document is
+/// first rewritten: `x.project.json` keeps `x.project.v1.json`. Settings,
+/// favorites, the manifest and the root-edit journal stay version 1 and keep none.
+/// Nothing reads these copies: documents are only ever opened by their exact names.
+fn version_one_copy_name(name: &str) -> Option<String> {
+    [".project.json", ".session.json"]
+        .iter()
+        .find_map(|suffix| {
+            name.strip_suffix(suffix)
+                .map(|id| format!("{id}.{}.v1.json", &suffix[1..suffix.len() - 5]))
+        })
+}
+
+fn schema_version(bytes: &[u8]) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u64,
+    }
+    serde_json::from_slice::<Version>(bytes)
+        .ok()
+        .map(|value| value.schema_version)
+}
+
+#[cfg(test)]
+mod version_one_copy_tests {
+    use super::*;
+
+    #[test]
+    fn only_project_and_session_documents_keep_a_copy() {
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        assert_eq!(
+            version_one_copy_name(&format!("{id}.project.json")),
+            Some(format!("{id}.project.v1.json"))
+        );
+        assert_eq!(
+            version_one_copy_name(&format!("{id}.session.json")),
+            Some(format!("{id}.session.v1.json"))
+        );
+        for name in [
+            "manifest.json",
+            "settings.json",
+            "favorites.json",
+            "root-edit.json",
+        ] {
+            assert_eq!(version_one_copy_name(name), None);
+        }
+        assert_eq!(schema_version(br#"{"schemaVersion":1,"x":2}"#), Some(1));
+        assert_eq!(schema_version(br#"{"schemaVersion":2}"#), Some(2));
+        assert_eq!(schema_version(b"{ damaged"), None);
     }
 }

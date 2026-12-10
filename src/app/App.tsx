@@ -48,6 +48,7 @@ import { ChevronDownIcon, MoreIcon, SearchIcon } from '../shared/icons';
 import type { FileMenuAction } from '../features/explorer/FileContextMenu';
 import { version as packageVersion } from '../../package.json';
 import { warmShellMenu } from '../features/operations/operation-client';
+import { ownChanges } from '../features/operations/own-changes';
 import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
 
@@ -278,7 +279,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       () => !refreshBusy.current && !composing.current && !document.hidden && !document.querySelector('dialog[open]'),
       pollWatch, () => { watchFailedRef.current = true; setWatchFailed(true); },
       { mode: startup.push?.watch ? 'push' : 'poll', listen: startup.push?.watch ? pushListen : undefined,
-        busyRefreshMs: incrementalWatch ? WATCH_SYNC_BUSY_MS : undefined });
+        busyRefreshMs: incrementalWatch ? WATCH_SYNC_BUSY_MS : undefined, own: path => ownChanges.covers(path) });
     watchBinding.current = binding;
     return () => { binding.dispose(); watchBinding.current = null; };
     // The binding is made again when the setting changes, so its busy interval follows it.

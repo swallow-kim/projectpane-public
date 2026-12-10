@@ -287,3 +287,57 @@ fn repaired_version_one_project_follows_the_upgrade_rule() {
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 }
+
+#[test]
+fn a_missing_session_opens_the_preset_or_initial_workspace_without_a_warning() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let legacy: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/projects/project-v1.json"
+    ))
+    .unwrap();
+    let (directory, service, preset) = fixture();
+    // Created without a workspace: no session until the first autosave.
+    let fresh = create(&service).project.id;
+    // A saved preset and no session.
+    let with_preset = create_with_preset(&service, preset.clone()).project.id;
+    // A project document written by 1.11.0 (version 1) that never got a session.
+    let written_by_1_11 = create_with_preset(&service, preset.clone()).project.id;
+    let path = document(&directory, &written_by_1_11, "project");
+    let mut value = read_json(&path);
+    value["schemaVersion"] = 1.into();
+    value.as_object_mut().unwrap().remove("color");
+    value["preset"] = legacy["preset"].clone();
+    write_json(&path, &value);
+    for (id, workspace) in [
+        (&fresh, Workspace::initial()),
+        (&with_preset, preset.clone()),
+        (&written_by_1_11, preset.clone()),
+    ] {
+        assert!(!document(&directory, id, "session").exists());
+        // Switching away and back asks for the session.
+        let loaded = load(&service, id, Source::Session).unwrap();
+        assert!(loaded.warnings.is_empty(), "{id}: {:?}", loaded.warnings);
+        assert!(!loaded.read_only, "{id}");
+        assert_eq!(loaded.source, Source::Preset, "{id}");
+        assert_eq!(loaded.session_revision, 0, "{id}");
+        if id != &written_by_1_11 {
+            assert_eq!(loaded.workspace, workspace, "{id}");
+        }
+        assert!(!document(&directory, id, "session").exists());
+    }
+}
+
+#[test]
+fn a_damaged_session_still_warns_and_blocks_saving() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let (directory, service, preset) = fixture();
+    let id = create_with_preset(&service, preset.clone()).project.id;
+    let path = document(&directory, &id, "session");
+    std::fs::write(&path, b"{ not a session").unwrap();
+    let loaded = load(&service, &id, Source::Session).unwrap();
+    assert!(loaded.read_only);
+    assert_eq!(loaded.source, Source::Preset);
+    assert_eq!(loaded.workspace, preset);
+    assert_eq!(loaded.warnings.len(), 1);
+    assert_eq!(loaded.warnings[0].code, "invalid_document");
+}

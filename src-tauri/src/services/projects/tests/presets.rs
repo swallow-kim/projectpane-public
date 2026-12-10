@@ -739,3 +739,144 @@ fn three_pane_workspace_with_a_right_tall_side_survives_preset_and_session() {
             .is_err()
     );
 }
+
+/// A project created with a working state, with both documents turned into
+/// version 1 on disk. Returns the id and the version 1 bytes of each.
+fn version_one_project(
+    directory: &tempfile::TempDir,
+    service: &ProjectService,
+    working: &Workspace,
+) -> (String, Vec<u8>, Vec<u8>) {
+    let legacy: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/projects/project-v1.json"
+    ))
+    .unwrap();
+    let id = service
+        .create(CreateRequest {
+            name: "legacy".into(),
+            root_path: "C:\\source".into(),
+            color: None,
+            workspace: Some(working.clone()),
+        })
+        .unwrap()
+        .project
+        .id;
+    let project_path = document(directory, &id, "project");
+    let session_path = document(directory, &id, "session");
+    let mut project = read_json(&project_path);
+    project["schemaVersion"] = 1.into();
+    project.as_object_mut().unwrap().remove("color");
+    project["preset"] = legacy["preset"].clone();
+    write_json(&project_path, &project);
+    let mut session = read_json(&session_path);
+    session["schemaVersion"] = 1.into();
+    session["workspace"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tallSide");
+    write_json(&session_path, &session);
+    let project = std::fs::read(&project_path).unwrap();
+    let session = std::fs::read(&session_path).unwrap();
+    (id, project, session)
+}
+fn version_one_copy(directory: &tempfile::TempDir, id: &str, kind: &str) -> std::path::PathBuf {
+    directory
+        .path()
+        .join("foundation/projects-v1")
+        .join(format!("{id}.{kind}.v1.json"))
+}
+
+#[test]
+fn the_first_rewrite_of_a_version_one_document_keeps_its_original_once() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let (directory, service, preset) = fixture();
+    let working = with_columns(&preset, 58.0);
+    let (id, project_v1, session_v1) = version_one_project(&directory, &service, &working);
+    let session_copy = version_one_copy(&directory, &id, "session");
+    let project_copy = version_one_copy(&directory, &id, "project");
+    // Reading copies nothing.
+    load(&service, &id, Source::Session).unwrap();
+    assert!(!session_copy.exists() && !project_copy.exists());
+
+    save_session(&service, &id, 0, 1, &working).unwrap();
+    assert_eq!(std::fs::read(&session_copy).unwrap(), session_v1);
+    assert!(!project_copy.exists());
+    assert_eq!(
+        read_json(&document(&directory, &id, "session"))["schemaVersion"],
+        2
+    );
+    // A second save writes over a version 2 document and leaves the copy alone.
+    save_session(&service, &id, 0, 2, &with_columns(&working, 61.0)).unwrap();
+    assert_eq!(std::fs::read(&session_copy).unwrap(), session_v1);
+
+    service
+        .rename(NameRequest {
+            project_id: id.clone(),
+            expected_revision: 0,
+            name: "current".into(),
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(&project_copy).unwrap(), project_v1);
+    service
+        .rename(NameRequest {
+            project_id: id.clone(),
+            expected_revision: 1,
+            name: "later".into(),
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(&project_copy).unwrap(), project_v1);
+
+    // The copies are not documents: listing and loading do not see them.
+    let catalog = service.list().unwrap();
+    assert!(catalog.warnings.is_empty());
+    assert_eq!(catalog.projects.len(), 1);
+    let opened = load(&service, &id, Source::Session).unwrap();
+    assert!(opened.warnings.is_empty());
+    assert!(!opened.read_only);
+    assert_eq!(opened.workspace, with_columns(&working, 61.0));
+}
+
+#[test]
+fn a_copy_that_exists_already_is_never_replaced() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let (directory, service, preset) = fixture();
+    let working = with_columns(&preset, 58.0);
+    let (id, _, _) = version_one_project(&directory, &service, &working);
+    let session_copy = version_one_copy(&directory, &id, "session");
+    std::fs::write(&session_copy, b"kept from before").unwrap();
+    save_session(&service, &id, 0, 1, &working).unwrap();
+    assert_eq!(std::fs::read(&session_copy).unwrap(), b"kept from before");
+}
+
+#[test]
+fn a_copy_that_cannot_be_written_stops_the_upgrade_and_keeps_the_original() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let (directory, service, preset) = fixture();
+    let working = with_columns(&preset, 58.0);
+    let (id, project_v1, session_v1) = version_one_project(&directory, &service, &working);
+    // Something that is not a file stands where each copy would go.
+    std::fs::create_dir(version_one_copy(&directory, &id, "session")).unwrap();
+    std::fs::create_dir(version_one_copy(&directory, &id, "project")).unwrap();
+    assert!(save_session(&service, &id, 0, 1, &working).is_err());
+    assert!(
+        service
+            .rename(NameRequest {
+                project_id: id.clone(),
+                expected_revision: 0,
+                name: "current".into(),
+            })
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read(document(&directory, &id, "session")).unwrap(),
+        session_v1
+    );
+    assert_eq!(
+        std::fs::read(document(&directory, &id, "project")).unwrap(),
+        project_v1
+    );
+    // The version 1 documents still open as before.
+    let opened = load(&service, &id, Source::Session).unwrap();
+    assert_eq!(opened.workspace, working);
+    assert!(opened.warnings.is_empty());
+}

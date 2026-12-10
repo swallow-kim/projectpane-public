@@ -6,6 +6,7 @@ import { IpcFault, toFaultCode } from '../../shared/fault';
 import { normalizeAbsolutePath, normalizeRelativePath } from '../../shared/projects-path';
 import { ProjectContractError } from '../../shared/projects-error';
 import { normalizeExplorerPath } from './native-drop';
+import { ownChanges } from './own-changes';
 import { operationPreviewSchema, operationReportSchema, operationSelectionSchema, operationSnapshotSchema, transferPreviewSchema, type FileActionDraft, type FileActionKind, type OperationPreview, type OperationSelection, type TransferMode } from '../../shared/operations';
 
 async function parsed<T>(command: string, args: Record<string, unknown>, schema: z.ZodType<T>): Promise<T> {
@@ -98,7 +99,9 @@ async function changeState(command: 'execute_operation' | 'cancel_operation', id
   if (result.id !== id) throw new IpcFault('protocol_error');
   return result;
 }
-export const executeFileAction = (id: string) => changeState('execute_operation', id);
+/** Runs a prepared operation; `folders` are the folders it changes, so their watch changes are the app's own. */
+export const executeFileAction = (id: string, folders: readonly (string | null | undefined)[] = []) =>
+  ownChanges.run('operation', folders, () => changeState('execute_operation', id), () => id);
 export const cancelFileAction = (id: string) => changeState('cancel_operation', id);
 export const discardFileAction = (id: string): Promise<void> => invoke('discard_operation', { request: { id } });
 export const loadFileActionReport = (id: string) => parsed('get_operation_report', { request: { id } }, operationReportSchema.nullable());

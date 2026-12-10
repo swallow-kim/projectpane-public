@@ -25,19 +25,18 @@ A new look, three-pane layouts, file name search inside a project and a side-by-
 - Icons are Fluent System Icons (MIT) instead of Lucide.
 - The developer-only synthetic 100,000-row tab is no longer part of the app.
 
-<!-- stage4-fixes: verify before release -->
 ### Fixed
 
-- Installing an update closes the app's parts in the intended order before the installer starts.
-- A pane no longer reports "Changes detected" for the app's own paste or delete.
-- The warning shown when a project's saved working state is missing has been corrected.
-- Test and build-check reliability fixes (no change to the app's behavior).
+- Installing an update after using the Windows menu no longer fails because the menu's helper process was still running; it is now closed with the other helpers before the installer starts.
+- Closing the app while an update is waiting no longer ends the Windows menu's helper and then keeps the app open anyway.
+- A pane no longer shows "Changes detected" for the app's own paste, delete, rename, new folder, move or archive in that folder. Changes from other programs are still shown.
+- Switching to a project that has no saved working state yet (a new project, or one made by 1.x) no longer shows the "could not restore or apply saved state" notice. A damaged working-state file still does.
 
 ### Upgrade notes
 
 - **Storage format 2.** Project files (`<id>.project.json`) and working-state files (`<id>.session.json`) under `projects-v1` in the data folder are written in format 2 from now on. 2.0.0 reads format 1 files and rewrites each one in format 2 the next time it is saved; a file that is not saved again stays in format 1. The project list (`manifest.json`), favorites and settings files keep their format.
 - **No downgrade.** 1.11.0 and earlier cannot read format 2 files and will not open projects saved by 2.0.0. Going back to 1.x is not supported.
-- **Backups.** No separate copy of your 1.x files is made. As in earlier versions, each save keeps the file it replaces as `<name>.json.bak` next to it, one generation only. Right after 2.0.0 first saves a project, its `.bak` therefore holds the 1.x version, but the next save of the same file replaces that `.bak` with a 2.0.0 version, and working state is saved often. To keep a copy you can return to, close 1.11.0 normally and copy the whole `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` folder before installing 2.0.0.
+- **Backups.** The first time 2.0.0 saves a format 1 project or working-state file, it first keeps the original as `<id>.project.v1.json` or `<id>.session.v1.json` next to it. That copy is made once and never replaced. If it cannot be written, the save is stopped and the original is left as it was. As before, each save also keeps the file it replaces as `<name>.json.bak`. The v1 copies only help if you go back by hand; to return to 1.x cleanly, close 1.11.0 and copy the whole `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` folder before installing 2.0.0.
 - **Presets from 1.x.** A 1.x project that was never saved, renamed or edited (revision 0) only had the preset that 1.x copied from the screen when it was made. 2.0.0 treats it as having no saved preset, so "Restore preset" stays unavailable until you save one. Its working state is not affected. Every other 1.x project keeps its preset.
 
 ## 1.11.0 — 2026-12-10

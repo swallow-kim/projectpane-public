@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { installProjects } from './p3-project-fixture';
 import { columnTitle } from './v2-ui-fixture';
+import { installPausedClock, runUntil } from './paused-clock';
 
 test('held refresh preserves rows, selection and geometry while stale actions are disabled', async ({ page }) => {
   await installOperations(page, 3); await page.goto('/');
@@ -68,15 +69,18 @@ type HeldCall = { command: string; args: { entryId?: string } };
 // Records every IPC call, answers activate_entry, and holds start_listing while
 // `holdRefresh` is set. A focus refresh restarts both panes, so keep every hold.
 async function holdRefreshes(page: Page, options: { clock?: boolean } = {}) {
-  if (options.clock) await page.clock.install();
+  // A clock stands still from the start; the page loads with time moved in small steps.
+  if (options.clock) await installPausedClock(page);
   await installOperations(page, 3); await page.goto('/');
   const pane = page.getByRole('region', { name: '패널 1', exact: true });
   const list = pane.getByRole('listbox');
+  const watchNotice = page.getByText('자동 갱신을 사용할 수 없습니다.', { exact: false });
+  if (options.clock) await runUntil(page, async () => await list.getByRole('option').count() === 3 && await list.getAttribute('aria-busy') === 'false' && await watchNotice.count() > 0);
   await expect(list.getByRole('option')).toHaveCount(3);
   await expect(list).toHaveAttribute('aria-busy', 'false');
   // The watch-unavailable notice moves the panes down; wait for it before any
   // test uses pointer coordinates.
-  await expect(page.getByText('자동 갱신을 사용할 수 없습니다.', { exact: false })).toBeVisible();
+  await expect(watchNotice).toBeVisible();
   await page.evaluate(() => {
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
     const previous = bridge.invoke;
@@ -366,7 +370,6 @@ test('cancelling the refresh drops a waiting menu item and says why', async ({ p
 
 test('the Opening status stays for 1.5 seconds after a quick launch and then clears', async ({ page }) => {
   const { list, pane } = await holdRefreshes(page, { clock: true });
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   await list.getByRole('option').nth(2).dblclick();
   const opening = pane.locator('footer').getByText('여는 중: 파일-2.txt', { exact: true });
   await expect(opening).toBeVisible();

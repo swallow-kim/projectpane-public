@@ -84,13 +84,11 @@ impl ProjectService {
                         loaded.source = Source::Session;
                     }
                 }
-                Ok(None) => {
-                    if request.source == Source::Session {
-                        loaded
-                            .warnings
-                            .push(warning("session_missing", &project.id));
-                    }
-                }
+                // No session is normal: a project created without a workspace has
+                // none until its first autosave, and 1.11.0 wrote none for a
+                // project it never saved. The preset or the initial workspace
+                // opens without a warning.
+                Ok(None) => {}
                 Err(error) => {
                     loaded.read_only = true;
                     loaded

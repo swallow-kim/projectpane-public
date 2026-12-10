@@ -17,7 +17,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -147,6 +147,8 @@ pub struct ShellHostClient {
     showing: Mutex<Option<ShowSlot>>,
     crashes: Arc<AtomicU8>,
     next_id: AtomicU64,
+    /// Set by `shutdown`: no host starts after it.
+    closed: AtomicBool,
     /// Sees each request line as it is queued for the host.
     #[cfg(test)]
     queued: Option<Queued>,
@@ -188,6 +190,7 @@ impl ShellHostClient {
             showing: Mutex::new(None),
             crashes: Arc::new(AtomicU8::new(0)),
             next_id: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
             #[cfg(test)]
             queued: None,
         }
@@ -316,6 +319,26 @@ impl ShellHostClient {
         }
     }
 
+    /// Ends the host for good and waits until its process has exited; no
+    /// request starts a host afterwards. For handing the app over to the
+    /// update installer, which cannot replace the helper executable while a
+    /// host still runs it.
+    pub async fn shutdown(&self) -> Result<(), Fault> {
+        self.closed.store(true, Ordering::SeqCst);
+        let Some(host) = self.host.lock().await.take() else {
+            return Ok(());
+        };
+        host.end(false);
+        let child = lock(&host.child).take();
+        if let Some(mut child) = child {
+            child
+                .wait()
+                .await
+                .map_err(|_| Fault::new(FaultCode::WorkerUnavailable))?;
+        }
+        Ok(())
+    }
+
     /// Sends `Cancel` for the `show` in flight, if any. A `show` that has not
     /// sent its request yet returns `Ok(false)` without showing.
     pub fn cancel(&self) {
@@ -404,6 +427,9 @@ impl ShellHostClient {
     /// says no `Ready` within `READY_TIMEOUT` counts as an abnormal exit.
     async fn host(&self) -> Result<Arc<Host>, Fault> {
         let mut slot = self.host.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(Fault::new(FaultCode::WorkerUnavailable));
+        }
         if let Some(host) = slot.as_ref().filter(|host| !host.is_dead()) {
             return Ok(Arc::clone(host));
         }

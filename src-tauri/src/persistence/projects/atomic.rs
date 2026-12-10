@@ -68,6 +68,25 @@ pub(super) fn write_json(
     replace_bytes(path, bytes)
 }
 
+/// Writes `bytes` to `path` durably unless a file is already there, which is
+/// never replaced. Anything else at `path` is an error. Caller holds the
+/// catalog lock.
+pub(super) fn write_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() > MAX_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "document_size"));
+    }
+    check(path)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "version_one_copy_blocked",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => replace_bytes(path, bytes),
+        Err(error) => Err(error),
+    }
+}
+
 fn replace_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp_path = prepare_bytes(path, bytes)?;
     check(path)?;

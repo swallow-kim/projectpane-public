@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { installPausedClock, runUntil } from './paused-clock';
 
 type MenuResult = 'accepted' | 'cancelled' | 'failed';
 
@@ -9,7 +10,9 @@ const stored = (page: Page, key: string) => page.evaluate(key => localStorage.ge
 
 // Answers warm_shell_menu (counting calls) and the Windows menu export with `menu`.
 async function setup(page: Page, preferences: Record<string, boolean>, options: { clock?: boolean; menu?: MenuResult } = {}) {
-  if (options.clock) await page.clock.install();
+  // With a clock, time stands still from the first script on and moves only when the test moves it: the 3 s
+  // warm-up timer starts with the first listing and must not run while the page loads.
+  if (options.clock) await installPausedClock(page);
   await installOperations(page, 3);
   await page.addInitScript(({ preferences, menu }) => {
     for (const [key, value] of Object.entries(preferences)) localStorage.setItem(`projectpane.pref.${key}`, JSON.stringify(value));
@@ -27,16 +30,18 @@ async function setup(page: Page, preferences: Record<string, boolean>, options: 
     };
   }, { preferences, menu: options.menu ?? 'accepted' });
   await page.goto('/');
+  if (options.clock) {
+    // Steps small enough that loading never comes near the warm-up time.
+    await runUntil(page, async () => await list(page).getByRole('option').count() === 3);
+  }
   await expect(list(page).getByRole('option')).toHaveCount(3);
   // Ready without a click: the warm-up timer counts from the last input.
   await expect(page.getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
 }
 
-const pauseNow = async (page: Page) => page.clock.pauseAt(await page.evaluate(() => Date.now() + 50));
 
 test('warms the Windows menu once, 3 s after the last input, for someone who has used it', async ({ page }) => {
   await setup(page, { shellMenuUsed: true }, { clock: true });
-  await pauseNow(page);
   await list(page).getByRole('option').first().click();
   await page.clock.runFor(2900);
   expect(await warmCalls(page)).toBe(0);
@@ -52,7 +57,6 @@ test('warms the Windows menu once, 3 s after the last input, for someone who has
 
 test('never warms the Windows menu for someone who has not used it', async ({ page }) => {
   await setup(page, { shellMenuUsed: false }, { clock: true });
-  await pauseNow(page);
   await page.clock.runFor(10_000);
   expect(await warmCalls(page)).toBe(0);
 });

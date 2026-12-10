@@ -8,6 +8,10 @@ import { fileActionText, type FileActionDraft, type OperationPreview } from '../
 import { discardFileAction, executeFileAction, operationError, prepareFileAction, listArchiveTools, launchArchiveTool, type ArchiveTool } from './operation-client';
 import { FavoriteDestination } from '../favorites/FavoritesDialog';
 import { joinRenameName, splitRenameName, validRenameName } from './rename-name';
+import { parentFolder } from './own-changes';
+
+/** The folders an operation changes: the pane's folder, the destination and the folder that holds it. */
+const changedFolders = (draft: FileActionDraft, preview: OperationPreview) => [draft.root, preview.destination, preview.destination ? parentFolder(preview.destination) : null];
 
 export function FileActionDialog({ draft: initialDraft, projectId, close, submitted }: { readonly draft: FileActionDraft; readonly projectId: string | null; readonly close: () => void; readonly submitted: (draft: FileActionDraft) => void }) {
   useLanguage();
@@ -77,7 +81,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
       prepared.current = result.id;
       if (archive || (rename && !extensionChanged)) {
         sending.current = true;
-        await executeFileAction(result.id);
+        await executeFileAction(result.id, changedFolders(draft, result));
         prepared.current = null; submitted(draft); close();
       } else setPreview(result);
     } catch (error) {
@@ -99,7 +103,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
     if (!preview || busy) return;
     setBusy(true); setError(null); sending.current = true;
     try {
-      await executeFileAction(preview.id);
+      await executeFileAction(preview.id, changedFolders(draft, preview));
       prepared.current = null; submitted(draft); close();
     } catch (error) { setError(() => operationError(error)); }
     finally { sending.current = false; setBusy(false); }

@@ -55,7 +55,7 @@ export function DeleteDialog({ draft, mode, projectId, close, submitted }: {
     sending.current = true; setWorking(true); setError(null);
     let release = false;
     try {
-      const job = await beginDeleteJob(captureId, mode, projectId);
+      const job = await beginDeleteJob(captureId, mode, projectId, [draft.root]);
       release = true;
       if (job.rootsTotal !== summary.count) throw new IpcFault('protocol_error');
       submitted(); close();

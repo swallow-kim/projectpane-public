@@ -69,13 +69,18 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
       const project = projects.get(id);
       return project && { ...project, hasPreset: presets.has(id) };
     };
+    // As the backend: no session file is normal and opens the preset or the initial workspace without a warning.
+    // Opt-in damaged sessions: a spec sets window.p3SessionFaults = { [projectId]: code } before loading; such a
+    // session is not used, the project opens read-only from its preset and the load warns with that code.
     const load = (id: string, source = 'session') => {
-      const stored = sessions.get(id), session = source === 'session' ? stored : undefined;
+      const fault = (Reflect.get(window, 'p3SessionFaults') as Record<string, string> | undefined)?.[id];
+      const stored = fault ? undefined : sessions.get(id), session = source === 'session' ? stored : undefined;
       if (!projects.has(id)) throw { code: 'not_found' };
       if (source === 'preset' && !presets.has(id)) throw { code: 'no_preset' };
       lastProjectId = id; persistSessions();
+      const warnings = [...(readOnly && id === 'alpha' ? [{ code: 'recovered_workspace', projectId: id }] : []), ...(fault ? [{ code: fault, projectId: id }] : [])];
       return { project: metadata(id), workspace: session ? session.workspace : presets.get(id) ?? initial(),
-        sessionRevision: stored?.revision ?? 0, source: session ? 'session' : 'preset', readOnly: readOnly && id === 'alpha', warnings: readOnly && id === 'alpha' ? [{ code: 'recovered_workspace', projectId: id }] : [] };
+        sessionRevision: stored?.revision ?? 0, source: session ? 'session' : 'preset', readOnly: (readOnly && id === 'alpha') || fault !== undefined, warnings };
     };
     Object.assign(window, { isTauri: true, p3Calls: calls, p3Sessions: sessions, p3Emit: emit, p3Close: () => emit('projectpane-close-requested', { attempt: ++closeAttempt, timeoutMs: 2500 }),
       p3OperationClose: (closeState: string) => { operationClose = closeState; emit('projectpane-operation-close', { closeState }); },

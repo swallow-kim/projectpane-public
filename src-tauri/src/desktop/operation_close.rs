@@ -59,10 +59,31 @@ fn finish(app: &AppHandle) {
 /// How long closing waits for a Windows menu request before ending the host.
 const SHELL_HOST_END_AFTER: Duration = Duration::from_secs(5);
 
-/// Whether the close wait ends the Windows menu host now: once, after the wait
-/// has lasted `SHELL_HOST_END_AFTER`.
-fn should_end_shell_host(waited: Duration, ended: bool) -> bool {
-    !ended && waited >= SHELL_HOST_END_AFTER
+/// What the close wait for a Windows menu request does on one pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuWaitStep {
+    /// Keep waiting.
+    Wait,
+    /// End the Windows menu host, once, so the request returns and closing goes on.
+    EndHost,
+    /// An update was waiting to install: give it up as busy and keep the app
+    /// open. The host is not ended, since the close no longer goes on.
+    GiveUpUpdate,
+}
+
+/// The update give-up is checked before ending the host: both are due at
+/// `SHELL_HOST_END_AFTER`, and ending the host for a close that the give-up
+/// then cancels would take the user's menu away for nothing.
+fn menu_wait_step(waited: Duration, host_ended: bool, update_pending: bool) -> MenuWaitStep {
+    if waited < SHELL_HOST_END_AFTER {
+        MenuWaitStep::Wait
+    } else if update_pending {
+        MenuWaitStep::GiveUpUpdate
+    } else if !host_ended {
+        MenuWaitStep::EndHost
+    } else {
+        MenuWaitStep::Wait
+    }
 }
 
 pub fn request_close(app: &AppHandle) {
@@ -95,23 +116,26 @@ pub fn request_close(app: &AppHandle) {
                 // Again for a menu whose request reached the host after the
                 // first cancel; the host ignores a cancel with nothing showing.
                 state.shell_host.cancel();
-                if should_end_shell_host(started.elapsed(), host_ended) {
-                    // A host that does not answer would hold the menu lease
-                    // and this close forever; the request returns once it ends.
-                    host_ended = true;
-                    state.shell_host.end_host().await;
-                }
-                if super::updates::pending(&app) && started.elapsed() >= Duration::from_secs(5) {
-                    super::updates::fail_pending(&app, "shell_menu_busy");
-                    state.closing.store(false, Ordering::Release);
-                    let _ = app.emit_to(
-                        "main",
-                        "projectpane-operation-close",
-                        CloseNotice {
-                            close_state: OperationCloseState::Blocked,
-                        },
-                    );
-                    return;
+                match menu_wait_step(started.elapsed(), host_ended, super::updates::pending(&app)) {
+                    MenuWaitStep::Wait => {}
+                    MenuWaitStep::EndHost => {
+                        // A host that does not answer would hold the menu lease
+                        // and this close forever; the request returns once it ends.
+                        host_ended = true;
+                        state.shell_host.end_host().await;
+                    }
+                    MenuWaitStep::GiveUpUpdate => {
+                        super::updates::fail_pending(&app, "shell_menu_busy");
+                        state.closing.store(false, Ordering::Release);
+                        let _ = app.emit_to(
+                            "main",
+                            "projectpane-operation-close",
+                            CloseNotice {
+                                close_state: OperationCloseState::Blocked,
+                            },
+                        );
+                        return;
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
@@ -310,9 +334,31 @@ mod shell_host_end_tests {
 
     #[test]
     fn the_host_is_ended_once_after_5s_of_waiting() {
-        assert!(!should_end_shell_host(Duration::from_millis(4_999), false));
-        assert!(should_end_shell_host(Duration::from_secs(5), false));
-        assert!(should_end_shell_host(Duration::from_secs(9), false));
-        assert!(!should_end_shell_host(Duration::from_secs(9), true));
+        let step = |waited, ended| menu_wait_step(waited, ended, false);
+        assert_eq!(
+            step(Duration::from_millis(4_999), false),
+            MenuWaitStep::Wait
+        );
+        assert_eq!(step(Duration::from_secs(5), false), MenuWaitStep::EndHost);
+        assert_eq!(step(Duration::from_secs(9), false), MenuWaitStep::EndHost);
+        assert_eq!(step(Duration::from_secs(9), true), MenuWaitStep::Wait);
+    }
+
+    #[test]
+    fn a_pending_update_is_given_up_before_the_host_is_ended() {
+        // Both are due at 5 s. The give-up keeps the app open, so the host
+        // (and the menu the user is looking at) must not be ended first.
+        assert_eq!(
+            menu_wait_step(Duration::from_millis(4_999), false, true),
+            MenuWaitStep::Wait
+        );
+        assert_eq!(
+            menu_wait_step(Duration::from_secs(5), false, true),
+            MenuWaitStep::GiveUpUpdate
+        );
+        assert_eq!(
+            menu_wait_step(Duration::from_secs(5), true, true),
+            MenuWaitStep::GiveUpUpdate
+        );
     }
 }

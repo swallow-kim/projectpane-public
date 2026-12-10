@@ -440,3 +440,41 @@ it('a busy answer that arrives after watching was disabled neither re-arms nor m
   enabled = false; await vi.advanceTimersByTimeAsync(6000);
   expect(refreshFiles).not.toHaveBeenCalled(); expect(watchStatus).not.toHaveBeenCalledWith('a', false, true); binding.dispose();
 });
+
+// Two panes in push mode: pane 0 shows the folder an operation of the app changes, pane 1 another folder.
+function ownFixture(own: (path: string) => boolean) {
+  const targets: WatchTarget[] = [{ key: 'a', path: 'C:\\a', ready: true }, { key: 'b', path: 'C:\\b', ready: true }];
+  const panes = targets.map(target => ({ watchTarget: () => target, refreshFiles: vi.fn(), watchStatus: vi.fn() }));
+  const handlers = new Map<string, () => void>();
+  let changed = 0;
+  const binding = bindWatchRefresh(() => panes, () => true, () => true, async () => { const mask = changed; changed = 0; return { changed: mask, unavailable: 0 }; },
+    vi.fn(), { mode: 'push', listen: async (event, handler) => { handlers.set(event, handler); return () => {}; }, own });
+  return { binding, panes, change: (mask: number) => { changed = mask; handlers.get('projectpane-watch')?.(); } };
+}
+
+it("an own operation's change is read as usual without a change notice, while another folder's change still shows one", async () => {
+  const owned = new Set(['C:\\a']);
+  const f = ownFixture(path => owned.has(path)); await settle();
+  // Both folders change at the same moment: pane 0 by the app's copy, pane 1 by another program.
+  f.change(0b11); await settle();
+  expect(dirtyReports(f.panes[0]!.watchStatus)).toBe(0);
+  expect(f.panes[1]!.watchStatus).toHaveBeenLastCalledWith('b', false, true);
+  // Both are still read once the change is quiet, so the list shows whatever else changed there.
+  await vi.advanceTimersByTimeAsync(WATCH_QUIET_MS);
+  expect(f.panes[0]!.refreshFiles).toHaveBeenCalledTimes(1);
+  expect(f.panes[1]!.refreshFiles).toHaveBeenCalledTimes(1);
+  // Once the operation is no longer the app's own, a change in its folder shows the notice again.
+  owned.clear();
+  f.change(0b01); await settle();
+  expect(f.panes[0]!.watchStatus).toHaveBeenLastCalledWith('a', false, true);
+  f.binding.dispose();
+});
+
+it("an own operation's change found busy is retried without a change notice", async () => {
+  const f = ownFixture(path => path === 'C:\\a'); await settle();
+  f.panes[0]!.refreshFiles.mockReturnValue('busy');
+  f.change(0b01); await vi.advanceTimersByTimeAsync(WATCH_QUIET_MS);
+  expect(f.panes[0]!.refreshFiles).toHaveBeenCalledTimes(1);
+  expect(dirtyReports(f.panes[0]!.watchStatus)).toBe(0);
+  f.binding.dispose();
+});

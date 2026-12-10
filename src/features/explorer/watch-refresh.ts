@@ -19,7 +19,10 @@ export const WATCH_QUIET_MS = 500;
 export const WATCH_SAFETY_MS = PUSH_SAFETY_MS;
 export type WatchRefreshOptions = { readonly mode: 'poll' | 'push'; readonly listen?: PushListen;
   /** A changed pane is read at least this often while it keeps changing; WATCH_BUSY_REFRESH_MS when absent. */
-  readonly busyRefreshMs?: number };
+  readonly busyRefreshMs?: number;
+  /** Whether a change in this folder now is the app's own (an operation of the app changes it): the pane is read
+   * as usual, but shows no change notice. */
+  readonly own?: (path: string) => boolean };
 
 // One request and at most four pending invalidations; no event/filename queue.
 // A change bit only marks a pane as changed. The pane is read after one quiet poll,
@@ -48,6 +51,7 @@ export function bindWatchRefresh(
   const push = listen !== undefined;
   const custom = options?.busyRefreshMs !== undefined;
   const busyMs = options?.busyRefreshMs ?? WATCH_BUSY_REFRESH_MS;
+  const own = options?.own ?? (() => false);
   let disposed = false;
   // Push mode: a failure ends the binding.
   let halted = false;
@@ -105,7 +109,8 @@ export function bindWatchRefresh(
         const now = Date.now();
         lastRead.set(index, now);
         pending.set(index, { key, markedAt: now, changedAt: now, admission: false, retry: true });
-        panes()[index]?.watchStatus?.(key, false, true);
+        const path = capture()[index]?.path;
+        panes()[index]?.watchStatus?.(key, false, path === undefined || !own(path));
         // Push mode wakes up for the retry; poll mode is already ticking.
         if (push && unlisten && !running) { clearTimeout(timer); timer = setTimeout(check, quietDelay(now)); }
       }
@@ -158,7 +163,7 @@ export function bindWatchRefresh(
       const current = capture();
       const now = Date.now();
       const bit = new Set<number>();
-      const available: { readonly index: number; readonly key: string }[] = [];
+      const available: { readonly index: number; readonly key: string; readonly path: string }[] = [];
       // A folder that left the request is admitted again when it returns.
       if (update) for (const index of reported.keys()) if (!before[index]) reported.delete(index);
       if (update) slots.forEach(({ target, index }, slot) => {
@@ -177,13 +182,14 @@ export function bindWatchRefresh(
           if (admission || !entry || entry.key !== target.key || entry.admission) pending.set(index, { key: target.key, markedAt, changedAt: now, admission });
           else entry.changedAt = now;
         }
-        available.push({ index, key: target.key });
+        available.push({ index, key: target.key, path: target.path });
       });
       settle(current, now, update !== null, bit);
-      // Reported after the reads, so a pane read at once never shows a change notice.
-      for (const { index, key } of available) {
+      // Reported after the reads, so a pane read at once never shows a change notice; nor does one the app's
+      // own operation changed, which is still read as usual.
+      for (const { index, key, path } of available) {
         const entry = pending.get(index);
-        panes()[index]?.watchStatus?.(key, false, entry !== undefined && !entry.admission);
+        panes()[index]?.watchStatus?.(key, false, entry !== undefined && !entry.admission && !own(path));
       }
     } catch {
       if (!disposed && !halted) { failed(); if (push) halt(); }

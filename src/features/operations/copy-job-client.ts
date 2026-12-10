@@ -6,6 +6,7 @@ import { IpcFault } from '../../shared/fault';
 import { operationCountsSchema, type OperationSelection } from '../../shared/operations';
 import { normalizeAbsolutePath, normalizeRelativePath } from '../../shared/projects-path';
 import { normalizeExplorerPath } from './native-drop';
+import { ownChanges } from './own-changes';
 
 const token = z.string().regex(/^[A-Za-z0-9-]{1,80}$/);
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -87,11 +88,12 @@ export async function beginCopyJob(captureId: string, destination: string, proje
       normalizeAbsolutePath(`${destination}\\${name}`);
     }
   } catch { throw new IpcFault('invalid_path'); }
-  return call('begin_copy_job', { captureId, destination, projectId, conflictPolicy: skipExisting ? 'skip' : 'fail', ...(name !== undefined ? { name } : {}) }, copyJobSchema);
+  // The destination is the folder this job changes: its watch changes are the app's own.
+  return ownChanges.run('job', [destination], () => call('begin_copy_job', { captureId, destination, projectId, conflictPolicy: skipExisting ? 'skip' : 'fail', ...(name !== undefined ? { name } : {}) }, copyJobSchema), job => job.id);
 }
-/** Starts a recycle or permanent delete of a sealed capture's items. */
-export async function beginDeleteJob(captureId: string, mode: DeleteMode, projectId: string | null): Promise<CopyJob> {
-  const job = await call('begin_delete_job', { captureId, mode, projectId }, copyJobSchema);
+/** Starts a recycle or permanent delete of a sealed capture's items; `folders` are the folders that hold them. */
+export async function beginDeleteJob(captureId: string, mode: DeleteMode, projectId: string | null, folders: readonly string[] = []): Promise<CopyJob> {
+  const job = await ownChanges.run('job', folders, () => call('begin_delete_job', { captureId, mode, projectId }, copyJobSchema), started => started.id);
   if (job.kind !== (mode === 'recycle' ? 'recycle' : 'delete') || job.projectId !== projectId) throw new IpcFault('protocol_error');
   return job;
 }
