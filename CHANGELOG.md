@@ -1,5 +1,15 @@
 # 변경 내역
 
+## 1.11.0 — 2026-12-10
+
+- The Windows menu (Shift+right-click, Ctrl+Shift+F10 and "Windows menu") is now built and shown by a separate helper process (`projectpane-read-worker.exe --shell-menu`) instead of a thread inside the app. If a Windows shell extension crashes or hangs while the menu is being built, the app keeps running and shows a message; the next time the menu is opened a fresh helper starts. Extension DLLs and their memory are loaded in the helper, not in the app (the helper held about 33 MB of private memory after its first menu build in a measurement outside the installed app).
+- The helper starts the first time it is needed (warm-up or the first Windows menu) and stays until the app closes. After 3 abnormal helper exits in one run, warm-up and prebuild are skipped, but a Windows menu you open is still tried with a new helper.
+- If building the menu takes longer than 10 seconds, the helper is ended and a message is shown; there is no time limit while you are choosing an item.
+- If the app is not the foreground window when the menu is ready (for example you clicked another app), the menu is not shown. Before, this was reported as busy.
+- A new phase, "invoking", is reported while the chosen command is handed to the extension; it adds no new text on screen.
+- New messages: the helper exited, an extension is unresponsive, extensions failed repeatedly in this run (use the app menu), and a command was interrupted (the app still asks you to check whether the command ran).
+- Shift+right-click, the "preparing" indicator, warm-up and the optional prebuild setting behave as before. No settings changed and no new dependencies were added. The helper is per-monitor DPI aware, set when it starts.
+
 ## 1.10.0 — 2026-12-10
 
 - New setting "Apply folder changes item by item (experimental, local drives only)", off by default. When it is on and a pane shows a local folder that keeps changing, the pane applies only the created, renamed, removed and resized items to the list instead of reading the whole folder again. Selection, focus and scroll position are kept, and a change shows in about 1 second while the pane is syncing. Turning the setting on does not re-read open folders: a list that is already open applies changes item by item after its next full read, so the first change after turning it on is read in full once.

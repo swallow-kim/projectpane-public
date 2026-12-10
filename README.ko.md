@@ -4,7 +4,7 @@
 
 Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝트별 폴더와 화면 구성을 저장하고 여러 폴더에서 기본 파일 작업을 수행합니다.
 
-현재 버전은 **1.10.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 2026-12-10 게시한 [1.10.0 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.10.0)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
+현재 소스 버전은 **1.11.0**이며 공개 소스 저장소는 [swallow-kim/projectpane-public](https://github.com/swallow-kim/projectpane-public)입니다. Windows x64 설치 파일과 SHA256은 1.11.0 릴리스를 게시하기 전까지 2026-12-10 게시한 [1.10.0 릴리스](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.10.0)에서 제공합니다. 서명·최종 패키지·공개 다운로드와 업데이트 feed를 검증했습니다. 기존 비공개 개발 이력·시험 원본은 포함하지 않습니다.
 
 ## 기능
 
@@ -19,6 +19,12 @@ Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝�
 - 업데이트 버튼과 시작 후 하루 한 번 확인. 설치형은 사용자 선택으로 다운로드·서명 검증·설치·재시작하며, ZIP은 다운로드 안내만 제공합니다.
 
 자세한 동작과 단축키는 [사용·복구 안내](docs/user-guide.md), 기능별 변경은 [변경 내역](CHANGELOG.md)을 참고하세요.
+
+## 1.11.0 Windows 메뉴를 도우미 프로세스에서 열기
+
+Shift+우클릭, Ctrl+Shift+F10, **Windows 메뉴 (시험)**로 여는 Windows 메뉴를 이제 앱 안의 스레드가 아니라 별도 도우미 프로세스가 만들고 보여 줍니다. 메뉴를 만드는 중에 Windows 셸 확장이 종료되거나 멈춰도 앱은 계속 동작하고 안내가 표시되며, 메뉴를 다시 열면 새 도우미가 시작됩니다. 셸 확장 DLL과 그 메모리는 앱이 아니라 도우미에 올라갑니다. 도우미는 처음 필요할 때 시작해 앱이 끝날 때까지 남아 있고, 메뉴를 만드는 시간은 10초로 제한되며 항목을 고르는 시간에는 제한이 없습니다. 메뉴가 준비된 때 ProjectPane이 맨 앞 창이 아니면 메뉴를 띄우지 않습니다. Shift+우클릭, "준비 중" 안내, 예열, 미리 만들기 설정은 이전과 같고 설정은 바뀐 것이 없습니다.
+
+[1.11.0 검증 기록](docs/release-1.11.0-validation.md)(자동 검사와 로컬 패키지 점검을 포함하며 데스크톱 점검은 하지 않음으로 적혀 있습니다).
 
 ## 1.10.0 폴더 변경을 바뀐 항목만 반영 (실험 기능)
 
@@ -143,6 +149,6 @@ Windows 산출 경로는 src-tauri/target/release/bundle/nsis/입니다. 빌드�
 - [사용·복구 안내](docs/user-guide.md)
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
-- [의존성 목록](docs/dependency-licenses-1.10.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
+- [의존성 목록](docs/dependency-licenses-1.11.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
 ProjectPane 소유 코드·문서는 MIT입니다. 제3자 코드·아이콘·SDK·설치 도구에는 각각의 원래 조건이 적용됩니다.

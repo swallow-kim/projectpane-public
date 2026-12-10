@@ -157,6 +157,21 @@ Ctrl+클릭은 선택을 추가/해제하고 Shift+클릭은 기준 항목부터
 - **변경 알림:** 창이 감시 중인 폴더의 변경, 파일 작업 진행, 복사·삭제 작업 목록의 변경을 타이머로 묻지 않고, 앱 본체가 바뀔 때 창에 알려 줍니다. 파일 작업이 진행되는 동안 진행 상황은 초당 최대 4번 전달되며, 바뀐 것이 없으면 창을 깨우지 않습니다. 안전장치로 창이 30초마다 한 번 확인합니다. 화면이 갱신되는 규칙(변경 후 잠시 기다렸다 한 번 읽기 등)은 "1.7.0 메뉴·설정·탐색 기록" 절과 같습니다. 스크롤 위치는 스크롤이 멈춘 뒤 150ms에 저장하며, 폴더·탭·프로젝트를 떠날 때는 바로 저장합니다.
 - **ZIP:** ADS를 저장할 수 없는 대상(WSL 폴더, FAT32·exFAT 드라이브 등)의 처리는 아래 "ZIP 압축·해제" 절에 있습니다.
 
+## 1.11.0 Windows 메뉴를 별도 프로세스에서 열기
+
+- **무엇이 바뀌었나:** Shift+우클릭, Ctrl+Shift+F10, **Windows 메뉴 (시험)**로 여는 Windows 메뉴를 앱 안의 스레드가 아니라 별도 도우미 프로세스(`projectpane-read-worker.exe --shell-menu`)가 만들고 보여 줍니다. 압축·클라우드 프로그램 등이 넣은 셸 확장 DLL과 그 메모리는 앱이 아니라 도우미에 올라갑니다. 첫 메뉴를 만든 뒤 도우미가 쓰는 전용 메모리는 약 33MB로 측정했으며, 설치한 앱에서 측정한 값은 아닙니다. Shift+우클릭, "Windows 메뉴 준비 중…" 안내, 예열, **앱 메뉴를 열 때 Windows 메뉴를 미리 준비** 설정은 이전과 같고 설정은 바뀐 것이 없습니다.
+- **시작과 종료:** 도우미는 처음 필요할 때(예열 또는 첫 Windows 메뉴) 시작하고 앱이 끝날 때까지 남아 있습니다. 한 번 실행하는 동안 도우미가 비정상으로 3번 끝나면 그 실행에서는 예열과 미리 만들기를 건너뜁니다. 그래도 직접 연 Windows 메뉴는 새 도우미로 다시 시도합니다.
+- **확장이 오류를 내거나 멈출 때:** 메뉴를 만드는 중에 셸 확장이 종료되거나 멈춰도 앱은 계속 동작하고 안내가 표시되며, 메뉴를 다시 열면 새 도우미가 시작됩니다. 안내는 다음 중 하나입니다.
+  - "Windows 메뉴를 열지 못했습니다. 설치된 Windows 확장이 오류를 냈습니다. 다시 열면 새로 시작합니다."
+  - "Windows 확장이 응답하지 않아 Windows 메뉴를 닫았습니다. 다시 열면 새로 시작합니다."
+  - "Windows 메뉴를 열지 못했습니다. 이번 실행에서 Windows 확장이 여러 번 오류를 냈습니다. 앱 메뉴를 사용하세요."
+  - "Windows 메뉴 명령을 처리하는 중 Windows 확장이 종료되었습니다." 이 경우에도 앱은 명령이 실행됐는지 확인하라고 안내합니다.
+- **시간 제한:** 메뉴를 만드는 데 10초가 넘게 걸리면 도우미를 끝내고 안내를 표시합니다. 메뉴가 떠 있는 동안 항목을 고르는 시간에는 제한이 없습니다.
+- **다른 앱을 눌렀을 때:** 메뉴가 준비된 때 ProjectPane이 맨 앞 창이 아니면(예: 다른 앱을 눌렀을 때) 메뉴를 띄우지 않습니다. 이전에는 이 경우를 "진행 중"으로 안내했습니다.
+- **명령 실행 단계:** 고른 명령을 확장에 넘기는 동안 앱은 새 단계 "명령 실행 중"으로 표시되며, 화면에 새로 나타나는 글자는 없습니다.
+
+English summary: The Windows menu (Shift+right-click, Ctrl+Shift+F10, "Windows menu") is now built and shown by a separate helper process (`projectpane-read-worker.exe --shell-menu`) instead of a thread in the app, so Windows shell extension DLLs and their memory are loaded in the helper. If an extension crashes or hangs while the menu is being built, the app keeps running and shows one of the messages above (in English: the extension failed, stopped responding, failed repeatedly in this run so use the app menu, or ended while the command was being handled, in which case the app still asks you to check whether the command ran); opening the menu again starts a fresh helper. The helper starts when it is first needed and stays until the app closes; after 3 abnormal exits in one run, warm-up and prebuild are skipped, but a menu you open is still tried with a new helper. Building the menu may take at most 10 seconds, with no limit while you choose. If the app is not the foreground window when the menu is ready, the menu is not shown. No settings changed.
+
 ## 1.10.0 폴더 변경을 바뀐 항목만 반영 (실험 기능)
 
 - **설정:** **설정**의 **폴더 변경을 바뀐 항목만 반영 (실험 기능, 로컬 드라이브만)** (영어: "Apply folder changes item by item (experimental, local drives only)")을 켭니다. 기본은 꺼짐이며 끄면 1.9.0과 같게 동작합니다. 켜는 순간 열려 있던 목록을 다시 읽지는 않습니다. 이미 열려 있던 목록은 다음에 폴더 전체를 읽은 뒤부터 변경을 항목별로 반영하므로, 켠 뒤 첫 변경은 한 번 전체를 읽어서 보입니다.

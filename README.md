@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current version is **1.10.0**. Download the Windows x64 installer and SHA256 checksums from the [1.10.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.10.0), published on December 10, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current source version is **1.11.0**. Until the 1.11.0 release is published, download the Windows x64 installer and SHA256 checksums from the [1.10.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.10.0), published on December 10, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
@@ -20,6 +20,12 @@ The current version is **1.10.0**. Download the Windows x64 installer and SHA256
 - Korean and English interface options, switchable immediately from the header with a saved preference.
 
 See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts, and the [changelog](CHANGELOG.md) for version history. Most detailed guides are currently in Korean; the English README summarizes the main behavior and limitations.
+
+## 1.11.0: the Windows menu runs in a helper process
+
+The Windows menu (Shift+right-click, Ctrl+Shift+F10, "Windows menu") is now built and shown by a separate helper process instead of a thread inside the app. If a Windows shell extension crashes or hangs while the menu is being built, the app keeps running and shows a message, and opening the menu again starts a fresh helper. Extension DLLs and their memory are loaded in the helper, not in the app. The helper starts when it is first needed and stays until the app closes; building the menu is limited to 10 seconds, with no limit while you choose an item. If the app is not the foreground window when the menu is ready, the menu is not shown. Shift+right-click, the "preparing" indicator, warm-up and the prebuild setting behave as before, and no settings changed.
+
+[1.11.0 validation record](docs/release-1.11.0-validation.md) (automated checks and a local package check; the desktop checks are listed there as not done).
 
 ## 1.10.0: folder changes item by item (experimental)
 
@@ -144,6 +150,6 @@ Creating a signed installer with `npm run desktop:build` requires a separately s
 - [User and recovery guide](docs/user-guide.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-1.10.0.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-1.11.0.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons, SDKs and installer tools retain their respective licenses.
