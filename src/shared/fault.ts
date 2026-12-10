@@ -1,7 +1,7 @@
 import { t } from './i18n';
 import { z } from 'zod';
 
-export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed'] as const;
+export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted'] as const;
 export const nativeFaultSchema = z.strictObject({ code: z.enum(nativeFaultCodes) });
 export type FaultCode = typeof nativeFaultCodes[number] | 'ipc_error';
 
@@ -27,6 +27,10 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   no_association: t("이 파일 형식에 연결된 프로그램이 없습니다.", "No app is associated with this file type."),
   launch_cancelled: t("실행을 취소했습니다.", "The launch was cancelled."),
   launch_failed: t("파일을 열지 못했습니다.", "The file could not be opened."),
+  shell_host_exited: t('Windows 메뉴를 열지 못했습니다. 설치된 Windows 확장이 오류를 냈습니다. 다시 열면 새로 시작합니다.', 'The Windows menu could not be opened. An installed Windows extension failed. Open it again to start it afresh.'),
+  shell_host_unresponsive: t('Windows 확장이 응답하지 않아 Windows 메뉴를 닫았습니다. 다시 열면 새로 시작합니다.', 'A Windows extension stopped responding, so the Windows menu was closed. Open it again to start it afresh.'),
+  shell_host_exits_repeatedly: t('Windows 메뉴를 열지 못했습니다. 이번 실행에서 Windows 확장이 여러 번 오류를 냈습니다. 앱 메뉴를 사용하세요.', 'The Windows menu could not be opened. Windows extensions failed several times in this session. Use the app menu.'),
+  shell_command_interrupted: t('Windows 메뉴 명령을 처리하는 중 Windows 확장이 종료되었습니다.', 'A Windows extension ended while the Windows menu command was being handled.'),
   ipc_error: t("앱과 연결하지 못했습니다. 다시 시도하세요.", "Could not connect to the app. Try again."),
 });
 

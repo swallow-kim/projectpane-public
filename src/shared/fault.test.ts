@@ -39,4 +39,21 @@ describe('launch fault messages', () => {
       expect(faultMessage(code)).toBe(en);
     }
   });
+
+  it('shell host faults have their own messages', () => {
+    const expected: readonly (readonly [FaultCode, string, string])[] = [
+      ['shell_host_exited', 'Windows 메뉴를 열지 못했습니다. 설치된 Windows 확장이 오류를 냈습니다. 다시 열면 새로 시작합니다.', 'The Windows menu could not be opened. An installed Windows extension failed. Open it again to start it afresh.'],
+      ['shell_host_unresponsive', 'Windows 확장이 응답하지 않아 Windows 메뉴를 닫았습니다. 다시 열면 새로 시작합니다.', 'A Windows extension stopped responding, so the Windows menu was closed. Open it again to start it afresh.'],
+      ['shell_host_exits_repeatedly', 'Windows 메뉴를 열지 못했습니다. 이번 실행에서 Windows 확장이 여러 번 오류를 냈습니다. 앱 메뉴를 사용하세요.', 'The Windows menu could not be opened. Windows extensions failed several times in this session. Use the app menu.'],
+      ['shell_command_interrupted', 'Windows 메뉴 명령을 처리하는 중 Windows 확장이 종료되었습니다.', 'A Windows extension ended while the Windows menu command was being handled.'],
+    ];
+    for (const [code, ko, en] of expected) {
+      expect(nativeFaultSchema.parse({ code })).toEqual({ code });
+      setLanguage('ko');
+      expect(faultMessage(code)).toBe(ko);
+      expect(faultMessage(code)).not.toContain('폴더 조회 프로세스');
+      setLanguage('en');
+      expect(faultMessage(code)).toBe(en);
+    }
+  });
 });

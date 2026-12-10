@@ -8,8 +8,18 @@ import { clipboardSequence, markCutClipboard, newClipboardMarker, publishCopyCap
 import { choosePasteSource, type ClipboardRecord } from './clipboard-record';
 import { trackPointerTransfer } from './pointer-transfer';
 import { canFallbackToCopy } from './cut-fallback';
-import { IpcFault, toFaultCode } from '../../shared/fault';
+import { faultMessage, IpcFault, toFaultCode, type FaultCode } from '../../shared/fault';
 import { readPreference, writePreference } from '../../shared/preferences';
+
+// The Windows menu command never ran when the host failed before it, so these codes need no "check whether it ran" hint.
+const hostFailureCodes: readonly FaultCode[] = ['shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly'];
+
+function shellMenuFailure(error: unknown): string {
+  const code = toFaultCode(error);
+  if (hostFailureCodes.includes(code)) return faultMessage(code);
+  const detail = code === 'shell_command_interrupted' ? faultMessage(code) : operationError(error);
+  return t('Windows 메뉴를 처리하지 못했습니다. 명령이 실행됐는지 확인한 뒤, 기본 메뉴 또는 ‘탐색기에서 선택 항목 보기’를 사용하세요. {error}', 'The Windows menu could not be processed. Check whether the command ran, then use the standard menu or Show selected items in File Explorer. {error}', { error: detail });
+}
 
 function stageLabel(stage: string | null): string {
   switch (stage) {
@@ -267,8 +277,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     }
     catch (error) { if (epoch === generation.current) setError(() => action === 'absolute_path' || action === 'relative_path'
       ? t("경로를 클립보드에 복사하지 못했습니다. 선택 항목과 현재 패널의 기준 폴더를 확인하고 다시 시도하세요.", "Paths could not be copied to the clipboard. Check the selection and the current panel’s base folder, then try again.")
-      : action === 'context_menu'
-      ? t('Windows 메뉴를 처리하지 못했습니다. 명령이 실행됐는지 확인한 뒤, 기본 메뉴 또는 ‘탐색기에서 선택 항목 보기’를 사용하세요. {error}', 'The Windows menu could not be processed. Check whether the command ran, then use the standard menu or Show selected items in File Explorer. {error}', { error: operationError(error) })
+      : action === 'context_menu' ? shellMenuFailure(error)
       : operationError(error)); }
     finally { finish(); }
   };

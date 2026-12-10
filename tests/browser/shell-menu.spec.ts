@@ -4,7 +4,7 @@ import { installOperations } from './p4-operation-fixture';
 const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
 const calls = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p4Calls').filter((call: { command: string }) => call.command === command), command);
 
-async function setup(page: Page, result: 'accepted' | 'cancelled' | 'failed' = 'accepted', entries = 3) {
+async function setup(page: Page, result: 'accepted' | 'cancelled' | 'failed' | `fault:${string}` = 'accepted', entries = 3) {
   await installOperations(page, entries);
   await page.addInitScript(result => {
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
@@ -14,6 +14,7 @@ async function setup(page: Page, result: 'accepted' | 'cancelled' | 'failed' = '
       if (command === 'export_to_explorer' && args.action === 'context_menu') {
         await Reflect.get(window, 'shellMenuHold');
         if (result === 'failed') throw { code: 'io_error' };
+        if (result.startsWith('fault:')) throw { code: result.slice('fault:'.length) };
         return result === 'accepted';
       }
       return response;
@@ -58,6 +59,51 @@ test('a Shell error keeps the normal menu and explicit Explorer fallback availab
   await page.getByRole('menuitem', { name: '탐색기에서 선택 항목 보기', exact: true }).click();
   await expect.poll(async () => calls(page, 'export_to_explorer')).toHaveLength(2);
   expect((await calls(page, 'export_to_explorer'))[1].args.action).toBe('reveal');
+});
+
+async function openWindowsMenu(page: Page) {
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Windows 메뉴', exact: true }).click();
+}
+
+test('shell host exit shows the restart message, not the folder-listing text', async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.set(window, 'shellMenuHold', new Promise<void>(resolve => Reflect.set(window, 'shellMenuRelease', resolve)));
+  });
+  await setup(page, 'fault:shell_host_exited');
+  await openWindowsMenu(page);
+  const preparing = page.getByText('Windows 메뉴 준비 중…', { exact: true });
+  await expect(preparing).toBeVisible();
+  await page.evaluate(() => Reflect.get(window, 'shellMenuRelease')());
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('다시 열면 새로 시작합니다');
+  await expect(alert).not.toContainText('명령이 실행됐는지 확인');
+  await expect(alert).not.toContainText('폴더 조회 프로세스');
+  await expect(preparing).toBeHidden();
+});
+
+test('an unresponsive extension closes the menu with its own message', async ({ page }) => {
+  await setup(page, 'fault:shell_host_unresponsive');
+  await openWindowsMenu(page);
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('응답하지 않아 Windows 메뉴를 닫았습니다');
+  await expect(alert).not.toContainText('명령이 실행됐는지 확인');
+});
+
+test('repeated host exits point to the app menu', async ({ page }) => {
+  await setup(page, 'fault:shell_host_exits_repeatedly');
+  await openWindowsMenu(page);
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('앱 메뉴를 사용하세요');
+  await expect(alert).not.toContainText('명령이 실행됐는지 확인');
+});
+
+test('an interrupted command still asks to check whether it ran', async ({ page }) => {
+  await setup(page, 'fault:shell_command_interrupted');
+  await openWindowsMenu(page);
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('명령이 실행됐는지 확인');
+  await expect(alert).toContainText('Windows 확장이 종료되었습니다');
 });
 
 const appMenu = (page: Page) => page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
