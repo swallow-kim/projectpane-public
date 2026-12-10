@@ -23,7 +23,9 @@ export function snapshotWorkspace(root: string, input: WorkspaceInput): {
       const location = currentLocation(tab);
       return { id: tab.id, path: toPathRef(root, location.path), view: { ...tab.view },
         scroll: { entryId: location.position.scrollId, index: location.position.scrollIndex,
-          intraRowOffset: location.position.scrollTop % ROW_HEIGHT } };
+          intraRowOffset: location.position.scrollTop % ROW_HEIGHT,
+          // The focused row is kept (the selection is not), so coming back focuses it again without selecting it.
+          ...(location.position.focusedId ? { focusId: location.position.focusedId } : {}) } };
     });
     if (!tabs.length) {
       let suffix = 0, id = `restored-${index}-${suffix}`;
@@ -51,6 +53,7 @@ export function restoreWorkspace(root: string, workspace: Workspace): WorkspaceI
       const path = resolvePathRef(root, tab.path) ?? '';
       return { id: tab.id, source: 'real', cursor: 0, draft: path, view: { ...tab.view },
         history: [{ path, position: { ...emptyPosition(), scrollId: tab.scroll.entryId,
+          ...(tab.scroll.focusId ? { focusedId: tab.scroll.focusId, anchorId: tab.scroll.focusId, focusedIndex: tab.scroll.index } : {}),
           scrollIndex: tab.scroll.index, scrollTop: tab.scroll.index * ROW_HEIGHT + Math.min(tab.scroll.intraRowOffset, ROW_HEIGHT - 1) } }] };
     }),
   }));

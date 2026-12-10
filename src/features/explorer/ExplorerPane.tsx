@@ -46,6 +46,10 @@ export type PaneHandle = {
   readonly refreshFiles?: WatchPane['refreshFiles'];
   readonly snapshot: () => PaneState;
   readonly restore: (state: PaneState) => void;
+  /** Reads ahead the folder `state` shows while the pane keeps its rows; settles when the saved rows can be drawn. */
+  readonly prepare?: (state: PaneState) => Promise<void>;
+  /** Undoes `prepare` when the switch does not happen. */
+  readonly abandon?: () => void;
   readonly focusAddress: () => void;
   readonly cancelLoading: () => boolean;
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
@@ -245,7 +249,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     watched: () => visible && tab.source === 'real' && watchablePath(location.path)
       && watchReport.current?.key === watchKey && !watchReport.current.unavailable,
     watchStatus: reportWatch,
-    focusAddress, cancelLoading, snapshot: nav.snapshot, restore: nav.restore,
+    focusAddress, cancelLoading, snapshot: nav.snapshot, restore: nav.restore, prepare: nav.prepare, abandon: nav.abandon,
     refreshFiles: () => {
       if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
       return watchRead();

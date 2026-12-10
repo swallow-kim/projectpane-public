@@ -26,7 +26,10 @@ pub fn release_info() -> projectpane_core::domain::release::ReleaseInfo {
 
 /// Names the open project in the native title bar; `None` shows the app name alone.
 #[tauri::command]
-pub fn set_window_project(window: tauri::WebviewWindow, name: Option<String>) -> Result<(), Fault> {
+pub async fn set_window_project(
+    window: tauri::WebviewWindow,
+    name: Option<String>,
+) -> Result<(), Fault> {
     if window.label() != "main" {
         return Err(Fault::new(
             projectpane_core::domain::FaultCode::InvalidRequest,
@@ -51,7 +54,10 @@ pub enum WindowTheme {
 
 /// Draws the native title bar light or dark, or as Windows does for `System`.
 #[tauri::command]
-pub fn set_window_theme(window: tauri::WebviewWindow, theme: WindowTheme) -> Result<(), Fault> {
+pub async fn set_window_theme(
+    window: tauri::WebviewWindow,
+    theme: WindowTheme,
+) -> Result<(), Fault> {
     if window.label() != "main" {
         return Err(Fault::new(
             projectpane_core::domain::FaultCode::InvalidRequest,

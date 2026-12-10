@@ -19,6 +19,8 @@ type PositionOptions = {
   // The folder and tab this list shows; the pane's listing may still be the one being left.
   readonly path: string;
   readonly tabId: string;
+  /** How many rows the list is drawn with. */
+  readonly count?: number;
   readonly sync?: () => void;
   // Holds this list's scroll handle while it is mounted, so the pane can store a waiting scroll before it leaves.
   readonly handle?: RefObject<ScrollHandle | null>;
@@ -74,9 +76,25 @@ export function useListPosition(options: PositionOptions) {
   const requestId = options.synthetic ? undefined : options.listing.requestId;
   const seeded = !options.synthetic && current && options.listing.state.seeded === true;
   const ready = options.visible && current && (options.synthetic || options.listing.state.status === 'complete' || options.listing.state.status === 'capped');
+  // The list goes to its saved scroll position as soon as it is long enough,
+  // before its rows are first painted, and only once: the anchor lookup below
+  // still corrects it when the listing is complete.
+  const placed = useRef(false);
+  const reachable = options.visible && current && !options.synthetic && (options.count ?? 0) > options.position.scrollIndex;
+  useLayoutEffect(() => {
+    if (placed.current || !reachable) return;
+    placed.current = true;
+    if (seeded) return;
+    const { position, scroller, sync } = latest.current;
+    const element = scroller.current;
+    if (!element) return;
+    element.scrollTop = position.scrollIndex * ROW_HEIGHT + position.scrollTop % ROW_HEIGHT;
+    sync?.();
+  }, [reachable, seeded]);
   // Remembered rows are the ones that were on screen: show them at that scroll position at once.
   useLayoutEffect(() => {
     if (!seeded || !latest.current.visible) return;
+    placed.current = true;
     const { position, scroller, sync } = latest.current;
     const element = scroller.current;
     if (!element) return;

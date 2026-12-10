@@ -22,7 +22,9 @@ export function ListingFeedback({ state, retry }: {
   useLanguage();
   // Reading and applying a view are drawn over the list, and only once they
   // last long enough to notice, so a quick load neither flashes nor moves rows.
-  const busy = !state.refreshing && (state.status === 'loading' || state.viewPending === true);
+  // A listing that already shows its rows (remembered, or read ahead before a
+  // project switch) is read on quietly: the bottom row says it is reading.
+  const busy = !state.refreshing && !(state.quiet && state.status === 'loading' && !state.viewPending) && (state.status === 'loading' || state.viewPending === true);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     setSlow(false);
@@ -32,6 +34,9 @@ export function ListingFeedback({ state, retry }: {
   }, [busy]);
   if (state.refreshing) return null;
   if (busy) return slow ? <div className="listing-feedback listing-busy"><span>{listingStatus(state)}</span></div> : null;
+  // A listing being read is never told in the list's own flow: that would push the column titles and rows
+  // down. A quiet one (it already shows its rows) is told only in the bottom row.
+  if (state.status === 'loading' || state.viewPending) return null;
   if (state.status === 'complete' && state.total > 0) return null;
   return <div className="listing-feedback" role={state.status === 'error' ? 'alert' : undefined}>
     <span>{listingStatus(state)}</span>

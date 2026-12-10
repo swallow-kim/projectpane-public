@@ -10,6 +10,8 @@ export const scrollSchema = z.strictObject({
   entryId: z.string().min(1).max(2048).refine(value => value.length <= 2048 && unicode(value) && !value.includes('\0')).nullable(),
   index: z.number().int().min(0).max(99999),
   intraRowOffset: z.number().min(0).lt(30),
+  // The focused entry; absent when none is focused (and in sessions saved before it was kept).
+  focusId: z.string().min(1).max(2048).refine(value => unicode(value) && !value.includes('\0')).optional(),
 }).readonly();
 export const projectTabSchema = z.strictObject({
   id: token, path: pathRefSchema, view: viewSchema.refine(view => view.filter.length <= 256 && unicode(view.filter)), scroll: scrollSchema,

@@ -172,3 +172,40 @@ it('flushes the old-root session before accepting an edited root and uses new me
   expect(client.saveSession).toHaveBeenCalledWith(edited.project, 2, expect.anything());
   controller.dispose();
 });
+it('keeps the project being left selected until the next one is prepared, then shows it in one commit', async () => {
+  const { client, apply, loaded } = fixture();
+  const ready = deferred<void>();
+  const order: string[] = [];
+  const hold = { prepare: vi.fn(() => { order.push('prepare'); return ready.promise; }), abandon: vi.fn(),
+    commit: vi.fn((change: () => void) => { order.push('commit'); change(); order.push('committed'); }) };
+  const controller = new ProjectWorkspaceController(client, loaded => { order.push('apply'); apply(loaded); }, () => {}, hold);
+  await controller.initialize(true);
+  const selecting = controller.select(loaded.project.id);
+  await vi.waitFor(() => expect(hold.prepare).toHaveBeenCalledExactlyOnceWith(loaded));
+  // Still the screen being left: nothing selected yet, nothing applied, input held.
+  expect(controller.state).toMatchObject({ selected: null, busy: true, switching: true });
+  expect(apply).not.toHaveBeenCalled();
+  ready.resolve();
+  await selecting;
+  expect(order).toEqual(['prepare', 'commit', 'apply', 'committed']);
+  expect(controller.state).toMatchObject({ selected: loaded.project, busy: false, switching: false });
+  expect(hold.abandon).not.toHaveBeenCalled();
+  controller.dispose();
+});
+it('undoes a prepared switch that a failing newer selection replaced', async () => {
+  const { client, loaded } = fixture();
+  const ready = deferred<void>();
+  const hold = { prepare: vi.fn(() => ready.promise), abandon: vi.fn(), commit: vi.fn((change: () => void) => change()) };
+  const controller = new ProjectWorkspaceController(client, () => {}, () => {}, hold);
+  await controller.initialize(true);
+  const first = controller.select(loaded.project.id);
+  await vi.waitFor(() => expect(hold.prepare).toHaveBeenCalledOnce());
+  client.load = vi.fn(async () => { throw new Error('io_error'); });
+  await controller.select('other');
+  ready.resolve();
+  await first;
+  expect(hold.commit).not.toHaveBeenCalled();
+  expect(hold.abandon).toHaveBeenCalledOnce();
+  expect(controller.state).toMatchObject({ busy: false, switching: false, selected: null });
+  controller.dispose();
+});

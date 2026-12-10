@@ -51,8 +51,10 @@ impl Workspace {
                 if scroll.index >= 100_000
                     || !scroll.intra_row_offset.is_finite()
                     || !(0.0..30.0).contains(&scroll.intra_row_offset)
-                    || scroll.entry_id.as_ref().is_some_and(|id| {
-                        id.is_empty() || id.encode_utf16().count() > 2048 || id.contains('\0')
+                    || [&scroll.entry_id, &scroll.focus_id].into_iter().any(|id| {
+                        id.as_ref().is_some_and(|id| {
+                            id.is_empty() || id.encode_utf16().count() > 2048 || id.contains('\0')
+                        })
                     })
                 {
                     return Err(invalid());

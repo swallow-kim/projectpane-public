@@ -9,12 +9,26 @@ export type ProjectState = {
   readonly readOnly: boolean;
   readonly ready: boolean;
   readonly busy: boolean;
+  /** A project switch is in progress: the screen still shows the project being left, unchanged and without input. */
+  readonly switching?: boolean;
   readonly selected: ProjectMetadata | null;
   readonly projects: readonly ProjectMetadata[];
   readonly status: SaveStatus;
   readonly error: string | null;
   readonly warnings: readonly string[];
 };
+/**
+ * How a switch shows the next project. `prepare` starts reading what it will
+ * show while the current screen stays (and settles when it can be shown, or
+ * when it stops waiting); `commit` runs the change of the screen as one update;
+ * `abandon` undoes `prepare` when the switch does not happen.
+ */
+export type SwitchHold = {
+  readonly prepare: (loaded: LoadedProject) => Promise<void>;
+  readonly commit: (change: () => void) => void;
+  readonly abandon: () => void;
+};
+const NO_HOLD: SwitchHold = { prepare: async () => {}, commit: change => change(), abandon: () => {} };
 export class ProjectWorkspaceController {
   state: ProjectState = { available: false, readOnly: false, ready: false, busy: false, selected: null, projects: [], status: 'saved', error: null, warnings: [] };
   private reordering: Promise<void> | null = null;
@@ -25,8 +39,11 @@ export class ProjectWorkspaceController {
   private fingerprint = '';
   private workspace: Workspace | null = null;
   private ephemeral = false;
+  // `hold.prepare` ran for a switch that has neither been shown nor undone yet.
+  private holding = false;
   private retryLoad: { readonly id: string; readonly source: 'session' | 'preset' } | null = null;
-  constructor(readonly client: ProjectClient, readonly apply: (loaded: LoadedProject | null) => void, readonly notify: () => void) {}
+  constructor(readonly client: ProjectClient, readonly apply: (loaded: LoadedProject | null) => void, readonly notify: () => void,
+    private readonly hold: SwitchHold = NO_HOLD) {}
   private update(patch: Partial<ProjectState>): void {
     if (this.disposed) return;
     this.state = { ...this.state, ...patch, ...(this.retryCatalog && patch.error === null ? { error: reorderError } : {}) }; this.notify();
@@ -75,21 +92,36 @@ export class ProjectWorkspaceController {
     this.retryLoad = null;
     let loading = false;
     const ticket = ++this.generation;
-    this.update({ busy: true, error: null });
+    this.update({ busy: true, switching: true, error: null });
     try {
       await this.writer?.flush();
       if (ticket !== this.generation || this.disposed) return;
       loading = true;
       const loaded = await this.client.load(id, source);
       if (ticket !== this.generation || this.disposed) return;
-      this.accept(loaded);
-      if (source === 'preset') { this.fingerprint = ''; this.changed(loaded.workspace); }
+      // The project being left stays on screen until the next one can be shown.
+      this.holding = true;
+      await this.hold.prepare(loaded);
+      if (ticket !== this.generation || this.disposed) return;
+      // Project tabs, layout and panes change together, in one frame.
+      this.hold.commit(() => {
+        this.holding = false;
+        this.accept(loaded);
+        if (source === 'preset') { this.fingerprint = ''; this.changed(loaded.workspace); }
+        this.update({ busy: false, switching: false });
+      });
     } catch (error) {
       // A missing preset stays missing: retrying that load cannot succeed.
       if (loading && ticket === this.generation && !(error instanceof Error && error.message.includes('no_preset'))) this.retryLoad = { id, source };
       this.failure(ticket, error);
     }
-    finally { if (ticket === this.generation) this.update({ busy: false }); }
+    finally {
+      if (ticket === this.generation) {
+        // A prepared switch that did not happen (this one, or an earlier one this one replaced) is undone.
+        if (this.holding && !this.disposed) { this.holding = false; this.hold.abandon(); }
+        this.update({ busy: false, switching: false });
+      }
+    }
   }
   changed(workspace: Workspace): void {
     if (!this.writer || this.disposed) return;

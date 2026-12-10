@@ -1,6 +1,27 @@
 import type { Page } from '@playwright/test';
-export async function installProjects(page: Page, ephemeral = false, readOnly = false, withEntry = false, entryCount = 1, projectCount = 2) {
-  await page.addInitScript(({ ephemeral, readOnly, withEntry, entryCount, projectCount }) => {
+
+/**
+ * Opt-in listings that arrive the way the desktop backend sends them, instead
+ * of at once and whole: the start answers after `startDelayMs` with only the
+ * first `firstPageRows` rows enumerated, each progress read (`read_listing`
+ * without an offset) enumerates `step` more after `progressDelayMs`, and a
+ * window read answers after `readDelayMs`, or `farDelayMs` from offset
+ * `farFrom` on. Each folder has `rows` files named `<label>-file-NNNN.txt`,
+ * where the label is the project's initial and the folder name (C:\Beta\p1
+ * gives "Bp1"). A start for a path in `never` never answers. As in the
+ * backend, a pane has one listing: a newer start of the pane makes the older
+ * listing's reads fail as stale. `workspaces` become the projects' saved
+ * sessions. The options can be changed later through `window.p3Stream`.
+ */
+export type StreamOptions = {
+  readonly rows: number; readonly startDelayMs: number; readonly firstPageRows: number; readonly step: number;
+  readonly progressDelayMs: number; readonly readDelayMs: number; readonly farFrom: number; readonly farDelayMs: number;
+  readonly never?: readonly string[]; readonly workspaces?: Readonly<Record<string, unknown>>;
+};
+
+export async function installProjects(page: Page, ephemeral = false, readOnly = false, withEntry = false, entryCount = 1, projectCount = 2, stream: StreamOptions | null = null) {
+  await page.addInitScript(({ ephemeral, readOnly, withEntry, entryCount, projectCount, stream }) => {
+    if (stream) Reflect.set(window, 'p3Stream', stream);
     // Emulates the version 2 backend contract: a preset exists only once saved, metadata carries
     // hasPreset and color, and a project without a session or preset opens with two clean panes.
     const workspace = (root: string, layout: 1 | 2 | 3 | 4 = 1) => ({ layout, columns: 60, rows: 40, activePane: 0, tallSide: 'left' as 'left' | 'right',
@@ -26,6 +47,19 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
       presets.set(id, workspace(id));
     }
     const sessions = new Map<string, { revision: number; workspace: ReturnType<typeof workspace> }>();
+    for (const [id, saved] of Object.entries(stream?.workspaces ?? {})) sessions.set(id, { revision: 0, workspace: saved as ReturnType<typeof workspace> });
+    // The streamed listings (see StreamOptions): enumerated rows per request, and each pane's current request.
+    const streamed = new Map<string, { path: string; enumerated: number }>();
+    const paneListing = new Map<number, string>();
+    const label = (path: string) => { const parts = path.split('\\'); return `${(parts.at(-2) ?? '').charAt(0)}${parts.at(-1) ?? ''}`; };
+    const streamEntry = (path: string, index: number) => ({ id: `${label(path)}-${index}`, name: `${label(path)}-file-${String(index).padStart(4, '0')}.txt`, kind: 'file', sizeBytes: 0, modifiedAtMs: 0 });
+    const pause = (milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds));
+    const streamReply = (options: StreamOptions, identity: unknown, listing: { path: string; enumerated: number }, offset: number, withRows: boolean) => ({ identity, batch: {
+      offset, entries: withRows ? Array.from({ length: Math.max(0, Math.min(offset + 64, listing.enumerated) - offset) }, (_, index) => streamEntry(listing.path, offset + index)) : [],
+      total: listing.enumerated, complete: listing.enumerated >= options.rows, capped: false, snapshotBytes: 128, capReason: null, revision: streamRevision(options, listing) } });
+    // As the backend's worker: rows are listed in directory order as revision 1, and the folder is sorted once
+    // it has been read in full, as revision 2. Every page read before that belongs to the old revision.
+    const streamRevision = (options: StreamOptions, listing: { enumerated: number }) => listing.enumerated >= options.rows ? 2 : 1;
     const calls: { command: string; args: unknown }[] = [];
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
@@ -88,9 +122,48 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
       p3ReleaseCloseReply: () => { releaseCloseReply?.(); closeReply = null; },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }, __TAURI_INTERNALS__: {
       transformCallback: (handler: (event: unknown) => void) => { callbackId++; callbacks.set(callbackId, handler); return callbackId; },
-      invoke: async (command: string, args: { event?: string; handler?: number; eventId?: number; choice?: string; saved?: boolean; attempt?: number; request?: { paths?: string[]; expectedOrder?: string[]; projectIds?: string[]; projectId: string; expectedRevision: number; expectedProjectRevision: number; expectedSessionRevision: number; name: string; rootPath: string; color?: string | null; workspace?: ReturnType<typeof workspace>; source: string }; identity?: { pane: number }; path?: string; offset?: number; entryId?: string }) => {
+      invoke: async (command: string, args: { event?: string; handler?: number; eventId?: number; choice?: string; saved?: boolean; attempt?: number; request?: { paths?: string[]; expectedOrder?: string[]; projectIds?: string[]; projectId: string; expectedRevision: number; expectedProjectRevision: number; expectedSessionRevision: number; name: string; rootPath: string; color?: string | null; workspace?: ReturnType<typeof workspace>; source: string }; identity?: { pane: number }; path?: string; offset?: number | null; entryId?: string }) => {
         calls.push({ command, args: structuredClone(args) });
         const request = args?.request;
+        const streaming = Reflect.get(window, 'p3Stream') as StreamOptions | undefined;
+        if (streaming && ['start_listing', 'read_listing', 'cancel_listing', 'locate_entry'].includes(command)) {
+          const identity = args.identity as { pane: number; requestId: string };
+          if (command === 'cancel_listing') { streamed.delete(identity.requestId); return; }
+          if (command === 'start_listing') {
+            const path = args.path ?? '';
+            if (streaming.never?.includes(path)) return new Promise(() => {});
+            // The backend keeps one listing per pane: this start ends the pane's earlier one.
+            const previous = paneListing.get(identity.pane);
+            if (previous) streamed.delete(previous);
+            paneListing.set(identity.pane, identity.requestId);
+            const listing = { path, enumerated: 0 };
+            streamed.set(identity.requestId, listing);
+            await pause(streaming.startDelayMs);
+            if (!streamed.has(identity.requestId)) throw { code: 'stale_request' };
+            listing.enumerated = Math.min(streaming.rows, streaming.firstPageRows);
+            return streamReply(streaming, args.identity, listing, 0, true);
+          }
+          const listing = streamed.get(identity.requestId);
+          if (!listing) throw { code: 'stale_request' };
+          if (command === 'locate_entry') {
+            const match = /^(.*)-(\d+)$/.exec(args.entryId ?? '');
+            const index = match && match[1] === label(listing.path) ? Number(match[2]) : -1;
+            return { identity: args.identity, revision: streamRevision(streaming, listing), index: index >= 0 && index < listing.enumerated ? index : null };
+          }
+          const offset = args.offset ?? null;
+          if (offset === null) {
+            await pause(streaming.progressDelayMs);
+            if (!streamed.has(identity.requestId)) throw { code: 'stale_request' };
+            // The read that ends the enumeration answers for the sorted view from its top, without rows.
+            const offset = listing.enumerated;
+            listing.enumerated = Math.min(streaming.rows, listing.enumerated + streaming.step);
+            return streamReply(streaming, args.identity, listing, listing.enumerated >= streaming.rows ? 0 : offset, false);
+          }
+          if (offset > listing.enumerated) throw { code: 'invalid_request' };
+          await pause(offset >= streaming.farFrom ? streaming.farDelayMs : streaming.readDelayMs);
+          if (!streamed.has(identity.requestId)) throw { code: 'stale_request' };
+          return streamReply(streaming, args.identity, listing, offset, true);
+        }
         if (command === 'plugin:event|listen' && args.event && args.handler !== undefined) { listeners.set(args.event, args.handler); return args.handler; }
         if (command === 'list_copy_jobs') return [];
         if (command === 'get_operation_state') return { operations: [], closeState: operationClose, available: operationClose === 'open', progress: null };
@@ -251,5 +324,5 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
         throw { code: 'unavailable' };
       },
     } });
-  }, { ephemeral, readOnly, withEntry, entryCount, projectCount });
+  }, { ephemeral, readOnly, withEntry, entryCount, projectCount, stream });
 }

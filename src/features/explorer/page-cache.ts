@@ -17,5 +17,7 @@ export class PageCache {
       this.pages.delete(oldest.value);
     }
   }
+  /** The cached pages, oldest first. */
+  entries(): [number, readonly Entry[]][] { return [...this.pages]; }
   row(index: number) { return this.pages.get(Math.floor(index / PAGE_SIZE) * PAGE_SIZE)?.[index % PAGE_SIZE]; }
 }

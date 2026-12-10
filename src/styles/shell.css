@@ -1,5 +1,7 @@
 /* The window: the top bar, the grid of panes and the splitters between them. */
 main { display: flex; flex-direction: column; height: 100dvh; min-height: 400px; background: var(--window); }
+/* A project switch keeps the screen unchanged until the next project is shown; only the pointer says it is busy. */
+main[data-switching], main[data-switching] * { cursor: progress !important; }
 
 /* Top bar: project tabs on the left, tools on the right, in one row. */
 .top-bar { display: flex; flex: none; align-items: stretch; min-width: 0; height: var(--top-bar-h); padding: 0 var(--space-4) 0 var(--space-3); background: var(--chrome); border-bottom: 1px solid var(--line); }

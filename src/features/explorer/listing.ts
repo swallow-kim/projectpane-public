@@ -3,6 +3,7 @@ import { IpcFault, toFaultCode, type FaultCode } from '../../shared/fault';
 import { DEFAULT_VIEW, type ListingView } from '../../shared/listing-view';
 import { PageCache } from './page-cache';
 import { ListingQueue } from './listing-queue';
+import { ListingPrefetch, type PrefetchTarget } from './listing-prefetch';
 
 // How long a queued open, menu action or view change waits for a background
 // refresh to swap in before it is dropped.
@@ -19,12 +20,36 @@ export const LOADING_NOTICE_DELAY_MS = 150;
 export type ListingSeed = Readonly<{ total: number; first: number; last: number; pages: readonly { offset: number; entries: readonly Entry[] }[] }>;
 
 // `seeded` is true only while remembered rows are shown in place of the listing.
-export type ListingState = Readonly<{ total: number; revision: number; refreshing?: boolean; seeded?: boolean; viewPending?: boolean; firstBatchMs?: number; elapsedMs?: number } & (
+// `kept` is the row count of remembered rows still shown under a listing that
+// is being read (so the list keeps its length and scroll place); `quiet` marks
+// a listing that already shows its rows, so no "Reading" notice is drawn over them.
+export type ListingState = Readonly<{ total: number; revision: number; refreshing?: boolean; seeded?: boolean; viewPending?: boolean; firstBatchMs?: number; elapsedMs?: number;
+  kept?: number; quiet?: boolean } & (
   { status: 'idle' | 'loading' | 'complete' | 'capped'; error?: never } | { status: 'error'; error: FaultCode }
 )>;
 
 /** What `sync` did: swapped in a new revision, found nothing to change, fell back to a full re-read, or could not run now. */
 export type SyncResult = 'applied' | 'unchanged' | 'full' | 'busy';
+
+// The rows drawn now, page by page: the listing's own over any remembered ones. The cache keeps
+// a few pages, so the ones nearest the rows on screen (`near`) are put last and kept.
+function shownPages(near: number, cache: PageCache, fallback?: PageCache) {
+  const shown = new PageCache();
+  const offsets = [...new Set([...(fallback?.entries() ?? []), ...cache.entries()].map(([offset]) => offset))]
+    .sort((a, b) => Math.abs(b - near) - Math.abs(a - near));
+  for (const offset of offsets) {
+    const own = cache.page(offset) ?? [], kept = fallback?.page(offset) ?? [];
+    const entries = Array.from({ length: Math.max(own.length, kept.length) }, (_, index) => own[index] ?? kept[index]);
+    shown.put({ offset, entries });
+  }
+  return shown;
+}
+
+function seedCache(seed: ListingSeed) {
+  const cache = new PageCache();
+  for (const page of seed.pages) cache.put(page);
+  return cache;
+}
 
 // One runner per pane. Navigation is coalesced to the latest request, and window
 // reads take priority over enumeration. Inactive tabs never start a worker.
@@ -63,6 +88,16 @@ export class ListingController {
   private trackChanges = false;
   private readonly actions = new ListingQueue(() => this.current, () => { void this.run(); });
   private readonly waiters = new Set<SettleWaiter>();
+  // Set while the pane's next listing is read ahead (`prefetch`): the rows on
+  // screen stay as they are and nothing more is read for them.
+  private frozen = false;
+  // Remembered rows drawn where the listing has not delivered its own yet.
+  private fallback?: PageCache;
+  // A taken-over prefetch whose start has not answered yet; reads wait for it.
+  private awaitingStart?: Promise<void>;
+  // The latest prefetch; a start waits until it is done unless it was taken over.
+  private lastPrefetch?: ListingPrefetch;
+  private runLoop: Promise<void> = Promise.resolve();
   // A read of every row for a comparison, one page at a time, behind everything else the pane asks for.
   private scan?: EntryScan;
   constructor(private pane: number, private api: Transport, private changed: () => void) {}
@@ -108,9 +143,47 @@ export class ListingController {
   }
 
   // With a seed, its rows are shown at once and swapped for the listing like a refresh.
-  navigate(path: string, tabId = `pane-${this.pane}-real`, view: ListingView = DEFAULT_VIEW, seed?: ListingSeed) {
-    this.begin(path, tabId, view, false, seed);
+  // With a prefetch of the same folder, tab and view, its listing is taken over
+  // instead of starting another; any other prefetch is cancelled.
+  navigate(path: string, tabId = `pane-${this.pane}-real`, view: ListingView = DEFAULT_VIEW, seed?: ListingSeed, prefetch?: ListingPrefetch) {
+    this.begin(path, tabId, view, false, seed, prefetch);
   }
+
+  /**
+   * Starts reading the folder this pane is about to show while the rows on
+   * screen stay as they are: the shown listing stops reading (the backend has
+   * one listing per pane) and keeps its rows until the next `navigate` or
+   * `stop`. The prefetch reads until the rows of `target` are cached; pass it
+   * to `navigate` to show them, or cancel it.
+   */
+  prefetch(path: string, tabId: string, view: ListingView, target: PrefetchTarget): ListingPrefetch | null {
+    if (this.disposed) return null;
+    this.frozen = true;
+    this.desired = undefined;
+    this.actions.clear();
+    this.endScan('stale_request');
+    this.windows = [];
+    const identity = parseIdentity({ pane: this.pane, tabId, requestId: crypto.randomUUID(), generation: ++this.generation });
+    const previous = this.lastPrefetch;
+    if (previous && !previous.taken) previous.cancel();
+    this.startCount++;
+    // The backend takes one start per pane at a time: wait for the read in flight and an earlier prefetch.
+    const prefetch = new ListingPrefetch(this.api, identity, path, view, this.trackChanges, target,
+      Promise.all([this.runLoop, previous && !previous.taken ? previous.finished : undefined]).then(() => undefined));
+    this.lastPrefetch = prefetch;
+    return prefetch;
+  }
+
+  /** True while the shown rows are kept for a prefetch (see `prefetch`). */
+  get held() { return this.frozen; }
+
+  /** The row to draw at `index`: the listing's own, or a remembered one it has not delivered yet. */
+  shownRow(index: number): Entry | undefined {
+    return this.cache.row(index) ?? (index < this.rowCount ? this.fallback?.row(index) : undefined);
+  }
+
+  /** How many rows the list is drawn with: the listing's, or more while remembered rows stand in for a growing listing. */
+  get rowCount() { return Math.max(this.state.total, this.state.kept ?? 0); }
 
   /** From the next listing started on, asks the backend to record the folder's changes for `sync`. */
   setTrackChanges(on: boolean) { this.trackChanges = on; }
@@ -128,6 +201,7 @@ export class ListingController {
    * kept, and the next call reads it again without asking the backend.
    */
   async sync(path: string, tabId: string, view: ListingView = DEFAULT_VIEW): Promise<SyncResult> {
+    if (this.frozen) return 'busy';
     const ready = () => !this.disposed && !!this.current && this.currentPath === path && this.current.tabId === tabId
       && !this.replacement && !this.state.viewPending && ['complete', 'capped'].includes(this.state.status);
     if (!ready()) {
@@ -188,6 +262,7 @@ export class ListingController {
 
   /** Reads the folder again; false when a read of it that keeps the shown rows is already running. */
   refresh(path: string, tabId: string, view: ListingView = DEFAULT_VIEW): boolean {
+    if (this.frozen) return false;
     if (this.replacement && this.currentPath === path && this.current?.tabId === tabId) return false;
     const retain = this.currentPath === path && this.current?.tabId === tabId && !this.state.viewPending
       && ['complete', 'capped'].includes(this.state.status);
@@ -202,25 +277,48 @@ export class ListingController {
     const { first, last } = this.viewport;
     const pages: { offset: number; entries: readonly Entry[] }[] = [];
     for (let offset = Math.floor(first / PAGE_SIZE) * PAGE_SIZE; offset <= last && pages.length < 2; offset += PAGE_SIZE) {
-      const entries = this.cache.page(offset);
-      if (entries) pages.push({ offset, entries });
+      // The rows drawn there: the listing's own, or the remembered ones it still shows in their place.
+      const own = this.cache.page(offset) ?? [], kept = this.fallback?.page(offset) ?? [];
+      const entries = Array.from({ length: Math.max(own.length, kept.length) }, (_, index) => own[index] ?? kept[index]);
+      if (entries.length) pages.push({ offset, entries });
     }
     return pages.length ? { total: this.state.total, first, last, pages } : null;
   }
 
-  private begin(path: string, tabId: string, view: ListingView, retain: boolean, seed?: ListingSeed) {
+  private begin(path: string, tabId: string, view: ListingView, retain: boolean, seed?: ListingSeed, prefetch?: ListingPrefetch) {
+    const adopt = !this.disposed && prefetch?.matches(path, tabId, view) ? prefetch : undefined;
+    if (prefetch && !adopt) prefetch.cancel();
+    if (this.lastPrefetch && this.lastPrefetch !== adopt && !this.lastPrefetch.taken) this.lastPrefetch.cancel();
     if (this.disposed) return;
-    const identity = parseIdentity({ pane: this.pane, tabId, requestId: crypto.randomUUID(), generation: ++this.generation });
+    const identity = adopt?.identity ?? parseIdentity({ pane: this.pane, tabId, requestId: crypto.randomUUID(), generation: ++this.generation });
     const previous = this.current;
     this.current = identity;
     this.currentPath = path;
-    this.desired = { identity, path, view, trackChanges: this.trackChanges };
+    this.desired = adopt ? undefined : { identity, path, view, trackChanges: this.trackChanges };
     this.fullNeeded = undefined;
     this.actions.clear();
     this.endScan('stale_request');
     this.viewEpoch++;
     this.windows = [];
-    if (seed) {
+    this.frozen = false;
+    this.fallback = undefined;
+    this.awaitingStart = undefined;
+    if (adopt) {
+      if (this.lastPrefetch === adopt) this.lastPrefetch = undefined;
+      // The prefetched pages are this listing's own rows; a seed only fills what is not read yet.
+      this.displayCache = adopt.cache;
+      this.replacement = undefined;
+      this.started = adopt.startedAt;
+      this.fallback = seed ? seedCache(seed) : undefined;
+      this.viewport = seed ? { first: seed.first, last: seed.last } : { first: 0, last: 0 };
+      this.state = { total: 0, revision: adopt.reply?.batch.revision ?? 0, status: 'loading', quiet: true, ...(seed ? { kept: seed.total } : {}) };
+      adopt.handOff({
+        reply: (reply, cache) => { this.accept(reply, cache); },
+        fail: error => this.fail(identity, error),
+      });
+      if (adopt.reply) this.accept(adopt.reply, false);
+      else this.awaitingStart = adopt.started;
+    } else if (seed) {
       this.cache.clear();
       for (const page of seed.pages) this.cache.put(page);
       this.replacement = { cache: new PageCache(), seed: seed.pages.map(page => page.offset) };
@@ -234,7 +332,7 @@ export class ListingController {
         : { total: 0, revision: 0, status: 'loading' };
     }
     this.notify();
-    if (previous) this.cancelDetached(previous);
+    if (previous && !sameRequest(previous, identity)) this.cancelDetached(previous);
     void this.run();
   }
 
@@ -249,6 +347,9 @@ export class ListingController {
     this.viewEpoch++;
     this.windows = [];
     this.replacement = undefined;
+    this.frozen = false;
+    this.fallback = undefined;
+    this.awaitingStart = undefined;
     this.cache.clear();
     this.state = { total: 0, revision: 0, status: 'idle' };
     if (previous) this.cancelDetached(previous);
@@ -256,7 +357,11 @@ export class ListingController {
     this.checkWaiters();
   }
 
-  dispose() { this.disposed = true; this.stop(); }
+  dispose() {
+    this.disposed = true;
+    if (this.lastPrefetch && !this.lastPrefetch.taken) this.lastPrefetch.cancel();
+    this.stop();
+  }
 
   private identity(): Identity {
     if (!this.current) throw new IpcFault('stale_request');
@@ -426,6 +531,7 @@ export class ListingController {
   window(first: number, last: number) {
     if (this.disposed) return;
     this.viewport = { first, last };
+    if (this.frozen) return;
     if (this.replacement) { this.prepareReplacement(); void this.run(); return; }
     // Coalesce scroll bursts: keep only the current viewport plus overscan.
     this.windows = [];
@@ -437,7 +543,7 @@ export class ListingController {
   }
 
   private accept(reply: Reply, cache: boolean, settledView = false) {
-    if (!this.current || !sameRequest(this.current, reply.identity)) return false;
+    if (this.frozen || !this.current || !sameRequest(this.current, reply.identity)) return false;
     if (this.replacement) {
       const previous = this.replacement.reply;
       if (previous && reply.batch.revision < previous.batch.revision) return false;
@@ -448,8 +554,16 @@ export class ListingController {
       return true;
     }
     if (reply.batch.revision < this.state.revision) return false;
-    if (reply.batch.revision !== this.state.revision) { this.cache.clear(); this.windows = []; }
+    if (reply.batch.revision !== this.state.revision) {
+      // The backend sorts a folder once it has read all of it, as a new revision: the rows read
+      // before stay on screen until the sorted ones replace them, never placeholders. Any other new
+      // revision (a view change, a sync) drops them: their order no longer applies.
+      this.fallback = this.state.status === 'loading' && !settledView ? shownPages(this.viewport.first, this.cache, this.fallback) : undefined;
+      this.cache.clear(); this.windows = [];
+    }
     if (cache) this.cache.put(reply.batch);
+    const ended = reply.batch.capped || reply.batch.complete;
+    const { kept, quiet } = this.state;
     this.state = {
       total: reply.batch.total,
       revision: reply.batch.revision,
@@ -457,17 +571,46 @@ export class ListingController {
       status: reply.batch.capped ? 'capped' : reply.batch.complete ? 'complete' : 'loading',
       firstBatchMs: this.state.firstBatchMs ?? performance.now() - this.started,
       elapsedMs: performance.now() - this.started,
+      // Remembered rows keep the list's length only while the listing is still growing.
+      ...(!ended && kept !== undefined ? { kept } : {}),
+      ...(!ended && quiet ? { quiet } : {}),
     };
+    // Rows already shown stay drawable until the listing's own replace them, for as long as this listing
+    // and revision last: a row seen once never turns back into a placeholder. The rows on screen are read
+    // as soon as the listing has gone past them: while remembered rows keep the list's length, the list
+    // would not ask again.
+    if (this.fallback) this.queueViewport();
     this.notify();
     return true;
+  }
+
+  private queueViewport() {
+    const { first, last } = this.viewport, total = this.state.total;
+    for (let offset = Math.floor(first / PAGE_SIZE) * PAGE_SIZE; offset <= last && offset < total; offset += PAGE_SIZE) {
+      if (this.windows.length >= CACHE_PAGES) break;
+      if (!this.cache.has(offset, Math.min(PAGE_SIZE, total - offset)) && !this.windows.includes(offset)) this.windows.push(offset);
+    }
+  }
+
+  // A taken-over prefetch failed: the listing fails as a read of its own would.
+  private fail(identity: Identity, error: unknown) {
+    if (!this.current || !sameRequest(this.current, identity)) return;
+    this.awaitingStart = undefined;
+    this.actions.clear();
+    this.endScan('stale_request');
+    this.windows = [];
+    this.fallback = undefined;
+    this.state = { total: 0, revision: 0, status: 'error', error: toFaultCode(error) };
+    this.notify();
   }
 
   private prepareReplacement() {
     const pending = this.replacement, reply = pending?.reply;
     if (!pending || !reply) return;
     // Remembered rows of a folder still being enumerated would block input until
-    // it ends; show its progressive listing instead.
-    if (!reply.batch.complete) { if (pending.seed) this.swap(pending.cache, reply); return; }
+    // it ends; show its progressive listing instead, with the remembered rows
+    // still drawn wherever it has not delivered its own.
+    if (!reply.batch.complete) { if (pending.seed) this.swap(pending.cache, reply, true); return; }
     const total = reply.batch.total;
     // Shrinking the scroll extent clamps the whole viewport, not just its last
     // row. Prepare every page that will become visible before swapping caches.
@@ -490,20 +633,40 @@ export class ListingController {
     this.swap(pending.cache, reply);
   }
 
-  private swap(cache: PageCache, reply: Reply) {
+  private swap(cache: PageCache, reply: Reply, keepSeed = false) {
+    const kept = keepSeed ? this.state.total : undefined;
+    if (keepSeed) this.fallback = this.displayCache;
     this.displayCache = cache;
     this.replacement = undefined;
     // Revisions belong to a request, so reset the old request's revision too.
-    this.state = { total: 0, revision: reply.batch.revision, status: 'loading' };
+    this.state = { total: 0, revision: reply.batch.revision, status: 'loading', ...(kept !== undefined ? { kept, quiet: true } : {}) };
     this.accept(reply, false);
   }
 
-  private async run() {
-    if (this.running) return;
+  private run() {
+    if (this.running) return this.runLoop;
+    this.runLoop = this.loop();
+    return this.runLoop;
+  }
+
+  private async loop() {
     this.running = true;
     try {
-      while (this.current) {
+      while (this.current && !this.frozen) {
         const identity = this.current;
+        if (this.awaitingStart) {
+          const wait = this.awaitingStart;
+          await wait;
+          if (this.awaitingStart === wait) this.awaitingStart = undefined;
+          continue;
+        }
+        // The backend takes one start per pane at a time: a prefetch nobody took over finishes first.
+        const earlier = this.desired ? this.lastPrefetch : undefined;
+        if (earlier && !earlier.taken) {
+          this.lastPrefetch = undefined;
+          await earlier.finished;
+          continue;
+        }
         const action = this.desired ? undefined : this.actions.take();
         try {
           if (this.desired) {
@@ -524,7 +687,7 @@ export class ListingController {
             await this.scanStep(this.scan);
           } else break;
         } catch (error) {
-          if (this.current && sameRequest(this.current, identity)) {
+          if (!this.frozen && this.current && sameRequest(this.current, identity)) {
             if (this.replacement) { this.cache.clear(); this.state = { total: 0, revision: 0, status: 'loading' }; }
             this.replacement = undefined;
             this.actions.clear();

@@ -1,5 +1,5 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { Entry } from '../../shared/contracts';
 import { SETTLE_WAIT_MS, type ListingController } from './listing';
 import type { ListPosition, PositionUpdate, TabView } from './navigation';
@@ -168,13 +168,24 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const current = synthetic || (listing.path === path && listing.tabId === tabId);
   // Remembered rows stand in for the listing until it swaps in.
   const seeded = !synthetic && current && listing.state.seeded === true;
-  const count = synthetic ? 100_000 : current ? listing.state.total : 0;
+  // Remembered rows standing in for a listing still being read keep the list's length.
+  const count = synthetic ? 100_000 : current ? listing.rowCount : 0;
   const virtual = useFixedList(count, scroller);
-  const { rows } = virtual;
-  const first = rows[0]?.index ?? 0;
-  const last = rows.at(-1)?.index ?? 0;
+  const first = virtual.rows[0]?.index ?? 0;
+  const last = virtual.rows.at(-1)?.index ?? 0;
+  // Until the row at the saved scroll position can be drawn, the list stays
+  // empty (the bottom row says it is reading): it never shows the top of the
+  // folder, or rows still being read, before jumping to the saved place. Once
+  // shown, the rows stay for the life of this list.
+  const target = position.scrollIndex;
+  const settledEmpty = ['complete', 'capped'].includes(listing.state.status) && target >= count;
+  const [placed, setPlaced] = useState(false);
+  const awaiting = !synthetic && !placed && listing.state.status !== 'error' && !settledEmpty
+    && !(current && count > target && listing.shownRow(target) !== undefined);
+  useLayoutEffect(() => { if (!placed && !awaiting && current && count > 0) setPlaced(true); }, [placed, awaiting, current, count]);
+  const rows = awaiting ? [] : virtual.rows;
   const selection = useSelection({ synthetic, listing, position, onPosition, count, reveal: virtual.scrollToIndex, onPending: onSelectionPending });
-  const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller, path, tabId, sync: virtual.sync, handle: scrollHandle });
+  const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller, path, tabId, count, sync: virtual.sync, handle: scrollHandle });
   const marquee = useMarquee({ scroller, enabled: visible && !composing() && !selection.pending && !menu
     && (synthetic || (!listing.state.viewPending && !listing.state.refreshing && ['complete', 'capped'].includes(listing.state.status))),
     revision: synthetic ? 0 : listing.state.revision, count, selected: position.selected,
@@ -203,8 +214,11 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     if (position.scrollId === null && loadedAnchor !== undefined) scroll.changed();
   }, [loadedAnchor, position.scrollId]);
   useEffect(() => {
-    if (!synthetic && current && listing.state.status !== 'error') listing.window(first, last);
-  }, [synthetic, current, first, last, count, listing, listing.state.revision]);
+    if (synthetic || !current || listing.state.status === 'error') return;
+    // Before the list reaches the saved position, ask for the rows there, not the ones the scroll is clamped to.
+    if (awaiting && count <= target) listing.window(target, target + Math.max(0, last - first));
+    else listing.window(first, last);
+  }, [synthetic, current, first, last, count, listing, listing.state.revision, awaiting, target]);
   useEffect(() => {
     if (initialized.current || !firstEntry || !count) return;
     initialized.current = true;
@@ -354,7 +368,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
       }}>
       <div className="marquee-content" style={{ height: virtual.totalSize, position: 'relative' }}>
         {rows.map(row => {
-          const entry = synthetic ? syntheticRow(row.index) : listing.state.viewPending ? undefined : listing.cache.row(row.index);
+          const entry = synthetic ? syntheticRow(row.index) : listing.state.viewPending ? undefined : listing.shownRow(row.index);
           const typeKey = entry ? iconKey(entry.kind, entry.name) : null;
           const type = entry ? typeLabel(entry.kind, entry.name, typeKey === null ? undefined : fileIcons.get(typeKey)?.typeName) : '';
           const modified = entry ? formatModifiedAt(entry.modifiedAtMs) : '';

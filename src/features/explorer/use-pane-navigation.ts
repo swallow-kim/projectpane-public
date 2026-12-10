@@ -9,6 +9,8 @@ import { SETTLE_WAIT_MS, type ListingSeed, type SyncResult } from './listing';
 import { reopenTab, protectTab, initializePaneRoot } from './navigation';
 import { navigationTiming } from './navigation-timing';
 import type { Entry, LaunchVerb } from '../../shared/contracts';
+import type { ListingPrefetch } from './listing-prefetch';
+import { ROW_HEIGHT } from './fixed-list';
 
 // Keep "Opening" readable even when the launch reply comes back at once.
 const OPENING_MIN_MS = 1500;
@@ -70,6 +72,9 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   // The path a history move is going to; only that move uses a remembered seed.
   const seedNext = useRef<string | null>(null);
   const seedKey = (tabId: string, at: string, tabView: TabView) => JSON.stringify([tabId, at, tabView]);
+  // The listing read ahead for the next project's shown tab (see `prepare`); the restore that follows takes it over.
+  const prefetchNext = useRef<ListingPrefetch | null>(null);
+  useEffect(() => () => prefetchNext.current?.cancel(), []);
   // Must run before the location changes: leaving stops the listing.
   const rememberRows = () => {
     if (listing.path !== path || listing.tabId !== id) return;
@@ -98,8 +103,10 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     showOpening(null);
     const seedPath = seedNext.current;
     seedNext.current = null;
-    if (visible && desktop && source === 'real' && path) listing.navigate(path, id, view.current, seedPath === path ? takeSeed() : undefined);
-    else listing.stop();
+    const prefetch = prefetchNext.current ?? undefined;
+    prefetchNext.current = null;
+    if (visible && desktop && source === 'real' && path) listing.navigate(path, id, view.current, seedPath === path ? takeSeed() : undefined, prefetch);
+    else { prefetch?.cancel(); listing.stop(); }
     return () => listing.stop();
   }, [listing, visible, source, path, id, refresh]);
 
@@ -221,6 +228,37 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
       const shown = next.tabs.find(item => item.id === next.activeId) ?? next.tabs[0];
       seedNext.current = shown ? currentLocation(shown).path : null;
       setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setState(next); setRefresh(value => value + 1);
+    },
+    /**
+     * Before a project switch: reads ahead the folder `next` shows, while this
+     * pane keeps showing what it shows now. Settles once the rows at its saved
+     * scroll position are ready to be drawn: at once when they are remembered
+     * from an earlier visit, otherwise when the prefetch has read them (or failed).
+     */
+    prepare: (next: PaneState): Promise<void> => {
+      prefetchNext.current?.cancel();
+      prefetchNext.current = null;
+      const shown = next.tabs.find(item => item.id === next.activeId) ?? next.tabs[0];
+      if (!desktop || !shown || shown.source !== 'real') return Promise.resolve();
+      const { path: at, position } = currentLocation(shown);
+      if (!at) return Promise.resolve();
+      const seed = seeds.current.get(seedKey(shown.id, at, shown.view));
+      if (seed && position.scrollIndex >= seed.first && position.scrollIndex <= seed.last) return Promise.resolve();
+      // Enough rows to fill the tallest list the window can hold, below the saved top row.
+      const rows = Math.ceil(window.innerHeight / ROW_HEIGHT) + 1;
+      const prefetch = listing.prefetch(at, shown.id, shown.view, { first: position.scrollIndex, last: position.scrollIndex + rows });
+      prefetchNext.current = prefetch;
+      return prefetch?.ready ?? Promise.resolve();
+    },
+    /** A prepared project switch that will not happen: show this pane's own folder again, from the rows on screen. */
+    abandon: () => {
+      const prefetch = prefetchNext.current;
+      prefetchNext.current = null;
+      prefetch?.cancel();
+      if (!listing.held) return;
+      flushScroll(); rememberRows();
+      seedNext.current = path;
+      setRefresh(value => value + 1);
     },
     select: (tabId: string) => { flushScroll(); setState(value => value.tabs.some(item => item.id === tabId) ? { ...value, activeId: tabId } : value); },
     add: (path?: string) => { flushScroll(); setState(value => addTab(value, path ?? projectRoot)); },

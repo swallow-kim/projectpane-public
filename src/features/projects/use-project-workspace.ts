@@ -1,21 +1,23 @@
 import { projectErrorText } from './project-error-text';
 import { t, useLanguage } from '../../shared/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { desktop } from '../../shared/ipc';
 import type { StartupConfig } from '../../shared/startup';
 import type { Workspace } from '../../shared/projects';
 import type { LoadedProject } from './project-client';
 import { createProjectClient } from './project-ipc-client';
-import { ProjectWorkspaceController } from './project-workspace-controller';
+import { ProjectWorkspaceController, type SwitchHold } from './project-workspace-controller';
 import type { ProjectToolbarProps } from './project-actions';
 import { listenForProjectClose } from './project-close';
 
 const client = createProjectClient();
 export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: string) => Workspace | null,
-  apply: (loaded: LoadedProject | null) => void, beforeClose: (milliseconds: number) => Promise<boolean> = async () => true) {
+  apply: (loaded: LoadedProject | null) => void, beforeClose: (milliseconds: number) => Promise<boolean> = async () => true,
+  hold?: Omit<SwitchHold, 'commit'>) {
   useLanguage();
-  const latest = useRef({ snapshot, apply, beforeClose });
-  latest.current = { snapshot, apply, beforeClose };
+  const latest = useRef({ snapshot, apply, beforeClose, hold });
+  latest.current = { snapshot, apply, beforeClose, hold };
   const [, render] = useState(0);
   const controller = useRef<ProjectWorkspaceController | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -34,7 +36,12 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
   }, []);
   useEffect(() => {
     if (!desktop) return;
-    const current = new ProjectWorkspaceController(client, loaded => latest.current.apply(loaded), () => render(value => value + 1));
+    const current = new ProjectWorkspaceController(client, loaded => latest.current.apply(loaded), () => render(value => value + 1), {
+      prepare: loaded => latest.current.hold?.prepare(loaded) ?? Promise.resolve(),
+      // Rendered and committed before the browser paints again, effects included, so the old screen is replaced in one frame.
+      commit: change => flushSync(change),
+      abandon: () => latest.current.hold?.abandon(),
+    });
     controller.current = current;
     void current.initialize(startup.folders.length > 0 || startup.error !== null);
     const flush = () => { capture(); void current.closeWithin(1500); };
@@ -59,7 +66,8 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
   };
   const toolbar: ProjectToolbarProps = {
     projects: state?.projects ?? [], selectedId: state?.selected?.id ?? null,
-    saving: state?.busy ?? true, error: projectErrorText(localError ?? state?.error), readOnly: state?.readOnly,
+    // A switch keeps the screen as it is, project tabs and save status included, until the next project is shown.
+    saving: (state?.busy ?? true) && !state?.switching, error: projectErrorText(localError ?? state?.error), readOnly: state?.readOnly,
     saveStatusText: !state?.selected ? t("임시 작업 공간 · 자동 저장 안 함", "Temporary workspace · Not saved automatically") : state.readOnly ? t("복구 상태 · 저장 차단됨", "Recovery mode · Saving disabled") : ({ dirty: t("변경 사항 저장 대기", "Changes waiting to be saved"), saving: t("세션 저장 중…", "Saving session…"), saved: t("마지막 작업 상태 저장됨", "Last workspace saved"), error: t("세션 저장 실패", "Session save failed") } as const)[state.status],
     onReorder: ids => withCapture(current => current.reorder(ids)),
     onSelect: id => withCapture(current => current.select(id)),
@@ -77,7 +85,8 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
     onSetColor: (_id, color) => withCapture(current => current.mutate(project => project ? client.setColor(project, color) : Promise.resolve(null))),
     onRetry: () => withCapture(current => current.retry()),
   };
-  return { rootPath: state?.selected?.rootPath, available: state?.available ?? false, ready: !desktop || (state?.ready ?? false), busy: state?.busy ?? false, toolbar, capture,
+  return { rootPath: state?.selected?.rootPath, available: state?.available ?? false, ready: !desktop || (state?.ready ?? false), busy: state?.busy ?? false,
+    switching: state?.switching ?? false, toolbar, capture,
     // The one creation that sends the screen: the recovered workspace becomes the new project's first session.
     recoverAsNew: () => {
       const project = state?.selected;

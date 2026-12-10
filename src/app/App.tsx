@@ -12,6 +12,7 @@ import { ProjectActionDialog } from '../features/projects/ProjectActionDialog';
 import { projectActionAllowed, projectPresetMissing, selectedProject, type ProjectAction } from '../features/projects/project-actions';
 import { useProjectWorkspace } from '../features/projects/use-project-workspace';
 import { captureWorkspace, restoreWorkspace } from '../features/projects/workspace-adapter';
+import { PROJECT_SWITCH_WAIT_MS, waitAtMost } from '../features/projects/switch-hold';
 import type { PaneState } from '../features/explorer/navigation';
 import type { TallSide } from '../shared/projects';
 import { OperationCloseDialog } from '../features/operations/OperationCloseDialog';
@@ -156,7 +157,15 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
-  }, favorites.flush);
+  }, favorites.flush, {
+    // The panes the next project shows read their saved rows while this one stays on screen.
+    prepare: async loaded => {
+      const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
+      const waits = next.panes.slice(0, next.layout).map((state, index) => panes.current[index]?.prepare?.(state) ?? Promise.resolve());
+      await waitAtMost(waits, PROJECT_SWITCH_WAIT_MS);
+    },
+    abandon: () => { panes.current.forEach(pane => pane?.abandon?.()); },
+  });
   const { capture } = projects;
   // A pane's folder or tab changed, so its watch target may have too.
   const workspaceChanged = useCallback(() => { capture(); watchBinding.current?.check(); }, [capture]);
@@ -412,11 +421,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     ...(desktop && transfer.error ? [{ id: 'transfer-error', role: 'alert' as const, text: transfer.error }] : []),
   ];
   const shownActive = Math.min(activePane, layout - 1);
+  // A project switch leaves the screen as it is (inert, nothing greyed out) until the next project is shown.
+  const shownBusy = projects.busy && !projects.switching;
   // The status bar and Settings show the same text: the version and, for a released build, its date.
   const versionText = release ? releaseText(release) : update.currentVersion ?? packageVersion;
   const findLabel = t("프로젝트, 폴더, 명령 찾기", "Find projects, folders, commands");
 
-  return <FavoritesContext.Provider value={favorites}><main onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }}
+  return <FavoritesContext.Provider value={favorites}><main data-switching={projects.switching || undefined} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => event.preventDefault()}>
     {shellMenuPending && <div className="shell-menu-pending" role="status" style={{ left: shellMenuPending.x, top: shellMenuPending.y }}>{t("Windows 메뉴 준비 중…", "Preparing the Windows menu…")}</div>}
     {desktop && <OperationCloseDialog updating={updatePreparing} />}
@@ -440,7 +451,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
               <span className="pane-map-picture" data-layout={`${choice.layout}${choice.side ?? ''}`} aria-hidden="true">{Array.from({ length: choice.cells }, (_, index) => <i key={index} />)}</span></button>; })}
         </div>
         {projectsShown && <MenuButton className="tool-button" label={t("배치", "Layout")} title={t("배치 · 프리셋 저장, 복원, 삭제", "Layout · Save, restore or delete the preset")} items={presetItems}>{t("배치", "Layout")}<ChevronDownIcon className="tool-button__chevron" /></MenuButton>}
-        <button type="button" className="tool-button find-button" disabled={!projects.ready || projects.busy || closing} aria-label={`${findLabel} · Ctrl+Shift+P`} aria-keyshortcuts="Control+Shift+P"
+        <button type="button" className="tool-button find-button" disabled={!projects.ready || shownBusy || closing} aria-label={`${findLabel} · Ctrl+Shift+P`} aria-keyshortcuts="Control+Shift+P"
           title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={() => openPalette()}>
           <SearchIcon /><span className="find-button__label">{findLabel}</span><kbd>Ctrl+Shift+P</kbd></button>
         {desktop && <JobsButton attention={copyJobs.attention || operationJobs.attention} empty={!copyJobs.present && !operationJobs.present}>
@@ -457,7 +468,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
     <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) var(--pane-gap) minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) var(--pane-gap) minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath} projectName={project?.name}
-        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead}
+        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead}
         compare={compare && compare.panes.includes(pane) ? { other: compare.panes[compare.panes[0] === pane ? 1 : 0], status: compare.result.status, marks: compare.result.marks[compare.panes[0] === pane ? 0 : 1], changed: compareChanged, off: stopCompare } : undefined}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { if (active.current !== pane) setActive(pane); projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}

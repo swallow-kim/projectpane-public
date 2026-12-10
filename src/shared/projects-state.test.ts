@@ -7,7 +7,7 @@ import { parseProject, snapshotWorkspace, restoreWorkspace, recoverWorkspace } f
 Reflect.set(globalThis, '__projectpaneTest', { syntheticTab: true });
 
 describe('pure workspace conversion', () => {
-  it('drops synthetic tabs and ephemeral state while preserving current location and scroll', () => {
+  it('drops synthetic tabs and ephemeral state while preserving current location, scroll and focused entry', () => {
     const pane = createPane('C:\\Example\\before');
     const real = pane.tabs[1];
     const moved = navigateTab(real, 'C:\\Example\\after');
@@ -19,10 +19,12 @@ describe('pure workspace conversion', () => {
     const restored = restoreWorkspace('C:\\Example', saved.workspace);
     expect(saved.workspace.panes[0].tabs).toHaveLength(1);
     expect(saved.workspace.panes[0].tabs[0].path).toEqual({ kind: 'relative', value: 'after' });
-    expect(saved.workspace.panes[0].tabs[0].scroll).toEqual({ entryId: 'row', index: 4, intraRowOffset: 7 });
+    // The focused entry is kept so it is focused again on return; the selection is not.
+    expect(saved.workspace.panes[0].tabs[0].scroll).toEqual({ entryId: 'row', index: 4, intraRowOffset: 7, focusId: 'selected' });
     expect(restored.panes[0].tabs[0]).toMatchObject({ source: 'real', cursor: 0, draft: 'C:\\Example\\after' });
     expect(restored.panes[0].tabs[0].history).toHaveLength(1);
     expect(currentLocation(restored.panes[0].tabs[0]).position.selected.size).toBe(0);
+    expect(currentLocation(restored.panes[0].tabs[0]).position).toMatchObject({ focusedId: 'selected', anchorId: 'selected', scrollId: 'row', scrollIndex: 4 });
     expect(JSON.stringify(saved)).not.toContain('unsaved draft');
   });
   it('replaces synthetic-only panes with deterministic safe real tabs', () => {

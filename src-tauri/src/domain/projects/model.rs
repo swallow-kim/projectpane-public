@@ -76,6 +76,7 @@ impl Workspace {
                     entry_id: None,
                     index: 0,
                     intra_row_offset: 0.0,
+                    focus_id: None,
                 },
             }],
         };
@@ -119,6 +120,9 @@ pub struct Scroll {
     #[serde(deserialize_with = "integer")]
     pub index: u32,
     pub intra_row_offset: f64,
+    /// The focused entry of the tab's list, absent when none is focused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_id: Option<String>,
 }
 
 fn integer<'de, D, T>(deserializer: D) -> Result<T, D::Error>
