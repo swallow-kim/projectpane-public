@@ -27,6 +27,14 @@ impl Listing {
                 .activation_targets(&entry_ids)
                 .map(WorkerResponse::Targets),
             Request::Sync => self.sync().map(WorkerResponse::Synced),
+            Request::SearchOpen {
+                path,
+                query,
+                exclude,
+            } => self
+                .search_open(path, &query, &exclude)
+                .map(WorkerResponse::Search),
+            Request::SearchRead { offset } => self.search_read(offset).map(WorkerResponse::Search),
             other => self.handle(other).map(WorkerResponse::Batch),
         }
     }

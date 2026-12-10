@@ -96,6 +96,8 @@ impl Batch {
             | Request::FindPrefix { .. }
             | Request::Activate { .. }
             | Request::ActivateMany { .. }
+            | Request::SearchOpen { .. }
+            | Request::SearchRead { .. }
             | Request::Sync => false,
             Request::Advance => true,
             Request::Progress => self.entries.is_empty(),
@@ -181,6 +183,17 @@ pub enum Request {
     Window {
         offset: usize,
         limit: usize,
+    },
+    /// Starts a file name search under `path`, ending the one before it.
+    SearchOpen {
+        path: String,
+        query: String,
+        #[serde(default)]
+        exclude: Vec<String>,
+    },
+    /// The matches from `offset` on and how far the search has come.
+    SearchRead {
+        offset: usize,
     },
 }
 

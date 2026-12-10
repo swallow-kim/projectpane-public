@@ -19,18 +19,33 @@ fn is_plain_date(text: &str) -> bool {
         })
 }
 
-pub fn window_title(version: &str, date: Option<&str>) -> String {
-    match date {
-        Some(date) => format!("ProjectPane {version} \u{b7} {date}"),
-        None => format!("ProjectPane {version}"),
+/// The native window title: the open project's name, then the app's. Version and
+/// date are shown inside the window (see `release_info`), not in the title bar.
+pub fn window_title(project: Option<&str>) -> String {
+    let name: String = project
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect();
+    match name.trim() {
+        "" => "ProjectPane".into(),
+        name => format!("{name} - ProjectPane"),
     }
 }
 
-pub fn current_window_title() -> String {
-    window_title(
-        env!("CARGO_PKG_VERSION"),
-        release_date(CHANGELOG, env!("CARGO_PKG_VERSION")),
-    )
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseInfo {
+    pub version: &'static str,
+    pub release_date: Option<&'static str>,
+}
+
+pub fn release_info() -> ReleaseInfo {
+    ReleaseInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        release_date: release_date(CHANGELOG, env!("CARGO_PKG_VERSION")),
+    }
 }
 
 #[cfg(test)]
@@ -59,12 +74,15 @@ mod tests {
     }
 
     #[test]
-    fn the_title_carries_version_and_date() {
+    fn the_title_names_the_project_and_never_the_version() {
+        assert_eq!(window_title(None), "ProjectPane");
+        assert_eq!(window_title(Some("  ")), "ProjectPane");
         assert_eq!(
-            window_title("1.6.0", Some("2026-12-07")),
-            "ProjectPane 1.6.0 · 2026-12-07"
+            window_title(Some("웹사이트 개편")),
+            "웹사이트 개편 - ProjectPane"
         );
-        assert_eq!(window_title("1.6.0", None), "ProjectPane 1.6.0");
+        assert_eq!(window_title(Some("a\u{7}b\nc")), "abc - ProjectPane");
+        assert!(!window_title(Some("x")).contains(env!("CARGO_PKG_VERSION")));
     }
 
     #[test]
@@ -75,10 +93,8 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             env!("CARGO_PKG_VERSION")
         );
-        assert!(current_window_title().starts_with(concat!(
-            "ProjectPane ",
-            env!("CARGO_PKG_VERSION"),
-            " · "
-        )));
+        let info = release_info();
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert!(info.release_date.is_some());
     }
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-name-search"
+description = "Enables the start_name_search command without any pre-configured scope."
+commands.allow = ["start_name_search"]
+
+[[permission]]
+identifier = "deny-start-name-search"
+description = "Denies the start_name_search command without any pre-configured scope."
+commands.deny = ["start_name_search"]

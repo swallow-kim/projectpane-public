@@ -387,6 +387,10 @@ impl super::update_handoff::Handoff for LiveHandoff {
                         .shutdown()
                         .await
                         .map_err(|_| "workers_unconfirmed")?;
+                    app.state::<projectpane_core::services::NameSearch>()
+                        .shutdown()
+                        .await
+                        .map_err(|_| "workers_unconfirmed")?;
                     #[cfg(windows)]
                     app.state::<projectpane_core::services::watch::WatchHub>()
                         .shutdown()

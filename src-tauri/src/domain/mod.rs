@@ -1,6 +1,7 @@
 mod contracts;
 mod fault;
 mod path;
+mod search;
 mod startup;
 mod view;
 mod worker_response;
@@ -8,6 +9,7 @@ mod worker_response;
 pub use contracts::*;
 pub use fault::{Fault, FaultCode};
 pub use path::AbsolutePath;
+pub use search::*;
 pub use startup::StartupConfig;
 pub use view::*;
 pub use worker_response::*;

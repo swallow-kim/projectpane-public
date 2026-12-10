@@ -101,7 +101,8 @@ impl Claim<'_> {
             | WorkerResponse::Target(_)
             | WorkerResponse::Targets(_)
             | WorkerResponse::Found(_)
-            | WorkerResponse::Synced(_) => Err(Fault::new(FaultCode::ProtocolError).into()),
+            | WorkerResponse::Synced(_)
+            | WorkerResponse::Search(_) => Err(Fault::new(FaultCode::ProtocolError).into()),
         }
     }
 }
@@ -252,7 +253,8 @@ impl Session {
             | WorkerResponse::Target(_)
             | WorkerResponse::Targets(_)
             | WorkerResponse::Found(_)
-            | WorkerResponse::Synced(_) => Err(Fault::new(FaultCode::ProtocolError)),
+            | WorkerResponse::Synced(_)
+            | WorkerResponse::Search(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 

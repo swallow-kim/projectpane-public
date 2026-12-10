@@ -11,6 +11,7 @@ mod activation;
 mod changes;
 mod entry;
 mod native_id;
+mod search;
 #[cfg(windows)]
 mod tracker;
 mod view;
@@ -41,6 +42,8 @@ pub struct Listing {
     /// Records changes to `root` from before the enumeration began; set
     /// only for a local folder opened with change tracking.
     tracker: Option<Box<dyn ChangeSource>>,
+    /// The file name search this worker runs, if it was asked for one.
+    search: Option<search::Search>,
 }
 
 impl Listing {
@@ -91,6 +94,8 @@ impl Listing {
             | Request::FindPrefix { .. }
             | Request::Activate { .. }
             | Request::ActivateMany { .. }
+            | Request::SearchOpen { .. }
+            | Request::SearchRead { .. }
             | Request::Sync => Err(Fault::new(FaultCode::InvalidRequest)),
             Request::Window { offset, limit } => {
                 if limit == 0 || limit > BATCH_SIZE || offset > self.visible.len() {

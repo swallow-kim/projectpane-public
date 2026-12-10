@@ -10,6 +10,7 @@ pub enum WorkerResponse {
     Targets(Vec<ActivationTarget>),
     Found(PrefixMatch),
     Synced(SyncOutcome),
+    Search(SearchBatch),
 }
 
 impl WorkerResponse {
@@ -56,6 +57,8 @@ impl WorkerResponse {
             {
                 Ok(())
             }
+            (Self::Search(batch), Request::SearchOpen { .. }) => batch.validate(0),
+            (Self::Search(batch), Request::SearchRead { offset }) => batch.validate(*offset),
             _ => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }

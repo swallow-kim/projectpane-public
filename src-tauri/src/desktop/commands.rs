@@ -4,11 +4,11 @@ use super::{
 };
 use projectpane_core::{
     domain::{
-        ActivationReply, Fault, FoundEntry, Identity, LaunchVerb, ListingView, LocateReply, Reply,
-        SyncReply,
+        ActivationReply, CancelNameSearch, Fault, FoundEntry, Identity, LaunchVerb, ListingView,
+        LocateReply, ReadNameSearch, Reply, SearchReply, StartNameSearch, SyncReply,
     },
     persistence::{EventKind, LogEvent},
-    services::Broker,
+    services::{Broker, NameSearch},
 };
 
 #[tauri::command]
@@ -16,6 +16,27 @@ pub async fn startup_config(
     state: tauri::State<'_, StartupState>,
 ) -> Result<StartupResponse, Fault> {
     state.response().await
+}
+
+/// The app version and its release date, shown in the status bar and Settings.
+#[tauri::command]
+pub fn release_info() -> projectpane_core::domain::release::ReleaseInfo {
+    projectpane_core::domain::release::release_info()
+}
+
+/// Names the open project in the native title bar; `None` shows the app name alone.
+#[tauri::command]
+pub fn set_window_project(window: tauri::WebviewWindow, name: Option<String>) -> Result<(), Fault> {
+    if window.label() != "main" {
+        return Err(Fault::new(
+            projectpane_core::domain::FaultCode::InvalidRequest,
+        ));
+    }
+    window
+        .set_title(&projectpane_core::domain::release::window_title(
+            name.as_deref(),
+        ))
+        .map_err(|_| Fault::new(projectpane_core::domain::FaultCode::IoError))
 }
 
 #[tauri::command]
@@ -140,6 +161,32 @@ pub async fn cancel_listing(
         });
     }
     result
+}
+
+/// Starts a file name search under a folder, ending the one before it.
+#[tauri::command]
+pub async fn start_name_search(
+    search: tauri::State<'_, NameSearch>,
+    request: StartNameSearch,
+) -> Result<SearchReply, Fault> {
+    search.start(request).await
+}
+
+/// The matches from `request.offset` on and the walk's progress.
+#[tauri::command]
+pub async fn read_name_search(
+    search: tauri::State<'_, NameSearch>,
+    request: ReadNameSearch,
+) -> Result<SearchReply, Fault> {
+    search.read(request).await
+}
+
+#[tauri::command]
+pub async fn cancel_name_search(
+    search: tauri::State<'_, NameSearch>,
+    request: CancelNameSearch,
+) -> Result<(), Fault> {
+    search.cancel(request).await
 }
 
 fn log_result<T>(

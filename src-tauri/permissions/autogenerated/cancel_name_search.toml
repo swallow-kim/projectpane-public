@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-name-search"
+description = "Enables the cancel_name_search command without any pre-configured scope."
+commands.allow = ["cancel_name_search"]
+
+[[permission]]
+identifier = "deny-cancel-name-search"
+description = "Denies the cancel_name_search command without any pre-configured scope."
+commands.deny = ["cancel_name_search"]

@@ -54,6 +54,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::locate_entry,
             commands::find_entry,
             commands::activate_entry,
+            commands::release_info,
+            commands::set_window_project,
+            commands::start_name_search,
+            commands::read_name_search,
+            commands::cancel_name_search,
             explorer::export_to_explorer,
             explorer::import_from_explorer,
             explorer::mark_cut_clipboard,
@@ -124,6 +129,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(windows)]
             app.manage(push::WatchOwner::default());
             app.manage(Broker::new(worker.clone(), Duration::from_secs(8)));
+            app.manage(projectpane_core::services::NameSearch::new(
+                worker.clone(),
+                Duration::from_secs(8),
+            ));
             let (sender, receiver) = tokio::sync::watch::channel(None);
             app.manage(StartupState(receiver));
             let mut warnings = Vec::new();
@@ -138,7 +147,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .find(|window| window.label == "main")
                 .ok_or_else(|| io::Error::other("main_config_unavailable"))?;
             let window = tauri::WebviewWindowBuilder::from_config(app, window_config)?
-                .title(projectpane_core::domain::release::current_window_title())
+                .title(projectpane_core::domain::release::window_title(None))
                 .visible(false)
                 .on_navigation(|url| navigation::allowed(url, cfg!(debug_assertions)))
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)

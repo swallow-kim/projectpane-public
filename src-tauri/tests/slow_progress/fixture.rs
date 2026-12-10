@@ -44,6 +44,8 @@ pub fn run() {
             | Request::FindPrefix { .. }
             | Request::Activate { .. }
             | Request::ActivateMany { .. }
+            | Request::SearchOpen { .. }
+            | Request::SearchRead { .. }
             | Request::Sync => panic!("unexpected fixture request"),
         };
         let batch: Result<Batch, Fault> = Ok(Batch {
