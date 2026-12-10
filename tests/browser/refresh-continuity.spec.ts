@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { installProjects } from './p3-project-fixture';
+import { columnTitle } from './v2-ui-fixture';
 
 test('held refresh preserves rows, selection and geometry while stale actions are disabled', async ({ page }) => {
   await installOperations(page, 3); await page.goto('/');
@@ -25,7 +26,7 @@ test('held refresh preserves rows, selection and geometry while stale actions ar
   await expect(list.getByRole('option')).toHaveCount(3);
   await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
   expect(await list.boundingBox()).toEqual(before);
-  await expect(pane.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeDisabled();
+  await expect(pane.getByRole('button', { name: '패널 1 이름 변경', exact: true })).toBeDisabled();
   // The view toolbar stays usable; a view change is applied after the swap.
   await expect(pane.getByRole('searchbox', { name: '이름 필터', exact: false })).toBeEnabled();
   await list.getByRole('option').nth(2).click();
@@ -33,7 +34,7 @@ test('held refresh preserves rows, selection and geometry while stale actions ar
   await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'false');
   await page.evaluate(() => Reflect.get(window, 'releaseRefresh')());
   await expect(list).toHaveAttribute('aria-busy', 'false');
-  await expect(pane.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await expect(pane.getByRole('button', { name: '패널 1 이름 변경', exact: true })).toBeEnabled();
 });
 
 test('End cannot scroll retained rows away from selection while refresh is pending', async ({ page }) => {
@@ -225,13 +226,13 @@ test('a plain click during refresh selects the row', async ({ page }) => {
 test('a sort change during refresh is applied after the swap', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
   await startHeldRefresh(page, pane, list);
-  await pane.getByRole('combobox', { name: '정렬 기준', exact: true }).selectOption('size');
+  await columnTitle(pane, '크기').click();
   await page.waitForTimeout(200);
   expect(await callsOf(page, 'set_listing_view')).toEqual([]);
   await release(page);
   await expect.poll(() => callsOf(page, 'set_listing_view')).toHaveLength(1);
   await expect(list).toHaveAttribute('aria-busy', 'false');
-  await expect(pane.getByRole('combobox', { name: '정렬 기준', exact: true })).toHaveValue('size');
+  await expect(columnTitle(pane, '크기')).toHaveAccessibleName('크기, 오름차순 정렬됨');
 });
 
 for (const key of ['Shift+F10', 'ContextMenu']) test(`${key} during refresh keeps a multi-selection and opens the row menu`, async ({ page }) => {

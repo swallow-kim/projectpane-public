@@ -7,14 +7,19 @@ async function appearance(pane: Locator, indexes: number[]) {
   expect(await selected.evaluateAll(rows => rows.map(row => [...row.parentElement!.children].indexOf(row)))).toEqual(indexes);
   const values = await selected.evaluateAll(rows => rows.map(row => {
     const css = getComputedStyle(row);
-    return { background: css.backgroundColor, shadow: css.boxShadow, color: css.color };
+    return { background: css.backgroundColor, color: css.color };
   }));
+  // The design's selection colors: a soft accent tint in the active pane, gray in the others, with the normal text color.
+  const expected = await pane.evaluate(element => {
+    const probe = document.createElement('i');
+    probe.style.cssText = `background: var(${element.hasAttribute('data-active') ? '--accent-sel' : '--sel-idle'}); color: var(--text)`;
+    element.append(probe);
+    const css = getComputedStyle(probe), colors = { background: css.backgroundColor, color: css.color };
+    probe.remove();
+    return colors;
+  });
   expect(new Set(values.map(v => v.background)).size).toBe(1);
-  for (const value of values) {
-    expect(value.background).toBe('rgb(53, 92, 115)');
-    expect(value.shadow).toContain('inset');
-    expect(value.color).toBe('rgb(231, 233, 237)');
-  }
+  for (const value of values) expect(value).toEqual(expected);
   await expect(pane.locator('.file-row[aria-selected=false]').first()).not.toHaveCSS('background-color', values[0].background);
 }
 

@@ -16,19 +16,28 @@ import type { TransferMode } from '../../shared/operations';
 import { FileContextMenu, findMenuAction, type FileMenuAction } from './FileContextMenu';
 import { usePreference } from '../../shared/preferences';
 import { useMarquee } from './use-marquee';
-import './marquee.css';
 import { filterTypingKey } from './filter-typing';
 import { EMPTY_JUMP, typeJump } from './jump-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
 import type { ActivateOptions, KeptDropReason } from './use-pane-navigation';
 import { navigationTiming } from './navigation-timing';
 
+/**
+ * A file's name with its extension drawn fainter. The two parts are inline
+ * neighbours, so the row's text and accessible name stay the whole name.
+ */
+function EntryName({ kind, name }: { readonly kind: Entry['kind']; readonly name: string }) {
+  const dot = kind === 'file' ? name.lastIndexOf('.') : -1;
+  if (dot <= 0 || dot === name.length - 1) return <>{name}</>;
+  return <>{name.slice(0, dot)}<span className="file-ext">{name.slice(dot)}</span></>;
+}
+
 /** A menu item chosen during a refresh and waiting for the swap. `name` is set for "Open". */
 export type MenuWait = { readonly label: string; readonly name?: string };
 
 const NO_MODIFIERS = { ctrlKey: false, shiftKey: false, metaKey: false } as const;
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, view, sort }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, view, sort, toggleFoldersFirst }: {
   // The folder and tab shown here. Until the pane's listing is for both, it is
   // still the one being left and this list neither reads nor shows it.
   readonly path: string;
@@ -42,6 +51,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly view: TabView;
   /** Sorts by a column title; absent where the list cannot be sorted. */
   readonly sort?: (key: TabView['sort']) => void;
+  /** Turns "Folders first" on or off from the column titles' menu. */
+  readonly toggleFoldersFirst?: () => void;
   readonly onNativeMenu?: (at: { x: number; y: number }, entryId?: string) => boolean;
   readonly onBack?: () => void;
   readonly eraseFilter?: () => boolean;
@@ -226,7 +237,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   };
 
   return <><div className="listing-table" style={columns.style}>
-    <ColumnHeading widths={columns.widths} change={columns.change} view={view} sort={key => sort?.(key)} disabled={!sort} />
+    <ColumnHeading widths={columns.widths} change={columns.change} view={view} sort={key => sort?.(key)} disabled={!sort} toggleFoldersFirst={toggleFoldersFirst} />
     <div ref={scroller} className="file-list marquee-list" data-marquee={marquee.active} role="listbox" aria-label={t('패널 {number} 파일 목록', 'Pane {number} file list', { number: pane + 1 })}
       onBlur={() => marquee.cancel()}
       onPointerMove={marquee.move} onPointerUp={marquee.up} onPointerCancel={() => marquee.cancel()} onLostPointerCapture={() => marquee.cancel()}
@@ -386,7 +397,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
             style={{ height: row.size, transform: `translateY(${row.start}px)` }}>
             <span className="file-name" title={entry?.name}>
               {entry && <EntryIcon kind={entry.kind} name={entry.name} />}
-              {entry?.name ?? (listing.state.viewPending ? t("정렬·필터 적용 중…", "Applying sort and filter…") : listing.state.status === 'error' ? t("항목을 불러오지 못했습니다", "Could not load this item") : t("불러오는 중…", "Loading…"))}
+              {entry ? <EntryName kind={entry.kind} name={entry.name} /> : (listing.state.viewPending ? t("정렬·필터 적용 중…", "Applying sort and filter…") : listing.state.status === 'error' ? t("항목을 불러오지 못했습니다", "Could not load this item") : t("불러오는 중…", "Loading…"))}
             </span>
             <span className="kind" title={type}>{type}</span>
             <span className="size" title={entry?.sizeBytes === null ? t("폴더 또는 확인할 수 없는 크기", "Folder or unavailable size") : entry?.sizeBytes !== undefined ? `${entry.sizeBytes.toLocaleString(locale())} bytes` : undefined}>{size}</span>

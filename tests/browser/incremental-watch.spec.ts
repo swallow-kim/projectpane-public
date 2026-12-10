@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { WATCH_BUSY_REFRESH_MS, WATCH_QUIET_MS, WATCH_SYNC_BUSY_MS } from '../../src/features/explorer/watch-refresh';
+import { openMore } from './v2-ui-fixture';
 
 const ROW = 26;
 const calls = (page: Page, command: string) => page.evaluate(name => (Reflect.get(window, 'p3Calls') as { command: string }[]).filter(call => call.command === name).length, command);
@@ -168,7 +169,7 @@ test('with the setting off a watch change reads the folder in full and never syn
 test('turning the setting on does not re-read an open folder; its first change is read in full once', async ({ page }) => {
   const { list } = await open(page, false);
   const starts = await calls(page, 'start_listing');
-  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await openMore(page, 'settings');
   const dialog = page.getByRole('dialog', { name: '설정', exact: true });
   await dialog.getByRole('checkbox', { name: /바뀐 항목만 반영/ }).check();
   await dialog.getByRole('button', { name: '닫기', exact: true }).click();

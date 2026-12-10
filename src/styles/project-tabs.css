@@ -1,0 +1,32 @@
+/* Project tabs: the left part of the top bar. */
+.project-bar { display: flex; flex: 1; align-items: flex-end; gap: var(--space-2); min-width: 0; }
+/* The tabs scroll sideways when they do not fit. */
+.project-tabs { display: flex; align-items: flex-end; gap: var(--space-1); min-width: 0; height: 100%; padding-top: var(--space-3); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.project-tabs [role=tab] { position: relative; display: flex; flex: none; align-items: center; gap: var(--space-3); max-width: 200px; height: 100%; min-height: 0; padding: 0 var(--space-5); border: 1px solid transparent; border-bottom: 0; border-radius: var(--r-control) var(--r-control) 0 0; background: transparent; color: var(--text-2); white-space: nowrap; touch-action: pan-y; user-select: none; }
+.project-tabs [role=tab]:not(:disabled):hover { background: var(--hover); color: var(--text); }
+/* The selected tab is raised onto the window and carries the accent rule. */
+.project-tabs [role=tab][aria-selected=true] { background: var(--window); border-color: var(--line); color: var(--text); font-weight: 600; box-shadow: inset 0 2px var(--accent); }
+.project-tabs [role=tab]:focus-visible { outline-offset: -2px; }
+.project-tabs [role=tab][data-drop-position=before] { box-shadow: inset 3px 0 var(--focus); }
+.project-tabs [role=tab][data-drop-position=after] { box-shadow: inset -3px 0 var(--focus); }
+.project-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.project-tab-kind { flex: none; padding: 0 3px; border: 1px solid var(--line); border-radius: 3px; font-size: var(--fs-2); font-weight: 400; color: var(--text-2); }
+.project-empty { align-self: center; padding: 0 var(--space-4); color: var(--text-2); white-space: nowrap; }
+.project-add { align-self: center; }
+
+/* A project's own color, wherever it is shown as a dot: its tab and the color picker. */
+.project-dot, .color-swatch__dot { flex: none; border-radius: 50%; background: var(--c-windows); }
+.project-dot { width: 8px; height: 8px; }
+[data-project-color=teal] > :is(.project-dot, .color-swatch__dot) { background: var(--c-teal); }
+[data-project-color=blue] > :is(.project-dot, .color-swatch__dot) { background: var(--c-blue); }
+[data-project-color=violet] > :is(.project-dot, .color-swatch__dot) { background: var(--c-violet); }
+[data-project-color=pink] > :is(.project-dot, .color-swatch__dot) { background: var(--c-pink); }
+[data-project-color=red] > :is(.project-dot, .color-swatch__dot) { background: var(--c-red); }
+[data-project-color=amber] > :is(.project-dot, .color-swatch__dot) { background: var(--c-amber); }
+[data-project-color=green] > :is(.project-dot, .color-swatch__dot) { background: var(--c-green); }
+[data-project-color=slate] > :is(.project-dot, .color-swatch__dot) { background: var(--c-slate); }
+
+@media (forced-colors: active) {
+  .project-tabs [role=tab][aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; }
+  .project-dot, .color-swatch__dot { forced-color-adjust: none; }
+}

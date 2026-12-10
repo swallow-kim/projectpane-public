@@ -51,9 +51,20 @@ export function createTab(path = '', source: ExplorerTab['source'] = 'real'): Ex
     view: { sort: 'name', direction: 'asc', foldersFirst: true, filter: '' },
   };
 }
+/**
+ * A new pane holds one folder tab. Browser tests that need a very long list ask
+ * for the 100,000-row synthetic tab with `window.__projectpaneTest = { syntheticTab: true }`
+ * before the app loads; the product never sets it.
+ */
 export function createPane(path?: string): PaneState {
-  const synthetic = createTab('', 'synthetic'), real = createTab(path);
+  const real = createTab(path);
+  if (!syntheticTabRequested()) return { tabs: [real], activeId: real.id };
+  const synthetic = createTab('', 'synthetic');
   return { tabs: [synthetic, real], activeId: path ? real.id : synthetic.id };
+}
+function syntheticTabRequested(): boolean {
+  const hook: unknown = Reflect.get(globalThis, '__projectpaneTest');
+  return typeof hook === 'object' && hook !== null && Reflect.get(hook, 'syntheticTab') === true;
 }
 export function initializePaneRoot(pane: PaneState, root: string): PaneState {
   if (!root || pane.tabs.some(tab => tab.source === 'real' && currentLocation(tab).path)) return pane;

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { projectAction } from './v2-ui-fixture';
 
 const list = (page: Page, pane = 1) => page.getByRole('listbox', { name: `패널 ${pane} 파일 목록`, exact: true });
 const address = (page: Page, pane = 1) => page.getByRole('textbox', { name: `패널 ${pane} 주소`, exact: true });
@@ -71,8 +72,7 @@ test('unavailable root stays visible and reports an error instead of silently ch
 test('editing the project root preserves open folders and makes new tabs use the edited root', async ({ page }) => {
   await fixture(page);
   await address(page).fill('C:\\Alpha\\nested'); await address(page).press('Enter');
-  await page.getByText('프로젝트 관리', { exact: true }).click();
-  await page.getByRole('button', { name: '프로젝트 편집', exact: true }).click();
+  await projectAction(page, '프로젝트 편집');
   await expect(page.getByRole('textbox', { name: '루트 경로', exact: true })).toHaveValue('C:\\Alpha');
   await page.getByRole('textbox', { name: '루트 경로', exact: true }).fill('D:\\Updated');
   await page.getByRole('button', { name: '변경하기', exact: true }).click();

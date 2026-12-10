@@ -6,7 +6,9 @@ import { operationStatusText, terminalOperation, removableOperation, type Operat
 import { cancelFileAction, loadFileActionReport, operationError } from './operation-client';
 import { OperationReportDialog } from './OperationReportDialog';
 
-export function OperationTray({ state, unavailable, refresh }: { readonly state: OperationState | null; readonly unavailable: boolean; readonly refresh: () => void }) {
+export function OperationTray({ state, unavailable, refresh, onState }: { readonly state: OperationState | null; readonly unavailable: boolean; readonly refresh: () => void;
+  /** Reports whether the tray holds anything and whether an operation runs or needs a look. */
+  readonly onState?: (state: { readonly present: boolean; readonly attention: boolean }) => void }) {
   useLanguage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useOperationMessage();
@@ -35,7 +37,11 @@ export function OperationTray({ state, unavailable, refresh }: { readonly state:
     }
     finally { setBusy(false); }
   };
-  if (!unavailable && operations.length === 0) return null;
+  const present = unavailable || operations.length > 0;
+  const attention = unavailable || activeCount > 0 || attentionCount > 0;
+  const stateReport = useRef(onState); stateReport.current = onState;
+  useEffect(() => { stateReport.current?.({ present, attention }); }, [present, attention]);
+  if (!present) return null;
   return <section className="operation-tray" aria-label={t("파일 작업 기록", "File operation log")} onKeyDown={event => event.stopPropagation()}>
     <span className="sr-only" aria-live={attentionCount || unavailable ? "assertive" : "polite"} aria-atomic="true">{activeCount ? t('파일 작업 진행 {count}개. 작업 버튼에서 진행 상태와 취소를 확인하세요.', '{count} file operations active. Open File operations to view progress or cancel.', { count: activeCount }) : attentionCount || unavailable ? t("파일 작업 확인 필요. 작업 버튼에서 오류와 결과를 확인하세요.", "File operations need review. Open File operations to check errors and results.") : t("파일 작업 완료", "File operations complete")}</span>
     <button type="button" className="operation-tray__toggle" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(value => !value)}>

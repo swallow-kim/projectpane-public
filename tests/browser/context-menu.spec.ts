@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { selectFirstRow } from './first-row-fixture';
+import { openMore } from './v2-ui-fixture';
 
-const ready = async (page: Page) => { await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled(); };
+const ready = async (page: Page) => { await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 이름 변경', exact: true })).toBeEnabled(); };
 test.beforeEach(async ({ page }) => { await installOperations(page, 3); await page.goto('/'); await ready(page); });
 
 const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
@@ -57,7 +58,7 @@ test('keyboard menu supports navigation, escape and focus restoration', async ({
   await expect(page.getByRole('menu')).toBeVisible();
   await expect(page.getByRole('menuitem', { name: '열기', exact: true })).toBeFocused();
   // Paste stays enabled without an app record: it can paste from Windows.
-  for (const name of ['연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴', '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)', '이름 변경']) {
+  for (const name of ['연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴', '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)', '복사...', '이동...', '이름 변경']) {
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitem', { name, exact: true })).toBeFocused();
   }
@@ -74,7 +75,7 @@ test('the file menu shows its five groups in order with four separators', async 
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(4);
   expect(await labels(page)).toEqual(['열기', '연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴',
     '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)',
-    '이름 변경', '휴지통으로 이동', '영구 삭제', '압축하기…', '새 폴더', 'Windows 속성', '새로 고침']);
+    '복사...', '이동...', '이름 변경', '휴지통으로 이동', '영구 삭제', '압축하기…', '새 폴더', 'Windows 속성', '새로 고침']);
   // Not an executable: no "Run as administrator".
   await expect(page.getByRole('menuitem', { name: '관리자 권한으로 실행', exact: true })).toHaveCount(0);
 });
@@ -146,7 +147,7 @@ test('the empty-space menu offers the folder background commands', async ({ page
 });
 
 test('settings make a plain right-click open the Windows menu without a reload', async ({ page }) => {
-  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await openMore(page, 'settings');
   const dialog = page.getByRole('dialog', { name: '설정', exact: true });
   await expect(dialog.getByRole('radio', { name: 'ProjectPane', exact: true })).toBeChecked();
   await dialog.getByRole('radio', { name: 'Windows', exact: true }).check();
@@ -165,7 +166,7 @@ test('settings make a plain right-click open the Windows menu without a reload',
 test('settings turn the diagnostics readout on without a reload', async ({ page }) => {
   const readout = page.locator('[data-pane="0"] .listing-first-batch');
   await expect(readout).not.toHaveClass(/shown/);
-  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await openMore(page, 'settings');
   const dialog = page.getByRole('dialog', { name: '설정', exact: true });
   await dialog.getByRole('checkbox', { name: '상태 표시줄에 탐색 시간 표시 (진단)', exact: true }).check();
   await dialog.getByRole('button', { name: '닫기', exact: true }).click();

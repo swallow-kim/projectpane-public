@@ -1,9 +1,9 @@
 import { t, useLanguage } from '../../shared/i18n';
-import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useCallback, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { FileContextMenu } from './FileContextMenu';
 import { clampColumn, COLUMN_LABELS, COLUMN_MAX, COLUMN_MIN, columnMinimumWidth, columnStorageKey, columnTemplate, DEFAULT_COLUMNS, parseColumns, type ColumnWidths } from './column-widths';
 import { COLUMN_SORT, columnSortState } from './column-sort';
 import type { TabView } from './navigation';
-import './columns.css';
 
 const COLUMN_LABELS_EN = ['Name', 'Type', 'Size', 'Date modified'] as const;
 
@@ -23,16 +23,27 @@ export function useColumnWidths(pane: number) {
  * column (`sort` chooses the direction); the handle beside it only resizes.
  * The heading sits beside a listbox, not in a grid, so it has no row or
  * column-header roles: the sorted title says its direction in its name.
+ * A right-click, the Menu key or Shift+F10 on the row opens its menu, which
+ * holds "Folders first".
  */
-export function ColumnHeading({ widths, change, view, sort, disabled = false }: {
+export function ColumnHeading({ widths, change, view, sort, disabled = false, toggleFoldersFirst }: {
   readonly widths: ColumnWidths;
   readonly change: (next: ColumnWidths, persist: boolean) => void;
   readonly view: TabView;
   readonly sort: (key: TabView['sort']) => void;
   /** Sorting is unavailable, as for the synthetic list. */
   readonly disabled?: boolean;
+  /** Turns "Folders first" on or off; absent where the list cannot be sorted. */
+  readonly toggleFoldersFirst?: () => void;
 }) {
   useLanguage();
+  const heading = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; opener: HTMLElement | null } | null>(null);
+  const closeMenu = useCallback(() => setMenu(current => {
+    (current?.opener?.isConnected ? current.opener : heading.current?.querySelector<HTMLElement>('.column-sort'))?.focus({ preventScroll: true });
+    return null;
+  }), []);
+  const menuAvailable = !disabled && toggleFoldersFirst !== undefined;
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; index: number; original: ColumnWidths; next: ColumnWidths } | null>(null);
   const [resizing, setResizing] = useState(false);
   const finish = (event: PointerEvent<HTMLElement>, commit: boolean) => {
@@ -42,13 +53,25 @@ export function ColumnHeading({ widths, change, view, sort, disabled = false }: 
     change(commit ? active.next : active.original, commit);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
-  return <div className="column-heading marquee-heading" data-resizing={resizing}>
+  return <><div ref={heading} className="column-heading marquee-heading" data-resizing={resizing}
+    onContextMenu={event => {
+      if (!menuAvailable || drag.current) return;
+      event.preventDefault();
+      setMenu({ x: event.clientX, y: event.clientY, opener: document.activeElement instanceof HTMLElement && event.currentTarget.contains(document.activeElement) ? document.activeElement : null });
+    }}
+    onKeyDown={event => {
+      if (!menuAvailable || event.altKey || event.ctrlKey || event.metaKey || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;
+      event.preventDefault(); event.stopPropagation();
+      const opener = event.target instanceof HTMLElement ? event.target : null;
+      const bounds = (opener ?? event.currentTarget).getBoundingClientRect();
+      setMenu({ x: bounds.left, y: bounds.bottom, opener });
+    }}>
     {COLUMN_LABELS.map((labelKo, index) => {
       const label = t(labelKo, COLUMN_LABELS_EN[index]);
       const sorted = columnSortState(view, COLUMN_SORT[index]);
       return <span className="column-label" data-sort={sorted} key={labelKo} title={index === 3 ? t("PC 현지 시간", "PC local time") : undefined}>
       {/* The handle is a sibling, so its clicks, double-clicks and drags never reach this button. */}
-      <button type="button" className="column-sort" disabled={disabled} onClick={() => { if (!drag.current) sort(COLUMN_SORT[index]); }}
+      <button type="button" className="column-sort" disabled={disabled} aria-haspopup={menuAvailable ? 'menu' : undefined} onClick={() => { if (!drag.current) sort(COLUMN_SORT[index]); }}
         aria-label={sorted === 'ascending' ? t('{label}, 오름차순 정렬됨', '{label}, sorted ascending', { label })
           : sorted === 'descending' ? t('{label}, 내림차순 정렬됨', '{label}, sorted descending', { label }) : undefined}>{label}</button>
       <span className="column-resizer" role="separator" aria-orientation="vertical" tabIndex={0}
@@ -83,5 +106,8 @@ export function ColumnHeading({ widths, change, view, sort, disabled = false }: 
         }} />
     </span>;
     })}
-  </div>;
+  </div>
+    {menu && toggleFoldersFirst && <FileContextMenu x={menu.x} y={menu.y} label={t("목록 보기 메뉴", "List view menu")} close={closeMenu}
+      actions={[{ id: 'folders-first', group: 'info', label: t("폴더 우선", "Folders first"), checked: view.foldersFirst, run: toggleFoldersFirst }]} />}
+  </>;
 }

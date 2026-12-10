@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { selectFirstRow } from './first-row-fixture';
+import { openTransferDialog } from './v2-ui-fixture';
 
 test('completion refresh waits until the open file action releases its listing snapshot', async ({ page }) => {
   await installOperations(page); await page.goto('/');
@@ -11,7 +12,7 @@ test('completion refresh waits until the open file action releases its listing s
   await folder.getByRole('button', { name: '대상 확인', exact: true }).click();
   await folder.getByRole('button', { name: '실행', exact: true }).click();
   await expect(folder).not.toBeVisible();
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const copy = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await expect(copy.getByRole('textbox')).toBeVisible();
   const listingStarts = () => page.evaluate(() => Reflect.get(window, 'p3Calls').filter((call: { command: string }) => call.command === 'start_listing').length);

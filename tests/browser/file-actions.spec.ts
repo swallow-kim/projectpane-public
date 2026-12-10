@@ -2,6 +2,7 @@ import { expandOperations } from './compact-ui-fixture';
 import { expect, test } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { selectFirstRow } from './first-row-fixture';
+import { openTransferDialog } from './v2-ui-fixture';
 
 test.beforeEach(async ({ page }) => {
   await installOperations(page); await page.goto('/');
@@ -36,7 +37,7 @@ test('selection is bound to opaque entries and cancelling pending copy preparati
   await expect(rename).toBeDisabled();
   await page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true }).getByRole('option').first().click();
   await expect(rename).toBeEnabled();
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await dialog.getByRole('textbox', { name: '대상 폴더 절대 경로', exact: true }).fill('D:\\대상');
   await page.evaluate(() => Reflect.set(window, 'p4HoldCopyCapture', true));

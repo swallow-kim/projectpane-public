@@ -22,7 +22,7 @@ async function setup(page: Page, result: 'accepted' | 'cancelled' | 'failed' | `
     };
   }, result);
   await page.goto('/');
-  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 이름 변경', exact: true })).toBeEnabled();
 }
 
 test('right click keeps the app menu; Shell integration is an explicit action with preserved multi-selection', async ({ page }) => {

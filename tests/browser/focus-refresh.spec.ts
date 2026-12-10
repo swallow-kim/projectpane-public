@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { selectFirstRow } from './first-row-fixture';
+import { openTransferDialog } from './v2-ui-fixture';
 
 const starts = (page: Page) => page.evaluate(() => Reflect.get(window, 'p3Calls').filter((call: { command: string }) => call.command === 'start_listing').length);
 async function returnToApp(page: Page) {
@@ -31,7 +32,7 @@ test('a return burst refreshes the visible real pane once and keeps the address 
 
 test('focus revalidation preserves an open file action snapshot until it closes', async ({ page }) => {
   await selectFirstRow(page);
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await expect(dialog).toBeVisible();
   const before = await starts(page);
@@ -80,7 +81,7 @@ test('one reload releases combined completion and focus invalidations', async ({
   await folder.getByRole('textbox').fill('queued');
   await folder.getByRole('button', { name: '대상 확인', exact: true }).click();
   await folder.getByRole('button', { name: '실행', exact: true }).click();
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const copy = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await expect(copy).toBeVisible();
   const before = await starts(page);

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { installRecycle } from './p4-recycle-fixture';
+import { openJobs } from './v2-ui-fixture';
 
 const list = (page: Page) => page.locator('[data-pane="0"] [role="listbox"]');
 const calls = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p4Calls').filter((call: { command: string }) => call.command === command), command);
@@ -44,6 +45,7 @@ test('English large-cut fallback explains preserved originals and copies only af
   expect(submitted).toHaveLength(1);
   expect(submitted[0].args.request.destination).toBe('C:\\한글 대상');
   expect(await calls(page, 'execute_operation')).toHaveLength(0);
+  await openJobs(page);
   await expect(page.getByRole('region', { name: 'Copy and delete jobs', exact: true })).toBeVisible();
 });
 
@@ -113,6 +115,7 @@ test('English operation results preserve source names and diagnostic codes acros
     Reflect.get(window, 'p4Reports').set('locked-1', { counts, items: [{ source: 'C:\\fixture\\잠금 원본.txt', destination: null, status: 'failed', hresult: -2144927705 }], evidence: { performSucceeded: false, aborted: false, outcomesComplete: true, cancellationConfirmed: false } });
   });
   const tray = page.getByRole('region', { name: 'File operation log', exact: true });
+  await openJobs(page);
   await expect(tray).toBeVisible();
   await tray.getByRole('button', { name: /^File operations/ }).click();
   await tray.getByRole('button', { name: 'View results', exact: true }).click();

@@ -1,6 +1,7 @@
 import { expandOperations } from './compact-ui-fixture';
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { openJobs } from './v2-ui-fixture';
 
 async function seed(page: Page, count: number, protectedRecords = false) {
   await installOperations(page); await page.goto('/');
@@ -14,6 +15,7 @@ async function seed(page: Page, count: number, protectedRecords = false) {
       Reflect.get(window, 'p4Reports').set(id, { counts, items: [], evidence: { performSucceeded: false, aborted: unknown ? null : true, outcomesComplete: !unknown, cancellationConfirmed: !unknown } });
     }
   }, { count, protectedRecords });
+  await openJobs(page);
   await expect(page.getByRole('button', { name: new RegExp(`파일 작업 ${count}개`) })).toBeVisible();
 }
 

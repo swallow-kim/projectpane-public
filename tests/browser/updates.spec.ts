@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { moreButton, openMore } from './v2-ui-fixture';
 
 async function updates(page: Page, installed = true, ephemeral = false, failed = false, slow = false) {
   await installProjects(page, ephemeral);
@@ -27,7 +28,7 @@ async function updates(page: Page, installed = true, ephemeral = false, failed =
     };
   }, { installed, failed, slow });
   await page.goto('/');
-  await page.getByRole('button', { name: '업데이트', exact: true }).click();
+  await openMore(page, 'update');
   await expect(page.getByRole('dialog', { name: 'ProjectPane 업데이트' })).toBeVisible();
 }
 test('manual check, separate download/install choices, escaped notes and no unsolicited install', async ({ page }) => {
@@ -52,7 +53,11 @@ test('portable never offers an installer action', async ({ page }) => {
   await expect(dialog.getByRole('button', { name: '설치 후 다시 시작' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole('button', { name: '새 업데이트', exact: true })).toBeFocused();
+  // Focus returns to the More button, which now carries the update dot.
+  await expect(moreButton(page)).toBeFocused();
+  await expect(moreButton(page).locator('.attention-dot')).toBeVisible();
+  await moreButton(page).click();
+  await expect(page.getByRole('menuitem', { name: '새 업데이트', exact: true })).toBeVisible();
 });
 test('failed signature keeps installation unavailable', async ({ page }) => {
   await updates(page, true, false, true);

@@ -1,0 +1,27 @@
+/* The bottom row of the window: notices and the transfer status on the left, the save state and version on the right. */
+.status-bar { position: relative; display: flex; flex: none; align-items: center; gap: var(--space-5); min-width: 0; height: var(--status-bar-h); padding: 0 var(--space-4); background: var(--chrome); border-top: 1px solid var(--line); font-size: var(--fs-2); color: var(--text-2); }
+.status-main { display: flex; flex: 1; align-items: center; gap: var(--space-4); min-width: 0; overflow: hidden; white-space: nowrap; }
+.status-side { display: flex; flex: none; align-items: center; gap: var(--space-5); max-width: 50%; white-space: nowrap; }
+/* A notice is one line here; the notices button opens it in full. */
+.notice { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-3); min-width: 40px; color: var(--text); }
+.notice[data-level=alert] { color: var(--warn); }
+.notice-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status-main > .notice-toggle { color: var(--text); }
+.transfer-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status-running { display: flex; flex: none; align-items: center; gap: var(--space-3); }
+.status-running progress { width: 110px; height: 6px; }
+.project-save-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.app-version { flex: none; font-family: var(--font-mono); }
+
+/* The notices in full, above the status bar. */
+.notice-panel { position: absolute; left: var(--space-4); bottom: calc(100% + var(--space-2)); z-index: 120; width: min(560px, calc(100vw - 16px)); max-height: min(50vh, 320px); padding: var(--space-2) var(--space-4); overflow: auto; font-size: var(--fs); color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-popup); box-shadow: var(--shadow-menu); animation: popup-in 100ms ease-out; }
+.notice-panel ul { margin: 0; padding: 0; list-style: none; }
+.notice-panel li { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--line-2); }
+.notice-panel li:last-child { border-bottom: 0; }
+.notice-panel li[data-level=alert] p { padding-left: var(--space-4); border-left: 3px solid var(--warn); }
+.notice-panel p { flex: 1; min-width: 0; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
+.notice-panel button { flex: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .notice-panel { animation: none; }
+}

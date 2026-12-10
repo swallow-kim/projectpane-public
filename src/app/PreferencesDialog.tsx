@@ -2,12 +2,14 @@ import { t, useLanguage } from '../shared/i18n';
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePreference, writePreference, type Preferences } from '../shared/preferences';
+import { LanguageControl } from '../shared/LanguageControl';
 
 /** App settings that take effect at once, without a reload. */
 export function PreferencesDialog({ close }: { readonly close: () => void }) {
   useLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
+  const theme = usePreference('theme');
   const contextMenu = usePreference('contextMenu');
   const typing = usePreference('typing');
   const shellMenuPrebuild = usePreference('shellMenuPrebuild');
@@ -25,6 +27,14 @@ export function PreferencesDialog({ close }: { readonly close: () => void }) {
     onCancel={event => { event.preventDefault(); close(); }} onKeyDown={event => event.stopPropagation()}>
     <h2 id={`${id}-title`}>{t("설정", "Settings")}</h2>
     {saveFailed && <p role="alert">{t("설정을 저장하지 못했습니다. 다시 시도하세요.", "The setting could not be saved. Try again.")}</p>}
+    <fieldset className="preferences-group">
+      <legend>{t("테마", "Theme")}</legend>
+      <label><input type="radio" name={`${id}-theme`} checked={theme === 'system'} onChange={() => save('theme', 'system')} />{t("시스템", "System")}</label>
+      <label><input type="radio" name={`${id}-theme`} checked={theme === 'light'} onChange={() => save('theme', 'light')} />{t("밝게", "Light")}</label>
+      <label><input type="radio" name={`${id}-theme`} checked={theme === 'dark'} onChange={() => save('theme', 'dark')} />{t("어둡게", "Dark")}</label>
+      <p>{t("시스템을 고르면 Windows의 밝은 모드와 어두운 모드를 따릅니다.", "System follows the light or dark mode of Windows.")}</p>
+    </fieldset>
+    <LanguageControl />
     <fieldset className="preferences-group">
       <legend>{t("기본 우클릭 메뉴", "Default right-click menu")}</legend>
       <label><input type="radio" name={`${id}-context-menu`} checked={contextMenu === 'app'} onChange={() => save('contextMenu', 'app')} />ProjectPane</label>

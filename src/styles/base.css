@@ -1,0 +1,40 @@
+/*
+ * Element defaults and the few shared control classes. Element rules are
+ * written with :where(), so they have no specificity: an area's own rule
+ * always applies, whatever the order of the files.
+ */
+*, *::before, *::after { box-sizing: border-box; }
+:root { font-family: var(--font); font-size: var(--fs); line-height: 1.35; font-synthesis: none; color: var(--text); background: var(--window); }
+body { margin: 0; }
+[hidden] { display: none !important; }
+
+:where(button, input, select, textarea) { font: inherit; color: inherit; }
+:where(button) { min-height: var(--pane-control-h); padding: 3px 10px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface); cursor: pointer; }
+:where(button:not(:disabled):hover) { background: var(--hover); }
+:where(button[aria-pressed=true]) { background: var(--accent-soft); border-color: var(--accent); }
+:where(button:disabled) { opacity: .45; cursor: default; }
+:where(button svg) { display: block; flex: none; }
+:where(input:not([type=checkbox], [type=radio]), select, textarea) { min-width: 0; min-height: var(--control-h); padding: 3px 8px; border: 1px solid var(--field-line); border-radius: var(--r-control); background: var(--surface); }
+:where(input)::placeholder { color: var(--text-2); }
+:where(input[type=checkbox], input[type=radio], progress) { accent-color: var(--accent); }
+:where(button, input, select, textarea, summary, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+:where(h1, h2, h3, p) { margin: 0; }
+:where(kbd) { font: inherit; }
+
+/* Read by screen readers, not drawn. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* A button that is only an icon. */
+.icon-button { position: relative; display: inline-grid; place-items: center; flex: none; width: var(--control-h); height: var(--control-h); min-height: 0; padding: 0; border-color: transparent; background: transparent; color: var(--text-2); }
+.icon-button:not(:disabled):hover, .icon-button[aria-expanded=true] { background: var(--hover); color: var(--text); }
+
+/* A small button inside a line of text, as in the status bar. */
+.text-button { flex: none; min-height: 0; height: 20px; padding: 0 var(--space-3); font-size: var(--fs-2); white-space: nowrap; }
+
+/* The dot on a control that has something to look at. */
+.attention-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 1.5px var(--chrome); }
+
+@media (forced-colors: active) {
+  :where(button:disabled) { opacity: 1; color: GrayText; }
+  .attention-dot { background: Highlight; forced-color-adjust: none; }
+}

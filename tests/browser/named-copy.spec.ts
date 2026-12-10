@@ -1,10 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { openTransferDialog } from './v2-ui-fixture';
 
 async function openNamedCopy(page: Page) {
   await installOperations(page); await page.goto('/');
   await page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true }).getByRole('option').first().click();
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await dialog.getByRole('textbox', { name: '대상 폴더 절대 경로', exact: true }).fill('D:\\대상');
   await dialog.getByRole('checkbox', { name: '다른 이름으로 복사 (파일 1개)', exact: true }).check();

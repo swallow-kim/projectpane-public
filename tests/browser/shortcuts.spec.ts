@@ -1,4 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { useSyntheticTab } from './v2-ui-fixture';
+
+// These tests use the 100,000-row test tab, which a pane has only when a test asks for it.
+test.beforeEach(async ({ page }) => { await useSyntheticTab(page); });
 
 test('address shortcuts select the active address and cycle all four panes', async ({ page }) => {
   await page.goto('/');

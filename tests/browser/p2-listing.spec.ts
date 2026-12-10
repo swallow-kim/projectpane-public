@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Entry, Identity } from '../../src/shared/contracts';
 import type { ListingView } from '../../src/shared/listing-view';
+import { columnTitle } from './v2-ui-fixture';
 
 type Call = { command: string; entryId?: string; offset?: number | null; view?: ListingView };
 declare global {
@@ -141,7 +142,8 @@ test('sort revisions retain selected identity and scroll anchor at its new index
   await expect(pane.locator('[data-entry-id="item-72"]')).toHaveAttribute('aria-selected', 'true');
   expect(await page.evaluate(() => window.p2ScrollEvents)).toBe(1);
   await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe((70 * 26 + 7));
-  await pane.getByRole('button', { name: '정렬 방향' }).click();
+  // The sorted column's title flips the direction.
+  await columnTitle(pane, '이름').click();
   await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(121 * 26 + 7);
   await expect.poll(() => page.evaluate(() => window.p2Calls.filter(call => call.command === 'locate_entry').map(call => call.entryId)))
     .toContain('item-72');
@@ -189,7 +191,7 @@ test('cached pages from an old revision never render after a sort changes row or
   await list.evaluate(element => { element.scrollTop = 70 * 26; });
   await expect(pane.locator('[data-entry-id="item-70"]')).toBeVisible();
   await page.evaluate(() => window.p2ObserveOldRows());
-  await pane.getByRole('combobox', { name: '정렬 기준' }).selectOption('size');
+  await columnTitle(pane, '크기').click();
   await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(121 * 26);
   await list.focus();
   await page.keyboard.press('Home');
@@ -203,7 +205,7 @@ test('removed focused identity cannot activate the replacement row at its old in
   const pane = await installListing(page);
   await pane.locator('[data-entry-id="item-4"]').click();
   await page.evaluate(() => window.p2RemoveFocused());
-  await pane.getByRole('combobox', { name: '정렬 기준' }).selectOption('modified');
+  await columnTitle(pane, '수정한 날짜').click();
   await expect(pane.locator('footer [role=status]')).toContainText('조회 완료 · 191개');
   await expect(pane.locator('[aria-posinset="5"]')).toHaveAttribute('data-entry-id', 'item-5');
   await expect(pane.locator('[data-focused=true]')).toHaveCount(0);

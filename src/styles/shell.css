@@ -1,0 +1,85 @@
+/* The window: the top bar, the grid of panes and the splitters between them. */
+main { display: flex; flex-direction: column; height: 100dvh; min-height: 400px; background: var(--window); }
+
+/* Top bar: project tabs on the left, tools on the right, in one row. */
+.top-bar { display: flex; flex: none; align-items: stretch; min-width: 0; height: var(--top-bar-h); padding: 0 var(--space-4) 0 var(--space-3); background: var(--chrome); border-bottom: 1px solid var(--line); }
+.top-tools { display: flex; flex: none; align-items: center; gap: var(--space-3); margin-left: var(--space-4); }
+
+/* Pane map: five pictures of the layouts in one segmented control. */
+.pane-map { display: flex; align-items: stretch; height: var(--control-h); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface); overflow: hidden; }
+.pane-map button { display: grid; place-items: center; width: 30px; min-height: 0; padding: 0; border: 0; border-right: 1px solid var(--line-2); border-radius: 0; background: transparent; }
+.pane-map button:last-child { border-right: 0; }
+.pane-map button:not(:disabled):hover { background: var(--hover); }
+.pane-map button[aria-pressed=true] { background: var(--accent-soft); }
+.pane-map button:focus-visible { outline-offset: -2px; }
+.pane-map-picture { display: grid; grid-template: 1fr 1fr / 1fr 1fr; gap: 1.5px; width: 16px; height: 12px; }
+.pane-map-picture i { border: 1.3px solid var(--text-2); border-radius: 1px; }
+.pane-map-picture[data-layout="1"] i { grid-area: 1 / 1 / 3 / 3; }
+.pane-map-picture[data-layout="2"] i { grid-row: 1 / 3; }
+.pane-map-picture[data-layout="3left"] i:first-child { grid-row: 1 / 3; }
+.pane-map-picture[data-layout="3right"] i:first-child { grid-area: 1 / 2 / 3 / 3; }
+.pane-map-picture[data-layout="3right"] i:nth-child(2) { grid-area: 1 / 1; }
+.pane-map-picture[data-layout="3right"] i:nth-child(3) { grid-area: 2 / 1; }
+.pane-map button[aria-pressed=true] .pane-map-picture i { border-color: var(--accent); background: var(--accent); }
+
+/* Text buttons of the top bar: the layout menu and the search button. */
+.tool-button { display: flex; align-items: center; gap: var(--space-3); height: var(--control-h); min-height: 0; padding: 0 10px; white-space: nowrap; }
+.tool-button[aria-expanded=true] { background: var(--hover); }
+.tool-button__chevron { color: var(--text-2); }
+.find-button { width: 300px; color: var(--text-2); }
+.find-button__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: start; }
+.find-button kbd { font-size: var(--fs-2); }
+/* Narrow windows keep only the search icon; the button's name stays. */
+@media (max-width: 1180px) {
+  .find-button { width: var(--control-h); padding: 0; justify-content: center; }
+  .find-button__label, .find-button kbd { display: none; }
+}
+
+/* Jobs: one button; its panel holds the copy and delete jobs and the file operation log. */
+.jobs { position: relative; display: flex; }
+.jobs-panel[data-open=true] { position: absolute; top: calc(var(--control-h) + var(--space-3)); right: 0; z-index: 120; display: flex; flex-direction: column; gap: var(--space-2); width: min(340px, calc(100vw - 16px)); padding: var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-popup); box-shadow: var(--shadow-menu); }
+/* Closed, the panel takes no room but stays in the page: its lists keep announcing, and a dialog opened from one stays open. */
+.jobs-panel[data-open=false] { position: absolute; top: 100%; right: 0; width: 1px; height: 1px; overflow: hidden; }
+.jobs-panel[data-open=false] > :is(h2, p), .jobs-panel[data-open=false] .operation-tray > button { display: none; }
+.jobs-panel h2 { padding: var(--space-1) var(--space-4); font-size: var(--fs-2); font-weight: 600; color: var(--text-2); }
+.jobs-empty { padding: var(--space-2) var(--space-4) var(--space-3); color: var(--text-2); }
+.operation-tray { display: flex; flex-direction: column; }
+.operation-tray > button { width: 100%; padding: var(--space-3) var(--space-4); border-color: transparent; background: transparent; text-align: start; overflow-wrap: anywhere; }
+.operation-tray > button:not(:disabled):hover { background: var(--hover); }
+
+/* The panes. */
+.explorer-workspace { flex: 1; min-width: 0; min-height: 0; padding: var(--pane-gap); overflow: auto; }
+.panes { position: relative; display: grid; height: 100%; min-height: 216px; }
+.panes:is(.layout-3, .layout-4) { min-height: 440px; }
+.panes > .pane:nth-child(1) { grid-column: 1; grid-row: 1; }
+.panes > .pane:nth-child(2) { grid-column: 3; grid-row: 1; }
+.panes > .pane:nth-child(3) { grid-column: 1; grid-row: 3; }
+.panes > .pane:nth-child(4) { grid-column: 3; grid-row: 3; }
+/* Three panes: pane 1 is tall on the chosen side; panes 2 and 3 are stacked in the other column. */
+.panes.layout-3 > .pane:nth-child(1) { grid-row: 1 / -1; }
+.panes.layout-3.tall-left > .pane:nth-child(3) { grid-column: 3; }
+.panes.layout-3.tall-right > .pane:nth-child(1) { grid-column: 3; }
+.panes.layout-3.tall-right > .pane:nth-child(2) { grid-column: 1; }
+
+/* A splitter fills the gap between two panes. */
+.splitter { position: relative; z-index: 1; border-radius: 3px; background: transparent; touch-action: none; }
+.splitter:focus-visible { outline-offset: -1px; }
+.splitter-columns { grid-column: 2; grid-row: 1 / -1; cursor: col-resize; }
+.splitter-rows { grid-row: 2; grid-column: 1 / -1; cursor: row-resize; }
+.panes.layout-3.tall-left > .splitter-rows { grid-column: 3; }
+.panes.layout-3.tall-right > .splitter-rows { grid-column: 1; }
+
+/* Drawn at the pointer while Windows builds its menu. */
+.shell-menu-pending { position: fixed; z-index: 101; padding: var(--space-2) 10px; font-size: var(--fs-2); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-popup); box-shadow: var(--shadow-menu); pointer-events: none; }
+
+@media (forced-colors: active) {
+  .pane-map button[aria-pressed=true] { forced-color-adjust: none; background: Highlight; }
+  .pane-map button[aria-pressed=true] .pane-map-picture i { border-color: HighlightText; background: HighlightText; }
+}
+
+/* Below the supported window width the top bar becomes two rows: project tabs, then the tools. */
+@media (max-width: 640px) {
+  .top-bar { flex-wrap: wrap; height: auto; }
+  .project-bar { flex: 1 0 100%; height: var(--top-bar-h); }
+  .top-tools { flex: 1; justify-content: flex-end; min-width: 0; height: var(--top-bar-h); margin-left: 0; }
+}

@@ -22,7 +22,7 @@ export type PaneMenuContext = {
     readonly native: (action: NativeMenuAction) => void;
     readonly windowsMenu: (at?: { x: number; y: number }) => void;
     readonly transfer: (action: 'copy' | 'move' | 'paste') => void;
-    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'delete' | 'new_folder') => void;
+    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'delete' | 'new_folder' | 'copy' | 'move') => void;
     readonly staticVerb: (id: string) => void;
     readonly refresh: () => void;
   };
@@ -69,6 +69,8 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
       label: context.projectRoot ? t("상대경로 복사 (프로젝트 루트 기준)", "Copy relative path (project root)") : t("상대경로 복사 (현재 폴더 기준)", "Copy relative path (current folder)"),
       description: t('{base} 기준: {path} · 여러 항목은 한 줄씩 복사합니다.', 'Relative to {base}: {path} · One item per line.', { base: context.projectRoot ? t('프로젝트 루트', 'project root') : t('현재 패널 폴더', 'current pane folder'), path: context.projectRoot ?? context.path }),
       disabled: !steady || !context.path || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('relative_path') },
+    { id: 'copy-to', group: 'organize', label: t("복사...", "Copy to..."), description: t("대상 폴더를 정해 복사합니다.", "Copy to a folder you choose."), disabled: !steady || !selected, run: () => run.file('copy') },
+    { id: 'move-to', group: 'organize', label: t("이동...", "Move to..."), description: t("대상 폴더를 정해 이동합니다.", "Move to a folder you choose."), disabled: !steady || !selected, run: () => run.file('move') },
     { id: 'rename', group: 'organize', label: t("이름 변경", "Rename"), shortcut: 'F2', disabled: !steady || !one, run: () => run.file('rename') },
     { id: 'recycle', group: 'organize', label: t("휴지통으로 이동", "Move to Recycle Bin"), shortcut: 'Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('recycle') },
     { id: 'delete', group: 'organize', label: t("영구 삭제", "Delete permanently"), shortcut: 'Shift+Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('delete') },

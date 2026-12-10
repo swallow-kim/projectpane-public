@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { findButton, moreButton, openMore } from './v2-ui-fixture';
 
 const list = (page: Page, pane = 1) => page.getByRole('listbox', { name: `패널 ${pane} 파일 목록`, exact: true });
 const filter = (page: Page, pane = 1) => page.getByRole('searchbox', { name: `패널 ${pane} 이름 필터`, exact: true });
@@ -128,7 +129,7 @@ test('IME, modifiers, editable fields and modal input do not redirect to the pan
   const address = page.getByRole('textbox', { name: '패널 1 주소', exact: true });
   await address.fill('address draft'); await address.press('b');
   await expect(address).toHaveValue('address draftb');
-  await page.getByRole('button', { name: '빠른 이동', exact: true }).click();
+  await findButton(page).click();
   await page.getByRole('dialog').getByRole('combobox').fill('Beta');
   await expect(filter(page)).toHaveValue('');
   expect(await page.evaluate(() => Reflect.get(window, 'filterCalls'))).toEqual([]);
@@ -177,8 +178,8 @@ test('rapid filter input is immediate but sends only the latest coalesced query'
 
 test('jump typing moves focus instead of filtering', async ({ page }) => {
   const errors = await fixture(page);
-  const settings = page.getByRole('button', { name: '설정', exact: true });
-  await settings.click();
+  const settings = moreButton(page);
+  await openMore(page, 'settings');
   const dialog = page.getByRole('dialog', { name: '설정', exact: true });
   await expect(dialog.getByRole('radio', { name: '필터 시작', exact: true })).toBeChecked();
   await dialog.getByRole('radio', { name: '해당 항목으로 이동', exact: true }).check();

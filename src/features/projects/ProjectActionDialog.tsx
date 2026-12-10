@@ -1,0 +1,114 @@
+import { t, useLanguage } from '../../shared/i18n';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { PROJECT_COLORS, type ProjectColor } from '../../shared/projects';
+import { accentName } from '../../shared/theme';
+import { useModal } from '../../shared/use-modal';
+import { projectActionAllowed, projectActionText, projectColorText, selectedProject, type ProjectAction, type ProjectCreation, type ProjectToolbarProps } from './project-actions';
+
+/** Confirms one project action: a form for creating, editing and duplicating, a plain confirmation for the rest. */
+export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarProps & { readonly action: ProjectAction; readonly close: () => void }) {
+  useLanguage();
+  const actions = projectActionText();
+  const id = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useModal(dialog);
+  const selected = selectedProject(props);
+  const enabled = projectActionAllowed(props, action);
+  const [name, setName] = useState(action === 'create' ? '' : action === 'duplicate' ? t('{name} 복사본', '{name} copy', { name: selected?.name ?? '' }) : selected?.name ?? '');
+  const [rootPath, setRootPath] = useState(action === 'edit' ? selected?.rootPath ?? '' : '');
+  const input = useRef<HTMLInputElement | null>(null);
+  const cancel = useRef<HTMLButtonElement | null>(null);
+  const composing = useRef(false);
+  const settling = useRef(false);
+  const named = action === 'create' || action === 'edit' || action === 'duplicate';
+  const valid = !named || (name.trim().length > 0 && ((action !== 'create' && action !== 'edit') || rootPath.trim().length > 0));
+  useEffect(() => { (input.current ?? cancel.current)?.focus(); }, []);
+  const keyDown = (event: KeyboardEvent<HTMLElement>) => {
+    event.stopPropagation();
+    const commitKey = event.key === 'Enter' || event.key === 'Escape';
+    if (commitKey && (composing.current || settling.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
+      event.preventDefault();
+      return;
+    }
+    if (!commitKey) settling.current = false;
+    if (event.key === 'Escape') { event.preventDefault(); close(); }
+  };
+  const submit = () => {
+    if (!enabled || !valid || composing.current || settling.current) return;
+    const draft: ProjectCreation = { name: name.trim(), rootPath: rootPath.trim() };
+    switch (action) {
+      case 'create': props.onCreate(draft); break;
+      case 'edit': if (selected) props.onEdit(selected.id, draft); break;
+      case 'duplicate': if (selected) props.onDuplicate(selected.id, draft.name); break;
+      case 'remove': if (selected) props.onRemoveFromList(selected.id); break;
+      case 'savePreset': if (selected) props.onSaveCurrentAsPreset(selected.id); break;
+      case 'restorePreset': if (selected) props.onRestorePreset(selected.id); break;
+      case 'deletePreset': if (selected) props.onDeletePreset(selected.id); break;
+      default: { const exhaustive: never = action; return exhaustive; }
+    }
+    close();
+  };
+  return createPortal(<dialog ref={dialog} className="operation-dialog project-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`}
+    onCancel={event => { event.preventDefault(); if (!composing.current && !settling.current) close(); }} onKeyDown={keyDown}
+    onKeyUp={() => { if (!composing.current) settling.current = false; }}
+    onCompositionStart={() => { composing.current = true; }}
+    onCompositionEnd={() => { composing.current = false; settling.current = true; }}
+    onPointerDown={() => { if (!composing.current) settling.current = false; }}>
+    <form className="project-editor" onSubmit={event => { event.preventDefault(); submit(); }}>
+      <h2 id={`${id}-title`}>{actions[action].label}</h2>
+      {selected && action !== 'create' && <p className="project-editor__target" title={selected.name}>{selected.name}</p>}
+      <p id={`${id}-hint`}>{actions[action].hint}</p>
+      {named && <div className="project-editor__fields">
+        <label htmlFor={`${id}-name`}>{t("프로젝트 이름", "Project name")}
+          <input id={`${id}-name`} ref={input} value={name} required disabled={!enabled} autoComplete="off"
+            onChange={event => setName(event.currentTarget.value)} />
+        </label>
+        {(action === 'create' || action === 'edit') && <label htmlFor={`${id}-root`}>{t("루트 경로", "Root path")}
+          <input id={`${id}-root`} value={rootPath} required disabled={!enabled} autoComplete="off" spellCheck={false}
+            placeholder={t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
+        </label>}
+      </div>}
+      {action === 'edit' && selected && props.onSetColor && <ColorSwatches name={`${id}-color`} color={accentName(selected.color) === 'windows' ? null : accentName(selected.color) as ProjectColor}
+        busy={Boolean(props.saving)} disabled={Boolean(props.readOnly)} change={color => props.onSetColor?.(selected.id, color)} />}
+      <div className="operation-dialog__actions">
+        <button type="submit" className="primary" disabled={!enabled || !valid}>{actions[action].submit}</button>
+        <button type="button" ref={cancel} onClick={close}>{t("취소", "Cancel")}</button>
+      </div>
+    </form>
+  </dialog>, document.body);
+}
+
+/**
+ * Nine choices as one radio group: the eight project colors and the Windows
+ * accent color. A choice is saved at once, so the window shows it while the
+ * dialog is still open; one made during a save is sent when that save ends.
+ */
+function ColorSwatches({ name, color, busy, disabled, change }: {
+  readonly name: string; readonly color: ProjectColor | null; readonly busy: boolean; readonly disabled: boolean;
+  readonly change: (color: ProjectColor | null) => void;
+}) {
+  const [wanted, setWanted] = useState<ProjectColor | null | undefined>(undefined);
+  const sent = useRef<ProjectColor | null | undefined>(undefined);
+  const latestChange = useRef(change);
+  latestChange.current = change;
+  useEffect(() => {
+    if (wanted === undefined || busy) return;
+    // Saved, or the save that carried it failed: show the stored color again.
+    if (wanted === color || sent.current === wanted) { sent.current = undefined; setWanted(undefined); return; }
+    sent.current = wanted;
+    latestChange.current(wanted);
+  }, [wanted, busy, color]);
+  const shown = wanted === undefined ? color : wanted;
+  return <fieldset className="color-swatches">
+    <legend>{t("프로젝트 색", "Project color")}</legend>
+    <div role="radiogroup" aria-label={t("프로젝트 색", "Project color")}>
+      {([...PROJECT_COLORS, null] as const).map(choice => <label key={choice ?? 'windows'} className="color-swatch" data-project-color={choice ?? 'windows'} title={projectColorText(choice)}>
+        <input type="radio" name={name} aria-label={projectColorText(choice)} checked={shown === choice} disabled={disabled} onChange={() => setWanted(choice)} />
+        <span className="color-swatch__dot" aria-hidden="true" />
+      </label>)}
+    </div>
+    <p>{t("선택한 프로젝트의 색이 탭, 활성 패널, 선택한 항목에 쓰입니다.", "The selected project’s color marks its tab, the active pane and selected items.")}</p>
+  </fieldset>;
+}

@@ -1,5 +1,6 @@
 import { expect, test, type Page, type JSHandle } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { chooseLanguage, projectAction } from './v2-ui-fixture';
 
 const tabs = (page: Page) => page.locator('.project-tabs [role="tab"]');
 const tab = (page: Page, id: string) => page.locator(`.project-tabs [data-project-id="${id}"]`);
@@ -34,8 +35,7 @@ async function drag(page: Page, source: string, target: string, after: boolean) 
 }
 async function editAlphaRoot(page: Page, root: string) {
   await tab(page, 'alpha').click();
-  await page.locator('.project-manager summary').click();
-  await page.getByRole('button', { name: '프로젝트 편집', exact: true }).click();
+  await projectAction(page, '프로젝트 편집');
   await page.getByRole('textbox', { name: '루트 경로', exact: true }).fill(root);
   await page.getByRole('button', { name: '변경하기', exact: true }).click();
   await expect(tab(page, 'alpha')).toBeEnabled();
@@ -48,7 +48,7 @@ test('root type badges, tooltips and accessible descriptions follow root edits a
   await expect(tab(page, 'alpha').locator('.project-tab-kind')).toHaveText('Windows');
   await expect(tab(page, 'alpha')).toHaveAccessibleName('Alpha');
   await expect(tab(page, 'alpha')).toHaveAccessibleDescription(/Windows · C:\\Alpha/);
-  await expect(tab(page, 'alpha').locator('svg')).toHaveAttribute('aria-hidden', 'true');
+  await expect(tab(page, 'alpha').locator('.project-dot')).toHaveAttribute('aria-hidden', 'true');
   await editAlphaRoot(page, '\\\\wsl.localhost\\Ubuntu\\home\\user');
   await expect(tab(page, 'alpha')).toHaveAttribute('data-root-kind', 'wsl');
   await expect(tab(page, 'alpha').locator('.project-tab-kind')).toHaveText('WSL');
@@ -57,12 +57,12 @@ test('root type badges, tooltips and accessible descriptions follow root edits a
   await expect(tab(page, 'alpha')).toHaveAttribute('data-root-kind', 'network');
   await expect(tab(page, 'alpha').locator('.project-tab-kind')).toHaveText('네트워크');
   await expect(tab(page, 'alpha')).toHaveAccessibleName('Alpha');
-  await page.getByRole('combobox', { name: /언어 \/ Language|Language \/ 언어/ }).selectOption('en');
+  await chooseLanguage(page, 'en');
   await expect(tab(page, 'alpha').locator('.project-tab-kind')).toHaveText('Network');
   await expect(tab(page, 'alpha')).toHaveAccessibleDescription(/Network · \\\\192\.168\.0\.5\\shared/);
   await expect(tab(page, 'alpha')).toHaveAttribute('title', 'Alpha\nNetwork · \\\\192.168.0.5\\shared');
   await expect(tab(page, 'alpha')).toHaveAccessibleName('Alpha');
-  await page.locator('.project-toolbar').screenshot({ path: info.outputPath('project-root-kind-network-english.png') });
+  await page.locator('.project-bar').screenshot({ path: info.outputPath('project-root-kind-network-english.png') });
 });
 
 test('drag reorders both directions without switching projects and survives reload', async ({ page }) => {
@@ -151,7 +151,7 @@ test('failed order saving keeps the previous order and active project', async ({
   await setup(page);
   await page.evaluate(() => Reflect.set(window, 'p3FailReorder', true));
   await drag(page, 'alpha', 'project-3', true);
-  await expect(page.locator('.project-toolbar').getByRole('alert')).toBeVisible();
+  await expect(page.locator('.status-bar').getByRole('alert')).toBeVisible();
   await expect.poll(() => order(page)).toEqual(initial);
   await expect(tab(page, 'alpha')).toHaveAttribute('aria-selected', 'true');
   expect(await calls(page, 'reorder_projects')).toHaveLength(1);
@@ -212,7 +212,7 @@ test('failed native classification remains visibly unknown in Korean and English
   await setup(page, { rootKindError: true });
   await expect(tab(page, 'alpha')).toHaveAttribute('data-root-kind', 'unknown');
   await expect(tab(page, 'alpha').locator('.project-tab-kind')).toHaveText('확인 불가');
-  await page.getByRole('combobox', { name: /언어 \/ Language|Language \/ 언어/ }).selectOption('en');
+  await chooseLanguage(page, 'en');
   await expect(tab(page, 'alpha').locator('.project-tab-kind')).toHaveText('Unknown');
   await expect(tab(page, 'alpha')).toHaveAccessibleDescription(/Unknown · C:\\Alpha/);
 });
@@ -233,8 +233,7 @@ test('desktop pointer drag works with mouse movement and leaves the active tab s
   await setup(page);
   await expect(tab(page, 'alpha')).toHaveAttribute('data-root-kind', 'windows');
   await expect(tab(page, 'beta')).toHaveAttribute('data-root-kind', 'windows');
-  // The fixture's unsupported watcher adds a notice asynchronously above the tabs.
-  // Wait for that layout change before capturing pointer coordinates.
+  // The fixture's unsupported watcher adds a notice asynchronously; wait for it before the pointer steps.
   await expect(page.locator('.notice').filter({ hasText: 'F5' })).toBeVisible();
   const source = await tab(page, 'alpha').boundingBox(), target = await tab(page, 'beta').boundingBox();
   if (!source || !target) throw new Error('Expected visible tabs');
@@ -251,8 +250,7 @@ test('desktop pointer escape, cancellation and outside release cannot reorder or
   await setup(page);
   await expect(tab(page, 'alpha')).toHaveAttribute('data-root-kind', 'windows');
   await expect(tab(page, 'beta')).toHaveAttribute('data-root-kind', 'windows');
-  // The fixture's unsupported watcher adds a notice asynchronously above the tabs.
-  // Wait for that layout change before capturing pointer coordinates.
+  // The fixture's unsupported watcher adds a notice asynchronously; wait for it before the pointer steps.
   await expect(page.locator('.notice').filter({ hasText: 'F5' })).toBeVisible();
   for (const cancel of ['escape', 'pointercancel', 'outside'] as const) {
     const source = await tab(page, 'beta').boundingBox(), target = await tab(page, 'alpha').boundingBox();

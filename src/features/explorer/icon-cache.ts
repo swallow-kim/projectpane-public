@@ -54,7 +54,7 @@ export function createIconCache(
   };
   const send = async (keys: readonly string[]) => {
     let reply: readonly FileIcon[] = [];
-    try { reply = await fetch(keys); } catch { /* the lucide icons stay */ }
+    try { reply = await fetch(keys); } catch { /* the drawn icons stay */ }
     const arrived = new Map(reply.map(icon => [icon.key, icon]));
     let stored = false;
     for (const key of keys) {

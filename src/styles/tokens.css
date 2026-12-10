@@ -1,0 +1,159 @@
+/*
+ * Design tokens. Every other style sheet reads these and sets none of them.
+ *
+ * Theme: the app sets data-theme="light" or "dark" on the root (the setting, or
+ * the Windows mode for "system"). Light values are the defaults.
+ * Accent: the app sets data-accent to the selected project's color name, or to
+ * "windows" for a project without one. Each color has an indicator value
+ * (--c-NAME: rules, borders, icons) and a text value (--c-NAME-ink). A unit
+ * test reads this file and checks their contrast on the surfaces they sit on.
+ */
+:root {
+  color-scheme: light;
+
+  /* Type: one family, three sizes. */
+  --font: "Segoe UI", "Malgun Gothic", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --fs: 13px;
+  --fs-2: 11.5px;
+  --fs-title: 16px;
+
+  /* Sizes and spacing. */
+  --top-bar-h: 40px;
+  --status-bar-h: 24px;
+  --row-h: 26px;
+  --control-h: 28px;
+  --pane-control-h: 26px;
+  --pane-gap: 6px;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 20px;
+
+  /* Corners: controls, panes, menus and dialogs. */
+  --r-control: 4px;
+  --r-pane: 6px;
+  --r-popup: 8px;
+
+  /* Neutral surfaces and text. */
+  --window: #EEEFF1;
+  --chrome: #F7F7F8;
+  --surface: #FFFFFF;
+  --field: #F2F3F5;
+  --hover: #F2F3F5;
+  --line: #DCDEE2;
+  --line-2: #ECEDEF;
+  --field-line: #8D9299;
+  --text: #1A1C1F;
+  --text-2: #666B73;
+  /* Decoration only (separators, disabled marks): too light for text. */
+  --faint: #9A9FA7;
+  --sel-idle: #ECEEF0;
+  --warn: #8F5200;
+  --backdrop: rgb(0 0 0 / 32%);
+  --shadow-menu: 0 4px 16px rgb(0 0 0 / 14%), 0 0 1px rgb(0 0 0 / 24%);
+  --shadow-dialog: 0 12px 40px rgb(0 0 0 / 22%), 0 0 1px rgb(0 0 0 / 28%);
+
+  /* Project colors, light. */
+  --c-teal: #0D7767; --c-teal-ink: #075C4F;
+  --c-blue: #1667C2; --c-blue-ink: #114D92;
+  --c-violet: #6F4FC4; --c-violet-ink: #533B93;
+  --c-pink: #B5387E; --c-pink-ink: #8B2D62;
+  --c-red: #BD3632; --c-red-ink: #912C29;
+  --c-amber: #946000; --c-amber-ink: #744A00;
+  --c-green: #2B7A30; --c-green-ink: #235E26;
+  --c-slate: #566575; --c-slate-ink: #414C58;
+  /* The Windows default accent, used where the system accent cannot be read. */
+  --c-windows: #0078D4; --c-windows-ink: #005A9E;
+
+  /* The accent set of the window. */
+  --accent: var(--c-windows);
+  --accent-ink: var(--c-windows-ink);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  --accent-sel: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  --focus: var(--accent);
+}
+
+:root[data-theme=dark] {
+  color-scheme: dark;
+
+  --window: #17181A;
+  --chrome: #1E2023;
+  --surface: #232528;
+  --field: #2B2E32;
+  --hover: #2B2E32;
+  --line: #34373C;
+  --line-2: #2B2E32;
+  --field-line: #7A8089;
+  --text: #ECEDEF;
+  --text-2: #A1A6AE;
+  --faint: #6F747C;
+  --sel-idle: #2E3136;
+  --warn: #E8A24A;
+  --backdrop: rgb(0 0 0 / 50%);
+  --shadow-menu: 0 4px 16px rgb(0 0 0 / 45%), 0 0 1px rgb(0 0 0 / 60%);
+  --shadow-dialog: 0 12px 40px rgb(0 0 0 / 55%), 0 0 1px rgb(0 0 0 / 70%);
+
+  /* Project colors, dark. */
+  --c-teal: #4FCBB6; --c-teal-ink: #8BE3D3;
+  --c-blue: #62A8F0; --c-blue-ink: #99C6F5;
+  --c-violet: #A08CF0; --c-violet-ink: #C1B4F5;
+  --c-pink: #EE82B8; --c-pink-ink: #F4AED1;
+  --c-red: #F28B82; --c-red-ink: #F7B4AE;
+  --c-amber: #E3B341; --c-amber-ink: #EDCE84;
+  --c-green: #6CCB78; --c-green-ink: #9FDDA7;
+  --c-slate: #A3B1C2; --c-slate-ink: #C3CCD7;
+  --c-windows: #4CC2FF; --c-windows-ink: #8BD7FF;
+
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  --accent-sel: color-mix(in srgb, var(--accent) 24%, var(--surface));
+}
+
+/* Where the browser knows the Windows accent color, a project without a color follows it. */
+@supports (color: AccentColor) {
+  :root, :root[data-theme=dark] {
+    --c-windows: AccentColor;
+    --c-windows-ink: color-mix(in srgb, AccentColor 60%, var(--text));
+  }
+}
+
+:root[data-accent=teal] { --accent: var(--c-teal); --accent-ink: var(--c-teal-ink); }
+:root[data-accent=blue] { --accent: var(--c-blue); --accent-ink: var(--c-blue-ink); }
+:root[data-accent=violet] { --accent: var(--c-violet); --accent-ink: var(--c-violet-ink); }
+:root[data-accent=pink] { --accent: var(--c-pink); --accent-ink: var(--c-pink-ink); }
+:root[data-accent=red] { --accent: var(--c-red); --accent-ink: var(--c-red-ink); }
+:root[data-accent=amber] { --accent: var(--c-amber); --accent-ink: var(--c-amber-ink); }
+:root[data-accent=green] { --accent: var(--c-green); --accent-ink: var(--c-green-ink); }
+:root[data-accent=slate] { --accent: var(--c-slate); --accent-ink: var(--c-slate-ink); }
+
+/* Windows high contrast: system colors only. The repeated :root outweighs the theme and accent selectors above. */
+@media (forced-colors: active) {
+  :root:root:root {
+    --window: Canvas;
+    --chrome: Canvas;
+    --surface: Canvas;
+    --field: Field;
+    --hover: Canvas;
+    --line: CanvasText;
+    --line-2: CanvasText;
+    --field-line: CanvasText;
+    --text: CanvasText;
+    --text-2: CanvasText;
+    --faint: GrayText;
+    --sel-idle: Highlight;
+    --warn: CanvasText;
+    --backdrop: rgb(0 0 0 / 60%);
+    --shadow-menu: none;
+    --shadow-dialog: none;
+    --accent: Highlight;
+    --accent-ink: CanvasText;
+    --accent-soft: Canvas;
+    --accent-sel: Highlight;
+    --focus: Highlight;
+  }
+}
+
+/* Menus and dialogs fade in; nothing else moves. */
+@keyframes popup-in { from { opacity: 0; } to { opacity: 1; } }

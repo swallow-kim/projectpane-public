@@ -3,6 +3,9 @@ import { createPane, currentLocation, navigateTab, rememberPosition } from '../f
 import fixture from '../../tests/fixtures/projects/project-v2.json';
 import { parseProject, snapshotWorkspace, restoreWorkspace, recoverWorkspace } from './projects';
 
+// These tests cover the 100,000-row synthetic tab, which a pane has only when a test asks for it.
+Reflect.set(globalThis, '__projectpaneTest', { syntheticTab: true });
+
 describe('pure workspace conversion', () => {
   it('drops synthetic tabs and ephemeral state while preserving current location and scroll', () => {
     const pane = createPane('C:\\Example\\before');

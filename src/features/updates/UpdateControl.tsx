@@ -2,7 +2,6 @@ import { t, useLanguage } from '../../shared/i18n';
 import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { UpdateController } from './update-client';
-import './updates.css';
 
 const getErrorText = (): Record<string, string> => ({
   check_failed: t("업데이트 정보를 가져오지 못했습니다. 네트워크를 확인하고 다시 시도하세요.", "Could not retrieve update information. Check your network and try again."),
@@ -16,16 +15,26 @@ const getErrorText = (): Record<string, string> => ({
   install_failed: t("설치 프로그램을 시작하지 못했습니다. 앱을 정상 종료하고 릴리스 페이지의 설치 파일을 사용하세요.", "Could not start the installer. Close the app normally and use the installer from the releases page."),
   shell_menu_busy: t("Windows 메뉴가 닫힌 것을 확인하지 못해 설치를 중단했습니다. 메뉴를 닫고 다시 시도하세요.", "Installation stopped because the Windows menu could not be confirmed closed. Close the menu and try again."),
 });
-export function UpdateControl({ ready, persisted, onPreparing }: { readonly ready: boolean; readonly persisted: boolean; readonly onPreparing: (value: boolean) => void }) {
+/** What the rest of the window shows of the updater: the running version and whether a newer one waits. */
+export type UpdateSummary = { readonly currentVersion: string | null; readonly available: boolean };
+
+/**
+ * Checks for updates in the background and holds the update dialog. The dialog
+ * opens from the "More" menu (`open`); `onSummary` tells the window the running
+ * version and whether a newer one is available.
+ */
+export function UpdateControl({ ready, persisted, onPreparing, open, close, onSummary }: {
+  readonly ready: boolean; readonly persisted: boolean; readonly onPreparing: (value: boolean) => void;
+  readonly open: boolean; readonly close: () => void; readonly onSummary?: (summary: UpdateSummary) => void;
+}) {
   useLanguage();
   const errorText = getErrorText();
   const [, render] = useState(0);
-  const [open, setOpen] = useState(false);
   const [linkError, setLinkError] = useState(false);
   const [cancelError, setCancelError] = useState(false);
   const controllerRef = useRef<UpdateController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const id = useId();
   useEffect(() => {
     const controller = new UpdateController(undefined, () => render(value => value + 1));
@@ -47,8 +56,8 @@ export function UpdateControl({ ready, persisted, onPreparing }: { readonly read
     return () => window.clearInterval(timer);
   }, [open, working]);
   useEffect(() => {
-    if (open) dialog.current?.showModal();
-    else if (dialog.current?.open) { dialog.current.close(); button.current?.focus(); }
+    if (open) { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; dialog.current?.showModal(); }
+    else if (dialog.current?.open) { dialog.current.close(); if (opener.current?.isConnected) opener.current.focus({ preventScroll: true }); }
   }, [open]);
   const run = (command: 'check_update' | 'download_update' | 'install_update') => {
     setCancelError(false);
@@ -61,12 +70,13 @@ export function UpdateControl({ ready, persisted, onPreparing }: { readonly read
   const busy = controller?.busy || working;
   const phase = status?.phase;
   const error = status?.error;
+  const currentVersion = status?.currentVersion ?? null;
+  const available = phase === 'available' || phase === 'ready';
+  const summary = useRef(onSummary); summary.current = onSummary;
+  useEffect(() => { summary.current?.({ currentVersion, available }); }, [currentVersion, available]);
   return <>
-    <button ref={button} className="favorites-manage" title={t("업데이트 확인 및 설치", "Check for and install updates")} onClick={() => setOpen(true)}>
-      {phase === 'available' || phase === 'ready' ? t("새 업데이트", "Update available") : t("업데이트", "Updates")}
-    </button>
-    <dialog ref={dialog} className="update-dialog" aria-labelledby={id} onKeyDown={event => event.stopPropagation()}
-      onCancel={event => { event.preventDefault(); if (!working) setOpen(false); }}>
+    <dialog ref={dialog} className="operation-dialog update-dialog" aria-labelledby={id} onKeyDown={event => event.stopPropagation()}
+      onCancel={event => { event.preventDefault(); if (!working) close(); }}>
       <h2 id={id}>{t("ProjectPane 업데이트", "ProjectPane updates")}</h2>
       <p>{t("현재 버전", "Current version")} {status?.currentVersion ?? t("확인 중", "Checking")} · {status?.installed ? t("설치형", "Installed version") : t("설치형 확인 안 됨", "Installation not confirmed")}</p>
       <p className="update-hint">{t("시작 후 하루 한 번 확인합니다. 다운로드와 설치는 선택한 경우에만 진행합니다.", "Checks once a day after startup. Downloads and installs only when you choose to.")}</p>
@@ -93,7 +103,7 @@ export function UpdateControl({ ready, persisted, onPreparing }: { readonly read
         {status?.installed && phase === 'available' && <button disabled={busy} onClick={() => run('download_update')}>{t("다운로드", "Download")}</button>}
         {status?.installed && phase === 'ready' && <button disabled={busy || !persisted} onClick={() => run('install_update')}>{t("설치 후 다시 시작", "Install and restart")}</button>}
         <button disabled={working} onClick={() => void releasePage()}>{t("릴리스 페이지", "Releases page")}</button>
-        <button disabled={working} onClick={() => setOpen(false)}>{t("닫기", "Close")}</button>
+        <button disabled={working} onClick={close}>{t("닫기", "Close")}</button>
       </div>
     </dialog>
   </>;

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { openTransferDialog } from './v2-ui-fixture';
 const list = (page: Page) => page.locator('[data-pane="0"] [role="listbox"]');
 const calls = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p4Calls').filter((c: { command: string }) => c.command === command), command);
 async function setup(page: Page, total = 1) {
@@ -118,7 +119,7 @@ test('direct move of more than 1024 selections offers bounded copy rather than s
   await setup(page, 1025);
   await list(page).press('Control+a');
   await expect(page.locator('[data-pane="0"] .selection-status')).toContainText('1,025');
-  await page.getByRole('button', { name: '패널 1 파일 이동', exact: true }).click();
+  await openTransferDialog(page, 'move');
   const move = page.getByRole('dialog', { name: '파일 이동', exact: true });
   await move.getByRole('textbox', { name: '대상 폴더 절대 경로', exact: true }).fill('C:\\Target');
   await move.getByRole('button', { name: '대상 확인', exact: true }).click();

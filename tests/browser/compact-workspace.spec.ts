@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
 import { installOperations } from './p4-operation-fixture';
 import { expandOperations } from './compact-ui-fixture';
+import { jobsButton, moreButton } from './v2-ui-fixture';
 
 for (const width of [375, 768, 1280]) {
   test(`many long project tabs keep the workspace compact at ${width}px`, async ({ page }, info) => {
@@ -20,7 +21,7 @@ for (const width of [375, 768, 1280]) {
     await expect(page.getByText('Windows 10 개발판', { exact: true })).toHaveCount(0);
     await expect(page.getByText('로컬 폴더 탐색', { exact: true })).toHaveCount(0);
     await expect(page.getByText(/4패널 × 100,000개 항목/)).toHaveCount(0);
-    await expect(page.locator('.app-help > div')).not.toBeVisible();
+    await expect(page.getByRole('dialog', { name: '도움말', exact: true })).toHaveCount(0);
     await tabs.getByRole('tab', { selected: true }).focus();
     await page.keyboard.press('End');
     await expect(tabs.getByRole('tab').last()).toBeFocused();
@@ -36,10 +37,13 @@ for (const width of [375, 768, 1280]) {
     await expect(page.getByRole('button', { name: '2패널', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await page.screenshot({ path: info.outputPath(`compact-${width}.png`) });
     await info.attach('geometry', { body: JSON.stringify(bounds), contentType: 'application/json' });
-    await page.locator('.app-help > summary').focus();
+    // Help opens from the More menu, by keyboard.
+    await moreButton(page).focus();
     await page.keyboard.press('Enter');
-    await expect(page.locator('.app-help > div')).toBeVisible();
-    await expect(page.locator('.app-help')).toContainText('복사·잘라내기·붙여넣기: Ctrl+C / X / V · 절대경로 복사: Ctrl+Shift+C');
+    await page.getByRole('menuitem', { name: '도움말', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: '도움말', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: '도움말', exact: true })).toContainText('복사·잘라내기·붙여넣기: Ctrl+C / X / V · 절대경로 복사: Ctrl+Shift+C');
   });
 }
 
@@ -56,13 +60,15 @@ test('operation history opens in a dialog without taking file-list layout space'
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   for (const height of [900, 650]) {
     await page.setViewportSize({ width: 960, height });
-    const collapsed = await page.locator('.operation-tray').boundingBox();
+    // The log is reached from the Jobs button of the top bar, which takes one control's room.
+    const collapsed = await jobsButton(page).boundingBox();
     expect(collapsed!.y + collapsed!.height).toBeLessThanOrEqual(height);
     expect(collapsed!.y).toBeLessThan(50);
     const before = await page.locator('.explorer-workspace').boundingBox();
     await expandOperations(page);
     const expanded = await page.locator('.operation-tray').boundingBox();
     expect(expanded!.height).toBeLessThan(40);
+    expect(await jobsButton(page).boundingBox()).toEqual(collapsed);
     const history = page.getByRole('dialog', { name: '파일 작업 상태와 결과', exact: true });
     await expect(history).toBeVisible();
     expect(await page.locator('.explorer-workspace').boundingBox()).toEqual(before);

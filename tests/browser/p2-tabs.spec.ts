@@ -1,4 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { columnTitle, useSyntheticTab } from './v2-ui-fixture';
+
+// These tests use the 100,000-row test tab, which a pane has only when a test asks for it.
+test.beforeEach(async ({ page }) => { await useSyntheticTab(page); });
 
 test('hidden panes retain drafts and tabs while F6 uses only visible panes', async ({ page }) => {
   await page.goto('/');
@@ -101,7 +105,7 @@ test('native tab history and view updates do not restart on draft edits or hidde
   const before = await starts();
   await address.fill('/only-draft');
   await pane.getByRole('searchbox').fill('한글');
-  await pane.getByRole('combobox').selectOption('size');
+  await columnTitle(pane, '크기').click();
   expect(await starts()).toBe(before);
   await page.getByRole('button', { name: '1패널', exact: true }).click();
   await page.getByRole('button', { name: '4패널', exact: true }).click();

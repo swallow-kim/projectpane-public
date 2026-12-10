@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { setLanguage, t, useLanguage, type Language } from './i18n';
-import './language.css';
 
 export function LanguageControl() {
   const language = useLanguage();

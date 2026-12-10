@@ -1,17 +1,12 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { openLayoutMenu, presetItem, projectAction } from './v2-ui-fixture';
 
 const projectTabs = (page: Page) => page.getByRole('tablist', { name: '프로젝트', exact: true });
 const activeProject = (page: Page) => projectTabs(page).getByRole('tab', { selected: true });
 const layoutButton = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const pane = (page: Page, number: number) => page.getByRole('region', { name: `패널 ${number}`, exact: true });
 const address = (page: Page, number: number) => page.getByRole('textbox', { name: `패널 ${number} 주소` });
-const manager = (page: Page) => page.locator('.project-manager > summary');
-const action = (page: Page, name: string) => page.locator('.project-manager').getByRole('button', { name, exact: true });
-async function projectAction(page: Page, name: string) {
-  await manager(page).click();
-  await action(page, name).click();
-}
 async function createProject(page: Page, name: string, rootPath: string) {
   await projectAction(page, '새 프로젝트');
   await page.getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill(name);
@@ -20,11 +15,12 @@ async function createProject(page: Page, name: string, rootPath: string) {
 }
 const requests = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p3Calls')
   .filter((call: { command: string }) => call.command === command).map((call: { args: { request: unknown } }) => call.args.request), command);
-// The preset actions with the menu open, then the menu closed again.
-async function presetActions(page: Page, check: (restore: ReturnType<typeof action>, remove: ReturnType<typeof action>) => Promise<void>) {
-  await manager(page).click();
-  await check(action(page, '프리셋 복원'), action(page, '프리셋 삭제'));
-  await manager(page).click();
+// The preset actions with the layout menu open, then the menu closed again.
+async function presetActions(page: Page, check: (restore: Locator, remove: Locator, save: Locator) => Promise<void>) {
+  const menu = await openLayoutMenu(page);
+  await check(presetItem(menu, '프리셋 복원'), presetItem(menu, '프리셋 삭제'), presetItem(menu, '현재 상태를 프리셋으로 저장'));
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
 }
 const missing = '저장된 프리셋이 없습니다';
 
@@ -71,13 +67,13 @@ test('a new project starts as two clean panes at its root and copies nothing fro
 test('restoring is disabled with its reason on a new project, saving enables it and deleting disables it again', async ({ page }) => {
   await createProject(page, 'Fresh', 'C:\\Fresh');
   await expect(activeProject(page)).toHaveAttribute('data-project-id', 'created-2');
-  await presetActions(page, async (restore, remove) => {
+  await presetActions(page, async (restore, remove, save) => {
     for (const button of [restore, remove]) {
       await expect(button).toBeDisabled();
       await expect(button).toHaveAttribute('title', missing);
       await expect(button).toHaveAccessibleDescription(missing);
     }
-    await expect(action(page, '현재 상태를 프리셋으로 저장')).toBeEnabled();
+    await expect(save).toBeEnabled();
   });
 
   await layoutButton(page, '4패널').click();
@@ -98,7 +94,7 @@ test('restoring is disabled with its reason on a new project, saving enables it 
 
   // Deleting asks first; cancelling keeps the preset.
   await projectAction(page, '프리셋 삭제');
-  await expect(page.getByRole('form', { name: '프리셋 삭제' })).toContainText('Fresh');
+  await expect(page.getByRole('dialog', { name: '프리셋 삭제', exact: true })).toContainText('Fresh');
   await page.getByRole('button', { name: '취소', exact: true }).click();
   expect(await requests(page, 'delete_project_preset')).toEqual([]);
   await projectAction(page, '프리셋 삭제');
@@ -120,7 +116,7 @@ test('restoring is disabled with its reason on a new project, saving enables it 
   expect(await requests(page, 'delete_project_preset')).toEqual([{ projectId: 'created-2', expectedRevision: 1 }]);
   expect((await requests(page, 'load_project') as { projectId: string; source: string }[]).filter(request => request.projectId === 'created-2'))
     .toEqual([{ projectId: 'created-2', source: 'preset' }]);
-  await expect(page.locator('.project-toolbar__error')).toHaveCount(0);
+  await expect(page.locator('.status-bar .notice[data-level=alert]')).toHaveCount(0);
 });
 
 test('saving a preset in one project changes no other project', async ({ page }) => {

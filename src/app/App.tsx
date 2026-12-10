@@ -1,15 +1,15 @@
 import { locale, t, useLanguage } from '../shared/i18n';
-import { LanguageControl } from '../shared/LanguageControl';
-import { CopyJobTray } from '../features/operations/CopyJobTray';
+import { CopyJobTray, type JobsState } from '../features/operations/CopyJobTray';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LayoutPanelLeft } from 'lucide-react';
 import { Splitter, type LayoutCount } from './Splitter';
 import { ExplorerPane, type PaneHandle } from '../features/explorer/ExplorerPane';
 import { paneShortcut, targetPane } from '../features/explorer/shortcuts';
 import { ImeShortcutGuard } from '../features/explorer/ime-shortcut-guard';
 import { desktop } from '../shared/ipc';
 import type { StartupConfig } from '../shared/startup';
-import { ProjectToolbar } from '../features/projects/ProjectToolbar';
+import { ProjectTabs } from '../features/projects/ProjectTabs';
+import { ProjectActionDialog } from '../features/projects/ProjectActionDialog';
+import { projectActionAllowed, projectPresetMissing, selectedProject, type ProjectAction } from '../features/projects/project-actions';
 import { useProjectWorkspace } from '../features/projects/use-project-workspace';
 import { captureWorkspace, restoreWorkspace } from '../features/projects/workspace-adapter';
 import type { PaneState } from '../features/explorer/navigation';
@@ -35,7 +35,15 @@ import { FavoritesDialog } from '../features/favorites/FavoritesDialog';
 import { PreferencesDialog } from './PreferencesDialog';
 import { QuickPalette } from '../features/navigation/QuickPalette';
 import { paletteItems, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
-import { UpdateControl } from '../features/updates/UpdateControl';
+import { UpdateControl, type UpdateSummary } from '../features/updates/UpdateControl';
+import { MenuButton } from './MenuButton';
+import { JobsButton } from './JobsButton';
+import { HelpDialog } from './HelpDialog';
+import { StatusBar, type StatusNotice } from './StatusBar';
+import { applyAccent } from '../shared/theme';
+import { ChevronDownIcon, MoreIcon, SearchIcon } from '../shared/icons';
+import type { FileMenuAction } from '../features/explorer/FileContextMenu';
+import { version as packageVersion } from '../../package.json';
 import { warmShellMenu } from '../features/operations/operation-client';
 import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
@@ -61,6 +69,12 @@ function recordStatus(record: ClipboardRecord | null): string | null {
     : t('복사 {count}개 · 앱 안에서만 Ctrl+V (Windows 클립보드에 없음)', '{count} items copied · Ctrl+V in the app only (not on the Windows clipboard)', { count });
 }
 
+// The five layouts of the pane map, in the order they are drawn.
+const PANE_MAP = [
+  { layout: 1, side: null, cells: 1 }, { layout: 2, side: null, cells: 2 }, { layout: 3, side: 'left', cells: 3 },
+  { layout: 3, side: 'right', cells: 3 }, { layout: 4, side: null, cells: 4 },
+] as const;
+
 const pushListen: PushListen = (event, handler) => listen(event, () => handler());
 
 export function App({ startup }: { readonly startup: StartupConfig }) {
@@ -68,6 +82,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const favorites = useFavoritesStore();
   const [showFavorites, setShowFavorites] = useState(false);
   const [showPreferences, setShowPreferences] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const [showUpdate, setShowUpdate] = useState(false);
+  const closeUpdate = useCallback(() => setShowUpdate(false), []);
+  const [update, setUpdate] = useState<UpdateSummary>({ currentVersion: null, available: false });
+  const [projectAction, setProjectAction] = useState<ProjectAction | null>(null);
+  const [copyJobs, setCopyJobs] = useState<JobsState>({ present: false, attention: false, running: null });
+  const [operationJobs, setOperationJobs] = useState({ present: false, attention: false });
   const [updatePreparing, setUpdatePreparing] = useState(false);
   const [shellMenuPending, setShellMenuPending] = useState<{ x: number; y: number } | null>(null);
   const shellMenuBusySeen = useRef(false);
@@ -78,6 +99,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [palette, setPalette] = useState<readonly PaletteItem[] | null>(null);
   const panes = useRef<Array<PaneHandle | null>>([]);
   const active = useRef<number | null>(null);
+  // The same pane as `active`, as state: the active pane is drawn with the accent color.
+  const [activePane, setActivePane] = useState(0);
+  const setActive = (pane: number | null) => { active.current = pane; setActivePane(pane ?? 0); };
   const composing = useRef(false);
   const [layout, setLayout] = useState<LayoutCount>(4);
   const [columns, setColumns] = useState(50);
@@ -113,7 +137,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
     if (!loaded) return;
     const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
-    active.current = next.activePane; setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide);
+    setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
   }, favorites.flush);
@@ -206,7 +230,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     if (action.kind === 'project') { projects.toolbar.onSelect(action.id); return; }
     if (action.kind === 'tab') {
       if (action.pane >= layout) setLayout(action.pane < 2 ? 2 : 4);
-      active.current = action.pane; panes.current[action.pane]?.selectTab?.(action.id); return;
+      setActive(action.pane); panes.current[action.pane]?.selectTab?.(action.id); return;
     }
     if (action.kind === 'folder') { pane?.openFolder?.(action.path); return; }
     if (action.command === 'protect') pane?.protectTab?.();
@@ -239,7 +263,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   }, [refreshFiles]);
   useEffect(() => { focusRefresh.current?.resume(); }, [projects.ready, projects.busy, transfer.busy, closing, fileAction]);
   useEffect(() => { projects.capture(); }, [layout, columns, rows, tallSide, projects.capture]);
-  useEffect(() => { changeFileAction(null); }, [projects.toolbar.selectedId, changeFileAction]);
+  useEffect(() => { changeFileAction(null); setProjectAction(null); }, [projects.toolbar.selectedId, changeFileAction]);
+  const project = selectedProject(projects.toolbar);
+  // The selected project's color is the accent of the whole window; none follows the Windows accent color.
+  useEffect(() => { applyAccent(project?.color); }, [project?.color]);
   useEffect(() => {
     const frame = requestAnimationFrame(() => performance.mark('projectpane-ui-ready'));
     return () => cancelAnimationFrame(frame);
@@ -296,10 +323,42 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     }
     setLayout(count);
     if (active.current !== null && active.current >= count) {
-      active.current = 0;
+      setActive(0);
       panes.current[0]?.focusAddress();
     }
   };
+
+  const projectsShown = desktop && projects.available;
+  const presetItems: FileMenuAction[] = ([['savePreset', t("프리셋 저장", "Save preset")], ['restorePreset', t("프리셋 복원", "Restore preset")], ['deletePreset', t("프리셋 삭제", "Delete preset")]] as const).map(([action, label]) => ({
+    id: action, group: action === 'deletePreset' ? 'organize' : 'open', label, disabled: !projectActionAllowed(projects.toolbar, action),
+    description: projectPresetMissing(projects.toolbar, action) ? t("저장된 프리셋이 없습니다", "No preset is saved") : undefined,
+    run: () => setProjectAction(action),
+  }));
+  const moreItems: FileMenuAction[] = [
+    { id: 'settings', group: 'open', label: t("설정", "Settings"), run: () => setShowPreferences(true) },
+    ...(desktop ? [{ id: 'favorites', group: 'open' as const, label: t("즐겨찾기 관리", "Manage favorites"), run: () => setShowFavorites(true) },
+      { id: 'update', group: 'info' as const, label: update.available ? t("새 업데이트", "Update available") : t("업데이트 확인", "Check for updates"), attention: update.available, run: () => setShowUpdate(true) }] : []),
+    { id: 'help', group: 'info', label: t("도움말", "Help"), run: () => setShowHelp(true) },
+  ];
+  const notices: StatusNotice[] = [
+    ...(startup.error ? [{ id: 'startup-error', role: 'alert' as const, text: t("시작 경로를 적용하지 못했습니다. --folder 옵션을 확인하거나 경로를 직접 입력하세요.", "The startup path could not be applied. Check the --folder option or enter a path.") }] : []),
+    ...startup.warnings.map(warning => ({ id: `startup-${warning}`, role: 'alert' as const, text: warningMessages()[warning] })),
+    ...(watchFailed ? [{ id: 'watch', role: 'status' as const, text: t("자동 갱신을 사용할 수 없습니다. F5 또는 앱으로 돌아와 목록을 갱신하세요.", "Automatic refresh is unavailable. Press F5 or return to the app to refresh.") }] : []),
+    ...(desktop && projects.ready && !projects.available ? [{ id: 'projects-unavailable', role: 'status' as const, text: t("프로젝트 저장 서비스를 사용할 수 없습니다. ", "Project storage is unavailable. ").trim(),
+      action: { label: t("프로젝트 다시 시도", "Retry project storage"), run: projects.toolbar.onRetry } }] : []),
+    ...(projectsShown && projects.toolbar.error ? [{ id: 'project-error', role: 'alert' as const, text: projects.toolbar.error, sticky: true,
+      action: { label: t("다시 시도", "Retry"), run: projects.toolbar.onRetry, disabled: Boolean(projects.toolbar.saving) || Boolean(projects.toolbar.readOnly) || projects.toolbar.capabilities?.retry === false } }] : []),
+    ...(projects.warnings.length > 0 ? [{ id: 'project-warnings', role: 'alert' as const, text: t("저장된 상태를 복구하거나 일부 상태를 적용하지 못했습니다. ", "The saved state was recovered or could not be fully applied. ") + (projects.toolbar.readOnly ? t("원본 보호를 위해 저장을 차단했습니다.", "Saving is blocked to protect the original.") : t("현재 상태를 확인하세요.", "Please review the current state.")),
+      ...(projects.toolbar.readOnly ? { sticky: true, action: { label: t("현재 상태를 새 프로젝트로 저장", "Save current state as a new project"), run: projects.recoverAsNew, disabled: projects.busy } } : {}) }]
+      : projects.toolbar.readOnly ? [{ id: 'project-read-only', text: t("복구 상태 · 저장 차단됨", "Recovery mode · Saving disabled"), sticky: true,
+        action: { label: t("현재 상태를 새 프로젝트로 저장", "Save current state as a new project"), run: projects.recoverAsNew, disabled: projects.busy } }] : []),
+    ...(!projects.ready ? [{ id: 'projects-loading', role: 'status' as const, text: t("프로젝트 불러오는 중…", "Loading projects…"), sticky: true }] : []),
+    ...(desktop && favorites.error ? [{ id: 'favorites-error', role: 'alert' as const, text: favorites.error,
+      action: { label: t("즐겨찾기 다시 불러오기", "Reload favorites"), run: () => { void favorites.reload(); }, disabled: favorites.busy } }] : []),
+    ...(desktop && transfer.error ? [{ id: 'transfer-error', role: 'alert' as const, text: transfer.error }] : []),
+  ];
+  const shownActive = Math.min(activePane, layout - 1);
+  const findLabel = t("프로젝트, 폴더, 명령 찾기", "Find projects, folders, commands");
 
   return <FavoritesContext.Provider value={favorites}><main onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => event.preventDefault()}>
@@ -307,55 +366,52 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {desktop && <OperationCloseDialog updating={updatePreparing} />}
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
     {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} />}
+    {showHelp && <HelpDialog close={() => setShowHelp(false)} />}
     {palette && <QuickPalette items={palette} dismiss={() => setPalette(null)} run={runPalette} />}
-    <header className="app-header"><h1>ProjectPane</h1>
-      <LanguageControl />
-      <button className="favorites-manage" onClick={() => setShowPreferences(true)}>{t("설정", "Settings")}</button>
-      {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing} />}
-      {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} push={startup.push?.copyJobs === true} />}
-      {desktop && <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} />}
-      <button className="favorites-manage" disabled={!projects.ready || projects.busy || closing} title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={openPalette}>{t("빠른 이동", "Quick navigation")}</button>
-      {desktop && <button className="favorites-manage" onClick={() => setShowFavorites(true)}>{t("즐겨찾기 관리", "Manage favorites")}</button>}
-      <div inert={projects.busy} className="layout-toolbar" role="group" aria-label={t("패널 분할", "Pane layout")}>
-        {([1, 2] as const).map(count => <button key={count} aria-pressed={layout === count} onClick={() => changeLayout(count)}>{t('{count}패널', count === 1 ? '{count} pane' : '{count} panes', { count })}</button>)}
-        {/* The full label is the name and the tooltip; the picture stands for the side so the header stays on one row at the minimum width. */}
-        {(['left', 'right'] as const).map(side => { const label = side === 'left' ? t("3패널 (긴 패널 왼쪽)", "3 panes (tall left)") : t("3패널 (긴 패널 오른쪽)", "3 panes (tall right)");
-          return <button key={side} className="layout-three" aria-label={label} title={label} aria-pressed={layout === 3 && tallSide === side} onClick={() => changeLayout(3, side)}><span>{t('{count}패널', '{count} panes', { count: 3 })}</span><LayoutPanelLeft size={13} aria-hidden="true" data-tall-side={side} /></button>; })}
-        <button aria-pressed={layout === 4} onClick={() => changeLayout(4)}>{t('{count}패널', '{count} panes', { count: 4 })}</button>
+    {projectsShown && projectAction && <ProjectActionDialog key={`${projectAction}-${project?.id ?? ''}`} {...projects.toolbar} action={projectAction} close={() => setProjectAction(null)} />}
+    {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing}
+      open={showUpdate} close={closeUpdate} onSummary={setUpdate} />}
+    {/* One row: project tabs on the left; the pane map, layout presets, search, jobs and the rest on the right. */}
+    <header className="top-bar app-header"><h1 className="sr-only">ProjectPane</h1>
+      {projectsShown ? <ProjectTabs {...projects.toolbar} onAction={setProjectAction} /> : <div className="project-bar" />}
+      <div className="top-tools">
+        <div inert={projects.busy} className="pane-map layout-toolbar" role="group" aria-label={t("패널 분할", "Pane layout")}>
+          {PANE_MAP.map(choice => { const label = choice.layout === 3 ? (choice.side === 'left' ? t("3패널 (긴 패널 왼쪽)", "3 panes (tall left)") : t("3패널 (긴 패널 오른쪽)", "3 panes (tall right)"))
+            : t('{count}패널', choice.layout === 1 ? '{count} pane' : '{count} panes', { count: choice.layout });
+            return <button type="button" key={`${choice.layout}${choice.side ?? ''}`} aria-label={label} title={label} aria-pressed={layout === choice.layout && (choice.side === null || tallSide === choice.side)}
+              onClick={() => choice.side ? changeLayout(3, choice.side) : changeLayout(choice.layout)}>
+              {/* A picture of the layout itself, so the control needs no text at any width. */}
+              <span className="pane-map-picture" data-layout={`${choice.layout}${choice.side ?? ''}`} aria-hidden="true">{Array.from({ length: choice.cells }, (_, index) => <i key={index} />)}</span></button>; })}
+        </div>
+        {projectsShown && <MenuButton className="tool-button" label={t("배치", "Layout")} title={t("배치 · 프리셋 저장, 복원, 삭제", "Layout · Save, restore or delete the preset")} items={presetItems}>{t("배치", "Layout")}<ChevronDownIcon className="tool-button__chevron" /></MenuButton>}
+        <button type="button" className="tool-button find-button" disabled={!projects.ready || projects.busy || closing} aria-label={`${findLabel} · Ctrl+Shift+P`} aria-keyshortcuts="Control+Shift+P"
+          title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={openPalette}>
+          <SearchIcon /><span className="find-button__label">{findLabel}</span><kbd>Ctrl+Shift+P</kbd></button>
+        {desktop && <JobsButton attention={copyJobs.attention || operationJobs.attention} empty={!copyJobs.present && !operationJobs.present}>
+          <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />
+          <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} onState={setOperationJobs} />
+        </JobsButton>}
+        <MenuButton className="icon-button more-button" label={t("더 보기", "More")} title={update.available ? t("더 보기 · 새 업데이트가 있습니다", "More · An update is available") : t("더 보기", "More")} items={moreItems} align="end">
+          <MoreIcon />{update.available && <span className="attention-dot" aria-hidden="true" />}</MenuButton>
       </div>
-      <details className="app-help"><summary>{t("도움말", "Help")}</summary><div>
-        <p>{t("라이선스·제3자 고지와 MPL 소스 안내: 앱 실행 파일 옆 licenses 폴더. 설치형 기본 위치는 %LOCALAPPDATA%\\ProjectPane\\licenses입니다.", "Licenses, third-party notices and MPL source information are in the licenses folder beside the app. The default installed location is %LOCALAPPDATA%\\ProjectPane\\licenses.")}</p>
-        <p>{t("복사·잘라내기·붙여넣기: Ctrl+C / X / V · 절대경로 복사: Ctrl+Shift+C · 잘라낸 항목은 앱 안에서만 붙여넣기 · 외부 끌기: 복사만", "Copy, cut, paste: Ctrl+C / X / V · Copy absolute path: Ctrl+Shift+C · Cut items paste only inside the app · External drag: copy only")}</p>
-        <p>{t("WSL·네트워크는 복사, 파일 이동은 로컬 고정 드라이브를 지원합니다. 다른 드라이브의 폴더 이동은 로컬 NTFS의 일반 폴더에 한정합니다. 휴지통은 고정 드라이브의 파일과 폴더를 지원합니다.", "Copy is supported for WSL and network locations. File moves require local fixed drives. Cross-drive folder moves require regular folders on local NTFS drives. Recycling supports files and folders on fixed drives.")}</p>
-        {!desktop && <p>{t("브라우저 합성 목록 시험 · 실제 파일 조회는 데스크톱 앱에서 실행하세요.", "Browser preview with synthetic files. Use the desktop app to browse actual files.")}</p>}
-      </div></details>
     </header>
-    {startup.error && <div className="notice" role="alert">{t("시작 경로를 적용하지 못했습니다. --folder 옵션을 확인하거나 경로를 직접 입력하세요.", "The startup path could not be applied. Check the --folder option or enter a path.")}</div>}
-    {startup.warnings.map(warning => <div className="notice" role="alert" key={warning}>{warningMessages()[warning]}</div>)}
-    {watchFailed && <div className="notice" role="status">{t("자동 갱신을 사용할 수 없습니다. F5 또는 앱으로 돌아와 목록을 갱신하세요.", "Automatic refresh is unavailable. Press F5 or return to the app to refresh.")}</div>}
-    {desktop && projects.available && <ProjectToolbar {...projects.toolbar} />}
-    {desktop && projects.ready && !projects.available && <div className="notice" role="status">{t("프로젝트 저장 서비스를 사용할 수 없습니다. ", "Project storage is unavailable. ")}<button onClick={projects.toolbar.onRetry}>{t("프로젝트 다시 시도", "Retry project storage")}</button></div>}
-    {projects.toolbar.readOnly && <div className="notice"><button disabled={projects.busy} onClick={projects.recoverAsNew}>{t("현재 상태를 새 프로젝트로 저장", "Save current state as a new project")}</button></div>}
-    {projects.warnings.length > 0 && <div className="notice" role="alert">{t("저장된 상태를 복구하거나 일부 상태를 적용하지 못했습니다. ", "The saved state was recovered or could not be fully applied. ")}{projects.toolbar.readOnly ? t("원본 보호를 위해 저장을 차단했습니다.", "Saving is blocked to protect the original.") : t("현재 상태를 확인하세요.", "Please review the current state.")}</div>}
-    {!projects.ready && <div className="notice" role="status">{t("프로젝트 불러오는 중…", "Loading projects…")}</div>}
     {fileAction && (fileAction.kind === 'recycle' || fileAction.kind === 'delete'
       ? <DeleteDialog draft={fileAction} mode={fileAction.kind === 'recycle' ? 'recycle' : 'permanent'} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => transfer.submitted(fileAction)} />
       : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={draft => { transfer.submitted(draft); operations.refresh(); }} />)}
-    <div className="explorer-workspace" id="project-workspace" role={desktop && projects.available ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
-    <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) 0px minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) 0px minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
-      {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath}
+    <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
+    <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) var(--pane-gap) minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) var(--pane-gap) minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
+      {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath} projectName={project?.name}
         restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead}
-        ref={handle => { panes.current[pane] = handle; }} activate={() => { active.current = pane; projects.capture(); }} />)}
+        ref={handle => { panes.current[pane] = handle; }} activate={() => { if (active.current !== pane) setActive(pane); projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}
       {layout >= 3 && <Splitter axis="rows" value={rows} change={setRows} />}
     </div>
     </div>
-    {desktop && <div className="app-status">
-      {favorites.error && <div className="notice" role="alert">{favorites.error} <button disabled={favorites.busy} onClick={() => void favorites.reload()}>{t("즐겨찾기 다시 불러오기", "Reload favorites")}</button></div>}
-      <div className="transfer-status" role="status">{transfer.busy ? (transfer.stage ?? t("파일 요청 처리 중…", "Processing file request…")) : [transfer.notice, recordStatus(transfer.clipboard)].filter(Boolean).join(' · ') || t("준비됨", "Ready")}</div>
-      {transfer.canCancelPreparing && <button onClick={transfer.cancelPreparing}>{t("항목 수집 취소", "Cancel collection")}</button>}
-      {transfer.error && <div className="notice" role="alert">{transfer.error}</div>}
-
-    </div>}
+    <StatusBar notices={notices} running={copyJobs.running} version={update.currentVersion ?? packageVersion}
+      saveStatus={projectsShown ? { title: projects.toolbar.saveStatusText,
+        text: (projects.toolbar.saving ? t("저장 중…", "Saving…") : projects.toolbar.error ? t("저장 실패", "Save failed") : projects.toolbar.saveStatusText ?? t("저장 상태 없음", "No save status")) + (projects.toolbar.readOnly ? t(" · 읽기 전용", " · Read-only") : '') } : null}>
+      {desktop && <div className="transfer-status" role="status">{transfer.busy ? (transfer.stage ?? t("파일 요청 처리 중…", "Processing file request…")) : [transfer.notice, recordStatus(transfer.clipboard)].filter(Boolean).join(' · ') || t("준비됨", "Ready")}</div>}
+      {desktop && transfer.canCancelPreparing && <button type="button" className="text-button" onClick={transfer.cancelPreparing}>{t("항목 수집 취소", "Cancel collection")}</button>}
+    </StatusBar>
   </main></FavoritesContext.Provider>;
 }

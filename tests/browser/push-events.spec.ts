@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { openJobs } from './v2-ui-fixture';
 
 // The desktop service pushes these changes; the fixture stands in for it with p3Emit.
 async function start(page: Page) {
@@ -18,6 +19,7 @@ test('pushed operation state is read once per event, not on a timer while an ope
   await folder.getByRole('button', { name: '실행', exact: true }).click();
   await expect(folder).not.toBeVisible();
   const history = page.getByRole('region', { name: '파일 작업 기록' });
+  await openJobs(page);
   await expect(history).toBeVisible();
   const before = await reads(page, 'get_operation_state');
   // Polling would read every 250 ms while the operation is unfinished.
@@ -33,6 +35,7 @@ test('pushed copy jobs are read once per event, not on a timer while a job runs'
   const list = page.locator('[data-pane="0"] [role="listbox"]');
   await expect(list).toHaveAttribute('aria-busy', 'false'); await list.press('Control+v');
   await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p4CopyJobs').size)).toBe(1);
+  await openJobs(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
   const dialog = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
   await expect(dialog.getByRole('button', { name: '복사 취소', exact: true })).toBeEnabled();

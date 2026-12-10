@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { openTransferDialog } from './v2-ui-fixture';
 
 async function preview(page: Page, count = 1) {
   await installOperations(page, count); await page.goto('/');
@@ -7,7 +8,7 @@ async function preview(page: Page, count = 1) {
   await list.getByRole('option').first().click();
   if (count > 1) await list.press('Shift+End');
   await expect(page.locator('.selection-status').first()).toHaveText(`${count}개 선택`);
-  await page.getByRole('button', { name: '패널 1 파일 이동', exact: true }).click();
+  await openTransferDialog(page, 'move');
   const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
   await dialog.getByRole('textbox', { name: '대상 폴더 절대 경로', exact: true }).fill('D:\\대상');
   await dialog.getByRole('button', { name: '대상 확인', exact: true }).click();

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { openJobs, openTransferDialog } from './v2-ui-fixture';
 
 async function openCopy(page: Page, count = 1) {
   await installOperations(page, count); await page.goto('/');
@@ -9,7 +10,7 @@ async function openCopy(page: Page, count = 1) {
   if (count > 2) await list.press('Shift+End');
   else if (count > 1) await list.getByRole('option').nth(count - 1).click({ modifiers: ['Shift'] });
   await expect(page.locator('.selection-status').first()).toHaveText(`${count}개 선택`);
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await dialog.getByRole('textbox', { name: '대상 폴더 절대 경로', exact: true }).fill('D:\\대상');
   return dialog;
@@ -46,6 +47,7 @@ for (const count of [1, 2]) test(`skip policy and result retain existing-file ev
     for (const job of jobs.values()) { job.status = 'succeeded'; job.counts = { changed: count - 1, skipped: 1, failed: 0, unknown: 0 }; job.rootsCompleted = count; job.outcomeCount = count; }
     Reflect.set(window, 'p4CopyOutcomes', Array.from({ length: count }, (_, i) => ({ source: `C:\\Temporary\\source-${i}.txt`, destination: `D:\\target\\source-${i}.txt`, status: i === count - 1 ? 'skipped' : 'changed', hresult: 0 })));
   }, count);
+  await openJobs(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
   const result = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
   await expect(result).toContainText(`완료 ${count - 1} · 건너뜀 1 · 실패 0 · 확인 필요 0`);

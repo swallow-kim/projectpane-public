@@ -33,7 +33,8 @@ test('clicking a column title sorts by it and flips direction', async ({ page })
   await expect.poll(() => viewCalls(page)).toEqual([{ sort: 'size', direction: 'asc', foldersFirst: true, filter: '' }]);
   await expect(title(2)).toHaveAccessibleName('크기, 오름차순 정렬됨');
   await expect(title(0)).toHaveAccessibleName('이름');
-  await expect(pane.getByRole('combobox', { name: '정렬 기준', exact: true })).toHaveValue('size');
+  // The titles are the only sort control.
+  await expect(pane.getByRole('combobox')).toHaveCount(0);
   await expect(list).toHaveAttribute('aria-busy', 'false');
   await title(2).click();
   await expect.poll(() => viewCalls(page)).toEqual([

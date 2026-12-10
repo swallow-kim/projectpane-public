@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { addTab, childPath, closeTab, createPane, currentLocation, isPlainName, moveTab, navigateTab, entryIdForName, upTarget, parentPath, rememberPosition, travelTab, travelToTab, updateTab, protectTab, reopenTab, type ExplorerTab } from './navigation';
 
+// These tests cover the 100,000-row synthetic tab, which a pane has only when a test asks for it.
+Reflect.set(globalThis, '__projectpaneTest', { syntheticTab: true });
+
 // A real tab whose history holds `paths`, standing at `cursor`.
 function tabWithHistory(paths: readonly string[], cursor: number): ExplorerTab {
   const pane = createPane(paths[0]);
@@ -136,5 +139,19 @@ describe('going up', () => {
     const position = next.history[next.cursor]!.position;
     expect([...position.selected]).toEqual(['w-0062']);
     expect([position.focusedId, position.anchorId, position.scrollId]).toEqual(['w-0062', 'w-0062', 'w-0062']);
+  });
+});
+
+describe('a new pane', () => {
+  it('has one real tab unless a test asks for the synthetic tab', () => {
+    const hook = Reflect.get(globalThis, '__projectpaneTest');
+    try {
+      Reflect.deleteProperty(globalThis, '__projectpaneTest');
+      const pane = createPane('C:/A');
+      expect(pane.tabs.map(tab => tab.source)).toEqual(['real']);
+      expect(pane.activeId).toBe(pane.tabs[0]!.id);
+      Reflect.set(globalThis, '__projectpaneTest', { syntheticTab: true });
+      expect(createPane('C:\A').tabs.map(tab => tab.source)).toEqual(['synthetic', 'real']);
+    } finally { Reflect.set(globalThis, '__projectpaneTest', hook); }
   });
 });

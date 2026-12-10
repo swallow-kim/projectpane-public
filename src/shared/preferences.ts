@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
 
 export type Preferences = {
+  /** Light or dark, or whichever Windows uses. */
+  theme: 'system' | 'light' | 'dark';
   contextMenu: 'app' | 'windows';
   typing: 'filter' | 'jump';
   shellMenuPrebuild: boolean;
@@ -10,9 +12,10 @@ export type Preferences = {
   legacyPasteNoticeShown: boolean;
 };
 
-export const DEFAULT_PREFERENCES: Preferences = { contextMenu: 'app', typing: 'filter', shellMenuPrebuild: false, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
+export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', typing: 'filter', shellMenuPrebuild: false, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
 
 const accepts: { [K in keyof Preferences]: (value: unknown) => value is Preferences[K] } = {
+  theme: (value): value is Preferences['theme'] => value === 'system' || value === 'light' || value === 'dark',
   contextMenu: (value): value is Preferences['contextMenu'] => value === 'app' || value === 'windows',
   typing: (value): value is Preferences['typing'] => value === 'filter' || value === 'jump',
   shellMenuPrebuild: (value): value is boolean => typeof value === 'boolean',

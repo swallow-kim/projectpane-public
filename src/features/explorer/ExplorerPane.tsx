@@ -7,9 +7,10 @@ import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { currentLocation, folderName, moveTab, parentPath, rememberPosition, updateTab, type PaneState } from './navigation';
 import type { PaneShortcut } from './shortcuts';
 import { TabBar } from './TabBar';
-import { ViewToolbar, type ViewToolbarHandle } from './ViewToolbar';
+import { NameFilter, type NameFilterHandle } from './NameFilter';
+import { AddressBar } from './AddressBar';
 import { FavoriteButtons } from '../favorites/FavoriteButtons';
-import { ArrowLeft, ArrowRight, ArrowUp, RotateCw, CornerDownLeft, X } from 'lucide-react';
+import { BackIcon, CloseIcon, ForwardIcon, RefreshIcon, UpIcon } from '../../shared/icons';
 import { usePaneNavigation } from './use-pane-navigation';
 import { PaneFileActions } from '../operations/PaneFileActions';
 import type { FileActionDraft, FileActionKind } from '../../shared/operations';
@@ -43,7 +44,7 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, projectName, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead }: {
   readonly onShellMenuPending?: (at: { x: number; y: number } | null) => void;
   /** The user reloaded this pane (F5 or its refresh button, menu item or retry). */
   readonly onReload?: (pane: number) => void;
@@ -58,6 +59,10 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   readonly pane: number;
   readonly initialPath: string | undefined;
   readonly projectRoot?: string;
+  /** The project's name, shown as the root of addresses inside the project. */
+  readonly projectName?: string;
+  /** The pane that keyboard commands go to; it is drawn with the accent color. */
+  readonly active?: boolean;
   readonly visible: boolean;
   readonly ref: Ref<PaneHandle>;
   readonly activate: () => void;
@@ -137,7 +142,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   };
   const composition = useRef(false);
   const address = useRef<HTMLInputElement>(null);
-  const viewToolbar = useRef<ViewToolbarHandle>(null);
+  const nameFilter = useRef<NameFilterHandle>(null);
   const content = useRef<HTMLDivElement>(null);
   const [tabFocusRequest, setTabFocusRequest] = useState(0);
   const fulfilledFocusRequest = useRef(0);
@@ -295,7 +300,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
   };
   // An alert stays until it is closed or replaced; a status goes away by itself.
   const alertNotice = (text: string, close: () => void) => <div className="listing-feedback" role="alert"><span>{text}</span>
-    <button type="button" className="notice-close" aria-label={t("알림 닫기", "Dismiss")} title={t("알림 닫기", "Dismiss")} onClick={close}><X size={12} aria-hidden="true" /></button></div>;
+    <button type="button" className="notice-close" aria-label={t("알림 닫기", "Dismiss")} title={t("알림 닫기", "Dismiss")} onClick={close}><CloseIcon /></button></div>;
   const notices = [
     nav.actionError && alertNotice(faultMessage(nav.actionError), nav.dismissActionError),
     nav.launchError && alertNotice(launchFaultMessage(nav.launchError), nav.dismissLaunchError),
@@ -337,44 +342,39 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       } else onFileAction?.({ kind, root: location.path, selection });
     } catch { /* A view transition disables file actions until its current snapshot is ready. */ }
   };
-  return <section className="pane" data-pane={pane} hidden={!visible} aria-label={t('패널 {number}', 'Pane {number}', { number: pane + 1 })} onFocusCapture={activate} onPointerDownCapture={activate}
+  return <section className="pane" data-pane={pane} data-active={active || undefined} hidden={!visible} aria-label={t('패널 {number}', 'Pane {number}', { number: pane + 1 })} onFocusCapture={activate} onPointerDownCapture={activate}
     onCompositionStartCapture={() => { composition.current = true; setComposing(true); }}
     onCompositionEndCapture={() => { composition.current = false; setComposing(false); }}>
+    {/* Two rows above the list: the tabs, then navigation, address, refresh and filter. */}
     <div className="pane-header"><TabBar pane={pane} state={nav.state} composing={() => composition.current} select={nav.select}
       add={() => { nav.add(); requestAnimationFrame(focusAddress); }} close={id => { nav.close(id); if (id === tab.id) requestAnimationFrame(focusAddress); }}
       reopen={() => { nav.reopen(); requestAnimationFrame(focusAddress); }} protect={() => { setTabNotice(null); nav.protect(); }}
       move={direction => nav.setState(value => moveTab(value, value.activeId, direction))} />
-      <form className="navigation-toolbar" onSubmit={event => {
+      <div className="pane-bar"><form className="navigation-toolbar" onSubmit={event => {
         event.preventDefault();
         if (!composition.current) nav.navigate(tab.draft);
       }}>
-        <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace) · 우클릭: 탐색 기록", "Back (Alt+← · Backspace) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)} onContextMenu={openHistory}><ArrowLeft size={15} aria-hidden="true" /></button>
-        <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→) · 우클릭: 탐색 기록", "Forward (Alt+→) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)} onContextMenu={openHistory}><ArrowRight size={15} aria-hidden="true" /></button>
-        <button type="button" aria-label={t("상위 폴더", "Up one level")} title={t("상위 폴더 (Alt+↑)", "Up one level (Alt+↑)")} disabled={!canNavigate || parentPath(location.path) === null} onClick={nav.up}><ArrowUp size={15} aria-hidden="true" /></button>
-        <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || !location.path} onClick={reload}><RotateCw size={14} aria-hidden="true" /></button>
-        <input title={location.path || tab.draft} ref={address} aria-label={t('패널 {number} 주소', 'Pane {number} address', { number: pane + 1 })} placeholder={synthetic ? t("한글 IME 입력 시험", "Korean IME input test") : t("절대 경로 (예: C:\\Work)", "Absolute path (e.g. C:\\Work)")}
-          value={tab.draft} onChange={event => nav.update(value => ({ ...value, draft: event.target.value }))}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && (composition.current || event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
-          }} />
-        <button type="submit" aria-label={t("열기", "Open")} title={t("입력한 폴더 열기 (Enter)", "Open the entered folder (Enter)")} disabled={!canNavigate || !tab.draft || composing}><CornerDownLeft size={15} aria-hidden="true" /></button>
-        {!synthetic && listing.state.status === 'loading' && <button type="button" onClick={() => listing.stop()}>{t("취소", "Cancel")}</button>}
-      {!synthetic && <FavoriteButtons path={location.path} canNewTab={nav.state.tabs.length < 32} disabled={!canNavigate || composing} open={(path, newTab) => { if (newTab) nav.add(path); else nav.navigate(path); }} />}
-      </form></div>
-    <div ref={content} className="pane-content" id={`pane-content-${pane}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
-      <div className="pane-tools">
-      <ViewToolbar ref={viewToolbar} key={`${nav.generation}/view/${tab.id}/${location.path}`} pane={pane} view={tab.view} disabled={!canNavigate} change={nav.changeView}
+        <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace) · 우클릭: 탐색 기록", "Back (Alt+← · Backspace) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)} onContextMenu={openHistory}><BackIcon /></button>
+        <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→) · 우클릭: 탐색 기록", "Forward (Alt+→) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)} onContextMenu={openHistory}><ForwardIcon /></button>
+        <button type="button" aria-label={t("상위 폴더", "Up one level")} title={t("상위 폴더 (Alt+↑)", "Up one level (Alt+↑)")} disabled={!canNavigate || parentPath(location.path) === null} onClick={nav.up}><UpIcon /></button>
+        <AddressBar pane={pane} input={address} path={location.path} draft={tab.draft} changeDraft={draft => nav.update(value => ({ ...value, draft }))}
+          projectRoot={projectRoot} projectName={projectName} navigate={path => { if (!composition.current) nav.navigate(path); }} canNavigate={canNavigate} composing={() => composition.current} busy={composing} />
+        <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || !location.path} onClick={reload}><RefreshIcon /></button>
+        {!synthetic && listing.state.status === 'loading' && <button type="button" className="text-button" onClick={() => listing.stop()}>{t("취소", "Cancel")}</button>}
+        {!synthetic && <FavoriteButtons path={location.path} canNewTab={nav.state.tabs.length < 32} disabled={!canNavigate || composing} open={(path, newTab) => { if (newTab) nav.add(path); else nav.navigate(path); }} />}
+      </form>
+      <NameFilter ref={nameFilter} key={`${nav.generation}/view/${tab.id}/${location.path}`} pane={pane} view={tab.view} disabled={!canNavigate} change={nav.changeView}
         returnToList={() => content.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus({ preventScroll: true })} />
-      {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
-        transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}
-      </div>
+      </div></div>
+    <div ref={content} className="pane-content" id={`pane-content-${pane}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
       {/* Notices are drawn over the list so they never move its rows. */}
       <div className="pane-list">
       {!synthetic && <ListingFeedback state={listing.state} retry={reload} />}
       <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         scrollHandle={nav.scroll}
         view={tab.view} sort={canNavigate ? key => nav.changeView(sortByColumn(tab.view, key)) : undefined}
-        typeFilter={key => viewToolbar.current?.typeFilter(key) ?? false} eraseFilter={() => viewToolbar.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
+        toggleFoldersFirst={canNavigate ? () => nav.changeView({ ...tab.view, foldersFirst: !tab.view.foldersFirst }) : undefined}
+        typeFilter={key => nameFilter.current?.typeFilter(key) ?? false} eraseFilter={() => nameFilter.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({
           selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
@@ -409,7 +409,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, visible, ref, act
       </div>
     </div>
     {historyMenu && <FileContextMenu x={historyMenu.x} y={historyMenu.y} label={t("탐색 기록", "History")} actions={historyActions} close={closeHistory} />}
-    <footer><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
-        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite">{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></footer>
+    {/* The bottom row: what the list holds on the left, the file actions on the right. */}
+    <footer><div className="pane-status"><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
+        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined}>{t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) })}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
+      {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
+        transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}
+    </footer>
   </section>;
 }

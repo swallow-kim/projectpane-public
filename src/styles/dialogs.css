@@ -1,0 +1,102 @@
+/* Dialogs. Every dialog is an .operation-dialog; the rules after it size and lay out each one. */
+.operation-dialog { max-width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: var(--space-6); overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-popup); box-shadow: var(--shadow-dialog); }
+.operation-dialog[open] { animation: popup-in 120ms ease-out; }
+.operation-dialog::backdrop { background: var(--backdrop); }
+.operation-dialog h2 { margin-bottom: var(--space-5); font-size: var(--fs-title); font-weight: 600; }
+.operation-dialog p { margin-block: var(--space-4); line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere; }
+.operation-dialog button { min-height: var(--control-h); }
+.operation-dialog button.primary { background: var(--accent-soft); border-color: var(--accent); }
+.operation-dialog [role=alert] { color: var(--warn); }
+.operation-dialog form { display: flex; flex-direction: column; gap: var(--space-5); }
+.operation-dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-4); margin-top: var(--space-6); }
+.operation-field { display: flex; flex-direction: column; gap: var(--space-3); }
+.operation-field input { width: 100%; }
+.operation-path, .operation-paths, .operation-result-items { overflow-wrap: anywhere; word-break: break-word; }
+.operation-paths { max-height: 260px; overflow: auto; }
+.operation-paths dt { font-weight: 600; }
+.operation-paths dd { margin: var(--space-2) 0 var(--space-5); color: var(--text-2); }
+.operation-result-items { max-height: 45vh; padding-left: 24px; overflow: auto; }
+.operation-result-items li { padding: var(--space-3) 0; line-height: 1.6; }
+.operation-progress { display: inline-flex; align-items: center; gap: var(--space-3); }
+.operation-progress progress { width: 96px; }
+
+/* The file operation log and the copy and delete jobs. */
+.operation-dialog.operation-history { width: min(680px, calc(100vw - 32px)); max-width: min(680px, calc(100vw - 32px)); max-height: 80dvh; }
+.operation-history ol { max-height: 45dvh; margin: var(--space-4) 0 0; padding-left: 22px; overflow: auto; }
+.operation-history li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-2) 0; }
+.operation-history li > span:first-child { min-width: 84px; font-weight: 600; }
+.operation-history li > button { margin-left: auto; }
+
+/* Quick palette. */
+.operation-dialog.quick-palette { width: min(640px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); }
+.quick-palette > input { width: 100%; min-height: 32px; }
+.quick-palette > p { font-size: var(--fs-2); color: var(--text-2); }
+.palette-results { max-height: min(52vh, 480px); overflow: auto; }
+.palette-results button { display: grid; grid-template-columns: 75px minmax(0, 1fr); gap: 2px var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-color: transparent; background: transparent; text-align: start; }
+.palette-results button[aria-selected=true] { background: var(--accent-soft); border-color: var(--accent); }
+.palette-results strong, .palette-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-results strong { font-weight: 400; }
+.palette-detail { grid-column: 2; font-size: var(--fs-2); color: var(--text-2); }
+.palette-group { font-size: var(--fs-2); color: var(--text-2); }
+.palette-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-top: var(--space-4); }
+
+/* Settings. */
+.operation-dialog.preferences-dialog { width: min(520px, calc(100vw - 32px)); }
+.preferences-group { display: grid; gap: var(--space-3); margin: 0 0 var(--space-5); padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--r-control); }
+.preferences-group legend { padding: 0 var(--space-2); font-weight: 600; }
+.preferences-group label { display: flex; align-items: center; gap: var(--space-3); }
+.preferences-group p { margin: 0; font-size: var(--fs-2); color: var(--text-2); }
+/* A label long enough to wrap must not squeeze its box away. */
+.preferences-group label > input { flex: none; }
+.language-control { margin: 0 0 var(--space-5); }
+.language-control label { display: flex; align-items: center; gap: var(--space-4); font-weight: 600; }
+.language-control select { min-width: 120px; font-weight: 400; }
+.language-warning { margin-top: var(--space-3); padding: var(--space-4); border: 1px solid var(--warn); border-radius: var(--r-control); color: var(--text); }
+
+/* Favorites. */
+.operation-dialog.favorites-dialog { width: min(620px, calc(100vw - 32px)); max-width: min(620px, calc(100vw - 32px)); }
+.favorites-list { max-height: 45vh; margin: var(--space-5) 0; padding: 0; overflow: auto; list-style: none; }
+.favorites-list li { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) 0; border-bottom: 1px solid var(--line-2); }
+.favorite-description { display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.favorite-description span { font-size: var(--fs-2); color: var(--text-2); overflow-wrap: anywhere; }
+.favorite-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); max-width: 48%; }
+.favorite-actions button { padding: 0 var(--space-3); font-size: var(--fs-2); }
+
+/* Project dialogs: create, edit, duplicate, remove, and the layout preset. */
+.operation-dialog.project-dialog { width: min(480px, calc(100vw - 32px)); }
+.project-editor__target { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.project-editor__fields { display: flex; flex-direction: column; gap: var(--space-5); }
+.project-editor__fields label { display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--fs-2); color: var(--text-2); }
+.project-editor__fields input { width: 100%; font-size: var(--fs); color: var(--text); }
+/* The project's color: nine radio buttons drawn as swatches. */
+.color-swatches { margin: 0; padding: 0; border: 0; }
+.color-swatches legend { margin-bottom: var(--space-3); padding: 0; font-size: var(--fs-2); color: var(--text-2); }
+.color-swatches [role=radiogroup] { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.color-swatch { position: relative; display: grid; place-items: center; width: 28px; height: 28px; border: 2px solid transparent; border-radius: 50%; cursor: pointer; }
+.color-swatch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.color-swatch__dot { width: 18px; height: 18px; }
+/* The Windows accent swatch is half the accent, half the surface, so it reads as "automatic". */
+.color-swatch[data-project-color=windows] > .color-swatch__dot { background: linear-gradient(135deg, var(--c-windows) 50%, var(--surface) 50%); border: 1px solid var(--c-windows); }
+.color-swatch:hover { border-color: var(--line); }
+.color-swatch:has(input:checked) { border-color: var(--text); }
+.color-swatch:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Updates and help. */
+.operation-dialog.update-dialog { width: min(34rem, calc(100vw - 3rem)); max-width: min(34rem, calc(100vw - 3rem)); max-height: 80vh; }
+.update-hint { color: var(--text-2); }
+.update-notes { max-height: 12rem; padding: var(--space-4); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; background: var(--field); border-radius: var(--r-control); }
+.update-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.operation-dialog.app-help { width: min(520px, calc(100vw - 32px)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .operation-dialog[open] { animation: none; }
+}
+@media (forced-colors: active) {
+  .palette-results button[aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .palette-results button[aria-selected=true] :is(.palette-detail, .palette-group) { color: HighlightText; }
+  .color-swatch__dot { border: 1px solid CanvasText; }
+  .color-swatch:has(input:checked) { border-color: Highlight; }
+}
+/* A single setting outside a group: its box, then its text, on a line of its own. */
+.preferences-check { display: flex; align-items: flex-start; gap: var(--space-3); margin-top: var(--space-4); line-height: 1.5; }
+.preferences-check > input { flex: none; margin-top: 3px; }

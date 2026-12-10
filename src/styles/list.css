@@ -1,0 +1,73 @@
+/* The file list: column titles, rows, selection, drag feedback and the notices drawn over the list. */
+.listing-table { display: flex; flex: 1; flex-direction: column; min-height: 126px; overflow-x: auto; scrollbar-width: thin; }
+.column-heading, .file-row { display: grid; grid-template-columns: var(--file-columns); gap: var(--space-4); padding: 0 var(--space-4); }
+.column-heading, .file-list { min-width: var(--file-columns-min); }
+
+/* Column titles: a title sorts by its column, and the edge between two titles resizes. */
+.column-heading { flex: none; align-items: center; height: 24px; padding-right: 20px; overflow-y: hidden; scrollbar-gutter: stable; border-bottom: 1px solid var(--line-2); font-size: var(--fs-2); color: var(--text-2); }
+.column-heading[data-resizing=true] { user-select: none; cursor: col-resize; }
+.column-label { position: relative; min-width: 0; white-space: nowrap; }
+.column-sort { display: block; width: 100%; min-width: 0; min-height: 0; height: 22px; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.column-sort:not(:disabled):hover { background: transparent; color: var(--text); }
+.column-sort:disabled { opacity: 1; cursor: default; }
+.column-sort:focus-visible { outline-offset: -2px; }
+.column-label:nth-child(3) > .column-sort { text-align: end; padding-right: var(--space-3); }
+.column-label[data-sort] > .column-sort { color: var(--text); font-weight: 600; }
+/* The arrow is drawn, so the title's text and name stay the label alone. */
+.column-label[data-sort] > .column-sort::after { margin-left: var(--space-2); font-size: 8px; color: var(--accent); }
+.column-label[data-sort=ascending] > .column-sort::after { content: '▲' / ''; }
+.column-label[data-sort=descending] > .column-sort::after { content: '▼' / ''; }
+.column-resizer { position: absolute; top: 0; bottom: 0; right: -5px; z-index: 2; width: 10px; border: 0; cursor: col-resize; touch-action: none; outline-offset: -2px; }
+.column-resizer::after { content: ''; position: absolute; left: 4px; top: 5px; bottom: 5px; width: 1px; background: var(--line); }
+.column-resizer:is(:hover, :focus-visible)::after { width: 2px; background: var(--accent); }
+
+/* Rows. The list draws only the rows in view, each var(--row-h) tall (ROW_HEIGHT in fixed-list.ts). */
+.file-list { flex: 1; min-height: 90px; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; contain: strict; }
+.file-list:focus-visible { outline-offset: -2px; }
+.marquee-content { position: relative; min-height: 100%; }
+.file-row { position: absolute; inset: 0 12px auto 0; align-items: center; overflow: hidden; border-radius: 3px; user-select: none; }
+.file-row[draggable=true] { cursor: grab; }
+.file-row:hover { background: var(--hover); }
+.file-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-ext { color: var(--text-2); }
+.entry-icon { display: inline-block; flex: none; width: 16px; height: 16px; margin-right: var(--space-3); vertical-align: -3px; }
+.entry-icon.folder { color: var(--accent); }
+.entry-icon.file { color: var(--text-2); }
+.kind, .size, .modified { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-2); color: var(--text-2); }
+/* Sizes and dates line up digit under digit. */
+.size, .modified { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.size { text-align: end; }
+
+/* Selection: a soft accent tint in the active pane, gray in the others; the focused row has a ring. */
+.file-row[aria-selected=true] { background: var(--sel-idle); }
+.pane[data-active] .file-row[aria-selected=true] { background: var(--accent-sel); }
+.file-row[aria-selected=true] :is(.kind, .size, .modified, .file-ext) { color: var(--text); }
+.file-list:focus .file-row[data-focused=true] { outline: 1px solid var(--accent); outline-offset: -1px; }
+
+/* The rectangle drawn while selecting with the pointer. */
+.file-marquee { position: absolute; z-index: 1; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
+.marquee-list[data-marquee=true] { user-select: none; cursor: crosshair; }
+
+/* Dragging files. */
+.file-pointer-drag, .file-pointer-drag * { cursor: copy !important; user-select: none !important; }
+.file-pointer-drag[data-drag-effect=move], .file-pointer-drag[data-drag-effect=move] * { cursor: move !important; }
+.file-list[data-drop-effect] { box-shadow: inset 0 0 0 2px var(--accent); }
+.file-list[data-drop-effect=move] { box-shadow: inset 0 0 0 2px var(--warn); }
+.file-drop-hint { position: fixed; z-index: 90; padding: var(--space-2) var(--space-4); font-size: var(--fs-2); color: var(--text); background: var(--surface); border: 1px solid var(--accent); border-radius: var(--r-control); pointer-events: none; }
+
+/* Messages about the list. They are drawn over it, so they never move its rows. */
+.listing-feedback { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) var(--space-4); font-size: var(--fs-2); color: var(--text-2); }
+.pane-notices { position: absolute; top: 0; left: 0; right: 0; z-index: 3; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-1) var(--space-2); pointer-events: none; }
+.pane-notices > .listing-feedback, .listing-feedback.listing-busy { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-control); }
+.pane-notices > .listing-feedback { color: var(--text); pointer-events: auto; }
+.listing-feedback.listing-busy { position: absolute; top: 2px; right: 6px; z-index: 2; pointer-events: none; }
+.listing-feedback .notice-close { display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; min-height: 0; padding: 0; border-color: transparent; background: transparent; }
+.selection-feedback { flex: none; padding: var(--space-2) var(--space-4); border-top: 1px solid var(--line-2); font-size: var(--fs-2); color: var(--text-2); }
+.selection-feedback[role=alert] { color: var(--text); }
+
+@media (forced-colors: active) {
+  .file-row[aria-selected=true], .pane[data-active] .file-row[aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .file-row[aria-selected=true] :is(.kind, .size, .modified, .file-ext, .entry-icon) { color: HighlightText; }
+  .file-list:focus .file-row[data-focused=true] { outline: 2px solid CanvasText; outline-offset: -2px; }
+  .file-row:hover { outline: 1px solid CanvasText; outline-offset: -1px; }
+}

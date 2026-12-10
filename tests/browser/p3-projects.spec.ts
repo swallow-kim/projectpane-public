@@ -1,11 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { projectAction } from './v2-ui-fixture';
 const projectTabs = (page: Page) => page.getByRole('tablist', { name: '프로젝트', exact: true });
 const activeProject = (page: Page) => projectTabs(page).getByRole('tab', { selected: true });
-async function projectAction(page: Page, name: string) {
-  await page.locator('.project-manager > summary').click();
-  await page.getByRole('button', { name, exact: true }).click();
-}
 const runtimeErrors = new WeakMap<Page, string[]>();
 test.beforeEach(async ({ page }) => {
   await page.route('**/favicon.ico', route => route.fulfill({ status: 204 }));
@@ -195,9 +192,10 @@ for (const width of [375, 768, 1280]) {
 test('recovered state blocks autosave and can be saved explicitly as a new project', async ({ page }) => {
   await installProjects(page, false, true);
   await page.goto('/');
-  await page.locator('.project-manager > summary').click();
-  await expect(page.getByRole('button', { name: '프로젝트 편집', exact: true })).toBeDisabled();
-  await page.locator('.project-manager > summary').click();
+  // A recovered project cannot be edited: its tab menu offers the item disabled.
+  await activeProject(page).click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '편집', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '2패널', exact: true }).click();
   await page.getByRole('button', { name: '현재 상태를 새 프로젝트로 저장', exact: true }).click();
   await expect(activeProject(page)).toHaveAttribute('data-project-id', 'created-2');
@@ -231,7 +229,7 @@ test('a failed session flush prevents switching and retry saves the retained wor
   await expect(select).toHaveAttribute('data-project-id', 'alpha');
   await expect(page.getByRole('button', { name: '2패널', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.evaluate(() => Reflect.set(window, 'p3FailSave', false));
-  await page.getByRole('region', { name: '프로젝트 관리' }).getByRole('button', { name: '다시 시도', exact: true }).click();
+  await page.locator('.status-bar').getByRole('button', { name: '다시 시도', exact: true }).click();
   await expect(page.getByText('마지막 작업 상태 저장됨', { exact: true })).toBeVisible();
 });
 
@@ -240,20 +238,22 @@ test('project controls isolate pane shortcuts and IME Enter echoes from project 
   await page.goto('/');
   const pane = page.getByRole('region', { name: '패널 1', exact: true });
   await expect(pane.getByRole('tab')).toHaveCount(1);
-  await projectAction(page, '새 프로젝트');
-  const name = page.getByRole('textbox', { name: '프로젝트 이름', exact: true });
-  const root = page.getByRole('textbox', { name: '루트 경로', exact: true });
-  await name.fill('IME project');
-  await root.fill('C:\\New');
-  const controls = [name, root, activeProject(page), page.getByRole('button', { name: '만들기', exact: true })];
-  for (const control of controls) {
+  const isolated = async (control: Locator) => {
     await control.focus();
     for (const key of ['Control+t', 'Control+w', 'Control+l', 'F6']) {
       await control.press(key);
       await expect(control).toBeFocused();
       await expect(pane.getByRole('tab')).toHaveCount(1);
     }
-  }
+  };
+  // The project tab is checked first: the project dialog is modal and covers it.
+  await isolated(activeProject(page));
+  await projectAction(page, '새 프로젝트');
+  const name = page.getByRole('textbox', { name: '프로젝트 이름', exact: true });
+  const root = page.getByRole('textbox', { name: '루트 경로', exact: true });
+  await name.fill('IME project');
+  await root.fill('C:\\New');
+  for (const control of [name, root, page.getByRole('button', { name: '만들기', exact: true })]) await isolated(control);
   await name.focus();
   await name.dispatchEvent('compositionstart', { data: '' });
   await name.dispatchEvent('keydown', { key: 'Process', code: 'Enter', keyCode: 229, isComposing: true, bubbles: true, cancelable: true });

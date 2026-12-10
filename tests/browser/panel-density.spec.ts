@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 
-for (const width of [1200, 800, 480]) test(`two header rows keep file space and accessible tools at ${width}px`, async ({ page }, info) => {
+for (const width of [1200, 800, 480]) test(`two rows above the list keep file space and accessible tools at ${width}px`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 800 });
   await installOperations(page, 600);
   await page.goto('/');
@@ -10,14 +10,19 @@ for (const width of [1200, 800, 480]) test(`two header rows keep file space and 
   await expect(pane.getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
   const geometry = await pane.evaluate(element => {
     const rect = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
-    return { header: rect('.pane-header').height, tools: rect('.pane-tools').height, listTop: rect('.file-list').y, listHeight: rect('.file-list').height,
-      tabY: rect('.tabs').y, navY: rect('.navigation-toolbar').y, filterY: rect('.view-toolbar').y, actionsY: rect('.file-actions').y,
+    return { header: rect('.pane-header').height, footer: rect('footer').height, listTop: rect('.file-list').y, listHeight: rect('.file-list').height,
+      tabs: rect('.tabs'), nav: rect('.navigation-toolbar'), filter: rect('.name-filter'), actions: rect('.file-actions'), status: rect('.pane-status'), bottom: rect('footer'),
       row: rect('.file-row').height, overflow: document.documentElement.scrollWidth > innerWidth };
   });
-  expect(Math.abs(geometry.tabY - geometry.navY)).toBeLessThanOrEqual(2);
-  expect(Math.abs(geometry.filterY - geometry.actionsY)).toBeLessThanOrEqual(2);
-  expect(geometry.header).toBeLessThanOrEqual(48);
-  expect(geometry.tools).toBeLessThanOrEqual(48);
+  // Exactly two rows above the list: the tabs, then navigation with the name filter.
+  expect(geometry.nav.y).toBeGreaterThanOrEqual(geometry.tabs.y + geometry.tabs.height);
+  expect(Math.abs((geometry.nav.y + geometry.nav.height / 2) - (geometry.filter.y + geometry.filter.height / 2))).toBeLessThanOrEqual(2);
+  expect(geometry.header).toBeLessThanOrEqual(64);
+  // The file actions share the bottom row with the list's status.
+  expect(geometry.actions.y).toBeGreaterThanOrEqual(geometry.bottom.y);
+  expect(geometry.actions.y + geometry.actions.height).toBeLessThanOrEqual(geometry.bottom.y + geometry.bottom.height);
+  expect(geometry.status.x + geometry.status.width).toBeLessThanOrEqual(geometry.actions.x + 1);
+  expect(geometry.footer).toBeLessThanOrEqual(30);
   expect(geometry.listHeight).toBeGreaterThan(490);
   expect(geometry.row).toBe(26);
   expect(geometry.overflow).toBe(false);

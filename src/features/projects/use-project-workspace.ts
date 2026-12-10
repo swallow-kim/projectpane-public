@@ -7,7 +7,7 @@ import type { Workspace } from '../../shared/projects';
 import type { LoadedProject } from './project-client';
 import { createProjectClient } from './project-ipc-client';
 import { ProjectWorkspaceController } from './project-workspace-controller';
-import type { ProjectToolbarProps } from './ProjectToolbar';
+import type { ProjectToolbarProps } from './project-actions';
 import { listenForProjectClose } from './project-close';
 
 const client = createProjectClient();
@@ -74,6 +74,7 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
     })),
     onDeletePreset: () => withCapture(current => current.mutate(project => project ? client.deletePreset(project) : Promise.resolve(null))),
     onRestorePreset: id => withCapture(current => current.select(id, 'preset')),
+    onSetColor: (_id, color) => withCapture(current => current.mutate(project => project ? client.setColor(project, color) : Promise.resolve(null))),
     onRetry: () => withCapture(current => current.retry()),
   };
   return { rootPath: state?.selected?.rootPath, available: state?.available ?? false, ready: !desktop || (state?.ready ?? false), busy: state?.busy ?? false, toolbar, capture,

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { selectFirstRow } from './first-row-fixture';
+import { openMore } from './v2-ui-fixture';
 
 type Call = { readonly identity?: unknown; readonly entryIds?: readonly string[]; readonly action?: string; readonly selection?: unknown };
 
@@ -16,7 +17,7 @@ async function setup(page: Page, prebuild?: boolean) {
   if (prebuild !== undefined) await page.addInitScript(value => localStorage.setItem('projectpane.pref.shellMenuPrebuild', JSON.stringify(value)), prebuild);
   await page.goto('/');
   await expect(list(page).getByRole('option')).toHaveCount(3);
-  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 이름 변경', exact: true })).toBeEnabled();
 }
 
 test('with the setting off, opening the app menu prepares no Windows menu', async ({ page }) => {
@@ -29,7 +30,7 @@ test('with the setting off, opening the app menu prepares no Windows menu', asyn
 
 test('turned on in settings, opening the app menu prepares the Windows menu once for the selection', async ({ page }) => {
   await setup(page);
-  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await openMore(page, 'settings');
   const dialog = page.getByRole('dialog', { name: '설정', exact: true });
   const option = dialog.getByRole('checkbox', { name: '앱 메뉴를 열 때 Windows 메뉴를 미리 준비(우클릭마다 Windows 확장이 실행됩니다)', exact: true });
   await expect(option).not.toBeChecked();

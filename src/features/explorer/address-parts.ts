@@ -1,0 +1,33 @@
+import { folderName, parentPath } from './navigation';
+
+export type AddressSegment = { readonly label: string; readonly path: string };
+export type AddressParts = {
+  /** The project root when the folder is the root or inside it. */
+  readonly root: AddressSegment | null;
+  /** Folders from the root (or, outside it, from the drive or share) down to the current one. */
+  readonly segments: readonly AddressSegment[];
+};
+
+const trimmed = (path: string) => path.length > 1 ? path.replace(/[\\/]+$/, '') : path;
+const comparable = (path: string) => trimmed(path).replaceAll('/', '\\').toLowerCase();
+
+/** The folder and its ancestors, outermost first. */
+function ancestors(path: string): string[] {
+  const chain = [path];
+  for (let parent = parentPath(path); parent !== null && comparable(parent) !== comparable(chain[0]!) && chain.length < 256; parent = parentPath(parent)) chain.unshift(parent);
+  return chain;
+}
+
+/**
+ * How the address shows a folder: inside the project root as the root followed
+ * by the relative folders, elsewhere as the whole path. Windows paths compare
+ * without case; a root with or without its last separator is the same folder.
+ */
+export function addressParts(path: string, projectRoot: string | undefined, projectName: string | undefined): AddressParts {
+  if (!path) return { root: null, segments: [] };
+  const chain = ancestors(path);
+  const segment = (item: string): AddressSegment => ({ label: parentPath(item) === null ? trimmed(item) || item : folderName(item), path: item });
+  const rootIndex = projectRoot ? chain.findIndex(item => comparable(item) === comparable(projectRoot)) : -1;
+  if (rootIndex < 0) return { root: null, segments: chain.map(segment) };
+  return { root: { label: projectName || folderName(chain[rootIndex]!), path: chain[rootIndex]! }, segments: chain.slice(rootIndex + 1).map(segment) };
+}

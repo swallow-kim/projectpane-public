@@ -2,6 +2,9 @@ import { expect, it } from 'vitest';
 import { createPane, navigateTab, updateTab } from '../explorer/navigation';
 import { paletteItems, searchPalette } from './palette';
 
+// These tests cover the 100,000-row synthetic tab, which a pane has only when a test asks for it.
+Reflect.set(globalThis, '__projectpaneTest', { syntheticTab: true });
+
 it('takes only current state and deduplicates bounded recent paths without changing that state', () => {
   let pane = createPane('C:\\한글 폴더');
   let tab = pane.tabs[1]!;

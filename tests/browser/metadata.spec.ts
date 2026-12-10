@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseLanguage } from './v2-ui-fixture';
 
 test.use({ timezoneId: 'Asia/Seoul' });
 
@@ -102,7 +103,7 @@ test.describe('Windows file-type icons', () => {
     }
     expect(await requested()).toEqual(['.pdf', '.txt', '.xyz', 'folder']);
     // Windows' names are Korean here, so English labels come back with the English interface.
-    await page.getByRole('combobox', { name: /언어 \/ Language|Language \/ 언어/ }).selectOption('en');
+    await chooseLanguage(page, 'en');
     await expect(row('보고서.PDF').locator('.kind')).toHaveText('PDF document');
     await expect(row('자료').locator('.kind')).toHaveText('Folder');
     await expect(row('보고서.PDF').locator('img.entry-icon')).toBeVisible();
@@ -113,9 +114,9 @@ test.describe('Windows file-type icons', () => {
   test('an app without the icon command keeps the drawn icons and asks once', async ({ page }) => {
     const { errors, row, requested } = await installIcons(page, 'reject');
     await expect.poll(requested).toEqual(['.pdf', '.txt', '.xyz', 'folder']);
-    await page.getByRole('combobox', { name: /언어 \/ Language|Language \/ 언어/ }).selectOption('en');
+    await chooseLanguage(page, 'en');
     await expect(row('보고서.PDF').locator('.kind')).toHaveText('PDF document');
-    await page.getByRole('combobox', { name: /언어 \/ Language|Language \/ 언어/ }).selectOption('ko');
+    await chooseLanguage(page, 'ko');
     await expect(row('보고서.PDF').locator('.kind')).toHaveText('PDF 문서');
     await expect(row('보고서.PDF').locator('.file-name svg')).toBeVisible();
     await expect(page.locator('img.entry-icon')).toHaveCount(0);

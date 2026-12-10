@@ -2,8 +2,8 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { Entry } from '../../shared/contracts';
 import { fetchFileIcons, type FileIcon } from '../../shared/icon-ipc';
 import { createIconCache, iconKey, type IconCache } from './icon-cache';
-import { FileText, Folder, Link, FileQuestion } from 'lucide-react';
-const icons = { folder: Folder, file: FileText, link: Link, unknown: FileQuestion };
+import { FileIcon as DrawnFileIcon, FolderIcon, LinkIcon, UnknownFileIcon } from '../../shared/icons';
+const icons = { folder: FolderIcon, file: DrawnFileIcon, link: LinkIcon, unknown: UnknownFileIcon };
 
 /** Draws Windows' RGBA rows once, as a URL an `<img>` can show. */
 function iconUrl(icon: FileIcon): string {
@@ -34,5 +34,5 @@ export function EntryIcon({ kind, name }: { readonly kind: Entry['kind']; readon
   useEffect(() => { if (key !== null && !icon) fileIcons.request(key); }, [key, icon]);
   if (icon) return <img className="entry-icon" src={icon.url} width={16} height={16} alt="" />;
   const Icon = icons[kind];
-  return <Icon aria-hidden="true" className={kind === 'folder' ? 'folder' : 'file'} size={15} strokeWidth={1.5} />;
+  return <Icon className={kind === 'folder' ? 'entry-icon folder' : 'entry-icon file'} />;
 }

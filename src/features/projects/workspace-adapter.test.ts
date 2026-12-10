@@ -2,6 +2,9 @@ import { expect, it } from 'vitest';
 import { createPane, currentLocation, navigateTab, rememberPosition, type PaneState } from '../explorer/navigation';
 import { captureWorkspace, restoreWorkspace } from './workspace-adapter';
 import { workspaceSchema } from '../../shared/projects-schema';
+
+// These tests cover the 100,000-row synthetic tab, which a pane has only when a test asks for it.
+Reflect.set(globalThis, '__projectpaneTest', { syntheticTab: true });
 const handle = (state: PaneState) => ({ snapshot: () => state, restore: () => {}, focusAddress: () => {}, cancelLoading: () => false, shortcut: () => false });
 const geometry = { layout: 4, columns: 50, rows: 50, activePane: 0 } as const;
 

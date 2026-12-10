@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { findButton, jobsButton, layoutMenuButton, moreButton, openMore, projectAction } from './v2-ui-fixture';
 
-const language = (page: Page) => page.getByRole('combobox', { name: /언어 \/ Language|Language \/ 언어/ });
 async function installEnglish(page: Page) {
   await installProjects(page, false, false, true);
   await page.addInitScript(() => {
@@ -33,10 +33,6 @@ async function installEnglish(page: Page) {
   await page.goto('/');
   await expect(page.getByRole('tablist', { name: 'Projects', exact: true }).getByRole('tab', { name: 'Alpha' })).toBeEnabled();
 }
-async function projectAction(page: Page, name: string) {
-  await page.locator('.project-manager > summary').click();
-  await page.getByRole('button', { name, exact: true }).click();
-}
 async function externalLanguage(page: Page, value: 'ko' | 'en') {
   await page.evaluate(value => {
     localStorage.setItem('projectpane.language.v1', value);
@@ -49,10 +45,10 @@ test('English project creation and editing preserve Unicode input across languag
   await projectAction(page, 'New project');
   await page.getByRole('textbox', { name: 'Project name', exact: true }).fill('설계 프로젝트');
   await page.getByRole('textbox', { name: 'Root path', exact: true }).fill('D:\\한글 작업');
-  await language(page).selectOption('ko');
+  await externalLanguage(page, 'ko');
   await expect(page.getByRole('textbox', { name: '프로젝트 이름', exact: true })).toHaveValue('설계 프로젝트');
   await expect(page.getByRole('textbox', { name: '루트 경로', exact: true })).toHaveValue('D:\\한글 작업');
-  await language(page).selectOption('en');
+  await externalLanguage(page, 'en');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
   await expect(page.getByRole('tab', { name: '설계 프로젝트', exact: true })).toBeEnabled();
   await projectAction(page, 'Edit project');
@@ -68,7 +64,7 @@ test('English project creation and editing preserve Unicode input across languag
 
 test('favorite validation and save failures translate live without replacing entered names or paths', async ({ page }) => {
   await installEnglish(page);
-  await page.getByRole('button', { name: 'Manage favorites', exact: true }).click();
+  await openMore(page, 'favorites');
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Add favorite' }).click();
   await dialog.getByLabel('Favorite name', { exact: true }).fill('내 자료');
@@ -92,7 +88,7 @@ test('favorite validation and save failures translate live without replacing ent
 
 test('English update errors preserve the download and install safety boundary', async ({ page }) => {
   await installEnglish(page);
-  await page.getByRole('button', { name: 'Updates', exact: true }).click();
+  await openMore(page, 'update');
   const dialog = page.getByRole('dialog', { name: /^ProjectPane (updates|업데이트)$/ });
   await dialog.getByRole('button', { name: 'Check for updates', exact: true }).click();
   await expect(dialog).toContainText('Version 1.5.2 is available.');
@@ -108,7 +104,7 @@ test('English update errors preserve the download and install safety boundary', 
 
 test('an open palette updates its command text and search after an external language change', async ({ page }) => {
   await installEnglish(page);
-  await page.getByRole('button', { name: 'Quick navigation', exact: true }).click();
+  await findButton(page).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('combobox', { name: 'Search quick navigation' }).fill('reopen closed tab');
   await expect(dialog.getByRole('option')).toHaveCount(1);
@@ -126,11 +122,13 @@ test('English header controls remain on screen and do not overlap at 800 by 560'
   await page.setViewportSize({ width: 800, height: 560 });
   await installEnglish(page);
   const controls = [
-    language(page),
-    page.getByRole('button', { name: 'Quick navigation', exact: true }),
-    page.getByRole('button', { name: 'Manage favorites', exact: true }),
-    page.getByRole('button', { name: 'Updates', exact: true }),
-    page.locator('.project-manager > summary'),
+    page.getByRole('tablist', { name: 'Projects', exact: true }),
+    page.getByRole('button', { name: 'New project', exact: true }),
+    page.getByRole('group', { name: 'Pane layout', exact: true }),
+    layoutMenuButton(page),
+    findButton(page),
+    jobsButton(page),
+    moreButton(page),
   ];
   const boxes = [];
   for (const control of controls) {

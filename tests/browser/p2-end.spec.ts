@@ -1,5 +1,9 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { installRaceListing } from './p2-race-fixture';
+import { useSyntheticTab } from './v2-ui-fixture';
+
+// These tests use the 100,000-row test tab, which a pane has only when a test asks for it.
+test.beforeEach(async ({ page }) => { await useSyntheticTab(page); });
 
 async function expectLastRowVisible(last: Locator) {
   await expect(last).toHaveAttribute('data-entry-id', 'item-99999');
@@ -99,11 +103,11 @@ test('End remains visible after a late toolbar resize without pinning a middle s
   await list.press('End');
   const last = pane.locator('[aria-posinset="100000"]');
   await expectLastRowVisible(last);
-  await pane.locator('.pane-tools').evaluate(element => { element.style.paddingBottom = '30px'; });
+  await pane.locator('.pane-bar').evaluate(element => { element.style.paddingBottom = '30px'; });
   await expectLastRowVisible(last);
   await list.evaluate(element => { element.scrollTop = 13000; });
   await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(13000);
-  await pane.locator('.pane-tools').evaluate(element => { element.style.paddingBottom = '45px'; });
+  await pane.locator('.pane-bar').evaluate(element => { element.style.paddingBottom = '45px'; });
   await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(13000);
 });
 

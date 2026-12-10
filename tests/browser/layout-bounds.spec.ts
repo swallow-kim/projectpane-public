@@ -6,7 +6,7 @@ test('small four-pane layouts retain at least three complete file rows', async (
   for (const viewport of [{ width: 1280, height: 900 }, { width: 960, height: 650 }, { width: 768, height: 900 }]) {
     await page.setViewportSize(viewport);
     const bounds = await page.getByRole('region', { name: '패널 1', exact: true }).evaluate(pane =>
-      Object.fromEntries(['.tabs', '.navigation-toolbar', '.view-toolbar', '.file-actions', '.listing-table', '.column-heading', '.file-list', 'footer'].map(selector => {
+      Object.fromEntries(['.tabs', '.navigation-toolbar', '.name-filter', '.file-actions', '.listing-table', '.column-heading', '.file-list', 'footer'].map(selector => {
         const el = pane.querySelector(selector) as HTMLElement | null;
         return [selector, el ? { height: el.clientHeight, width: el.clientWidth, scrollHeight: el.scrollHeight, rect: el.getBoundingClientRect().toJSON() } : null];
       })));

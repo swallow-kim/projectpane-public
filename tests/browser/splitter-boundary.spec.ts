@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 for (const width of [800, 1200]) for (const layout of [2, 4]) {
-  test(`joined ${layout} panels at ${width}px keep neutral resize boundaries`, async ({ page }) => {
+  test(`${layout} panels at ${width}px keep neutral resize boundaries`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await page.goto('/');
     await page.getByRole('button', { name: `${layout}패널`, exact: true }).click();
@@ -10,8 +10,9 @@ for (const width of [800, 1200]) for (const layout of [2, 4]) {
       const rect = (i: number) => element.querySelector(`[data-pane="${i}"]`)!.getBoundingClientRect();
       return { gapX: rect(1).left - rect(0).right, gapY: rect(2).top - rect(0).bottom };
     });
-    expect(Math.abs(geometry.gapX)).toBeLessThanOrEqual(1);
-    if (layout === 4) expect(Math.abs(geometry.gapY)).toBeLessThanOrEqual(1);
+    // Panes are apart by exactly the splitter between them.
+    expect(Math.abs(geometry.gapX - 6)).toBeLessThanOrEqual(1);
+    if (layout === 4) expect(Math.abs(geometry.gapY - 6)).toBeLessThanOrEqual(1);
     const columns = page.getByRole('separator', { name: '좌우 패널 비율' });
     const quiet = () => columns.evaluate(element => ({ background: getComputedStyle(element).backgroundColor,
       after: getComputedStyle(element, '::after').content, outline: getComputedStyle(element).outlineStyle }));

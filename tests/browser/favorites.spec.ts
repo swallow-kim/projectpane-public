@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
+import { openMore, openTransferDialog } from './v2-ui-fixture';
 
 async function install(page: Page) {
   await installOperations(page);
@@ -29,7 +30,7 @@ test('current folder toggles globally, persists reload, and duplicate edit is re
   await page.reload();
   await expect(page.getByRole('button', { name: '현재 폴더 즐겨찾기 해제' }).first()).toBeEnabled();
   await page.getByRole('tab', { name: 'Beta', exact: true }).click();
-  await page.getByRole('button', { name: '즐겨찾기 관리', exact: true }).click();
+  await openMore(page, 'favorites');
   await expect(manager(page)).toContainText('C:\\Temporary');
   await manager(page).getByRole('button', { name: '즐겨찾기 추가' }).click();
   await manager(page).getByLabel('즐겨찾기 이름').fill('중복');
@@ -40,7 +41,7 @@ test('current folder toggles globally, persists reload, and duplicate edit is re
 
 test('unavailable favorites survive navigation errors and can be edited or removed', async ({ page }) => {
   await install(page);
-  await page.getByRole('button', { name: '즐겨찾기 관리', exact: true }).click();
+  await openMore(page, 'favorites');
   await manager(page).getByRole('button', { name: '즐겨찾기 추가' }).click();
   await manager(page).getByLabel('즐겨찾기 이름').fill('오프라인');
   await manager(page).getByLabel('폴더 경로', { exact: true }).fill('C:\\Temporary\\missing');
@@ -65,7 +66,7 @@ test('destination favorite only fills the path and preserves prepare/confirm bou
   await install(page);
   await page.getByRole('button', { name: '현재 폴더 즐겨찾기 등록' }).first().click();
   await page.locator('[data-pane="0"] .file-row').first().click();
-  await page.getByRole('button', { name: '패널 1 파일 이동', exact: true }).click();
+  await openTransferDialog(page, 'move');
   const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
   await dialog.getByLabel('즐겨찾는 대상 폴더').selectOption('C:\\Temporary');
   await expect(dialog.getByRole('textbox')).toHaveValue('C:\\Temporary');
@@ -91,7 +92,7 @@ test('copy favorite selects a destination without submitting until the single Co
   await install(page);
   await page.getByRole('button', { name: '현재 폴더 즐겨찾기 등록' }).first().click();
   await page.locator('[data-pane="0"] .file-row').first().click();
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await dialog.getByLabel('즐겨찾는 대상 폴더').selectOption('C:\\Temporary');
   await expect(dialog.getByRole('textbox')).toHaveValue('C:\\Temporary');

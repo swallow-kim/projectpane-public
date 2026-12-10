@@ -1,4 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { useSyntheticTab } from './v2-ui-fixture';
+
+// These tests use the 100,000-row test tab, which a pane has only when a test asks for it.
+test.beforeEach(async ({ page }) => { await useSyntheticTab(page); });
 
 test('four native startup roots initialize independent real panes', async ({ page }) => {
   await page.addInitScript(() => {

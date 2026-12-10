@@ -32,7 +32,20 @@ function byteProgressText(job: CopyJob, samples: readonly RateSample[]): string 
 // Reads the job list every 5 s, or every 500 ms while a job runs, and when `revision` changes.
 // With `push` the service sends COPY_JOBS_EVENT on each change: the list is read once per event,
 // and every PUSH_SAFETY_MS in case one was missed.
-export function CopyJobTray({ revision, refresh, push = false }: { readonly revision: number; readonly refresh: () => void; readonly push?: boolean }) {
+/** What the top bar and the status bar show of the tray: whether it holds anything, whether something runs or needs a look, and the running job. */
+export type JobsState = { readonly present: boolean; readonly attention: boolean; readonly running: { readonly text: string; readonly value: number; readonly max: number } | null };
+
+function runningJob(jobs: readonly CopyJob[]): JobsState['running'] {
+  const job = jobs.find(copyJobActive);
+  if (!job) return null;
+  const values = { done: job.rootsCompleted.toLocaleString(locale()), total: job.rootsTotal.toLocaleString(locale()) };
+  const text = job.kind === 'copy' ? t('복사 중 · 선택 항목 {total}개 중 {done}개', 'Copying · {done} of {total} selected items', values)
+    : t('삭제 중 · 선택 항목 {total}개 중 {done}개', 'Deleting · {done} of {total} selected items', values);
+  return job.kind === 'copy' && job.scanComplete ? { text, value: Math.min(job.bytesCopied, job.bytesFound), max: Math.max(1, job.bytesFound) }
+    : { text, value: job.rootsCompleted, max: Math.max(1, job.rootsTotal) };
+}
+
+export function CopyJobTray({ revision, refresh, push = false, onState }: { readonly revision: number; readonly refresh: () => void; readonly push?: boolean; readonly onState?: (state: JobsState) => void }) {
   useLanguage();
   const outcomeLabels = { changed: t("복사 완료", "Copied"), skipped: t("건너뜀", "Skipped"), failed: t("실패", "Failed"), unknown: t("확인 필요", "Needs review") };
   const changedLabels = { copy: outcomeLabels.changed, recycle: t("휴지통으로 이동함", "Moved to Recycle Bin"), delete: t("삭제함", "Deleted") };
@@ -104,7 +117,12 @@ export function CopyJobTray({ revision, refresh, push = false }: { readonly revi
     catch (error) { setError(() => t('취소 요청: {error} 상태를 확인한 뒤 다시 시도하세요.', 'Requesting cancellation: {error} Check the status before trying again.', { error: operationError(error) })); }
     finally { pending.current = false; setBusy(false); }
   };
-  if (!jobs.length && !error && !pollError) return null;
+  const present = jobs.length > 0 || Boolean(error) || Boolean(pollError);
+  const running = runningJob(jobs);
+  const attention = running !== null || Boolean(error) || Boolean(pollError);
+  const report = useRef(onState); report.current = onState;
+  useEffect(() => { report.current?.({ present, attention, running }); }, [present, attention, running?.text, running?.value, running?.max]);
+  if (!present) return null;
   const number = (value: number) => new Intl.NumberFormat(locale()).format(value);
   return <section className="operation-tray" aria-label={t("복사·삭제 작업", "Copy and delete jobs")} onKeyDown={event => event.stopPropagation()}>
     <button onClick={() => setExpanded(true)}>{t("복사·삭제 작업 ", "Copy and delete jobs ")}{jobs.length}{t("개 · 진행 ", " · Active: ")}{jobs.filter(copyJobActive).length}{(error || pollError) && t(" · 확인 필요", " · Needs review")}</button>

@@ -1,13 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { selectFirstRow } from './first-row-fixture';
+import { openTransferDialog } from './v2-ui-fixture';
 
 // Clipboard reads/writes are mocked; only the React/native IPC contract runs.
 const calls = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p4Calls').filter((item: { command: string }) => item.command === command), command);
 const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
 test.beforeEach(async ({ page }) => {
   await installOperations(page); await page.goto('/');
-  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 파일 복사', exact: true })).toBeEnabled();
+  await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 이름 변경', exact: true })).toBeEnabled();
 });
 
 test('repeated paste while validation is pending submits only once without a popup', async ({ page }) => {
@@ -45,7 +46,7 @@ test('lost paste reply exposes the uncertain result and never starts a second jo
 
 for (const error of ['busy', 'invalid_path', 'access_denied']) test(`copy validation rejects ${error} without dispatch`, async ({ page }) => {
   await page.evaluate(error => Reflect.set(window, 'p4PrepareError', error), error);
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await dialog.getByRole('textbox').fill('D:\\Target');
   await dialog.getByRole('button', { name: '복사', exact: true }).click();
@@ -56,7 +57,7 @@ for (const error of ['busy', 'invalid_path', 'access_denied']) test(`copy valida
 
 test('a lost destination-copy reply prevents a second request and remains in the log', async ({ page }) => {
   await page.evaluate(() => Reflect.set(window, 'p4LoseReply', true));
-  await page.getByRole('button', { name: '패널 1 파일 복사', exact: true }).click();
+  await openTransferDialog(page, 'copy');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await dialog.getByRole('textbox').fill('D:\\Target');
   await dialog.getByRole('button', { name: '복사', exact: true }).click();

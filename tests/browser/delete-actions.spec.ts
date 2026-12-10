@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { confirmDelete, confirmRecycle, deleteDialog, gotoRecycle, installRecycle, recycleButton, recycleCallCount, recycleCalls, recycleDialog } from './p4-recycle-fixture';
+import { openJobs } from './v2-ui-fixture';
 
 const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
 async function selectFirst(page: Page) {
@@ -47,6 +48,7 @@ test('delete starts a recycle job and never calls the old path', async ({ page }
   await expect.poll(() => recycleCallCount(page, 'discard_copy_capture')).toBe(1);
   const discarded = await recycleCalls(page, 'discard_copy_capture');
   expect(discarded).toEqual([{ request: { id: (started[0] as { request: { captureId: string } }).request.captureId } }]);
+  await openJobs(page);
   await expect(page.getByRole('region', { name: '복사·삭제 작업', exact: true })).toBeVisible();
   expect(await recycleCallCount(page, 'discard_copy_capture')).toBe(1);
 });
@@ -59,6 +61,7 @@ test('shift+delete confirms into a permanent job', async ({ page }) => {
   await expect(deleteDialog(page)).toHaveCount(0);
   expect(await recycleCalls(page, 'begin_delete_job')).toEqual([{ request: { captureId: expect.any(String), mode: 'permanent', projectId: null } }]);
   await expect.poll(() => recycleCallCount(page, 'discard_copy_capture')).toBe(1);
+  await openJobs(page);
   await expect(page.getByRole('region', { name: '복사·삭제 작업', exact: true })).toBeVisible();
   expect(await recycleCallCount(page, 'discard_copy_capture')).toBe(1);
 });
@@ -136,6 +139,7 @@ test('the two trays keep different names', async ({ page }) => {
   await installRecycle(page);
   await seedTrays(page);
   await gotoRecycle(page);
+  await openJobs(page);
   await expect(page.getByRole('button', { name: /파일 작업 \d+개/ })).toHaveCount(1);
   await expect(page.getByRole('button', { name: /^복사·삭제 작업/ })).toHaveCount(1);
 });
@@ -144,6 +148,7 @@ test('the tray labels a delete job and hides destinations', async ({ page }) => 
   await installRecycle(page);
   await seedTrays(page);
   await gotoRecycle(page);
+  await openJobs(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
   const dialog = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
   await expect(dialog).toContainText('영구 삭제');
@@ -169,6 +174,7 @@ test('the tray counts roots sent to the Recycle Bin and entries removed, and no 
     jobs.set('delete-interrupted', { ...job, id: 'delete-interrupted', status: 'interrupted_unknown', counts: { changed: 1, skipped: 0, failed: 0, unknown: 2 }, rootsCompleted: 1, kind: 'delete' });
   });
   await gotoRecycle(page);
+  await openJobs(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
   const rows = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true }).getByRole('listitem');
   await expect(rows).toHaveCount(3);
@@ -191,6 +197,7 @@ test('the tray words a delete failure in delete terms and adds nothing to a canc
     jobs.set('copy-cancelled', { ...job, id: 'copy-cancelled', status: 'cancelled', failure: { code: 'cancelled' } });
   });
   await gotoRecycle(page);
+  await openJobs(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
   const dialog = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
   await expect(dialog.getByRole('heading', { name: '작업 진행과 결과', exact: true })).toBeVisible();
@@ -212,6 +219,7 @@ test('the tray explains an incomplete delete record without copy wording', async
   await seedTrays(page);
   await page.addInitScript(() => Reflect.set(window, 'p4CopyPageFault', 'invalid_state'));
   await gotoRecycle(page);
+  await openJobs(page);
   await page.getByRole('region', { name: '복사·삭제 작업', exact: true }).getByRole('button', { name: /^복사·삭제 작업/ }).click();
   const dialog = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
   await dialog.getByRole('button', { name: '삭제 결과 보기', exact: true }).click();

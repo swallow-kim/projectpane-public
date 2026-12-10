@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { projectAction } from './v2-ui-fixture';
 
 const TALL_LEFT = '3패널 (긴 패널 왼쪽)', TALL_RIGHT = '3패널 (긴 패널 오른쪽)';
 const projectTabs = (page: Page) => page.getByRole('tablist', { name: '프로젝트', exact: true });
@@ -9,10 +10,6 @@ const pane = (page: Page, number: number) => page.getByRole('region', { name: `�
 const address = (page: Page, number: number) => page.getByRole('textbox', { name: `패널 ${number} 주소` });
 const columns = (page: Page) => page.getByRole('separator', { name: '좌우 패널 비율' });
 const rows = (page: Page) => page.getByRole('separator', { name: '상하 패널 비율' });
-async function projectAction(page: Page, name: string) {
-  await page.locator('.project-manager > summary').click();
-  await page.locator('.project-manager').getByRole('button', { name, exact: true }).click();
-}
 type Box = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 // The grid and the visible panes by pane index, in viewport pixels.
 const geometry = (page: Page) => page.locator('.panes').evaluate(grid => {
@@ -22,16 +19,18 @@ const geometry = (page: Page) => page.locator('.panes').evaluate(grid => {
     panes: [...grid.querySelectorAll<HTMLElement>('[data-pane]')].filter(element => !element.hidden).map(element => ({ index: Number(element.dataset.pane), ...box(element) })) };
 });
 const near = (actual: number, expected: number, tolerance = 1.5) => expect(Math.abs(actual - expected), `${actual} is not near ${expected}`).toBeLessThanOrEqual(tolerance);
+// Panes are apart by the splitter between them.
+const GAP = 6;
 // The tall pane (pane 1) fills the chosen column; panes 2 and 3 are stacked, 2 on top, in the other.
 function expectThreePanes(found: Awaited<ReturnType<typeof geometry>>, side: 'left' | 'right') {
   expect(found.panes.map(item => item.index)).toEqual([0, 1, 2]);
   const { grid } = found, [tall, top, bottom] = found.panes as Box[];
   near(tall.top, grid.top); near(tall.bottom, grid.bottom);
-  near(top.top, grid.top); near(bottom.bottom, grid.bottom); near(bottom.top, top.bottom);
+  near(top.top, grid.top); near(bottom.bottom, grid.bottom); near(bottom.top, top.bottom + GAP);
   near(top.left, bottom.left); near(top.right, bottom.right);
-  if (side === 'left') { near(tall.left, grid.left); near(top.left, tall.right); near(top.right, grid.right); }
-  else { near(tall.right, grid.right); near(top.right, tall.left); near(top.left, grid.left); }
-  near(tall.width + top.width, grid.width); near(top.height + bottom.height, grid.height);
+  if (side === 'left') { near(tall.left, grid.left); near(top.left, tall.right + GAP); near(top.right, grid.right); }
+  else { near(tall.right, grid.right); near(top.right, tall.left - GAP); near(top.left, grid.left); }
+  near(tall.width + top.width, grid.width - GAP); near(top.height + bottom.height, grid.height - GAP);
 }
 const overlap = (a: Box, b: Box) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
 
@@ -63,8 +62,8 @@ test('three panes put the tall pane at full height on the chosen side', async ({
     const found = await geometry(page), stacked = found.panes[1], column = (await columns(page).boundingBox())!, row = (await rows(page).boundingBox())!;
     await expect(columns(page)).toHaveAttribute('aria-orientation', 'vertical');
     await expect(rows(page)).toHaveAttribute('aria-orientation', 'horizontal');
-    near(column.x + column.width / 2, side === 'left' ? stacked.left : stacked.right); near(column.height, found.grid.height);
-    near(row.x, stacked.left); near(row.width, stacked.width); near(row.y + row.height / 2, stacked.bottom);
+    near(column.x + column.width / 2, side === 'left' ? stacked.left - GAP / 2 : stacked.right + GAP / 2); near(column.height, found.grid.height);
+    near(row.x, stacked.left); near(row.width, stacked.width); near(row.y + row.height / 2, stacked.bottom + GAP / 2);
   }
   // The side is part of the saved session.
   await expect.poll(() => page.evaluate(() => { const saved = Reflect.get(window, 'p3Sessions').get('alpha')?.workspace; return saved && [saved.layout, saved.tallSide]; })).toEqual([3, 'right']);
@@ -93,8 +92,8 @@ test('both splitters resize three panes and the sizes survive a project switch, 
     const found = await geometry(page);
     expectThreePanes(found, 'right');
     // `columns` is the left column, here the stacked one; `rows` is the top stacked pane.
-    near(found.panes[1].width, found.grid.width * .7, 2); near(found.panes[0].width, found.grid.width * .3, 2);
-    near(found.panes[1].height, found.grid.height * .4, 2); near(found.panes[2].height, found.grid.height * .6, 2);
+    near(found.panes[1].width, (found.grid.width - GAP) * .7, 2); near(found.panes[0].width, (found.grid.width - GAP) * .3, 2);
+    near(found.panes[1].height, (found.grid.height - GAP) * .4, 2); near(found.panes[2].height, (found.grid.height - GAP) * .6, 2);
   };
   await sized();
 
@@ -216,7 +215,8 @@ for (const [name, side] of [[TALL_LEFT, 'left'], [TALL_RIGHT, 'right']] as const
     }
     // The layout choices sit with the other header controls on one row.
     const header = (await page.locator('.app-header').boundingBox())!, choices = (await page.locator('.layout-toolbar').boundingBox())!;
-    expect(header.height).toBeLessThanOrEqual(32);
+    // The top bar is one 40px row.
+    expect(header.height).toBe(40);
     expect(choices.x).toBeGreaterThanOrEqual(0); expect(choices.x + choices.width).toBeLessThanOrEqual(800);
     for (const label of [TALL_LEFT, TALL_RIGHT]) await expect(layoutButton(page, label)).toHaveAttribute('title', label);
   });

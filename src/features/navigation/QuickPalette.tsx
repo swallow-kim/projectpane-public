@@ -2,7 +2,6 @@ import { t, useLanguage } from '../../shared/i18n';
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { localizePalette, searchPalette, type PaletteAction, type PaletteItem } from './palette';
-import './palette.css';
 
 export function QuickPalette({ items, dismiss, run }: { readonly items: readonly PaletteItem[]; readonly dismiss: () => void; readonly run: (action: PaletteAction) => void }) {
   useLanguage();
