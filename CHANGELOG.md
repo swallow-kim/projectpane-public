@@ -1,5 +1,45 @@
 # 변경 내역
 
+## 2.0.0 — 2026-12-10
+
+A new look, three-pane layouts, file name search inside a project and a side-by-side folder comparison. Projects are saved in a new format (version 2) that 1.x cannot read; see the upgrade notes before you install.
+
+### New
+
+- Find files in a project (Ctrl+Shift+F, or the "Find files" side of the quick palette). Type part of a file or folder name (at least 2 characters, or 1 with `*` or `?`); matches appear as the search runs. Without wildcards the name must contain the text; with `*` and `?` the whole name must fit the pattern. Case is ignored. Enter opens the containing folder in the active pane with the match selected; Ctrl+Enter opens a matched folder itself. There is no index: each search walks the project folder on request and stops at 50,000 checked items or 2,000 results (the status says the results are partial), when you change the text or when you close the palette. It never enters `.git`, `node_modules`, `target`, `dist`, `.venv` or `__pycache__`, and never follows junctions or symbolic links.
+- Compare two panes (Ctrl+Shift+D, or "Compare two panes" in the More menu). The folders shown in the active pane and the pane used before it are compared by name, ignoring case, and each entry that differs gets a badge: "only here", "newer" (modified more than 2 seconds later), "size differs" (same time, different size) or "kind differs" (a folder on one side, a file on the other). Folders that exist on both sides are not compared inside. A strip above each compared pane counts the differences and offers "Select differing", ready to copy to the other pane, and "Turn off compare". A folder with more than 20,000 items is not compared. The comparison follows changes to either folder and ends when you switch projects or hide one of the two panes.
+- Three-pane layouts: one tall pane on the left or on the right of two stacked panes. Both splitter positions and the side of the tall pane are saved with the project.
+- Themes: System (follows Windows light or dark mode, the default), Light and Dark, in Settings. The title bar follows the theme. Windows high-contrast themes use the system colors.
+- Project colors. Edit a project to give it one of eight colors (teal, blue, violet, pink, red, amber, green, slate) or keep the Windows accent color. The open project's color marks its tab, the active pane and selected items.
+- Delete a project's preset ("Layout" menu → "Delete preset"). The working state and files are not changed.
+
+### Changed
+
+- One top row: project tabs (with a [+] button for a new project) on the left; layout pictures, the "Layout" menu (save, restore or delete the preset), the search button (Ctrl+Shift+P), the Jobs button and the More menu (compare, Settings, favorites, updates, Help) on the right. The project management menu, the header language selector, the separate copy and file-operation buttons and the update button are gone: Edit, Duplicate and Remove from list are on a project tab's right-click menu (or the Menu key / Shift+F10), the language is in Settings, both job lists are under Jobs, and updates are in the More menu, which shows a dot when an update is available.
+- Panes: the address shows the project name followed by the folders below the root (click a folder to go there, click elsewhere or press Ctrl+L to edit the full path); each pane has a letter (A–D) at the end of its tab row; new folder, rename, copy, cut, paste and delete are in a row at the bottom of each pane next to the item and selection count. Sorting is by column title only (the sort selector is gone); right-click the column titles to switch "Folders first". File extensions are drawn fainter. Panes sit 2 px apart.
+- The pane menu has "Copy to..." and "Move to..." for copying or moving the selection to a folder you choose.
+- A status bar at the bottom of the window shows notices, the transfer status, the running copy or delete job, the save state, and the version with its release date. Notices no longer push the panes down: each takes one line, and the notices button opens them in full.
+- The window title shows the open project's name ("Website redesign - ProjectPane") instead of the version.
+- Opening a folder focuses its first item without selecting it, as File Explorer does. Switching projects shows the rows you left on screen at their scroll position while the folders are read again.
+- Projects no longer get a preset copied from the screen when they are made. A new project opens with two panes at its root; a preset exists only after "Save preset". "Restore preset" and "Delete preset" are unavailable, with the reason shown, while no preset is saved. Duplicating a project keeps its preset and color and opens with the original's working state.
+- Icons are Fluent System Icons (MIT) instead of Lucide.
+- The developer-only synthetic 100,000-row tab is no longer part of the app.
+
+<!-- stage4-fixes: verify before release -->
+### Fixed
+
+- Installing an update closes the app's parts in the intended order before the installer starts.
+- A pane no longer reports "Changes detected" for the app's own paste or delete.
+- The warning shown when a project's saved working state is missing has been corrected.
+- Test and build-check reliability fixes (no change to the app's behavior).
+
+### Upgrade notes
+
+- **Storage format 2.** Project files (`<id>.project.json`) and working-state files (`<id>.session.json`) under `projects-v1` in the data folder are written in format 2 from now on. 2.0.0 reads format 1 files and rewrites each one in format 2 the next time it is saved; a file that is not saved again stays in format 1. The project list (`manifest.json`), favorites and settings files keep their format.
+- **No downgrade.** 1.11.0 and earlier cannot read format 2 files and will not open projects saved by 2.0.0. Going back to 1.x is not supported.
+- **Backups.** No separate copy of your 1.x files is made. As in earlier versions, each save keeps the file it replaces as `<name>.json.bak` next to it, one generation only. Right after 2.0.0 first saves a project, its `.bak` therefore holds the 1.x version, but the next save of the same file replaces that `.bak` with a 2.0.0 version, and working state is saved often. To keep a copy you can return to, close 1.11.0 normally and copy the whole `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` folder before installing 2.0.0.
+- **Presets from 1.x.** A 1.x project that was never saved, renamed or edited (revision 0) only had the preset that 1.x copied from the screen when it was made. 2.0.0 treats it as having no saved preset, so "Restore preset" stays unavailable until you save one. Its working state is not affected. Every other 1.x project keeps its preset.
+
 ## 1.11.0 — 2026-12-10
 
 - The Windows menu (Shift+right-click, Ctrl+Shift+F10 and "Windows menu") is now built and shown by a separate helper process (`projectpane-read-worker.exe --shell-menu`) instead of a thread inside the app. If a Windows shell extension crashes or hangs while the menu is being built, the app keeps running and shows a message; the next time the menu is opened a fresh helper starts. Extension DLLs and their memory are loaded in the helper, not in the app (the helper held about 33 MB of private memory after its first menu build in a measurement outside the installed app).
