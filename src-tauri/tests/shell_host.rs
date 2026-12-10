@@ -293,6 +293,42 @@ fn eof_ends_the_host_within_2s() {
     assert!(status.is_some_and(|status| status.success()), "{status:?}");
 }
 
+/// The packaged helper carries Tauri's manifest, not ours, so the host must set
+/// its DPI mode itself. Holds in the featureless and the `desktop` build.
+#[test]
+fn host_process_is_per_monitor_dpi_aware() {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            GetDpiAwarenessContextForProcess, GetProcessDpiAwareness, PROCESS_DPI_UNAWARE,
+            PROCESS_PER_MONITOR_DPI_AWARE,
+        },
+    };
+
+    let host = Host::spawn();
+    let pid = host.ready();
+    // SAFETY: a query by pid with the least access both DPI queries accept;
+    // the handle is closed below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    assert!(!process.is_null(), "cannot open host {pid}");
+    let mut awareness = PROCESS_DPI_UNAWARE;
+    // SAFETY: the handle is live and `awareness` is writable for the call.
+    let queried = unsafe { GetProcessDpiAwareness(process, &mut awareness) };
+    // SAFETY: the handle is live; the returned context is a value, not owned.
+    let context = unsafe { GetDpiAwarenessContextForProcess(process) };
+    // SAFETY: closed once.
+    unsafe { CloseHandle(process) };
+    assert_eq!(queried, 0, "GetProcessDpiAwareness failed for host {pid}");
+    assert_eq!(awareness, PROCESS_PER_MONITOR_DPI_AWARE);
+    // SAFETY: compares two context values; neither is dereferenced by us.
+    let v2 = unsafe {
+        AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    };
+    assert_ne!(v2, 0, "host is per-monitor aware but not v2");
+}
+
 #[tokio::test]
 async fn dropping_the_client_ends_the_host_process() {
     use projectpane_core::platform::explorer::shell_client::ShellHostClient;

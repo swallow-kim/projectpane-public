@@ -15,6 +15,9 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     thread,
 };
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 
 /// What one read from stdin produced.
 #[derive(Debug, PartialEq)]
@@ -237,6 +240,12 @@ impl Host {
 /// Serves requests from stdin until it ends, then cancels any menu still
 /// showing and returns. Request threads still running end with the process.
 pub fn run() -> io::Result<()> {
+    // Before any window, COM or Shell work. The packaged helper is built with
+    // the `desktop` feature and carries Tauri's manifest, which sets no DPI
+    // mode. When a manifest already set one this fails with access denied:
+    // either way the mode is fixed by now, so the result is ignored.
+    // SAFETY: takes a predefined context value and touches no memory of ours.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let output = Output(Arc::new(Mutex::new(io::stdout())));
     output.emit(&ShellEvent::Ready {
         pid: std::process::id(),

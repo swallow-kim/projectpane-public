@@ -1,7 +1,8 @@
 fn main() {
-    // The helper is built without the `desktop` feature (see scripts/prepare-worker.mjs). With the
-    // feature on, the Tauri resource file already carries a manifest and a second one would be a
-    // duplicate-resource link error.
+    // This manifest applies to the featureless helper build (scripts/prepare-worker.mjs and the
+    // tests). The packaged helper is rebuilt with the `desktop` feature, where the Tauri resource
+    // file already carries Tauri's default manifest and a second one would be a duplicate-resource
+    // link error; so the `--shell-menu` host mode sets its DPI mode at runtime instead.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
         && std::env::var_os("CARGO_FEATURE_DESKTOP").is_none()
     {
