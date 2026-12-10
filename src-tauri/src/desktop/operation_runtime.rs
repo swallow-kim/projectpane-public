@@ -2,7 +2,10 @@ use projectpane_core::{
     domain::{Fault, FaultCode},
     services::operations::OperationService,
 };
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::sync::{Notify, Semaphore, watch};
 
@@ -15,14 +18,16 @@ pub struct DesktopOperations {
     pub closing: AtomicBool,
     pub exit_allowed: AtomicBool,
     pub shell_menu: Arc<projectpane_core::platform::explorer::context_menu::MenuSession>,
-    pub shell_host: Arc<projectpane_core::platform::explorer::menu_host::ShellMenuHost>,
+    /// Shows the Windows menu in the helper started as `--shell-menu`.
+    pub shell_host: Arc<projectpane_core::platform::explorer::shell_client::ShellHostClient>,
     /// Signalled when a copy or delete job starts or is asked to cancel, for
     /// the job-list emitter. A running job is compared on an interval.
     pub copy_jobs_changed: Arc<Notify>,
 }
 
 impl DesktopOperations {
-    pub fn initialize(app: &AppHandle, window: &WebviewWindow) -> Self {
+    /// `worker` is the read helper, also started as the Windows menu host.
+    pub fn initialize(app: &AppHandle, window: &WebviewWindow, worker: PathBuf) -> Self {
         let (sender, ready) = watch::channel(None);
         let root = app.path().app_local_data_dir();
         let override_path = std::env::var_os("PROJECTPANE_DATA_DIR");
@@ -63,7 +68,9 @@ impl DesktopOperations {
             closing: AtomicBool::new(false),
             exit_allowed: AtomicBool::new(false),
             shell_menu: Arc::default(),
-            shell_host: Arc::default(),
+            shell_host: Arc::new(
+                projectpane_core::platform::explorer::shell_client::ShellHostClient::new(worker),
+            ),
             copy_jobs_changed: Arc::default(),
         }
     }

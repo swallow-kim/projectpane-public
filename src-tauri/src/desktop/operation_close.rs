@@ -66,6 +66,9 @@ pub fn request_close(app: &AppHandle) {
         return;
     }
     state.shell_menu.cancel();
+    // Closes a Windows menu showing in the host; the host process itself ends
+    // with the app.
+    state.shell_host.cancel();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<DesktopOperations>();
@@ -79,6 +82,9 @@ pub fn request_close(app: &AppHandle) {
                 },
             );
             while state.shell_menu.active() && state.closing.load(Ordering::Acquire) {
+                // Again for a menu whose request reached the host after the
+                // first cancel; the host ignores a cancel with nothing showing.
+                state.shell_host.cancel();
                 if super::updates::pending(&app) && started.elapsed() >= Duration::from_secs(5) {
                     super::updates::fail_pending(&app, "shell_menu_busy");
                     state.closing.store(false, Ordering::Release);

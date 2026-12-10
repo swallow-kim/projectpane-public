@@ -121,7 +121,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ));
             #[cfg(windows)]
             app.manage(push::WatchOwner::default());
-            app.manage(Broker::new(worker, Duration::from_secs(8)));
+            app.manage(Broker::new(worker.clone(), Duration::from_secs(8)));
             let (sender, receiver) = tokio::sync::watch::channel(None);
             app.manage(StartupState(receiver));
             let mut warnings = Vec::new();
@@ -144,6 +144,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.manage(operation_runtime::DesktopOperations::initialize(
                 app.handle(),
                 &window,
+                worker,
             ));
             push::spawn(app.handle());
             let desktop = app.state::<DesktopState>();

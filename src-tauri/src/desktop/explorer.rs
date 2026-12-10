@@ -168,25 +168,25 @@ pub async fn export_to_explorer(
             .map_err(|_| Fault::new(FaultCode::InvalidState))?
             .0 as usize;
         let host = Arc::clone(&state.shell_host);
-        return tokio::task::spawn_blocking(move || {
-            // Keep admission even when the requesting webview is gone.
-            let _permit = _permit;
-            let events = window.clone();
-            // A menu `prepare_shell_menu` built for this selection is shown
-            // as it is; any other kept menu is dropped and this one is built.
-            let result = host.show_keyed(lease, owner, menu_key, paths, move |phase| {
+        let events = window.clone();
+        // The menu is shown by the host process. A menu `prepare_shell_menu`
+        // built for this selection is shown as it is; any other kept menu is
+        // dropped and this one is built. Admission and the lease are held
+        // until the host answers, so a second request stays `Busy`.
+        let result = host
+            .show(owner, Some(menu_key), paths, move |phase| {
                 let _ = events.emit("projectpane-shell-menu", phase);
-            });
-            let phase = match &result {
-                Ok(true) => explorer::context_menu::MenuPhase::Invoked,
-                Ok(false) => explorer::context_menu::MenuPhase::Cancelled,
-                Err(_) => explorer::context_menu::MenuPhase::Failed,
-            };
-            let _ = window.emit("projectpane-shell-menu", phase);
-            result
-        })
-        .await
-        .map_err(|_| Fault::new(FaultCode::WorkerUnavailable))?;
+            })
+            .await;
+        drop(lease);
+        drop(_permit);
+        let phase = match &result {
+            Ok(true) => explorer::context_menu::MenuPhase::Invoked,
+            Ok(false) => explorer::context_menu::MenuPhase::Cancelled,
+            Err(_) => explorer::context_menu::MenuPhase::Failed,
+        };
+        let _ = window.emit("projectpane-shell-menu", phase);
+        return result;
     }
     if matches!(action, ExportAction::Drag) {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -212,7 +212,7 @@ pub async fn export_to_explorer(
     .map_err(|_| Fault::new(FaultCode::IoError))?
 }
 
-/// Builds and discards a Windows menu on the shell menu thread, so the next
+/// Builds and discards a Windows menu in the shell menu host, so the next
 /// Shift+right-click finds the Shell extensions loaded. A failure is only logged.
 #[tauri::command]
 pub async fn warm_shell_menu(
@@ -223,16 +223,16 @@ pub async fn warm_shell_menu(
     if state.closing.load(Ordering::Acquire) {
         return Ok(());
     }
-    let host = Arc::clone(&state.shell_host);
-    let warmed = tokio::task::spawn_blocking(move || {
-        let path = std::env::current_exe()?
-            .into_os_string()
-            .into_string()
-            .map_err(|_| Fault::new(FaultCode::InvalidPath))?;
-        host.warm(path)
-    })
-    .await
-    .unwrap_or_else(|_| Err(Fault::new(FaultCode::WorkerUnavailable)));
+    let warmed = match std::env::current_exe()
+        .map_err(Fault::from)
+        .and_then(|path| {
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| Fault::new(FaultCode::InvalidPath))
+        }) {
+        Ok(path) => state.shell_host.warm(path).await,
+        Err(fault) => Err(fault),
+    };
     if let Some(line) = warm_failure_line(&warmed) {
         eprintln!("{line}");
     }
@@ -259,7 +259,7 @@ fn shell_menu_failure_line(event: &str, result: &Result<(), Fault>) -> Option<St
     }
 }
 
-/// Builds the Windows menu for a selection on the shell menu thread when the
+/// Builds the Windows menu for a selection in the shell menu host when the
 /// app menu opens, so choosing "Windows menu" there shows it without the build.
 /// Only a speed-up: the app neither waits for it nor shows its failure. It gives
 /// way to a Windows menu requested or showing (`Busy`). A failed build is
@@ -295,10 +295,7 @@ pub async fn prepare_shell_menu(
         .map(|target| target.path)
         .collect();
     drop(turn);
-    let host = Arc::clone(&state.shell_host);
-    let prepared = tokio::task::spawn_blocking(move || host.prepare(key, paths))
-        .await
-        .unwrap_or_else(|_| Err(Fault::new(FaultCode::WorkerUnavailable)));
+    let prepared = state.shell_host.prepare(key, paths).await;
     if let Some(line) = prepare_failure_line(&prepared) {
         eprintln!("{line}");
     }
@@ -432,6 +429,45 @@ mod tests {
             prepare_failure_line(&Err(Fault::new(FaultCode::IoError))).as_deref(),
             Some("shell_menu_prepare_failed code=io_error")
         );
+    }
+
+    #[test]
+    fn shell_failure_lines_name_the_new_codes() {
+        assert_eq!(
+            shell_menu_failure_line(
+                "shell_menu_prepare_failed",
+                &Err(Fault::new(FaultCode::ShellHostUnresponsive))
+            ),
+            Some("shell_menu_prepare_failed code=shell_host_unresponsive".into())
+        );
+        assert_eq!(
+            shell_menu_failure_line(
+                "shell_menu_prepare_failed",
+                &Err(Fault::new(FaultCode::Busy))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn shell_menu_key_is_unchanged_by_the_host_move() {
+        let identity = Identity {
+            pane: 0,
+            tab_id: "tab-1".into(),
+            request_id: "request-1".into(),
+            generation: 1,
+        };
+        let ids = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let key = shell_menu_key(&identity, &ids(&["b", "a"]));
+        assert_eq!(key, shell_menu_key(&identity, &ids(&["a", "b"])));
+        let mut next = identity.clone();
+        next.generation = 2;
+        assert_ne!(key, shell_menu_key(&next, &ids(&["a", "b"])));
     }
 
     #[test]
