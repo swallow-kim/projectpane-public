@@ -1,6 +1,6 @@
 # 변경 내역
 
-## 2.0.0 — 2026-12-10
+## 2.0.0 — 2026-12-11
 
 A new look, three-pane layouts, file name search inside a project and a side-by-side folder comparison. Projects are saved in a new format (version 2) that 1.x cannot read; see the upgrade notes before you install.
 
@@ -20,7 +20,8 @@ A new look, three-pane layouts, file name search inside a project and a side-by-
 - The pane menu has "Copy to..." and "Move to..." for copying or moving the selection to a folder you choose.
 - A status bar at the bottom of the window shows notices, the transfer status, the running copy or delete job, the save state, and the version with its release date. Notices no longer push the panes down: each takes one line, and the notices button opens them in full.
 - The window title shows the open project's name ("Website redesign - ProjectPane") instead of the version.
-- Opening a folder focuses its first item without selecting it, as File Explorer does. Switching projects shows the rows you left on screen at their scroll position while the folders are read again.
+- Opening a folder focuses its first item without selecting it, as File Explorer does.
+- Switching projects no longer flickers. The project you leave stays on screen until each visible pane of the next one can show its saved scroll position (at most 0.35 seconds), then tabs, layout and lists change at once. No empty lists, "Loading..." rows or top rows are shown on the way, and each tab returns to the item that had focus, without selecting it. Measured on this release at 60 frames per second; 1.11.0 showed up to 5 empty frames and 2 to 4 frames of a selected first row per switch.
 - Projects no longer get a preset copied from the screen when they are made. A new project opens with two panes at its root; a preset exists only after "Save preset". "Restore preset" and "Delete preset" are unavailable, with the reason shown, while no preset is saved. Duplicating a project keeps its preset and color and opens with the original's working state.
 - Icons are Fluent System Icons (MIT) instead of Lucide.
 - The developer-only synthetic 100,000-row tab is no longer part of the app.
@@ -35,7 +36,7 @@ A new look, three-pane layouts, file name search inside a project and a side-by-
 ### Upgrade notes
 
 - **Storage format 2.** Project files (`<id>.project.json`) and working-state files (`<id>.session.json`) under `projects-v1` in the data folder are written in format 2 from now on. 2.0.0 reads format 1 files and rewrites each one in format 2 the next time it is saved; a file that is not saved again stays in format 1. The project list (`manifest.json`), favorites and settings files keep their format.
-- **No downgrade.** 1.11.0 and earlier cannot read format 2 files and will not open projects saved by 2.0.0. Going back to 1.x is not supported.
+- **No downgrade.** 1.11.0 and earlier cannot read format 2 files and will not open projects saved by 2.0.0: started on such data, 1.11.0 leaves those projects out of its list or opens them read-only in recovery mode, without changing any file. Going back to 1.x is not supported.
 - **Backups.** The first time 2.0.0 saves a format 1 project or working-state file, it first keeps the original as `<id>.project.v1.json` or `<id>.session.v1.json` next to it. That copy is made once and never replaced. If it cannot be written, the save is stopped and the original is left as it was. As before, each save also keeps the file it replaces as `<name>.json.bak`. The v1 copies only help if you go back by hand; to return to 1.x cleanly, close 1.11.0 and copy the whole `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` folder before installing 2.0.0.
 - **Presets from 1.x.** A 1.x project that was never saved, renamed or edited (revision 0) only had the preset that 1.x copied from the screen when it was made. 2.0.0 treats it as having no saved preset, so "Restore preset" stays unavailable until you save one. Its working state is not affected. Every other 1.x project keeps its preset.
 

@@ -29,7 +29,7 @@ Download the latest Windows x64 installer and its SHA256 checksum from [GitHub R
 
 The installer is not Authenticode-signed, so Windows SmartScreen may warn on first run; update packages are verified with the updater signature. Installing over an older version keeps your projects, settings and job records.
 
-**Upgrading from 1.x:** 2.0.0 saves projects in a new format that 1.x cannot read, so you cannot go back to 1.x afterwards. Copy `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` before upgrading if you want a way back. Details are in the [2.0.0 upgrade notes](CHANGELOG.md#200--2026-12-10).
+**Upgrading from 1.x:** 2.0.0 saves projects in a new format that 1.x cannot read, so you cannot go back to 1.x afterwards. Copy `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` before upgrading if you want a way back. Details are in the [2.0.0 upgrade notes](CHANGELOG.md#200--2026-12-11).
 
 Version 1.2.1 and earlier have no updater: install a newer version manually once. See [update behavior and failure recovery](docs/updater.md) and [installation and distribution](docs/distribution.md).
 

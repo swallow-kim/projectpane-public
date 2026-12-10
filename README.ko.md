@@ -29,7 +29,7 @@
 
 설치 파일에는 Authenticode 서명이 없어 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다. 업데이트 패키지는 updater 서명으로 검증합니다. 이전 버전 위에 설치해도 프로젝트·설정·작업 기록은 유지됩니다.
 
-**1.x에서 올리는 경우:** 2.0.0은 프로젝트를 1.x가 읽을 수 없는 새 형식으로 저장하므로 이후 1.x로 되돌릴 수 없습니다. 되돌릴 여지를 남기려면 올리기 전에 `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` 폴더를 복사해 두세요. 자세한 내용은 [2.0.0 업그레이드 안내](CHANGELOG.md#200--2026-12-10)에 있습니다.
+**1.x에서 올리는 경우:** 2.0.0은 프로젝트를 1.x가 읽을 수 없는 새 형식으로 저장하므로 이후 1.x로 되돌릴 수 없습니다. 되돌릴 여지를 남기려면 올리기 전에 `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` 폴더를 복사해 두세요. 자세한 내용은 [2.0.0 업그레이드 안내](CHANGELOG.md#200--2026-12-11)에 있습니다.
 
 1.2.1 이하에는 updater가 없으므로 새 버전을 한 번 수동으로 설치해야 합니다. [업데이트 동작·실패 복구](docs/updater.md)와 [설치·배포](docs/distribution.md)를 참고하세요.
 
