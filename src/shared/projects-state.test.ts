@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPane, currentLocation, navigateTab, rememberPosition } from '../features/explorer/navigation';
-import fixture from '../../tests/fixtures/projects/project-v1.json';
+import fixture from '../../tests/fixtures/projects/project-v2.json';
 import { parseProject, snapshotWorkspace, restoreWorkspace, recoverWorkspace } from './projects';
 
 describe('pure workspace conversion', () => {
@@ -34,6 +34,33 @@ describe('pure workspace conversion', () => {
     expect(saved.warnings).toContain('synthetic_tabs_omitted');
   });
 });
+describe('three-pane layout', () => {
+  const geometry = { columns: 35, rows: 65, activePane: 2, panes: [0, 1, 2, 3].map(index => createPane(`C:\\Example\\pane-${index}`)) };
+  it.each(['left', 'right'] as const)('round trips the tall pane on the %s with every pane, hidden ones included', tallSide => {
+    const saved = snapshotWorkspace('C:\\Example', { ...geometry, layout: 3, tallSide });
+    expect(saved.workspace).toMatchObject({ layout: 3, tallSide, columns: 35, rows: 65, activePane: 2 });
+    expect(saved.workspace.panes.map(pane => pane.tabs[0].path.value)).toEqual(['pane-0', 'pane-1', 'pane-2', 'pane-3']);
+    const restored = restoreWorkspace('C:\\Example', saved.workspace);
+    expect(restored).toMatchObject({ layout: 3, tallSide, columns: 35, rows: 65, activePane: 2 });
+    expect(restored.panes.map(pane => pane.tabs[0].draft)).toEqual([0, 1, 2, 3].map(index => `C:\\Example\\pane-${index}`));
+  });
+  it('writes the left side when the input names none and for the other layouts', () => {
+    expect(snapshotWorkspace('C:\\Example', { ...geometry, layout: 3 }).workspace.tallSide).toBe('left');
+    expect(snapshotWorkspace('C:\\Example', { ...geometry, layout: 2, activePane: 0 }).workspace.tallSide).toBe('left');
+    expect(snapshotWorkspace('C:\\Example', { ...geometry, layout: 4, tallSide: 'right' }).workspace.tallSide).toBe('right');
+  });
+  it('restores a workspace saved before the side existed with the tall pane on the left', () => {
+    const { tallSide: _tallSide, ...legacy } = fixture.preset;
+    const restored = restoreWorkspace('C:\\Example', recoverWorkspace({ ...legacy, layout: 3 }).workspace);
+    expect(restored).toMatchObject({ layout: 3, tallSide: 'left' });
+  });
+  it('refuses an active pane that the layout hides and recovery resets it', () => {
+    expect(() => snapshotWorkspace('C:\\Example', { ...geometry, layout: 3, activePane: 3 })).toThrow('invalid_document');
+    const recovered = recoverWorkspace({ ...fixture.preset, layout: 3, activePane: 3 });
+    expect(recovered.workspace.activePane).toBe(0);
+    expect(recovered.warnings).toEqual(['active_pane_reset']);
+  });
+});
 describe('explicit recovery', () => {
   it('preserves original and warns for every repair', () => {
     const input = { ...fixture.preset, columns: 200, activePane: 9,
@@ -43,6 +70,7 @@ describe('explicit recovery', () => {
     expect(result.original).toEqual(input);
     expect(JSON.stringify(input)).toBe(before);
     expect(result.workspace).toEqual(parseProject(fixture).preset);
+    expect(result.workspace.tallSide).toBe('left');
     expect(result.warnings).toEqual(['columns_reset', 'active_pane_reset', 'active_tab_reset']);
   });
   it('refuses ambiguous duplicate IDs', () => {

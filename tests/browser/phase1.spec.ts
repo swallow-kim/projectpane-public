@@ -130,9 +130,19 @@ test('palette searches existing state without IPC, restores focus, and executes 
   await expect(page.locator('[data-project-id="beta"]')).toHaveAttribute('aria-selected', 'true');
 });
 
-test('palette reveals a hidden tab, reports unavailable folders, and fits a narrow window', async ({ page }, info) => {
+test('palette offers only the tabs of visible panes, reports unavailable folders, and fits a narrow window', async ({ page }, info) => {
   await paletteFixture(page);
   await page.getByRole('button', { name: '1패널', exact: true }).click();
+  // A pane the layout hides keeps its tabs but the palette does not offer them.
+  await search(page, '열린 탭 패널');
+  await expect(palette(page).getByRole('option').filter({ hasText: '패널 1 · ' }).first()).toBeVisible();
+  await expect(palette(page).getByRole('option').filter({ hasText: /패널 [234] · / })).toHaveCount(0);
+  await palette(page).getByRole('combobox').fill('열린 탭 패널 4');
+  await expect(palette(page).getByRole('option')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(palette(page)).toHaveCount(0);
+  await expect(page.locator('[data-pane="3"]')).toBeHidden();
+  await page.getByRole('button', { name: '4패널', exact: true }).click();
   await search(page, '열린 탭 패널 4');
   await page.keyboard.press('Enter');
   await expect(page.locator('[data-pane="3"]')).toBeVisible();

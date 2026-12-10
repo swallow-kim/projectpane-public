@@ -1,7 +1,7 @@
 import { t, useLanguage } from '../shared/i18n';
 import { useRef, type PointerEvent } from 'react';
 
-export type LayoutCount = 1 | 2 | 4;
+export type LayoutCount = 1 | 2 | 3 | 4;
 export function Splitter({ axis, value, change }: {
   readonly axis: 'columns' | 'rows';
   readonly value: number;

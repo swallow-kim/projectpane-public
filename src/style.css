@@ -49,9 +49,9 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button:not(:disabled):hover { background: var(--active); }
 .layout-toolbar { display: flex; align-items: center; gap: 6px; }
 .layout-toolbar button { padding: 4px 8px; }
-.layout-toolbar span { color: var(--muted); font-size: 11px; margin-left: 6px; }
+.layout-toolbar > span { color: var(--muted); font-size: 11px; margin-left: 6px; }
 .panes { position: relative; gap: 0; min-height: 276px; }
-.panes.layout-4 { min-height: 560px; }
+.panes.layout-3, .panes.layout-4 { min-height: 560px; }
 .pane { min-width: 0; }
 .pane:nth-child(1) { grid-column: 1; grid-row: 1; }
 .pane:nth-child(2) { grid-column: 3; grid-row: 1; }
@@ -62,6 +62,15 @@ button:not(:disabled):hover { background: var(--active); }
 .splitter:focus-visible { outline: 1px solid var(--muted); outline-offset: -2px; }
 .splitter-columns { grid-column: 2; grid-row: 1 / -1; width: 6px; margin-inline: -3px; cursor: col-resize; }
 .splitter-rows { grid-row: 2; grid-column: 1 / -1; height: 6px; margin-block: -3px; cursor: row-resize; }
+/* Three panes: pane 1 is tall on the chosen side; panes 2 and 3 are stacked in the other column. */
+.panes.layout-3 .pane:nth-child(1) { grid-row: 1 / -1; }
+.panes.layout-3.tall-left .pane:nth-child(2) { grid-column: 3; grid-row: 1; }
+.panes.layout-3.tall-left .pane:nth-child(3) { grid-column: 3; grid-row: 3; }
+.panes.layout-3.tall-left .splitter-rows { grid-column: 3; }
+.panes.layout-3.tall-right .pane:nth-child(1) { grid-column: 3; }
+.panes.layout-3.tall-right .pane:nth-child(2) { grid-column: 1; grid-row: 1; }
+.panes.layout-3.tall-right .pane:nth-child(3) { grid-column: 1; grid-row: 3; }
+.panes.layout-3.tall-right .splitter-rows { grid-column: 1; }
 .tabs { overflow-x: auto; flex-shrink: 0; padding: 6px; }
 .tabs button { flex-shrink: 0; white-space: nowrap; padding: 4px 8px; }
 .tab-items, .tab-item { display: flex; align-items: center; gap: 4px; }

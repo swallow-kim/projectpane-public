@@ -1,19 +1,18 @@
 import { deferred } from './test-deferred';
 import { expect, it, vi } from 'vitest';
-import { projectSchema } from '../../shared/projects';
 import { projectFixture } from './project-test-fixture';
 import { ProjectWorkspaceController } from './project-workspace-controller';
 import type { LoadedProject, ProjectClient } from './project-client';
 
 function fixture() {
-  const project = projectSchema.parse(projectFixture());
+  const project = projectFixture();
   const loaded: LoadedProject = { project, workspace: project.preset, sessionRevision: 0, readOnly: false, warnings: [] };
   const client: ProjectClient = {
     reorder: vi.fn(async (_before, ids) => ids),
     list: vi.fn(async () => ({ projects: [project], lastProjectId: project.id, warnings: [] })),
     load: vi.fn(async () => loaded), create: vi.fn(async () => loaded),
     edit: vi.fn(async () => loaded), rename: vi.fn(async () => project), duplicate: vi.fn(async () => loaded), remove: vi.fn(async () => {}),
-    savePreset: vi.fn(async () => project), saveSession: vi.fn(async (_project, revision) => revision + 1),
+    savePreset: vi.fn(async () => project), deletePreset: vi.fn(async () => project), setColor: vi.fn(async () => project), saveSession: vi.fn(async (_project, revision) => revision + 1),
   };
   const apply = vi.fn();
   return { project, loaded, client, apply, controller: new ProjectWorkspaceController(client, apply, () => {}) };
@@ -71,6 +70,32 @@ it('preserves the current workspace when a metadata revision changes', async () 
   await controller.mutate(async () => ({ ...project, name: 'Renamed', revision: 1 }));
   expect(apply).toHaveBeenCalledTimes(1);
   expect(client.saveSession).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 1 }), 1, current);
+  controller.dispose();
+});
+it('reflects a saved and a deleted preset in the selected project and the list without reloading the workspace', async () => {
+  const { controller, client, project, apply } = fixture();
+  await controller.initialize(false);
+  const without = { ...project, hasPreset: false, revision: 1 }, saved = { ...project, hasPreset: true, revision: 2 };
+  client.list = vi.fn(async () => ({ projects: [without], lastProjectId: project.id, warnings: [] }));
+  await controller.mutate(current => client.deletePreset(current!).then(() => without));
+  expect(controller.state.selected).toEqual(without);
+  expect(controller.state.projects).toEqual([without]);
+  client.list = vi.fn(async () => ({ projects: [saved], lastProjectId: project.id, warnings: [] }));
+  await controller.mutate(async () => saved);
+  expect(controller.state.selected).toEqual(saved);
+  expect(controller.state.projects).toEqual([saved]);
+  expect(apply).toHaveBeenCalledTimes(1);
+  controller.dispose();
+});
+it('says no preset is saved when restoring one fails for that reason and does not offer a retry of it', async () => {
+  const { controller, client, loaded, apply } = fixture();
+  await controller.initialize(false);
+  client.load = vi.fn().mockRejectedValueOnce(new Error('no_preset')).mockResolvedValue(loaded);
+  await controller.select('project-1', 'preset');
+  expect(controller.state.error).toBe('저장된 프리셋이 없습니다.');
+  expect(apply).toHaveBeenCalledTimes(1);
+  await controller.retry();
+  expect(client.load).toHaveBeenCalledTimes(1);
   controller.dispose();
 });
 it('blocks automatic writes to a recovered project', async () => {

@@ -8,9 +8,9 @@ import { UpdateControl } from '../updates/UpdateControl';
 afterEach(() => { setLanguage('ko'); });
 const noop = () => {};
 const props: ProjectToolbarProps = {
-  projects: [{ id: 'p', name: '업데이트', rootPath: 'C:\\작업' }],
+  projects: [{ id: 'p', name: '업데이트', rootPath: 'C:\\작업', hasPreset: false, color: 'teal' }],
   selectedId: 'p', onSelect: noop, onCreate: noop, onEdit: noop, onDuplicate: noop,
-  onRemoveFromList: noop, onSaveCurrentAsPreset: noop, onRestorePreset: noop, onRetry: noop,
+  onRemoveFromList: noop, onSaveCurrentAsPreset: noop, onRestorePreset: noop, onDeletePreset: noop, onRetry: noop,
 };
 it('renders project controls in either language without translating a user project name', () => {
   setLanguage('en');
@@ -19,6 +19,11 @@ it('renders project controls in either language without translating a user proje
   expect(english).toContain('New project');
   expect(english).toContain('Edit project');
   expect(english).toContain('Restore preset');
+  expect(english).toContain('Delete preset');
+  // The project has no saved preset: restoring and deleting are disabled and say why.
+  expect(english.match(/<button type="button" disabled=""[^>]*title="No preset is saved"[^>]*aria-describedby=/g)).toHaveLength(2);
+  expect(english).toContain('>No preset is saved</span>');
+  expect(english).toContain('data-project-color="teal"');
   expect(english).toContain('업데이트');
   setLanguage('ko');
   const korean = renderToStaticMarkup(createElement(ProjectToolbar, props));

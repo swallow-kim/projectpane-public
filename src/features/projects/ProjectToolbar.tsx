@@ -6,7 +6,7 @@ import { rootKind } from './project-root-kind';
 import { useProjectRootKinds } from './use-project-root-kinds';
 import { desktop } from '../../shared/ipc';
 import './project-toolbar.css';
-export type ProjectSummary = { readonly id: string; readonly name: string; readonly rootPath: string };
+export type ProjectSummary = { readonly id: string; readonly name: string; readonly rootPath: string; readonly hasPreset: boolean; readonly color?: string | null };
 export type ProjectCreation = { readonly name: string; readonly rootPath: string };
 export type ProjectToolbarCapabilities = {
   readonly select?: boolean;
@@ -16,6 +16,7 @@ export type ProjectToolbarCapabilities = {
   readonly remove?: boolean;
   readonly savePreset?: boolean;
   readonly restorePreset?: boolean;
+  readonly deletePreset?: boolean;
   readonly retry?: boolean;
   readonly reorder?: boolean;
 };
@@ -36,6 +37,7 @@ export interface ProjectToolbarProps {
   readonly onRemoveFromList: (id: string) => void;
   readonly onSaveCurrentAsPreset: (id: string) => void;
   readonly onRestorePreset: (id: string) => void;
+  readonly onDeletePreset: (id: string) => void;
   readonly onRetry: () => void;
 }
 
@@ -50,9 +52,11 @@ const getActions = () => ({
   remove: { label: t("목록에서 제거", "Remove from list"), submit: t("제거하기", "Remove"), hint: t("파일과 폴더는 삭제되지 않습니다.", "Files and folders will not be deleted.") },
   savePreset: { label: t("현재 상태를 프리셋으로 저장", "Save current layout as preset"), submit: t("프리셋 저장하기", "Save preset"), hint: t("현재 작업 상태를 이 프로젝트의 프리셋으로 저장합니다. 기존 프리셋은 대체됩니다.", "Save the current workspace as this project’s preset. This replaces the existing preset.") },
   restorePreset: { label: t("프리셋 복원", "Restore preset"), submit: t("복원하기", "Restore"), hint: t("현재 작업 상태를 저장된 프리셋으로 바꿉니다.", "Replace the current workspace with the saved preset.") },
+  deletePreset: { label: t("프리셋 삭제", "Delete preset"), submit: t("프리셋 삭제하기", "Delete preset"), hint: t("이 프로젝트의 저장된 프리셋을 삭제합니다. 현재 작업 상태와 파일은 바뀌지 않습니다.", "Delete this project’s saved preset. The current workspace and files are not changed.") },
 } as const);
 type Action = keyof ReturnType<typeof getActions>;
-const actionOrder: readonly Action[] = ['create', 'edit', 'duplicate', 'remove', 'savePreset', 'restorePreset'];
+const actionOrder: readonly Action[] = ['create', 'edit', 'duplicate', 'remove', 'savePreset', 'restorePreset', 'deletePreset'];
+const needsPreset = (action: Action) => action === 'restorePreset' || action === 'deletePreset';
 
 export function ProjectToolbar(props: ProjectToolbarProps) {
   return <ToolbarContent {...props} />;
@@ -103,7 +107,9 @@ function ToolbarContent(props: ProjectToolbarProps) {
   }, [props.selectedId]);
   const writable = !props.saving && !props.readOnly;
   const allowed = (candidate: Action) => writable && props.capabilities?.[candidate] !== false
-    && (candidate === 'create' || selected !== undefined);
+    && (candidate === 'create' || selected !== undefined) && (!needsPreset(candidate) || selected?.hasPreset === true);
+  // Restoring and deleting need a saved preset; say so when that alone disables them.
+  const presetMissing = (candidate: Action) => needsPreset(candidate) && selected !== undefined && !selected.hasPreset;
   const close = () => {
     setAction(null);
     if (opener.current && !opener.current.disabled && manager.current?.open) opener.current.focus();
@@ -119,6 +125,7 @@ function ToolbarContent(props: ProjectToolbarProps) {
       case 'remove': if (selected) props.onRemoveFromList(selected.id); break;
       case 'savePreset': if (selected) props.onSaveCurrentAsPreset(selected.id); break;
       case 'restorePreset': if (selected) props.onRestorePreset(selected.id); break;
+      case 'deletePreset': if (selected) props.onDeletePreset(selected.id); break;
       default: { const exhaustive: never = action; return exhaustive; }
     }
     close();
@@ -132,7 +139,7 @@ function ToolbarContent(props: ProjectToolbarProps) {
           tabIndex={project.id === focusId ? 0 : -1} title={`${project.name}
 ${kindLabel(kind)} · ${project.rootPath}`} disabled={!canSelect}
           aria-label={project.name} aria-describedby={`${id}-root-${index} ${id}-tab-help`} aria-keyshortcuts={canReorder ? 'Control+Shift+ArrowLeft Control+Shift+ArrowRight' : undefined}
-          draggable={!desktop && canReorder} data-root-kind={kind}
+          draggable={!desktop && canReorder} data-root-kind={kind} data-project-color={project.color ?? undefined}
           data-drop-position={dropTarget?.id === project.id ? (dropTarget.after ? 'after' : 'before') : undefined}
           onDragStart={event => {
             if (!canReorder) { event.preventDefault(); return; }
@@ -207,9 +214,11 @@ ${kindLabel(kind)} · ${project.rootPath}`} disabled={!canSelect}
       <div className="project-toolbar__actions" role="group" aria-label={t("프로젝트 작업", "Project actions")}>
         {actionOrder.map(candidate => <button type="button" key={candidate} disabled={!allowed(candidate)}
           aria-expanded={action === candidate} aria-controls={action === candidate ? `${id}-editor` : undefined}
+          title={presetMissing(candidate) ? t("저장된 프리셋이 없습니다", "No preset is saved") : undefined} aria-describedby={presetMissing(candidate) ? `${id}-no-preset` : undefined}
           onClick={event => { opener.current = event.currentTarget; setAction(candidate); if (manager.current) manager.current.open = false; }}>
           {actions[candidate].label}
         </button>)}
+        <span id={`${id}-no-preset`} className="project-sr-only">{t("저장된 프리셋이 없습니다", "No preset is saved")}</span>
       </div>
       </details>
     </div>

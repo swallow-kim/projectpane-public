@@ -1,18 +1,28 @@
 import type { Page } from '@playwright/test';
 export async function installProjects(page: Page, ephemeral = false, readOnly = false, withEntry = false, entryCount = 1, projectCount = 2) {
   await page.addInitScript(({ ephemeral, readOnly, withEntry, entryCount, projectCount }) => {
-    const workspace = (root: string, layout: 1 | 2 | 4 = 1) => ({ layout, columns: 60, rows: 40, activePane: 0,
+    // Emulates the version 2 backend contract: a preset exists only once saved, metadata carries
+    // hasPreset and color, and a project without a session or preset opens with two clean panes.
+    const workspace = (root: string, layout: 1 | 2 | 3 | 4 = 1) => ({ layout, columns: 60, rows: 40, activePane: 0, tallSide: 'left' as 'left' | 'right',
       panes: [0, 1, 2, 3].map(index => ({ id: `pane-${index}`, activeTabId: `${root}-tab-${index}`, tabs: [
         { id: `${root}-tab-${index}`, path: { kind: 'relative', value: index === 0 ? 'missing' : '' },
           view: { sort: 'name', direction: 'asc', foldersFirst: true, filter: '' }, scroll: { entryId: null, index: 0, intraRowOffset: 0 } },
       ] })) });
-    const a = { id: 'alpha', name: 'Alpha', rootPath: 'C:\\Alpha', revision: 0 };
-    const b = { id: 'beta', name: 'Beta', rootPath: 'C:\\Beta', revision: 0 };
+    type Stored = { id: string; name: string; rootPath: string; revision: number; color: string | null };
+    const initial = (): ReturnType<typeof workspace> => ({ layout: 2, columns: 50, rows: 50, activePane: 0, tallSide: 'left',
+      panes: [0, 1, 2, 3].map(index => ({ id: `pane-${index}`, activeTabId: `tab-${index}`, tabs: [
+        { id: `tab-${index}`, path: { kind: 'relative', value: '' },
+          view: { sort: 'name', direction: 'asc', foldersFirst: true, filter: '' }, scroll: { entryId: null, index: 0, intraRowOffset: 0 } },
+      ] })) });
+    const colors = ['teal', 'blue', 'violet', 'pink', 'red', 'amber', 'green', 'slate'];
+    const a: Stored = { id: 'alpha', name: 'Alpha', rootPath: 'C:\\Alpha', revision: 0, color: null };
+    const b: Stored = { id: 'beta', name: 'Beta', rootPath: 'C:\\Beta', revision: 0, color: null };
     const projects = new Map([['alpha', a], ['beta', b]]);
+    // The fixture projects keep saved presets; only created projects start without one.
     const presets = new Map([['alpha', workspace('alpha')], ['beta', workspace('beta', 2)]]);
     for (let i = 2; i < projectCount; i++) {
       const id = `project-${i}`;
-      projects.set(id, { id, name: `아주 긴 프로젝트 이름 ${i} · 디자인과 문서 정리`, rootPath: `C:\\Project-${i}`, revision: 0 });
+      projects.set(id, { id, name: `아주 긴 프로젝트 이름 ${i} · 디자인과 문서 정리`, rootPath: `C:\\Project-${i}`, revision: 0, color: null });
       presets.set(id, workspace(id));
     }
     const sessions = new Map<string, { revision: number; workspace: ReturnType<typeof workspace> }>();
@@ -41,11 +51,31 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
     let lastProjectId: string | null = 'alpha';
     let restoredOrder = false;
     const orderStorageKey = 'projectpane.test.project-order';
+    // Opt-in stored sessions: a spec sets window.p3PersistSessions before loading so that saved
+    // sessions and the last project survive a reload of the page, like the desktop store.
+    const sessionStorageKey = 'projectpane.test.sessions';
+    let restoredSessions = false;
+    const persistSessions = () => {
+      if (Reflect.get(window, 'p3PersistSessions')) sessionStorage.setItem(sessionStorageKey, JSON.stringify({ lastProjectId, sessions: [...sessions] }));
+    };
+    // Opt-in colors: a spec sets window.p3ProjectColors = { [projectId]: color } before loading.
+    let colored = false;
+    const metadata = (id: string) => {
+      if (!colored) {
+        colored = true;
+        const given: Record<string, string> = Reflect.get(window, 'p3ProjectColors') ?? {};
+        for (const [key, color] of Object.entries(given)) { const project = projects.get(key); if (project) projects.set(key, { ...project, color }); }
+      }
+      const project = projects.get(id);
+      return project && { ...project, hasPreset: presets.has(id) };
+    };
     const load = (id: string, source = 'session') => {
-      const session = sessions.get(id);
-      lastProjectId = id;
-      return { project: projects.get(id), workspace: source === 'session' && session ? session.workspace : presets.get(id),
-        sessionRevision: session?.revision ?? 0, source, readOnly: readOnly && id === 'alpha', warnings: readOnly && id === 'alpha' ? [{ code: 'recovered_workspace', projectId: id }] : [] };
+      const stored = sessions.get(id), session = source === 'session' ? stored : undefined;
+      if (!projects.has(id)) throw { code: 'not_found' };
+      if (source === 'preset' && !presets.has(id)) throw { code: 'no_preset' };
+      lastProjectId = id; persistSessions();
+      return { project: metadata(id), workspace: session ? session.workspace : presets.get(id) ?? initial(),
+        sessionRevision: stored?.revision ?? 0, source: session ? 'session' : 'preset', readOnly: readOnly && id === 'alpha', warnings: readOnly && id === 'alpha' ? [{ code: 'recovered_workspace', projectId: id }] : [] };
     };
     Object.assign(window, { isTauri: true, p3Calls: calls, p3Sessions: sessions, p3Emit: emit, p3Close: () => emit('projectpane-close-requested', { attempt: ++closeAttempt, timeoutMs: 2500 }),
       p3OperationClose: (closeState: string) => { operationClose = closeState; emit('projectpane-operation-close', { closeState }); },
@@ -53,7 +83,7 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
       p3ReleaseCloseReply: () => { releaseCloseReply?.(); closeReply = null; },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }, __TAURI_INTERNALS__: {
       transformCallback: (handler: (event: unknown) => void) => { callbackId++; callbacks.set(callbackId, handler); return callbackId; },
-      invoke: async (command: string, args: { event?: string; handler?: number; eventId?: number; choice?: string; saved?: boolean; attempt?: number; request?: { paths?: string[]; expectedOrder?: string[]; projectIds?: string[]; projectId: string; expectedRevision: number; expectedProjectRevision: number; expectedSessionRevision: number; name: string; rootPath: string; preset: ReturnType<typeof workspace>; workspace: ReturnType<typeof workspace>; source: string }; identity?: { pane: number }; path?: string; offset?: number; entryId?: string }) => {
+      invoke: async (command: string, args: { event?: string; handler?: number; eventId?: number; choice?: string; saved?: boolean; attempt?: number; request?: { paths?: string[]; expectedOrder?: string[]; projectIds?: string[]; projectId: string; expectedRevision: number; expectedProjectRevision: number; expectedSessionRevision: number; name: string; rootPath: string; color?: string | null; workspace?: ReturnType<typeof workspace>; source: string }; identity?: { pane: number }; path?: string; offset?: number; entryId?: string }) => {
         calls.push({ command, args: structuredClone(args) });
         const request = args?.request;
         if (command === 'plugin:event|listen' && args.event && args.handler !== undefined) { listeners.set(args.event, args.handler); return args.handler; }
@@ -77,7 +107,16 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
               for (const project of ordered) projects.set(project.id, project);
             }
           }
-          return { projects: [...projects.values()], lastProjectId, warnings: [] };
+          if (!restoredSessions && Reflect.get(window, 'p3PersistSessions')) {
+            restoredSessions = true;
+            const stored = sessionStorage.getItem(sessionStorageKey);
+            if (stored) {
+              const saved = JSON.parse(stored) as { lastProjectId: string | null; sessions: [string, { revision: number; workspace: ReturnType<typeof workspace> }][] };
+              for (const [id, session] of saved.sessions) if (projects.has(id)) sessions.set(id, session);
+              if (saved.lastProjectId === null || projects.has(saved.lastProjectId)) lastProjectId = saved.lastProjectId;
+            }
+          }
+          return { projects: [...projects.keys()].map(metadata), lastProjectId, warnings: [] };
         }
         if (command === 'reorder_projects' && request) {
           if (Reflect.get(window, 'p3HoldReorder')) await new Promise<void>(resolve => Reflect.set(window, 'p3ReleaseReorder', resolve));
@@ -106,19 +145,27 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
           const project = projects.get(request.projectId);
           const revision = sessions.get(request.projectId)?.revision ?? 0;
           if (Reflect.get(window, 'p3FailSave') || (readOnly && request.projectId === 'alpha') || !project || project.revision !== request.expectedProjectRevision || revision !== request.expectedSessionRevision) throw { code: 'revision_conflict' };
-          sessions.set(project.id, { revision: revision + 1, workspace: request.workspace });
+          if (!request.workspace) throw { code: 'invalid_request' };
+          sessions.set(project.id, { revision: revision + 1, workspace: request.workspace }); persistSessions();
           return { projectId: project.id, projectRevision: project.revision, sessionRevision: revision + 1 };
         }
         if (command === 'create_project' && request) {
+          if ('preset' in request || (request.color != null && !colors.includes(request.color))) throw { code: 'invalid_request' };
+          // No preset. A given workspace (a recovered one saved as a new project) becomes the first session.
           const id = `created-${projects.size}`;
-          projects.set(id, { id, name: request.name, rootPath: request.rootPath, revision: 0 }); presets.set(id, request.preset);
+          projects.set(id, { id, name: request.name, rootPath: request.rootPath, revision: 0, color: request.color ?? null });
+          if (request.workspace) sessions.set(id, { revision: 1, workspace: request.workspace });
           return load(id);
         }
         if (command === 'duplicate_project' && request) {
-          const original = projects.get(request.projectId), preset = presets.get(request.projectId);
-          if (!original || !preset) throw { code: 'not_found' };
+          const original = projects.get(request.projectId), preset = presets.get(request.projectId), working = sessions.get(request.projectId);
+          if (!original) throw { code: 'not_found' };
+          if (original.revision !== request.expectedRevision) throw { code: 'revision_conflict' };
+          // The copy keeps the preset and color and opens with the original's working state.
           const id = `copy-${projects.size}`;
-          projects.set(id, { ...original, id, name: request.name, revision: 0 }); presets.set(id, preset);
+          projects.set(id, { ...original, id, name: request.name, revision: 0 });
+          if (preset) presets.set(id, preset);
+          if (working) sessions.set(id, { revision: 1, workspace: working.workspace });
           return load(id);
         }
         if (command === 'edit_project' && request) {
@@ -137,10 +184,19 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
           if (!old || old.revision !== request.expectedRevision) throw { code: 'revision_conflict' };
           const project = { ...old, name: command === 'rename_project' ? request.name : old.name, revision: old.revision + 1 };
           projects.set(project.id, project);
-          if (command === 'save_project_preset') presets.set(project.id, request.workspace);
-          return project;
+          if (command === 'save_project_preset') { if (!request.workspace) throw { code: 'invalid_request' }; presets.set(project.id, request.workspace); }
+          return metadata(project.id);
         }
-        if (command === 'remove_project' && request) { projects.delete(request.projectId); if (lastProjectId === request.projectId) lastProjectId = null; return { removedProjectId: request.projectId }; }
+        if ((command === 'delete_project_preset' || command === 'set_project_color') && request) {
+          const old = projects.get(request.projectId);
+          if (!old) throw { code: 'not_found' };
+          if (old.revision !== request.expectedRevision) throw { code: 'revision_conflict' };
+          if (command === 'delete_project_preset') { if (!presets.delete(old.id)) throw { code: 'no_preset' }; }
+          else if (request.color === undefined || (request.color !== null && !colors.includes(request.color))) throw { code: 'invalid_request' };
+          projects.set(old.id, { ...old, revision: old.revision + 1, color: command === 'set_project_color' ? request.color ?? null : old.color });
+          return metadata(old.id);
+        }
+        if (command === 'remove_project' && request) { projects.delete(request.projectId); presets.delete(request.projectId); sessions.delete(request.projectId); if (lastProjectId === request.projectId) lastProjectId = null; persistSessions(); return { removedProjectId: request.projectId }; }
         if (command === 'cancel_listing') return;
         if (command === 'locate_entry') {
           const index = rows.findIndex(row => row.id === args.entryId);

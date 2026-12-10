@@ -18,6 +18,10 @@ main { padding: 4px 6px; gap: 4px; }
 .app-header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .layout-toolbar { order: -1; }
 .layout-toolbar button, .favorites-manage { min-height: 26px; padding: 3px 7px; font-size: 12px; }
+.layout-toolbar .layout-three { display: inline-flex; align-items: center; gap: 3px; }
+.layout-toolbar [data-tall-side=right] { transform: scaleX(-1); }
+/* Below the desktop minimum width the two three-pane choices show only their picture, which keeps the header to two rows. */
+@media (max-width: 520px) { .layout-toolbar .layout-three > span { display: none; } }
 .project-toolbar { border-radius: 4px; background: var(--app-bg); border-color: transparent; border-bottom-color: var(--border); font-size: 12px; padding: 0; }
 .project-toolbar button { min-height: 28px; border-color: transparent; background: transparent; }
 .project-tabs { gap: 2px; padding-block: 0; }
@@ -50,7 +54,7 @@ main { padding: 4px 6px; gap: 4px; }
 .pane-header button:not(:disabled):hover, .file-actions button:not(:disabled):hover { background: #424242; }
 .pane-content { min-height: 0; }
 .panes { min-height: 216px; }
-.panes.layout-4 { min-height: 440px; }
+.panes.layout-3, .panes.layout-4 { min-height: 440px; }
 .file-list, .file-row { font-size: 12px; }
 .column-heading, .file-row { padding-inline: 8px; gap: 8px; }
 .column-heading { padding-block: 4px; }

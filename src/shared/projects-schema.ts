@@ -17,10 +17,22 @@ export const projectTabSchema = z.strictObject({
 export const projectPaneSchema = z.strictObject({
   id: token, activeTabId: token, tabs: z.array(projectTabSchema).min(1).max(32).readonly(),
 }).refine(pane => pane.tabs.some(tab => tab.id === pane.activeTabId)).readonly();
+export const tallSideSchema = z.enum(['left', 'right']);
+export type TallSide = z.infer<typeof tallSideSchema>;
+export const PROJECT_COLORS = ['teal', 'blue', 'violet', 'pink', 'red', 'amber', 'green', 'slate'] as const;
+export const projectColorSchema = z.enum(PROJECT_COLORS);
+export type ProjectColor = z.infer<typeof projectColorSchema>;
+/** Newest project and session document version; settings stay at version 1. */
+export const SCHEMA_VERSION = 2;
+const documentVersion = z.union([z.literal(1), z.literal(SCHEMA_VERSION)]);
+// Layout 3: pane 0 is the tall pane and panes 1 and 2 are stacked (1 on top) in the other column.
+// `columns` is the left column's width percent and `rows` the top stacked pane's height percent.
 export const workspaceSchema = z.strictObject({
-  layout: z.union([z.literal(1), z.literal(2), z.literal(4)]),
+  layout: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
   columns: z.number().min(20).max(80), rows: z.number().min(20).max(80),
   activePane: z.number().int().min(0).max(3),
+  // Which column holds the tall pane of layout 3. Kept for the other layouts too.
+  tallSide: tallSideSchema.default('left'),
   panes: z.tuple([projectPaneSchema, projectPaneSchema, projectPaneSchema, projectPaneSchema]).readonly(),
 }).refine(workspace => {
   const tabs = workspace.panes.flatMap(pane => pane.tabs.map(tab => tab.id));
@@ -30,12 +42,13 @@ export const workspaceSchema = z.strictObject({
 export type Workspace = z.infer<typeof workspaceSchema>;
 const bounded = <T extends z.ZodType>(schema: T) => schema.refine(value => utf8Bytes(JSON.stringify(value)) <= MAX_PROJECT_BYTES, { message: 'payload_limit' });
 export const projectSchema = bounded(z.strictObject({
-  schemaVersion: z.literal(1), id: projectIdSchema, revision: projectRevisionSchema,
+  schemaVersion: documentVersion, id: projectIdSchema, revision: projectRevisionSchema,
   name: z.string().min(1).max(256).refine(value => value.length <= 256 && unicode(value) && utf8Bytes(value) <= 1024 && /[^\s]/u.test(value) && !/[\x00-\x1f]/.test(value)),
-  rootPath: absoluteProjectPathSchema, preset: workspaceSchema,
+  // The preset key is required and null until one is saved; a null color follows the Windows accent color.
+  rootPath: absoluteProjectPathSchema, preset: workspaceSchema.nullable(), color: projectColorSchema.nullable().default(null),
 })).readonly();
 export const sessionSchema = bounded(z.strictObject({
-  schemaVersion: z.literal(1), projectId: projectIdSchema, projectRevision: projectRevisionSchema,
+  schemaVersion: documentVersion, projectId: projectIdSchema, projectRevision: projectRevisionSchema,
   revision: projectRevisionSchema, workspace: workspaceSchema,
 })).readonly();
 export const settingsSchema = bounded(z.strictObject({

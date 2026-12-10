@@ -16,6 +16,16 @@ it('takes only current state and deduplicates bounded recent paths without chang
   expect(searchPalette(items, '공유'.normalize('NFD'))[0]?.label).toBe('공유');
   expect(JSON.stringify(pane)).toBe(before);
 });
+it('offers only the tabs of visible panes and numbers them by pane index', () => {
+  const panes = [0, 1, 2, 3].map(index => createPane(`C:\\pane-${index}`));
+  const tabs = (visible?: number) => paletteItems([], panes, [], 0, visible).filter(item => item.action.kind === 'tab');
+  expect(tabs()).toHaveLength(panes.reduce((count, pane) => count + pane.tabs.length, 0));
+  const shown = tabs(3);
+  expect(new Set(shown.map(item => item.action.kind === 'tab' && item.action.pane))).toEqual(new Set([0, 1, 2]));
+  expect(shown.filter(item => item.action.kind === 'tab' && item.action.pane === 2).every(item => item.detail.startsWith('패널 3 · '))).toBe(true);
+  expect(shown.some(item => item.detail.includes('pane-3'))).toBe(false);
+  expect(tabs(1).every(item => item.action.kind === 'tab' && item.action.pane === 0)).toBe(true);
+});
 it('limits display while still searching items beyond the first display page', () => {
   const items = paletteItems(Array.from({ length: 300 }, (_, n) => ({ id: String(n), name: `project-${n}` })), [], [], 0);
   expect(searchPalette(items, '')).toHaveLength(100);

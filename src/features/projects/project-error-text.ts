@@ -11,6 +11,8 @@ export function projectErrorText(error: string | null | undefined): string | nul
       return t(error, 'A conflicting save was detected. Your current work is preserved. Review your changes before reloading.');
     case '프로젝트 작업에 실패했습니다. 현재 작업을 유지했습니다. 다시 시도하세요.':
       return t(error, 'The project action failed. Your current work is preserved. Try again.');
+    case '저장된 프리셋이 없습니다.':
+      return t(error, 'No preset is saved.');
     case '현재 작업 상태를 저장할 수 없습니다. 경로와 탭 수를 확인하세요.':
       return t(error, 'Could not save the current workspace. Check the paths and number of tabs.');
     case '종료 전 저장을 완료하지 못했습니다. 창을 유지합니다. 저장 재시도 후 다시 닫으세요. 파일 작업은 앱을 다시 실행한 뒤 사용할 수 있습니다.':

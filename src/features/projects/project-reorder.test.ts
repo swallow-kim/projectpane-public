@@ -14,7 +14,7 @@ function fixture() {
     reorder: vi.fn(async (_expected: readonly string[], ids: readonly string[]) => { order = ids.map(id => [a, b].find(item => item.id === id)!); return ids; }),
     load: vi.fn(async () => loaded), create: vi.fn(async () => loaded), edit: vi.fn(async () => loaded),
     rename: vi.fn(async () => a), duplicate: vi.fn(async () => loaded), remove: vi.fn(async () => {}),
-    savePreset: vi.fn(async () => a), saveSession: vi.fn(async (_project, revision) => revision + 1),
+    savePreset: vi.fn(async () => a), deletePreset: vi.fn(async () => a), setColor: vi.fn(async () => a), saveSession: vi.fn(async (_project, revision) => revision + 1),
   };
   const apply = vi.fn();
   return { a, b, client, loaded, apply, controller: new ProjectWorkspaceController(client, apply, () => {}) };

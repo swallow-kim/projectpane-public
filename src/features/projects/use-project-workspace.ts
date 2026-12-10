@@ -63,11 +63,8 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
     saveStatusText: !state?.selected ? t("임시 작업 공간 · 자동 저장 안 함", "Temporary workspace · Not saved automatically") : state.readOnly ? t("복구 상태 · 저장 차단됨", "Recovery mode · Saving disabled") : ({ dirty: t("변경 사항 저장 대기", "Changes waiting to be saved"), saving: t("세션 저장 중…", "Saving session…"), saved: t("마지막 작업 상태 저장됨", "Last workspace saved"), error: t("세션 저장 실패", "Session save failed") } as const)[state.status],
     onReorder: ids => withCapture(current => current.reorder(ids)),
     onSelect: id => withCapture(current => current.select(id)),
-    onCreate: ({ name, rootPath }) => withCapture(current => current.mutate(async () => {
-      const workspace = latest.current.snapshot(rootPath);
-      if (!workspace) throw new Error('Workspace not mounted');
-      return client.create(name, rootPath, workspace);
-    })),
+    // A new project starts clean: the backend builds its workspace, so nothing on screen is sent.
+    onCreate: ({ name, rootPath }) => withCapture(current => current.mutate(() => client.create(name, rootPath))),
     onEdit: (_id, { name, rootPath }) => withCapture(current => current.mutate(project => project ? client.edit(project, name, rootPath) : Promise.resolve(null))),
     onDuplicate: (_id, name) => withCapture(current => current.mutate(project => project ? client.duplicate(project, name) : Promise.resolve(null))),
     onRemoveFromList: () => withCapture(current => current.mutate(async project => { if (project) await client.remove(project); return null; }, true)),
@@ -75,10 +72,19 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
       const workspace = project && latest.current.snapshot(project.rootPath);
       return project && workspace ? client.savePreset(project, workspace) : null;
     })),
+    onDeletePreset: () => withCapture(current => current.mutate(project => project ? client.deletePreset(project) : Promise.resolve(null))),
     onRestorePreset: id => withCapture(current => current.select(id, 'preset')),
     onRetry: () => withCapture(current => current.retry()),
   };
   return { rootPath: state?.selected?.rootPath, available: state?.available ?? false, ready: !desktop || (state?.ready ?? false), busy: state?.busy ?? false, toolbar, capture,
-    recoverAsNew: () => { const project = state?.selected; if (project) toolbar.onCreate({ name: t("복구한 프로젝트", "Recovered project"), rootPath: project.rootPath }); },
+    // The one creation that sends the screen: the recovered workspace becomes the new project's first session.
+    recoverAsNew: () => {
+      const project = state?.selected;
+      if (project) withCapture(current => current.mutate(async () => {
+        const workspace = latest.current.snapshot(project.rootPath);
+        if (!workspace) throw new Error('Workspace not mounted');
+        return client.create(t("복구한 프로젝트", "Recovered project"), project.rootPath, { workspace });
+      }));
+    },
     warnings: state?.warnings ?? [], closeWithin: (milliseconds: number) => controller.current?.closeWithin(milliseconds) ?? Promise.resolve(true) };
 }

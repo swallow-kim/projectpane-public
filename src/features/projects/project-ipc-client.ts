@@ -1,9 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { z } from 'zod';
-import { absoluteProjectPathSchema, MAX_PROJECT_BYTES, projectIdSchema, projectRevisionSchema, workspaceSchema } from '../../shared/projects';
+import { absoluteProjectPathSchema, MAX_PROJECT_BYTES, projectColorSchema, projectIdSchema, projectRevisionSchema, workspaceSchema } from '../../shared/projects';
 import type { ProjectClient } from './project-client';
 
-const metadata = z.strictObject({ id: projectIdSchema, name: z.string().min(1).max(256), rootPath: absoluteProjectPathSchema, revision: projectRevisionSchema });
+const metadata = z.strictObject({ id: projectIdSchema, name: z.string().min(1).max(256), rootPath: absoluteProjectPathSchema, revision: projectRevisionSchema,
+  hasPreset: z.boolean(), color: projectColorSchema.nullable() });
 const warnings = z.array(z.strictObject({ code: z.string().max(80), projectId: projectIdSchema.nullable() })).max(1024);
 const loaded = z.strictObject({ project: metadata, workspace: workspaceSchema, sessionRevision: projectRevisionSchema,
   source: z.enum(['preset', 'session']), readOnly: z.boolean(), warnings });
@@ -37,7 +38,11 @@ export function createProjectClient(call: ProjectInvoke = invoke): ProjectClient
     },
     async load(id, source) { const result = await request('load_project', loaded, { projectId: projectIdSchema.parse(id), source });
       if (result.project.id !== id) throw new ProjectIpcError('invalid_document'); return normalize(result); },
-    async create(name, rootPath, workspace) { return normalize(await request('create_project', loaded, { name, rootPath: absoluteProjectPathSchema.parse(rootPath), preset: workspaceSchema.parse(workspace) })); },
+    async create(name, rootPath, options = {}) {
+      return normalize(await request('create_project', loaded, { name, rootPath: absoluteProjectPathSchema.parse(rootPath),
+        ...(options.color !== undefined ? { color: projectColorSchema.nullable().parse(options.color) } : {}),
+        ...(options.workspace ? { workspace: workspaceSchema.parse(options.workspace) } : {}) }));
+    },
     async duplicate(project, name) { return normalize(await request('duplicate_project', loaded, { projectId: project.id, expectedRevision: project.revision, name })); },
     async edit(project, name, rootPath) {
       const result = await request('edit_project', loaded, { projectId: project.id, expectedRevision: project.revision, name, rootPath: absoluteProjectPathSchema.parse(rootPath) });
@@ -48,6 +53,8 @@ export function createProjectClient(call: ProjectInvoke = invoke): ProjectClient
     async remove(project) { const result = await request('remove_project', z.strictObject({ removedProjectId: projectIdSchema }), { projectId: project.id, expectedRevision: project.revision });
       if (result.removedProjectId !== project.id) throw new ProjectIpcError('invalid_document'); },
     savePreset(project, workspace) { return request('save_project_preset', metadata, { projectId: project.id, expectedRevision: project.revision, workspace: workspaceSchema.parse(workspace) }); },
+    deletePreset(project) { return request('delete_project_preset', metadata, { projectId: project.id, expectedRevision: project.revision }); },
+    setColor(project, color) { return request('set_project_color', metadata, { projectId: project.id, expectedRevision: project.revision, color: projectColorSchema.nullable().parse(color) }); },
     async saveSession(project, revision, workspace) {
       const result = await request('save_project_session', z.strictObject({ projectId: projectIdSchema, projectRevision: projectRevisionSchema, sessionRevision: projectRevisionSchema }),
         { projectId: project.id, expectedProjectRevision: project.revision, expectedSessionRevision: revision, workspace: workspaceSchema.parse(workspace) });

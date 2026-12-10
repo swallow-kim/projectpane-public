@@ -2,6 +2,7 @@ import { locale, t, useLanguage } from '../shared/i18n';
 import { LanguageControl } from '../shared/LanguageControl';
 import { CopyJobTray } from '../features/operations/CopyJobTray';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { LayoutPanelLeft } from 'lucide-react';
 import { Splitter, type LayoutCount } from './Splitter';
 import { ExplorerPane, type PaneHandle } from '../features/explorer/ExplorerPane';
 import { paneShortcut, targetPane } from '../features/explorer/shortcuts';
@@ -12,6 +13,7 @@ import { ProjectToolbar } from '../features/projects/ProjectToolbar';
 import { useProjectWorkspace } from '../features/projects/use-project-workspace';
 import { captureWorkspace, restoreWorkspace } from '../features/projects/workspace-adapter';
 import type { PaneState } from '../features/explorer/navigation';
+import type { TallSide } from '../shared/projects';
 import { OperationCloseDialog } from '../features/operations/OperationCloseDialog';
 import { FileActionDialog } from '../features/operations/FileActionDialog';
 import { DeleteDialog } from '../features/operations/DeleteDialog';
@@ -80,6 +82,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [layout, setLayout] = useState<LayoutCount>(4);
   const [columns, setColumns] = useState(50);
   const [rows, setRows] = useState(50);
+  // Which column holds the tall pane (pane 0) of the three-pane layout.
+  const [tallSide, setTallSide] = useState<TallSide>('left');
   const [fileAction, setFileAction] = useState<FileActionDraft | null>(null);
   const fileActionOpen = useRef(false);
   const pendingRefresh = useRef<'all' | 'unwatched' | null>(null);
@@ -106,10 +110,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const operations = useOperationState(operationDone, startup.push?.operations === true);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
-    { layout, columns, rows, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
+    { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
     if (!loaded) return;
     const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
-    active.current = next.activePane; setLayout(next.layout); setColumns(next.columns); setRows(next.rows);
+    active.current = next.activePane; setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
   }, favorites.flush);
@@ -193,7 +197,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const closing = operations.state !== null && operations.state.closeState !== 'open';
   const openPalette = () => {
     if (!projects.ready || projects.busy || closing || composing.current || document.querySelector('dialog[open]')) return;
-    setPalette(paletteItems(projects.toolbar.projects, panes.current.map(pane => pane?.snapshot()), favorites.folders, active.current ?? 0));
+    setPalette(paletteItems(projects.toolbar.projects, panes.current.map(pane => pane?.snapshot()), favorites.folders, Math.min(active.current ?? 0, layout - 1), layout));
   };
   const paletteOpen = useRef(openPalette); paletteOpen.current = openPalette;
   const runPalette = (action: PaletteAction) => {
@@ -234,7 +238,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     return () => { binding.dispose(); focusRefresh.current = null; };
   }, [refreshFiles]);
   useEffect(() => { focusRefresh.current?.resume(); }, [projects.ready, projects.busy, transfer.busy, closing, fileAction]);
-  useEffect(() => { projects.capture(); }, [layout, columns, rows, projects.capture]);
+  useEffect(() => { projects.capture(); }, [layout, columns, rows, tallSide, projects.capture]);
   useEffect(() => { changeFileAction(null); }, [projects.toolbar.selectedId, changeFileAction]);
   useEffect(() => {
     const frame = requestAnimationFrame(() => performance.mark('projectpane-ui-ready'));
@@ -285,7 +289,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     return () => binding.dispose();
   }, []);
 
-  const changeLayout = (count: LayoutCount) => {
+  const changeLayout = (count: LayoutCount, side: TallSide = tallSide) => {
+    setTallSide(side);
     if (count > layout && projects.rootPath) {
       for (let index = layout; index < count; index++) panes.current[index]?.initializeRoot?.(projects.rootPath);
     }
@@ -312,7 +317,11 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       <button className="favorites-manage" disabled={!projects.ready || projects.busy || closing} title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={openPalette}>{t("빠른 이동", "Quick navigation")}</button>
       {desktop && <button className="favorites-manage" onClick={() => setShowFavorites(true)}>{t("즐겨찾기 관리", "Manage favorites")}</button>}
       <div inert={projects.busy} className="layout-toolbar" role="group" aria-label={t("패널 분할", "Pane layout")}>
-        {([1, 2, 4] as const).map(count => <button key={count} aria-pressed={layout === count} onClick={() => changeLayout(count)}>{t('{count}패널', count === 1 ? '{count} pane' : '{count} panes', { count })}</button>)}
+        {([1, 2] as const).map(count => <button key={count} aria-pressed={layout === count} onClick={() => changeLayout(count)}>{t('{count}패널', count === 1 ? '{count} pane' : '{count} panes', { count })}</button>)}
+        {/* The full label is the name and the tooltip; the picture stands for the side so the header stays on one row at the minimum width. */}
+        {(['left', 'right'] as const).map(side => { const label = side === 'left' ? t("3패널 (긴 패널 왼쪽)", "3 panes (tall left)") : t("3패널 (긴 패널 오른쪽)", "3 panes (tall right)");
+          return <button key={side} className="layout-three" aria-label={label} title={label} aria-pressed={layout === 3 && tallSide === side} onClick={() => changeLayout(3, side)}><span>{t('{count}패널', '{count} panes', { count: 3 })}</span><LayoutPanelLeft size={13} aria-hidden="true" data-tall-side={side} /></button>; })}
+        <button aria-pressed={layout === 4} onClick={() => changeLayout(4)}>{t('{count}패널', '{count} panes', { count: 4 })}</button>
       </div>
       <details className="app-help"><summary>{t("도움말", "Help")}</summary><div>
         <p>{t("라이선스·제3자 고지와 MPL 소스 안내: 앱 실행 파일 옆 licenses 폴더. 설치형 기본 위치는 %LOCALAPPDATA%\\ProjectPane\\licenses입니다.", "Licenses, third-party notices and MPL source information are in the licenses folder beside the app. The default installed location is %LOCALAPPDATA%\\ProjectPane\\licenses.")}</p>
@@ -333,12 +342,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       ? <DeleteDialog draft={fileAction} mode={fileAction.kind === 'recycle' ? 'recycle' : 'permanent'} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => transfer.submitted(fileAction)} />
       : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={draft => { transfer.submitted(draft); operations.refresh(); }} />)}
     <div className="explorer-workspace" id="project-workspace" role={desktop && projects.available ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
-    <div inert={projects.busy} className={`panes layout-${layout}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) 0px minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout === 4 ? `minmax(min-content, ${rows}fr) 0px minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
+    <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) 0px minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) 0px minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath}
         restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !projects.busy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { active.current = pane; projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}
-      {layout === 4 && <Splitter axis="rows" value={rows} change={setRows} />}
+      {layout >= 3 && <Splitter axis="rows" value={rows} change={setRows} />}
     </div>
     </div>
     {desktop && <div className="app-status">

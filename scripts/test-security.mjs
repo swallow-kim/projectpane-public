@@ -12,7 +12,7 @@ const p2Commands = [
 const projectCommands = [
   'list_favorites', 'save_favorites',
   'list_projects', 'reorder_projects', 'create_project', 'load_project', 'edit_project', 'rename_project',
-  'duplicate_project', 'remove_project', 'save_project_preset',
+  'duplicate_project', 'remove_project', 'save_project_preset', 'delete_project_preset', 'set_project_color',
   'save_project_session', 'project_close_ready',
 ];
 const operationCommands = ['get_operation_state', 'prepare_operation', 'capture_transfer', 'prepare_transfer', 'execute_operation', 'cancel_operation', 'discard_operation', 'get_operation_report', 'forget_operation', 'operation_close_choice'];

@@ -91,6 +91,10 @@ test('preset save, rename, duplicate and remove-list preserve folders and workin
   await page.getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill('Alpha copy');
   await page.getByRole('button', { name: '복제하기', exact: true }).click();
   await expect(select).toHaveAttribute('data-project-id', 'copy-2');
+  // The copy opens with the original's working state and keeps its saved preset.
+  await expect(page.getByRole('button', { name: '4패널', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await projectAction(page, '프리셋 복원');
+  await page.getByRole('button', { name: '복원하기', exact: true }).click();
   await expect(page.getByRole('button', { name: '2패널', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await projectAction(page, '목록에서 제거');
   await page.getByRole('button', { name: '제거하기', exact: true }).click();

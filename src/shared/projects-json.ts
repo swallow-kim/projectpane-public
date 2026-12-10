@@ -1,11 +1,13 @@
 import { z } from 'zod';
-import { projectSchema, sessionSchema, settingsSchema, type Project, type Session, type Settings } from './projects-schema';
+import { projectSchema, sessionSchema, settingsSchema, SCHEMA_VERSION, type Project, type Session, type Settings } from './projects-schema';
 import { ProjectContractError, MAX_PROJECT_BYTES, utf8Bytes } from './projects-error';
 
-function document<T>(schema: z.ZodType<T>, value: unknown): T {
+// `supported` is the newest version of this document kind: settings stay at 1
+// while projects and sessions are at `SCHEMA_VERSION`.
+function document<T>(schema: z.ZodType<T>, value: unknown, supported: number): T {
   if (typeof value === 'object' && value !== null && 'schemaVersion' in value) {
     const version = value.schemaVersion;
-    if (typeof version === 'number' && Number.isSafeInteger(version) && version > 1) throw new ProjectContractError('unsupported_schema');
+    if (typeof version === 'number' && Number.isSafeInteger(version) && version > supported) throw new ProjectContractError('unsupported_schema');
   }
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new ProjectContractError(parsed.error.issues.some(issue => issue.message === 'payload_limit') ? 'payload_limit' : 'invalid_document');
@@ -38,9 +40,20 @@ function json(text: string): unknown {
     throw error;
   }
 }
-export const parseProject = (value: unknown): Project => document(projectSchema, value);
-export const parseSession = (value: unknown): Session => document(sessionSchema, value);
-export const parseSettings = (value: unknown): Settings => document(settingsSchema, value);
+/** Brings a version 1 document to the current version in memory, like the backend does. */
+export function parseProject(value: unknown): Project {
+  const project = document(projectSchema, value, SCHEMA_VERSION);
+  if (project.schemaVersion !== 1) return project;
+  // Version 1 always held a preset, copied from the screen when the project was made, and never
+  // recorded whether the person saved one. Revision 0 means nothing was ever saved or renamed,
+  // so that copy is not a saved preset.
+  return { ...project, schemaVersion: SCHEMA_VERSION, preset: project.revision === 0 ? null : project.preset };
+}
+export function parseSession(value: unknown): Session {
+  const session = document(sessionSchema, value, SCHEMA_VERSION);
+  return session.schemaVersion === 1 ? { ...session, schemaVersion: SCHEMA_VERSION } : session;
+}
+export const parseSettings = (value: unknown): Settings => document(settingsSchema, value, 1);
 export const parseProjectJson = (text: string): Project => parseProject(json(text));
 export const parseSessionJson = (text: string): Session => parseSession(json(text));
 export const parseSettingsJson = (text: string): Settings => parseSettings(json(text));

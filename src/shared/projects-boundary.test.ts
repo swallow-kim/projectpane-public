@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import fixture from '../../tests/fixtures/projects/project-v1.json';
+import fixture from '../../tests/fixtures/projects/project-v2.json';
 import paths from '../../tests/fixtures/projects/path-cases.json';
 import corruptions from '../../tests/fixtures/projects/corruption-cases.json';
 import {
@@ -46,24 +46,32 @@ describe('persisted JSON boundaries', () => {
     }
   });
   it.each([
-    '{"schemaVersion":1,"schemaVersion":2,"lastProjectId":null}',
-    '{"schemaVersion":2,"lastProjectId":null,"lastProject\\u0049d":"other"}',
-    '{"schemaVersion":2,"future":{"key":null,"key":true}}',
-    '{"schemaVersion":2,"future":[{"key":null,"\\u006bey":true}]}',
+    '{"schemaVersion":1,"schemaVersion":3,"lastProjectId":null}',
+    '{"schemaVersion":3,"lastProjectId":null,"lastProject\\u0049d":"other"}',
+    '{"schemaVersion":3,"future":{"key":null,"key":true}}',
+    '{"schemaVersion":3,"future":[{"key":null,"\\u006bey":true}]}',
   ])('rejects duplicates before future dispatch: %s', text => {
     for (const parse of [parseProjectJson, parseSessionJson, parseSettingsJson]) {
       expect(() => parse(text)).toThrow('invalid_document');
     }
   });
-  it.each(['2', '2e0', '2.0', '9007199254740991'])('preserves well-formed future schema %s with unknown fields', version => {
-    const text = `{"schemaVersion":${version},"future":[{"key":null},{"key":true}],"other":{"key":"value"}}`;
+  const future = (version: string) => `{"schemaVersion":${version},"future":[{"key":null},{"key":true}],"other":{"key":"value"}}`;
+  it.each(['3', '3e0', '3.0', '9007199254740991'])('preserves well-formed future schema %s with unknown fields', version => {
     for (const parse of [parseProjectJson, parseSessionJson, parseSettingsJson]) {
-      expect(() => parse(text)).toThrow('unsupported_schema');
+      expect(() => parse(future(version))).toThrow('unsupported_schema');
     }
+  });
+  // Version 2 is current for projects and sessions, so unknown fields there are
+  // corruption. Settings stay at version 1, where 2 is still a future format.
+  it.each(['2', '2e0', '2.0'])('treats version %s as current for projects and sessions and future for settings', version => {
+    for (const parse of [parseProjectJson, parseSessionJson]) expect(() => parse(future(version))).toThrow('invalid_document');
+    expect(() => parseSettingsJson(future(version))).toThrow('unsupported_schema');
+    expect(() => parseSettingsJson('{"schemaVersion":2,"lastProjectId":null}')).toThrow('unsupported_schema');
+    expect(() => serializeSettings({ schemaVersion: 2 as 1, lastProjectId: null })).toThrow('unsupported_schema');
   });
   it('round trips sessions and settings with required nulls', () => {
     const project = parseProject(fixture);
-    const session = parseSessionJson(JSON.stringify({ schemaVersion: 1, projectId: project.id, projectRevision: 0, revision: 1, workspace: project.preset }));
+    const session = parseSessionJson(JSON.stringify({ schemaVersion: 2, projectId: project.id, projectRevision: 0, revision: 1, workspace: project.preset }));
     expect(parseSessionJson(serializeSession(session))).toEqual(session);
     const settings = parseSettingsJson('{"schemaVersion":1,"lastProjectId":null}');
     expect(parseSettingsJson(serializeSettings(settings))).toEqual(settings);

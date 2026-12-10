@@ -3,6 +3,7 @@ import type { LoadedProject, ProjectClient, ProjectMetadata } from './project-cl
 import { SessionWriter, type SaveStatus } from './session-writer';
 const reorderError = '프로젝트 순서 저장을 확인하지 못했습니다. 다시 시도하여 저장된 순서를 확인하세요.';
 const sessionSaveError = '세션을 저장하지 못했습니다. 다시 시도하세요.';
+const noPresetError = '저장된 프리셋이 없습니다.';
 export type ProjectState = {
   readonly available: boolean;
   readonly readOnly: boolean;
@@ -68,7 +69,7 @@ export class ProjectWorkspaceController {
   private failure(ticket: number, error: unknown): void {
     if (ticket !== this.generation) return;
     const code = error instanceof Error ? error.message : String(error);
-    this.update({ error: code.includes('revision_conflict') ? '다른 저장과 충돌했습니다. 현재 작업을 유지했습니다. 다시 불러오기 전에 변경을 확인하세요.' : '프로젝트 작업에 실패했습니다. 현재 작업을 유지했습니다. 다시 시도하세요.' });
+    this.update({ error: code.includes('no_preset') ? noPresetError : code.includes('revision_conflict') ? '다른 저장과 충돌했습니다. 현재 작업을 유지했습니다. 다시 불러오기 전에 변경을 확인하세요.' : '프로젝트 작업에 실패했습니다. 현재 작업을 유지했습니다. 다시 시도하세요.' });
   }
   async select(id: string, source: 'session' | 'preset' = 'session'): Promise<void> {
     this.retryLoad = null;
@@ -84,7 +85,8 @@ export class ProjectWorkspaceController {
       this.accept(loaded);
       if (source === 'preset') { this.fingerprint = ''; this.changed(loaded.workspace); }
     } catch (error) {
-      if (loading && ticket === this.generation) this.retryLoad = { id, source };
+      // A missing preset stays missing: retrying that load cannot succeed.
+      if (loading && ticket === this.generation && !(error instanceof Error && error.message.includes('no_preset'))) this.retryLoad = { id, source };
       this.failure(ticket, error);
     }
     finally { if (ticket === this.generation) this.update({ busy: false }); }

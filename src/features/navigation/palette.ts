@@ -8,10 +8,11 @@ export type PaletteItem = { id: string; label: string; detail: string; group: st
 export function localizePalette(items: readonly PaletteItem[]): PaletteItem[] {
   return items.map(item => item.localize ? { ...item, ...item.localize() } : item);
 }
-export function paletteItems(projects: readonly { id: string; name: string }[], panes: readonly (PaneState | undefined)[], favorites: readonly Favorite[], active: number): PaletteItem[] {
+export function paletteItems(projects: readonly { id: string; name: string }[], panes: readonly (PaneState | undefined)[], favorites: readonly Favorite[], active: number, visible = panes.length): PaletteItem[] {
   const items: PaletteItem[] = [];
   for (const project of projects.slice(0, 512)) items.push({ id: `project-${project.id}`, group: t("프로젝트", "Projects"), label: project.name, detail: t("저장된 프로젝트로 전환", "Switch to a saved project"), action: { kind: 'project', id: project.id } });
-  panes.forEach((pane, index) => pane?.tabs.forEach(tab => items.push({ id: `tab-${index}-${tab.id}`, group: t("열린 탭", "Open tabs"), label: tabLabel(tab), detail: t('패널 {number} · {path}', 'Panel {number} · {path}', { number: index + 1, path: currentLocation(tab).path || t('빈 탭', 'Empty tab') }), action: { kind: 'tab', pane: index, id: tab.id } })));
+  // Only the panes the layout shows offer their tabs; a hidden pane keeps its tabs but is not a destination.
+  panes.slice(0, visible).forEach((pane, index) => pane?.tabs.forEach(tab => items.push({ id: `tab-${index}-${tab.id}`, group: t("열린 탭", "Open tabs"), label: tabLabel(tab), detail: t('패널 {number} · {path}', 'Panel {number} · {path}', { number: index + 1, path: currentLocation(tab).path || t('빈 탭', 'Empty tab') }), action: { kind: 'tab', pane: index, id: tab.id } })));
   for (const favorite of favorites.slice(0, 128)) items.push({ id: `favorite-${favorite.path}`, group: t("즐겨찾기", "Favorites"), label: favorite.name, detail: favorite.path, action: { kind: 'folder', path: favorite.path } });
   const seen = new Set<string>();
   const ordered = [panes[active], ...panes.filter((_, index) => index !== active)];

@@ -19,7 +19,7 @@ export function recoverWorkspace(original: unknown): {
     }
   }
   const active = value['activePane'], layout = value['layout'];
-  if (typeof active === 'number' && Number.isSafeInteger(active) && (layout === 1 || layout === 2 || layout === 4)
+  if (typeof active === 'number' && Number.isSafeInteger(active) && (layout === 1 || layout === 2 || layout === 3 || layout === 4)
     && (active < 0 || active >= layout)) {
     value['activePane'] = 0;
     warnings.push('active_pane_reset');

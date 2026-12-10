@@ -36,6 +36,32 @@ it('edits name and root with revision checking and validates the returned projec
   invoke.mockResolvedValue({ ...loaded, project: { ...metadata, id: 'wrong' } });
   await expect(client.edit(metadata, 'Edited', 'D:\\New')).rejects.toThrow('invalid_document');
 });
+it('creates a clean project with only name and root, and sends a workspace only when one is given', async () => {
+  const invoke = vi.fn<ProjectInvoke>().mockResolvedValue({ ...loaded, project: { ...metadata, hasPreset: false } });
+  const client = createProjectClient(invoke);
+  expect((await client.create('New', 'D:\\New')).project.hasPreset).toBe(false);
+  expect(invoke).toHaveBeenLastCalledWith('create_project', { request: { name: 'New', rootPath: 'D:\\New' } });
+  await client.create('Recovered', 'D:\\New', { workspace, color: 'teal' });
+  expect(invoke).toHaveBeenLastCalledWith('create_project', { request: { name: 'Recovered', rootPath: 'D:\\New', color: 'teal', workspace } });
+});
+it('deletes a preset and sets a color with revision checking, and reports a missing preset by code', async () => {
+  const invoke = vi.fn<ProjectInvoke>().mockResolvedValue({ ...metadata, revision: 1, hasPreset: false, color: 'violet' });
+  const client = createProjectClient(invoke);
+  expect(await client.deletePreset(metadata)).toMatchObject({ revision: 1, hasPreset: false });
+  expect(invoke).toHaveBeenLastCalledWith('delete_project_preset', { request: { projectId: metadata.id, expectedRevision: metadata.revision } });
+  expect((await client.setColor(metadata, 'violet')).color).toBe('violet');
+  expect(invoke).toHaveBeenLastCalledWith('set_project_color', { request: { projectId: metadata.id, expectedRevision: metadata.revision, color: 'violet' } });
+  await client.setColor(metadata, null);
+  expect(invoke).toHaveBeenLastCalledWith('set_project_color', { request: { projectId: metadata.id, expectedRevision: metadata.revision, color: null } });
+  invoke.mockRejectedValue({ code: 'no_preset' });
+  await expect(client.deletePreset(metadata)).rejects.toThrow('no_preset');
+  await expect(client.load(metadata.id, 'preset')).rejects.toThrow('no_preset');
+});
+it('requires the preset flag and a known color in project metadata', async () => {
+  const { hasPreset: _hasPreset, ...flagless } = metadata;
+  await expect(createProjectClient(vi.fn<ProjectInvoke>().mockResolvedValue({ ...loaded, project: flagless })).load(metadata.id, 'session')).rejects.toThrow('invalid_document');
+  await expect(createProjectClient(vi.fn<ProjectInvoke>().mockResolvedValue({ ...loaded, project: { ...metadata, color: 'orange' } })).load(metadata.id, 'session')).rejects.toThrow('invalid_document');
+});
 it('rejects a relative project root before invoking the backend', async () => {
   const invoke = vi.fn<ProjectInvoke>();
   await expect(createProjectClient(invoke).edit(metadata, 'Edited', 'relative')).rejects.toThrow();
