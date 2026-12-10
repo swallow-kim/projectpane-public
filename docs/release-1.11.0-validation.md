@@ -2,7 +2,27 @@
 
 This release moves the Windows menu (Shift+right-click, Ctrl+Shift+F10, "Windows menu") out of the app. The menu is now built and shown by a separate helper process, `projectpane-read-worker.exe --shell-menu`. Windows shell extension DLLs and their memory are loaded in the helper, not in the app. If an extension crashes or hangs while the menu is being built, the app keeps running and shows a message, and the next time the menu is opened a fresh helper starts. The helper starts the first time it is needed and stays until the app closes. After 3 abnormal helper exits in one run, warm-up and prebuild are skipped, but a Windows menu the user opens is still tried with a new helper. A menu request the helper has not started building after 10 seconds, or that takes more than 10 seconds to build, ends the helper with a message; the 10 seconds start again when building begins, and there is no limit while the user is choosing. When Windows does not let the menu's window come to the front, the menu is not shown and this is no longer reported as busy; the check that the app is the foreground window existed before. A new phase, "invoking", is reported internally while the chosen command is handed to the extension; no new text appears on screen. Programs opened from the Windows menu keep running after the app closes, as before this release. If the app is closed while a Windows menu request has not returned, the helper is ended after 5 seconds. The helper is per-monitor-v2 DPI aware, set when it starts. No settings changed and no dependency was added; the only additions are extra features of an existing Windows API crate (`Win32_System_ProcessStatus` for a measurement test and `Win32_UI_HiDpi` for the helper's DPI mode) and tokio's `test-util` as a development feature.
 
-Product commit of the Rust checks below: `f23a21e`, the last code commit of the final-review fixes on the `shell-menu-host` branch, made after the release preparation commit; the documentation commit that follows it contains no code. The first checks, including the TypeScript and browser checks, ran on `0b5f023` plus the release preparation changes (version 1.11.0, notices, changelog, guide, README and this record), which contain no code. The final-review fixes changed no TypeScript, frontend or browser-test file, so those checks were not run again. Nothing here was checked on an installed app; the figures below are automated checks, one prototype check and one local package check, and none of the desktop checks listed under "Not done" was done.
+Product commit of the Rust checks below: `f23a21e`, the last code commit of the final-review fixes on the `shell-menu-host` branch, made after the release preparation commit; the documentation commit that follows it contains no code. The first checks, including the TypeScript and browser checks, ran on `0b5f023` plus the release preparation changes (version 1.11.0, notices, changelog, guide, README and this record), which contain no code. The final-review fixes changed no TypeScript, frontend or browser-test file, so those checks were not run again. Nothing here was checked on an installed app; the figures below are automated checks, one prototype check, one local package check and the checks of the signed package, and none of the desktop checks listed under "Not done" was done.
+
+Product build commit: `0ea01cb1848c74ff05ae8803dbaca50cdf2c3643`. Built from a fresh clone of clean committed source on 2026-12-10. It is the documentation commit that follows the source of the Rust checks below (`f23a21e`) and differs from it by documentation only. The desktop checks under "Not done" were not done before the release and are still not done.
+
+## Exact package
+
+- Installer SHA256: `3f7c39be143cd665d870064d355a801770957eaa7bd445d97500371c5505833a`.
+- Extracted app SHA256: `6345864f874e2d5e6ca0c04a6cabd5fdf8af541ffccd0d5bb7abd3e74e3bd354`.
+- Worker SHA256: `d0f48568e401545365e719436edcae8e5a95ceac72e2f54533462afe115116ba`.
+
+The build used a target folder outside the checkout and remapped the checkout, user profile and target paths, as 1.10.0 did. The extracted NSIS payload matched the compiled binaries, allowing only Tauri's exact bundle marker. All 14 notice resources passed; no duplicate destinations or local build paths were found. The actual updater plugin verified the signed package and rejected a tampered package and a wrong version (1 passed). The helper extracted from the signed installer, started with `--shell-menu`, reported ready, was per-monitor DPI aware, and exited with code 0 when its input was closed; no menu was shown in that check.
+
+## Exact packaged native smoke
+
+The app extracted from the final installer ran with its own data folder and an isolated WebView2 profile. It opened its window and responded, and its main window title was `ProjectPane 1.11.0 · 2026-12-10`. It created its data folders and log, and closed normally with exit code 0. No ProjectPane or WebView2 process remained after 1.5 seconds, and the app log had no error lines. The Windows menu was not opened in this run.
+
+## Publication
+
+[Release and downloads](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.11.0).
+
+After publication on 2026-12-10, the tag pointed to the product build commit, and anonymous downloads of the installer, signature and latest.json matched SHA256SUMS.txt; the latest-release feed points to 1.11.0. The actual updater download test against the published feed matched the verified local package (1 passed). No installed app was upgraded through the updater.
 
 ## Gate before implementation
 
@@ -71,4 +91,4 @@ Everything under this heading was not done by anyone. None of it was run before 
 - [ ] 하지 않음: D9. Open a program from the Windows menu (for example Notepad with "연결 프로그램"), close the app, and see that the program stays open.
 - 하지 않음 (known effect, not checked on a desktop): ending the helper, by the time limit or when the app closes, also ends any extension window and background work running inside it.
 - 하지 않음: display scales 125% and 150% for the menu position, apart from D7 above; the prototype check used 100% only.
-- 하지 않음: no installer was signed or published for this record, and no installed app was upgraded through the updater.
+- 하지 않음: no installed app was upgraded through the updater.

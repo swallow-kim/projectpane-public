@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows. Save folders and layouts by project, and work with files across multiple folders.
 
-The current source version is **1.11.0**. Until the 1.11.0 release is published, download the Windows x64 installer and SHA256 checksums from the [1.10.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.10.0), published on December 10, 2026; its signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
+The current version is **1.11.0**. Download the Windows x64 installer and SHA256 checksums from the [1.11.0 release](https://github.com/swallow-kim/projectpane-public/releases/tag/v1.11.0), published on December 10, 2026. The signed update package, final installer payload, public downloads and update feed have been verified. This [public source repository](https://github.com/swallow-kim/projectpane-public) does not include the earlier private development history or original test artifacts.
 
 ## Features
 
@@ -25,7 +25,7 @@ See the [user and recovery guide](docs/user-guide.md) for behavior and shortcuts
 
 The Windows menu (Shift+right-click, Ctrl+Shift+F10, "Windows menu") is now built and shown by a separate helper process instead of a thread inside the app. If a Windows shell extension crashes or hangs while the menu is being built, the app keeps running and shows a message, and opening the menu again starts a fresh helper. Extension DLLs and their memory are loaded in the helper, not in the app. The helper starts when it is first needed and stays until the app closes; a menu request the helper has not started building after 10 seconds, or that takes more than 10 seconds to build, ends the helper with a message, with no limit while you choose an item. When Windows does not let the menu come to the front, the menu is not shown. Programs opened from the Windows menu keep running after the app closes, as before. Shift+right-click, the "preparing" indicator, warm-up and the prebuild setting behave as before, and no settings changed.
 
-[1.11.0 validation record](docs/release-1.11.0-validation.md) (automated checks and a local package check; the desktop checks are listed there as not done).
+[1.11.0 package and release validation](docs/release-1.11.0-validation.md) (the desktop checks are listed there as not done).
 
 ## 1.10.0: folder changes item by item (experimental)
 
