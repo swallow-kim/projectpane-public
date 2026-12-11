@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProjectPane 2.0 · 이슈별로 흩어진 자료를 한 화면에 모으는 Windows 멀티패널 탐색기</title>
+<meta name="description" content="프로젝트마다 폴더와 패널·탭 배치를 기억하는 Windows 멀티패널 파일 탐색기. 색인 없는 파일 찾기, 두 폴더 비교, 1~4패널. 무료, MIT.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="ProjectPane 2.0 · Windows 멀티패널 파일 탐색기">
+<meta property="og:description" content="이슈별로 흩어진 시뮬레이션·측정 자료를 프로젝트 하나에 모아 봅니다. 색인 없는 파일 찾기, 두 폴더 비교, 1~4패널. 무료, MIT.">
+<meta property="og:url" content="https://swallow-kim.github.io/projectpane-public/">
+<meta property="og:image" content="https://swallow-kim.github.io/projectpane-public/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="ko_KR">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.png">
+<style>
+  :root { --ink: #0d1418; --teal: #0f9488; --mint: #5eead4; --paper: #f6f8f8; --muted: #55666b; --line: #dde5e6; }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; font-family: "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif; color: #172226; background: var(--paper); line-height: 1.6; }
+  a { color: inherit; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+
+  header.hero { background:
+      radial-gradient(760px 520px at 80% 20%, rgba(20, 184, 166, .28), transparent 70%),
+      radial-gradient(600px 420px at 0% 100%, rgba(59, 130, 246, .16), transparent 70%), var(--ink);
+    color: #e8f0f2; padding: 72px 0 0; overflow: hidden; }
+  .kicker { font-weight: 600; font-size: 14px; letter-spacing: .08em; color: var(--mint); margin: 0 0 18px; }
+  h1 { font-size: clamp(42px, 6vw, 68px); line-height: 1.02; margin: 0 0 22px; color: #fff; letter-spacing: -.02em; }
+  h1 span { color: var(--mint); }
+  .lede { font-size: clamp(18px, 2.2vw, 22px); color: #c9d8dc; margin: 0 0 30px; max-width: 640px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+  .button { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 16px; text-decoration: none; padding: 12px 18px; border-radius: 8px; }
+  .button.primary { background: var(--mint); color: #062a26; }
+  .button.primary:hover { background: #99f6e4; }
+  .button.ghost { color: #e8f0f2; border: 1px solid rgba(232, 240, 242, .28); }
+  .button.ghost:hover { border-color: rgba(232, 240, 242, .6); }
+  .fine { font-size: 14px; color: #8aa3aa; margin: 0 0 48px; }
+  .hero-shot { border-radius: 12px 12px 0 0; overflow: hidden; box-shadow: 0 -10px 60px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .1); background: #fff; }
+  .hero-shot img { display: block; width: 100%; height: auto; }
+
+  section.feature { padding: 88px 0 8px; }
+  .feature .text { max-width: 760px; margin-bottom: 26px; }
+  .feature .step { font-weight: 700; font-size: 14px; color: var(--teal); letter-spacing: .06em; margin: 0 0 8px; }
+  .feature h2 { font-size: clamp(26px, 3.2vw, 34px); line-height: 1.25; margin: 0 0 12px; letter-spacing: -.01em; }
+  .feature p { margin: 0; color: var(--muted); font-size: 17px; }
+  kbd { font-family: inherit; font-size: .9em; font-weight: 600; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--line); border-bottom-width: 2px; background: #fff; color: #172226; }
+  .frame { border-radius: 10px; overflow: hidden; background: #fff; box-shadow: 0 18px 50px rgba(13, 20, 24, .16), 0 0 0 1px rgba(13, 20, 24, .08); }
+  .frame video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #fff; }
+
+  section.more { padding: 88px 0 24px; }
+  .more h2 { font-size: 26px; margin: 0 0 22px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  .card h3 { font-size: 17px; margin: 0 0 6px; }
+  .card p { font-size: 15px; margin: 0; color: var(--muted); }
+
+  section.get { padding: 64px 0 80px; }
+  .get .box { background: var(--ink); color: #e8f0f2; border-radius: 14px; padding: 36px 36px 30px; display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: space-between; }
+  .get h2 { margin: 0 0 6px; font-size: 26px; color: #fff; }
+  .get p { margin: 0; color: #b4c6cb; font-size: 15px; max-width: 640px; }
+  footer { border-top: 1px solid var(--line); padding: 26px 0 40px; font-size: 14px; color: var(--muted); }
+  footer p { margin: 4px 0; }
+  @media (prefers-reduced-motion: reduce) { video { display: none; } .frame { display: none; } }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">WINDOWS 멀티패널 파일 탐색기</p>
+    <h1>ProjectPane <span>2.0</span></h1>
+    <p class="lede">이슈별로 흩어진 시뮬레이션·측정 자료를 프로젝트 하나에 모아 봅니다. 프로젝트마다 폴더와 패널·탭 배치를 기억해서, 탭 한 번이면 그 일로 돌아갑니다.</p>
+    <div class="actions">
+      <a class="button primary" href="https://github.com/swallow-kim/projectpane-public/releases/latest">Windows용 다운로드</a>
+      <a class="button ghost" href="https://github.com/swallow-kim/projectpane-public">GitHub에서 보기</a>
+    </div>
+    <p class="fine">무료 · MIT · Windows 10/11 x64 · 관리자 권한 없이 설치</p>
+    <div class="hero-shot"><img src="screen-light.png" width="2560" height="1440" alt="ProjectPane 2.0: 왼쪽에 이슈 폴더, 오른쪽 위에 NAS 측정 폴더, 오른쪽 아래에 시뮬레이션 폴더를 연 3패널 화면"></div>
+  </div>
+</header>
+
+<main>
+  <section class="feature">
+    <div class="wrap">
+      <div class="text">
+        <p class="step">프로젝트 탭</p>
+        <h2>이슈 하나에 프로젝트 하나. 바꾸면 배치가 그대로 돌아옵니다</h2>
+        <p>시뮬레이션은 E: 드라이브, 측정은 NAS, 보고서는 D:에 있어도 프로젝트 하나에 묶어 둡니다. 프로젝트마다 루트 폴더, 탭, 1~4패널 배치, 프리셋, 색을 따로 저장하고, 전환할 때 깜빡이지 않습니다.</p>
+      </div>
+      <div class="frame"><video src="switch.mp4" poster="switch.png" autoplay muted loop playsinline preload="metadata"></video></div>
+    </div>
+  </section>
+
+  <section class="feature">
+    <div class="wrap">
+      <div class="text">
+        <p class="step">파일 찾기 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></p>
+        <h2>색인 없이, 입력하는 대로 프로젝트 안에서 찾기</h2>
+        <p>백그라운드 색인은 없습니다. 찾을 때만 프로젝트 폴더를 훑고, <code>.git</code>, <code>node_modules</code> 같은 폴더는 건너뜁니다. Enter를 누르면 그 파일이 있는 폴더를 열고 파일을 골라 둡니다.</p>
+      </div>
+      <div class="frame"><video src="find.mp4" poster="find.png" autoplay muted loop playsinline preload="metadata"></video></div>
+    </div>
+  </section>
+
+  <section class="feature">
+    <div class="wrap">
+      <div class="text">
+        <p class="step">두 패널 비교 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></p>
+        <h2>NAS 원본과 내 사본, 뭐가 빠졌는지 바로 보기</h2>
+        <p>두 패널의 폴더를 이름으로 맞춰 보고 한쪽에만 있음, 더 최신, 크기 다름을 표시합니다. 다른 항목만 골라 반대편으로 복사하면 됩니다.</p>
+      </div>
+      <div class="frame"><video src="compare.mp4" poster="compare.png" autoplay muted loop playsinline preload="metadata"></video></div>
+    </div>
+  </section>
+
+  <section class="more">
+    <div class="wrap">
+      <h2>그 밖에</h2>
+      <div class="grid">
+        <div class="card"><h3>덮어쓰지 않는 파일 작업</h3><p>파일 탐색기와 복사·붙여넣기가 통합니다. 이름이 겹치면 건너뛰거나 다른 이름으로 복사하고, 긴 복사·삭제는 진행을 보며 취소할 수 있습니다.</p></div>
+        <div class="card"><h3>Windows 그대로</h3><p>Windows 파일 아이콘, Shift+우클릭 Windows 메뉴, 속성, 탐색기에서 끌어다 놓기, ZIP 압축·해제.</p></div>
+        <div class="card"><h3>라이트·다크·고대비</h3><p>시스템 테마를 따르고, 프로젝트마다 색을 골라 탭과 선택 표시에 씁니다. 한국어와 영어.</p></div>
+        <div class="card"><h3>업데이트는 내가 고를 때만</h3><p>하루 한 번 새 버전을 확인하고, 다운로드와 설치는 직접 고를 때만 합니다. 설치는 파일 작업이 끝나고 저장된 뒤에 합니다.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="get">
+    <div class="wrap">
+      <div class="box">
+        <div>
+          <h2>써 보기</h2>
+          <p>GitHub Releases에서 Windows x64 설치 파일을 받으세요. 현재 사용자에게만 설치되고(관리자 권한 불필요) WebView2 Runtime이 필요합니다. 설치 파일에 Authenticode 서명이 없어 처음 실행할 때 SmartScreen 경고가 뜰 수 있습니다.</p>
+        </div>
+        <a class="button primary" href="https://github.com/swallow-kim/projectpane-public/releases/latest">최신 버전 받기</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>ProjectPane은 MIT 라이선스입니다. 소스, 변경 내역, 사용 안내는 <a href="https://github.com/swallow-kim/projectpane-public">GitHub</a>에 있습니다.</p>
+    <p>이 페이지의 화면은 모두 합성 데이터로 찍었습니다. 실제 파일이나 경로가 아닙니다.</p>
+  </div>
+</footer>
+</body>
+</html>
