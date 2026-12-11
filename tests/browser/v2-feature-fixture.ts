@@ -15,8 +15,10 @@ export type FeatureOptions = {
   readonly folders?: Readonly<Record<string, FeatureFolder>>;
   /** What release_info answers; 'unavailable' leaves the command unknown, as in a build without it. */
   readonly release?: { readonly version: string; readonly releaseDate: string | null } | 'unavailable';
-  /** Leaves set_window_project and set_window_theme unknown too. */
+  /** Leaves set_window_project, set_window_theme, show_window_menu and the window plugin commands unknown too. */
   readonly windowCommands?: boolean;
+  /** Whether the window starts maximized; toggle_maximize flips it and sends tauri://resize, as Tauri does. */
+  readonly maximized?: boolean;
   readonly search?: {
     /** Matches revealed by each read of a running search. */
     readonly step?: number;
@@ -106,10 +108,20 @@ export async function installFeatures(page: Page, options: FeatureOptions = {}) 
     };
 
     const release = options.release ?? { version: '2.0.0', releaseDate: '2026-12-10' };
+    let maximized = options.maximized ?? false;
     internals.invoke = async (command, args) => {
       calls.push({ command, args: structuredClone(args ?? {}) });
       if (command === 'release_info' && release !== 'unavailable') return release;
-      if ((command === 'set_window_project' || command === 'set_window_theme') && options.windowCommands !== false) return null;
+      if ((command === 'set_window_project' || command === 'set_window_theme' || command === 'show_window_menu') && options.windowCommands !== false) return null;
+      if (command.startsWith('plugin:window|') && options.windowCommands !== false) {
+        if (command === 'plugin:window|is_maximized') return maximized;
+        if (command === 'plugin:window|toggle_maximize') {
+          maximized = !maximized;
+          // Tauri sends the resize after the window has changed.
+          setTimeout(() => (Reflect.get(window, 'p3Emit') as ((event: string, payload: unknown) => void) | undefined)?.('tauri://resize', { width: 1, height: 1 }), 10);
+        }
+        return null;
+      }
       if (command === 'start_name_search' || command === 'read_name_search' || command === 'cancel_name_search') {
         const request = args.request as { identity: SearchIdentity; root: string; query: string; exclude?: string[]; offset: number };
         if (command === 'cancel_name_search') { if (current && current.identity.generation === request.identity.generation) current.cancelled = true; return null; }

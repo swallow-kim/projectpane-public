@@ -46,3 +46,40 @@ export function bindWindowTheme(apply: (theme: Preferences['theme']) => unknown 
     void apply(next);
   });
 }
+
+// The custom title bar. The window has no native title bar (decorations: false), so the page
+// draws the window buttons and asks the window plugin to minimize, maximize, restore and close.
+// Close goes through the same close request as Alt+F4, so running jobs are still asked about.
+
+const MAIN = { label: 'main' } as const;
+
+export async function minimizeWindow(): Promise<void> {
+  try { await invoke<unknown>('plugin:window|minimize', MAIN); } catch { /* The window stays as it is. */ }
+}
+
+/** Maximizes the window, or restores it when it is maximized. */
+export async function toggleMaximizeWindow(): Promise<void> {
+  try { await invoke<unknown>('plugin:window|toggle_maximize', MAIN); } catch { /* The window stays as it is. */ }
+}
+
+/** Asks the window to close, as Alt+F4 does. */
+export async function closeWindow(): Promise<void> {
+  try { await invoke<unknown>('plugin:window|close', MAIN); } catch { /* The window stays open. */ }
+}
+
+/** Whether the window is maximized; null where that cannot be told. */
+export async function windowMaximized(): Promise<boolean | null> {
+  try { const answer = await invoke<unknown>('plugin:window|is_maximized', MAIN); return typeof answer === 'boolean' ? answer : null; }
+  catch { return null; }
+}
+
+/** Opens the Windows window menu at the pointer, or at a point of the page (CSS pixels) for the keyboard. */
+export async function showWindowMenu(at?: { readonly x: number; readonly y: number }): Promise<void> {
+  try { await invoke<unknown>('show_window_menu', { at: at ? { x: Math.max(0, Math.round(at.x)), y: Math.max(0, Math.round(at.y)) } : null }); }
+  catch { /* No menu opens. */ }
+}
+
+/** Starts moving the window with the pressed mouse button, as a press on a native title bar does. */
+export async function startWindowDrag(): Promise<void> {
+  try { await invoke<unknown>('plugin:window|start_dragging', MAIN); } catch { /* The window stays where it is. */ }
+}

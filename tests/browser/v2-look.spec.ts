@@ -236,7 +236,11 @@ for (const language of ['ko', 'en'] as const) for (const theme of ['light', 'dar
         const bar = document.querySelector('.top-bar')!, tools = [...document.querySelectorAll('.top-tools > *')].filter(shown);
         if (box(bar).height !== 40) found.push(`top bar is ${box(bar).height}px tall`);
         for (const tool of tools) if (!inside(box(tool), box(bar))) found.push(`top bar clips ${name(tool)}`);
-        separate([document.querySelector('.project-bar')!, ...tools], 'top bar');
+        // The window buttons of the custom title bar stay whole at the right end of the row.
+        const controls = document.querySelector('.window-controls');
+        if (controls && !inside(box(controls), box(bar))) found.push('top bar clips the window buttons');
+        if (controls && Math.abs(box(controls).right - box(bar).right) > 0.5) found.push('the window buttons are not at the right end');
+        separate([document.querySelector('.project-bar')!, ...tools, ...(controls ? [controls] : [])], 'top bar');
         for (const button of document.querySelectorAll('.top-tools button')) if (shown(button) && !button.closest('.jobs-panel') && (box(button).width < 24 || box(button).height < 24)) found.push(`${name(button)} is too small`);
         // The project tabs scroll sideways inside their own strip.
         const strip = document.querySelector('.project-tabs')!;

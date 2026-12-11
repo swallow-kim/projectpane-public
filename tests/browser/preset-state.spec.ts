@@ -15,7 +15,7 @@ async function createProject(page: Page, name: string, rootPath: string) {
 }
 const requests = (page: Page, command: string) => page.evaluate(command => Reflect.get(window, 'p3Calls')
   .filter((call: { command: string }) => call.command === command).map((call: { args: { request: unknown } }) => call.args.request), command);
-// The preset actions with the layout menu open, then the menu closed again.
+// The preset actions with the preset menu open, then the menu closed again.
 async function presetActions(page: Page, check: (restore: Locator, remove: Locator, save: Locator) => Promise<void>) {
   const menu = await openLayoutMenu(page);
   await check(presetItem(menu, '프리셋 복원'), presetItem(menu, '프리셋 삭제'), presetItem(menu, '현재 상태를 프리셋으로 저장'));

@@ -7,6 +7,20 @@ main[data-switching], main[data-switching] * { cursor: progress !important; }
 .top-bar { display: flex; flex: none; align-items: stretch; min-width: 0; height: var(--top-bar-h); padding: 0 var(--space-4) 0 var(--space-3); background: var(--chrome); border-bottom: 1px solid var(--line); }
 .top-tools { display: flex; flex: none; align-items: center; gap: var(--space-3); margin-left: var(--space-4); }
 
+/* The row is the window's title bar (no native one is drawn): the window buttons sit flush at its right end,
+   and at least a short empty stretch before the tools always drags the window. */
+.top-bar:has(> .window-controls) { padding-right: 0; }
+.top-bar:has(> .window-controls) > .top-tools { margin-left: var(--space-6); }
+.window-controls { display: flex; flex: none; align-self: stretch; margin-left: var(--space-4); }
+.window-button { display: grid; place-items: center; width: 46px; height: 100%; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); }
+.window-button:not(:disabled):hover { background: var(--caption-hover); }
+.window-button:not(:disabled):active { background: var(--caption-pressed); }
+.window-button--close:not(:disabled):hover { background: var(--caption-close); color: var(--caption-close-glyph); }
+.window-button--close:not(:disabled):active { background: var(--caption-close-pressed); color: var(--caption-close-glyph); }
+.window-button:focus-visible { outline-offset: -2px; }
+/* An inactive window dims its title bar, as Windows does; a pointer on a window button still shows it fully. */
+.top-bar[data-window-active=false] :is(.project-tabs, .project-add, .project-empty, .pane-map, .top-tools > button, .jobs-button, .window-button:not(:hover)) { opacity: var(--caption-inactive); }
+
 /* Pane map: five pictures of the layouts in one segmented control. */
 .pane-map { display: flex; align-items: stretch; height: var(--control-h); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface); overflow: hidden; }
 .pane-map button { display: grid; place-items: center; width: 30px; min-height: 0; padding: 0; border: 0; border-right: 1px solid var(--line-2); border-radius: 0; background: transparent; }
@@ -24,7 +38,7 @@ main[data-switching], main[data-switching] * { cursor: progress !important; }
 .pane-map-picture[data-layout="3right"] i:nth-child(3) { grid-area: 2 / 1; }
 .pane-map button[aria-pressed=true] .pane-map-picture i { border-color: var(--accent); background: var(--accent); }
 
-/* Text buttons of the top bar: the layout menu and the search button. */
+/* Text buttons of the top bar: the preset menu and the search button. */
 .tool-button { display: flex; align-items: center; gap: var(--space-3); height: var(--control-h); min-height: 0; padding: 0 10px; white-space: nowrap; }
 .tool-button[aria-expanded=true] { background: var(--hover); }
 .tool-button__chevron { color: var(--text-2); }
@@ -80,6 +94,8 @@ main[data-switching], main[data-switching] * { cursor: progress !important; }
 @media (forced-colors: active) {
   .pane-map button[aria-pressed=true] { forced-color-adjust: none; background: Highlight; }
   .pane-map button[aria-pressed=true] .pane-map-picture i { border-color: HighlightText; background: HighlightText; }
+  .window-button { forced-color-adjust: none; color: CanvasText; background: Canvas; }
+  .window-button:not(:disabled):is(:hover, :active) { color: HighlightText; }
 }
 
 /* Below the supported window width the top bar becomes two rows: project tabs, then the tools. */
@@ -87,4 +103,8 @@ main[data-switching], main[data-switching] * { cursor: progress !important; }
   .top-bar { flex-wrap: wrap; height: auto; }
   .project-bar { flex: 1 0 100%; height: var(--top-bar-h); }
   .top-tools { flex: 1; justify-content: flex-end; min-width: 0; height: var(--top-bar-h); margin-left: 0; }
+  /* The window buttons stay on the first row, after the project tabs; the tools take the whole second row. */
+  .top-bar:has(> .window-controls) > .project-bar { flex: 1 1 0; }
+  .top-bar:has(> .window-controls) > .window-controls { order: 1; height: var(--top-bar-h); }
+  .top-bar:has(> .window-controls) > .top-tools { order: 2; flex: 1 0 100%; margin-left: 0; padding-right: var(--space-4); }
 }

@@ -28,6 +28,7 @@
     "allow-release-info",
     "allow-set-window-project",
     "allow-set-window-theme",
+    "allow-show-window-menu",
     "allow-start-name-search",
     "allow-read-name-search",
     "allow-cancel-name-search",
@@ -82,6 +83,12 @@
     "allow-forget-operation",
     "allow-operation-close-choice",
     "core:event:allow-listen",
-    "core:event:allow-unlisten"
+    "core:event:allow-unlisten",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging"
   ]
 }

@@ -81,9 +81,11 @@ export function ProjectTabs({ onAction, ...props }: ProjectToolbarProps & { read
     disabled: projectId === props.selectedId ? !projectActionAllowed(props, action) : !writable || !canSelect || props.capabilities?.[action] === false,
     run: () => tabAction(projectId, action),
   }));
-  return <div className="project-bar" onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') clearDrag(); }}>
-    <div className="project-tabs" role="tablist" aria-label={t("프로젝트", "Projects")} ref={tabs} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(null); }}>
-      {props.projects.length === 0 && <span className="project-empty">{t("프로젝트 없음", "No projects")}</span>}
+  // Empty parts of the bar and of the tab strip drag the window (the row is its title bar); the tabs themselves do not.
+  const dragRegion = desktop ? { 'data-tauri-drag-region': '' } : {};
+  return <div className="project-bar" {...dragRegion} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') clearDrag(); }}>
+    <div className="project-tabs" role="tablist" aria-label={t("프로젝트", "Projects")} ref={tabs} {...dragRegion} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(null); }}>
+      {props.projects.length === 0 && <span className="project-empty" {...dragRegion}>{t("프로젝트 없음", "No projects")}</span>}
       {props.projects.map((project, index) => { const kind = getRootKind(project.rootPath); return <button type="button" role="tab" key={project.id}
         data-project-id={project.id} aria-selected={project.id === selected?.id} aria-controls="project-workspace"
         tabIndex={project.id === focusId ? 0 : -1} title={`${project.name}

@@ -6,7 +6,7 @@ const readJson = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url
 const config = readJson('../src-tauri/tauri.conf.json');
 const p2Commands = [
   'list_archive_tools', 'launch_archive_tool', 'startup_config', 'start_listing', 'read_listing', 'cancel_listing',
-  'set_listing_view', 'sync_listing', 'locate_entry', 'find_entry', 'activate_entry', 'release_info', 'set_window_project', 'set_window_theme', 'start_name_search', 'read_name_search', 'cancel_name_search', 'export_to_explorer', 'import_from_explorer', 'mark_cut_clipboard', 'clipboard_sequence', 'clipboard_state',
+  'set_listing_view', 'sync_listing', 'locate_entry', 'find_entry', 'activate_entry', 'release_info', 'set_window_project', 'set_window_theme', 'show_window_menu', 'start_name_search', 'read_name_search', 'cancel_name_search', 'export_to_explorer', 'import_from_explorer', 'mark_cut_clipboard', 'clipboard_sequence', 'clipboard_state',
   'list_static_verbs', 'run_static_verb', 'warm_shell_menu', 'prepare_shell_menu', 'file_icons',
 ];
 const projectCommands = [
@@ -21,6 +21,9 @@ const updateCommands = ['update_status', 'check_update', 'download_update', 'can
 const rootCommands = ['classify_project_roots'];
 const appCommands = [...p2Commands, ...projectCommands, ...rootCommands, ...operationCommands, ...copyCommands, ...updateCommands, 'poll_watch'].sort();
 const eventPermissions = ['core:event:allow-listen', 'core:event:allow-unlisten'];
+// The custom title bar: its window buttons, and dragging or double-clicking the bar (data-tauri-drag-region).
+const windowPermissions = ['core:window:allow-minimize', 'core:window:allow-toggle-maximize', 'core:window:allow-internal-toggle-maximize',
+  'core:window:allow-is-maximized', 'core:window:allow-close', 'core:window:allow-start-dragging'];
 
 test('updater accepts version-bound signatures and a fixed public HTTPS feed only', () => {
   const updater = config.plugins.updater;
@@ -130,6 +133,7 @@ test('only the local main window receives the explicit application permissions',
   assert.deepEqual([...capability.permissions].sort(), [
     ...appCommands.map((name) => `allow-${name.replaceAll('_', '-')}`),
     ...eventPermissions,
+    ...windowPermissions,
   ].sort());
   assert.equal(config.app.security.capabilities, undefined);
 });
@@ -152,6 +156,12 @@ test('packaged CSP allows only local scripts and IPC connections', () => {
 
 test('Windows accepts native file drops through the guarded copy preview', () => {
   assert.equal(config.app.windows[0].dragDropEnabled, true);
+});
+
+test('the main window draws its own title bar and keeps the native shadow and resize borders', () => {
+  assert.equal(config.app.windows[0].decorations, false);
+  assert.equal(config.app.windows[0].shadow, true);
+  assert.equal(config.app.windows[0].resizable, undefined);
 });
 
 test('custom command permissions are generated through AppManifest', () => {
@@ -204,5 +214,5 @@ test('broad core, event emission, filesystem and opener permissions remain unava
     assert.equal(typeof permission, 'string');
     assert.doesNotMatch(permission, /(?:default|\*|^(?:fs|opener|shell):)/);
   }
-  assert.deepEqual(capability.permissions.filter((permission) => permission.startsWith('core:')).sort(), eventPermissions);
+  assert.deepEqual(capability.permissions.filter((permission) => permission.startsWith('core:')).sort(), [...eventPermissions, ...windowPermissions].sort());
 });

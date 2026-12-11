@@ -21,6 +21,7 @@ mod update_package_tests;
 mod update_policy;
 mod updates;
 mod watch;
+mod window_menu;
 
 use projectpane_core::{domain::StartupConfig, persistence::EventKind, services::Broker};
 use runtime::DesktopState;
@@ -57,6 +58,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::release_info,
             commands::set_window_project,
             commands::set_window_theme,
+            commands::show_window_menu,
             commands::start_name_search,
             commands::read_name_search,
             commands::cancel_name_search,

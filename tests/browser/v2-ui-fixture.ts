@@ -65,11 +65,11 @@ const LAYOUT_MENU: Record<string, RegExp> = {
   '프리셋 복원': either('프리셋 복원', 'Restore preset'), 'Restore preset': either('프리셋 복원', 'Restore preset'),
   '프리셋 삭제': either('프리셋 삭제', 'Delete preset'), 'Delete preset': either('프리셋 삭제', 'Delete preset'),
 };
-export const layoutMenuButton = (page: Page) => page.getByRole('button', { name: either('배치', 'Layout') });
-/** The layout menu's item for a preset action, with the menu open. */
+export const layoutMenuButton = (page: Page) => page.getByRole('button', { name: either('프리셋', 'Preset') });
+/** The preset menu's item for a preset action, with the menu open. */
 export async function openLayoutMenu(page: Page) {
   await layoutMenuButton(page).click();
-  const menu = page.getByRole('menu', { name: either('배치', 'Layout') });
+  const menu = page.getByRole('menu', { name: either('프리셋', 'Preset') });
   await expect(menu).toBeVisible();
   return menu;
 }
@@ -77,7 +77,7 @@ export const presetItem = (menu: Locator, action: string) => menu.getByRole('men
 /**
  * Starts a project action by the name its dialog has: creating from the [+]
  * button, editing, duplicating and removing from the selected tab's menu, and
- * the preset actions from the layout menu.
+ * the preset actions from the preset menu.
  */
 export async function projectAction(page: Page, name: string) {
   if (name === '새 프로젝트' || name === 'New project') { await page.getByRole('button', { name, exact: true }).click(); return; }

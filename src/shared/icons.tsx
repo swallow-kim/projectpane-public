@@ -21,6 +21,7 @@ import copySvg from '@fluentui/svg-icons/icons/copy_16_regular.svg?raw';
 import cutSvg from '@fluentui/svg-icons/icons/cut_16_regular.svg?raw';
 import deleteSvg from '@fluentui/svg-icons/icons/delete_16_regular.svg?raw';
 import dismissSmallSvg from '@fluentui/svg-icons/icons/dismiss_12_regular.svg?raw';
+import dismissSvg from '@fluentui/svg-icons/icons/dismiss_16_regular.svg?raw';
 import documentSvg from '@fluentui/svg-icons/icons/document_16_regular.svg?raw';
 import documentQuestionSvg from '@fluentui/svg-icons/icons/document_question_mark_16_regular.svg?raw';
 import filterSvg from '@fluentui/svg-icons/icons/filter_16_regular.svg?raw';
@@ -32,6 +33,9 @@ import lockClosedSmallSvg from '@fluentui/svg-icons/icons/lock_closed_12_regular
 import moreHorizontalSvg from '@fluentui/svg-icons/icons/more_horizontal_16_regular.svg?raw';
 import renameSvg from '@fluentui/svg-icons/icons/rename_16_regular.svg?raw';
 import searchSvg from '@fluentui/svg-icons/icons/search_16_regular.svg?raw';
+import squareSvg from '@fluentui/svg-icons/icons/square_16_regular.svg?raw';
+import squareMultipleSvg from '@fluentui/svg-icons/icons/square_multiple_16_regular.svg?raw';
+import subtractSvg from '@fluentui/svg-icons/icons/subtract_16_regular.svg?raw';
 import starSvg from '@fluentui/svg-icons/icons/star_16_regular.svg?raw';
 import starFilledSvg from '@fluentui/svg-icons/icons/star_16_filled.svg?raw';
 import starListSvg from '@fluentui/svg-icons/icons/star_line_horizontal_3_16_regular.svg?raw';
@@ -84,3 +88,8 @@ export const CompareOnlyIcon = icon(addCircleSmallSvg);
 export const CompareNewerIcon = icon(arrowCircleUpSmallSvg);
 export const CompareSizeIcon = icon(arrowBidirectionalSmallSvg);
 export const CompareKindIcon = icon(circleHalfSmallSvg);
+// The window buttons of the title bar.
+export const MinimizeWindowIcon = icon(subtractSvg);
+export const MaximizeWindowIcon = icon(squareSvg);
+export const RestoreWindowIcon = icon(squareMultipleSvg);
+export const CloseWindowIcon = icon(dismissSvg);

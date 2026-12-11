@@ -42,6 +42,7 @@ import { releaseInfo, releaseText, setWindowProject, type ReleaseInfo } from '..
 import { UpdateControl, type UpdateSummary } from '../features/updates/UpdateControl';
 import { MenuButton } from './MenuButton';
 import { JobsButton } from './JobsButton';
+import { DRAG_REGION, titleBarContextMenu, useWindowActive, WindowControls } from './WindowControls';
 import { HelpDialog } from './HelpDialog';
 import { StatusBar, type StatusNotice } from './StatusBar';
 import { applyAccent } from '../shared/theme';
@@ -119,6 +120,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const stopCompare = useCallback(() => { compareRunner.current?.dispose(); compareRunner.current = null; setCompare(null); }, []);
   useEffect(() => () => compareRunner.current?.dispose(), []);
   const [release, setRelease] = useState<ReleaseInfo | null>(null);
+  const windowActive = useWindowActive();
   const composing = useRef(false);
   const [layout, setLayout] = useState<LayoutCount>(4);
   const [columns, setColumns] = useState(50);
@@ -438,10 +440,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {projectsShown && projectAction && <ProjectActionDialog key={`${projectAction}-${project?.id ?? ''}`} {...projects.toolbar} action={projectAction} close={() => setProjectAction(null)} />}
     {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing}
       open={showUpdate} close={closeUpdate} onSummary={setUpdate} />}
-    {/* One row: project tabs on the left; the pane map, layout presets, search, jobs and the rest on the right. */}
-    <header className="top-bar app-header"><h1 className="sr-only">ProjectPane</h1>
-      {projectsShown ? <ProjectTabs {...projects.toolbar} onAction={setProjectAction} /> : <div className="project-bar" />}
-      <div className="top-tools">
+    {/* One row, which is also the window's title bar: project tabs on the left; the pane map, layout presets, search,
+        jobs and the rest on the right, then the window buttons. Its empty parts drag the window. */}
+    <header className="top-bar app-header" data-window-active={windowActive} {...(desktop ? DRAG_REGION : {})} onContextMenu={desktop ? titleBarContextMenu : undefined}>
+      <h1 className="sr-only">ProjectPane</h1>
+      {projectsShown ? <ProjectTabs {...projects.toolbar} onAction={setProjectAction} /> : <div className="project-bar" {...(desktop ? DRAG_REGION : {})} />}
+      <div className="top-tools" {...(desktop ? DRAG_REGION : {})}>
         <div inert={projects.busy} className="pane-map layout-toolbar" role="group" aria-label={t("패널 분할", "Pane layout")}>
           {PANE_MAP.map(choice => { const label = choice.layout === 3 ? (choice.side === 'left' ? t("3패널 (긴 패널 왼쪽)", "3 panes (tall left)") : t("3패널 (긴 패널 오른쪽)", "3 panes (tall right)"))
             : t('{count}패널', choice.layout === 1 ? '{count} pane' : '{count} panes', { count: choice.layout });
@@ -450,7 +454,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
               {/* A picture of the layout itself, so the control needs no text at any width. */}
               <span className="pane-map-picture" data-layout={`${choice.layout}${choice.side ?? ''}`} aria-hidden="true">{Array.from({ length: choice.cells }, (_, index) => <i key={index} />)}</span></button>; })}
         </div>
-        {projectsShown && <MenuButton className="tool-button" label={t("배치", "Layout")} title={t("배치 · 프리셋 저장, 복원, 삭제", "Layout · Save, restore or delete the preset")} items={presetItems}>{t("배치", "Layout")}<ChevronDownIcon className="tool-button__chevron" /></MenuButton>}
+        {projectsShown && <MenuButton className="tool-button" label={t("프리셋", "Preset")} title={t("프리셋 · 저장, 복원, 삭제", "Preset · Save, restore or delete")} items={presetItems}>{t("프리셋", "Preset")}<ChevronDownIcon className="tool-button__chevron" /></MenuButton>}
         <button type="button" className="tool-button find-button" disabled={!projects.ready || shownBusy || closing} aria-label={`${findLabel} · Ctrl+Shift+P`} aria-keyshortcuts="Control+Shift+P"
           title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={() => openPalette()}>
           <SearchIcon /><span className="find-button__label">{findLabel}</span><kbd>Ctrl+Shift+P</kbd></button>
@@ -461,6 +465,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
         <MenuButton className="icon-button more-button" label={t("더 보기", "More")} title={update.available ? t("더 보기 · 새 업데이트가 있습니다", "More · An update is available") : t("더 보기", "More")} items={moreItems} align="end">
           <MoreIcon />{update.available && <span className="attention-dot" aria-hidden="true" />}</MenuButton>
       </div>
+      {desktop && <WindowControls />}
     </header>
     {fileAction && (fileAction.kind === 'recycle' || fileAction.kind === 'delete'
       ? <DeleteDialog draft={fileAction} mode={fileAction.kind === 'recycle' ? 'recycle' : 'permanent'} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => transfer.submitted(fileAction)} />

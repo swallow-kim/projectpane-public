@@ -1,5 +1,13 @@
 # 변경 내역
 
+## 2.0.1 — unreleased
+
+### Changed
+
+- The top row is now the window's title bar: Windows no longer draws its own title bar above it, so the panes gain one row. Minimize, Maximize/Restore and Close buttons (46px, as in Windows; Close turns red on hover) sit at the right end of the row and can be reached with Tab. Drag an empty part of the row to move the window (Aero Snap and Win+arrow keys keep working), double-click it to maximize or restore, and right-click it or press Alt+Space for the Windows window menu. The window keeps its native resize borders, shadow and, on Windows 11, rounded corners. The row dims slightly while the window is inactive. While a dialog such as Settings is open, the bar still moves, maximizes, minimizes and closes the window. Project tabs are selected and reordered as before. The window title is still set for the taskbar and Alt+Tab. Windows 11 snap layouts on hovering the maximize button are not offered.
+- The "Layout" menu of the top row is renamed "Preset" (Korean: "배치" → "프리셋"); its items are still Save preset, Restore preset and Delete preset.
+- The file list no longer draws a frame around itself when it has keyboard focus; the active pane's border and the focused item's ring show focus.
+
 ## 2.0.0 — 2026-12-11
 
 A new look, three-pane layouts, file name search inside a project and a side-by-side folder comparison. Projects are saved in a new format (version 2) that 1.x cannot read; see the upgrade notes before you install.

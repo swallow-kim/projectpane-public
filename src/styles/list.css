@@ -23,7 +23,9 @@
 
 /* Rows. The list draws only the rows in view, each var(--row-h) tall (ROW_HEIGHT in fixed-list.ts). */
 .file-list { flex: 1; min-height: 90px; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; contain: strict; }
-.file-list:focus-visible { outline-offset: -2px; }
+/* No frame around the list itself: the active pane's border and the focused row's ring show focus,
+   and a frame drew over hovered and selected rows. */
+.file-list:focus-visible { outline: none; }
 .marquee-content { position: relative; min-height: 100%; }
 .file-row { position: absolute; inset: 0 12px auto 0; align-items: center; overflow: hidden; border-radius: 3px; user-select: none; }
 .file-row[draggable=true] { cursor: grab; }

@@ -73,6 +73,22 @@ pub async fn set_window_theme(
         .map_err(|_| Fault::new(projectpane_core::domain::FaultCode::IoError))
 }
 
+/// Opens the window menu (Restore, Move, Size, Minimize, Maximize, Close) for the
+/// custom title bar: at the pointer, or at a point of the page for Alt+Space.
+#[tauri::command]
+pub async fn show_window_menu(
+    window: tauri::WebviewWindow,
+    at: Option<super::window_menu::MenuPoint>,
+) -> Result<(), Fault> {
+    if window.label() != "main" || at.is_some_and(|point| !super::window_menu::valid_point(point)) {
+        return Err(Fault::new(
+            projectpane_core::domain::FaultCode::InvalidRequest,
+        ));
+    }
+    super::window_menu::show(&window, at)
+        .map_err(|_| Fault::new(projectpane_core::domain::FaultCode::IoError))
+}
+
 #[tauri::command]
 pub async fn start_listing(
     broker: tauri::State<'_, Broker>,

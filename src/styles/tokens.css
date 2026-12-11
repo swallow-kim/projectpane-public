@@ -55,6 +55,14 @@
   --backdrop: rgb(0 0 0 / 32%);
   --shadow-menu: 0 4px 16px rgb(0 0 0 / 14%), 0 0 1px rgb(0 0 0 / 24%);
   --shadow-dialog: 0 12px 40px rgb(0 0 0 / 22%), 0 0 1px rgb(0 0 0 / 28%);
+  /* Window buttons of the title bar, as Windows 11 draws them. Close is red in both themes. */
+  --caption-hover: rgb(0 0 0 / 6%);
+  --caption-pressed: rgb(0 0 0 / 10%);
+  --caption-close: #C42B1C;
+  --caption-close-pressed: #B3271A;
+  --caption-close-glyph: #FFFFFF;
+  /* How much of the title bar's text and icons stays when the window is not the active one. */
+  --caption-inactive: .55;
 
   /* Project colors, light. */
   --c-teal: #0D7767; --c-teal-ink: #075C4F;
@@ -95,6 +103,9 @@
   --backdrop: rgb(0 0 0 / 50%);
   --shadow-menu: 0 4px 16px rgb(0 0 0 / 45%), 0 0 1px rgb(0 0 0 / 60%);
   --shadow-dialog: 0 12px 40px rgb(0 0 0 / 55%), 0 0 1px rgb(0 0 0 / 70%);
+  --caption-hover: rgb(255 255 255 / 6%);
+  --caption-pressed: rgb(255 255 255 / 4%);
+  --caption-inactive: .5;
 
   /* Project colors, dark. */
   --c-teal: #4FCBB6; --c-teal-ink: #8BE3D3;
@@ -152,6 +163,12 @@
     --accent-soft: Canvas;
     --accent-sel: Highlight;
     --focus: Highlight;
+    --caption-hover: Highlight;
+    --caption-pressed: Highlight;
+    --caption-close: Highlight;
+    --caption-close-pressed: Highlight;
+    --caption-close-glyph: HighlightText;
+    --caption-inactive: 1;
   }
 }
 

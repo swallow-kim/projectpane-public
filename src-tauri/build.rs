@@ -39,6 +39,7 @@ fn main() {
             "release_info",
             "set_window_project",
             "set_window_theme",
+            "show_window_menu",
             "start_name_search",
             "read_name_search",
             "cancel_name_search",
