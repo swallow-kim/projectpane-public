@@ -1,5 +1,11 @@
 # 변경 내역
 
+## 2.0.1 — unreleased
+
+### Changed
+
+- Choose the project color while creating a project. The new project dialog ([+] at the end of the project tabs) shows the same nine choices as Edit project: eight colors and the Windows accent color, which stays the default. The chosen color is saved with the project in the same write as the project itself, so its tab and the active pane use it from the start. Edit project still changes it later, and Duplicate keeps the original's color.
+
 ## 2.0.0 — 2026-12-11
 
 A new look, three-pane layouts, file name search inside a project and a side-by-side folder comparison. Projects are saved in a new format (version 2) that 1.x cannot read; see the upgrade notes before you install.

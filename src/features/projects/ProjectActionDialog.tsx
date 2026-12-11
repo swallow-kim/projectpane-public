@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { PROJECT_COLORS, type ProjectColor } from '../../shared/projects';
 import { accentName } from '../../shared/theme';
 import { useModal } from '../../shared/use-modal';
-import { projectActionAllowed, projectActionText, projectColorText, selectedProject, type ProjectAction, type ProjectCreation, type ProjectToolbarProps } from './project-actions';
+import { projectActionAllowed, projectActionText, projectColorText, projectDraft, selectedProject, type ProjectAction, type ProjectCreation, type ProjectToolbarProps } from './project-actions';
 
 /** Confirms one project action: a form for creating, editing and duplicating, a plain confirmation for the rest. */
 export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarProps & { readonly action: ProjectAction; readonly close: () => void }) {
@@ -18,6 +18,8 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
   const enabled = projectActionAllowed(props, action);
   const [name, setName] = useState(action === 'create' ? '' : action === 'duplicate' ? t('{name} 복사본', '{name} copy', { name: selected?.name ?? '' }) : selected?.name ?? '');
   const [rootPath, setRootPath] = useState(action === 'edit' ? selected?.rootPath ?? '' : '');
+  // A new project's color is only held here until it is created; null follows the Windows accent color.
+  const [color, setColor] = useState<ProjectColor | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
   const cancel = useRef<HTMLButtonElement | null>(null);
   const composing = useRef(false);
@@ -37,7 +39,7 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
   };
   const submit = () => {
     if (!enabled || !valid || composing.current || settling.current) return;
-    const draft: ProjectCreation = { name: name.trim(), rootPath: rootPath.trim() };
+    const draft: ProjectCreation = projectDraft(action, name, rootPath, color);
     switch (action) {
       case 'create': props.onCreate(draft); break;
       case 'edit': if (selected) props.onEdit(selected.id, draft); break;
@@ -70,8 +72,11 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
             placeholder={t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
         </label>}
       </div>}
+      {action === 'create' && <ColorChoices name={`${id}-color`} shown={color} disabled={!enabled} pick={setColor}
+        hint={t("새 프로젝트의 색이 탭, 활성 패널, 선택한 항목에 쓰입니다.", "The new project’s color marks its tab, the active pane and selected items.")} />}
       {action === 'edit' && selected && props.onSetColor && <ColorSwatches name={`${id}-color`} color={accentName(selected.color) === 'windows' ? null : accentName(selected.color) as ProjectColor}
-        busy={Boolean(props.saving)} disabled={Boolean(props.readOnly)} change={color => props.onSetColor?.(selected.id, color)} />}
+        busy={Boolean(props.saving)} disabled={Boolean(props.readOnly)} change={color => props.onSetColor?.(selected.id, color)}
+        hint={t("선택한 프로젝트의 색이 탭, 활성 패널, 선택한 항목에 쓰입니다.", "The selected project’s color marks its tab, the active pane and selected items.")} />}
       <div className="operation-dialog__actions">
         <button type="submit" className="primary" disabled={!enabled || !valid}>{actions[action].submit}</button>
         <button type="button" ref={cancel} onClick={close}>{t("취소", "Cancel")}</button>
@@ -81,13 +86,13 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
 }
 
 /**
- * Nine choices as one radio group: the eight project colors and the Windows
- * accent color. A choice is saved at once, so the window shows it while the
- * dialog is still open; one made during a save is sent when that save ends.
+ * The project color while editing: a choice is saved at once, so the window
+ * shows it while the dialog is still open; one made during a save is sent when
+ * that save ends.
  */
-function ColorSwatches({ name, color, busy, disabled, change }: {
+function ColorSwatches({ name, color, busy, disabled, change, hint }: {
   readonly name: string; readonly color: ProjectColor | null; readonly busy: boolean; readonly disabled: boolean;
-  readonly change: (color: ProjectColor | null) => void;
+  readonly change: (color: ProjectColor | null) => void; readonly hint: string;
 }) {
   const [wanted, setWanted] = useState<ProjectColor | null | undefined>(undefined);
   const sent = useRef<ProjectColor | null | undefined>(undefined);
@@ -100,15 +105,25 @@ function ColorSwatches({ name, color, busy, disabled, change }: {
     sent.current = wanted;
     latestChange.current(wanted);
   }, [wanted, busy, color]);
-  const shown = wanted === undefined ? color : wanted;
+  return <ColorChoices name={name} shown={wanted === undefined ? color : wanted} disabled={disabled} pick={setWanted} hint={hint} />;
+}
+
+/**
+ * Nine choices as one radio group: the eight project colors and the Windows
+ * accent color (null). Creating keeps the choice for the create request.
+ */
+function ColorChoices({ name, shown, disabled, pick, hint }: {
+  readonly name: string; readonly shown: ProjectColor | null; readonly disabled: boolean;
+  readonly pick: (color: ProjectColor | null) => void; readonly hint: string;
+}) {
   return <fieldset className="color-swatches">
     <legend>{t("프로젝트 색", "Project color")}</legend>
     <div role="radiogroup" aria-label={t("프로젝트 색", "Project color")}>
       {([...PROJECT_COLORS, null] as const).map(choice => <label key={choice ?? 'windows'} className="color-swatch" data-project-color={choice ?? 'windows'} title={projectColorText(choice)}>
-        <input type="radio" name={name} aria-label={projectColorText(choice)} checked={shown === choice} disabled={disabled} onChange={() => setWanted(choice)} />
+        <input type="radio" name={name} aria-label={projectColorText(choice)} checked={shown === choice} disabled={disabled} onChange={() => pick(choice)} />
         <span className="color-swatch__dot" aria-hidden="true" />
       </label>)}
     </div>
-    <p>{t("선택한 프로젝트의 색이 탭, 활성 패널, 선택한 항목에 쓰입니다.", "The selected project’s color marks its tab, the active pane and selected items.")}</p>
+    <p>{hint}</p>
   </fieldset>;
 }
