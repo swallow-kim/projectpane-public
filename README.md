@@ -6,7 +6,7 @@ A lightweight multi-pane, multi-tab file explorer for Windows, organised by proj
 
 ![ProjectPane 2.0 with three panes and a violet project](docs/images/main-light.png)
 
-The current version is **2.0.0**. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
+The current version is **2.0.1**. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
 
 ## Why ProjectPane
 
@@ -100,6 +100,6 @@ This [public source repository](https://github.com/swallow-kim/projectpane-publi
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - Release validation records: [1.11.0](docs/release-1.11.0-validation.md), [1.10.0](docs/release-1.10.0-validation.md), [1.9.0](docs/release-1.9.0-validation.md) and earlier in `docs/`
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-2.0.0.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-2.0.1.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons (Fluent UI System Icons, MIT), SDKs and installer tools retain their respective licenses.

@@ -6,7 +6,7 @@
 
 ![패널 3개와 보라색 프로젝트가 열린 ProjectPane 2.0](docs/images/main-light.png)
 
-현재 버전은 **2.0.0**입니다. 바뀐 점은 [변경 내역](CHANGELOG.md), 모든 화면 요소의 설명은 [사용·복구 안내](docs/user-guide.md)를 참고하세요.
+현재 버전은 **2.0.1**입니다. 바뀐 점은 [변경 내역](CHANGELOG.md), 모든 화면 요소의 설명은 [사용·복구 안내](docs/user-guide.md)를 참고하세요.
 
 ## 주요 기능
 
@@ -100,6 +100,6 @@ Windows 산출 경로는 `src-tauri/target/release/bundle/nsis/`입니다. 빌�
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
 - 배포 검증 기록: [1.11.0](docs/release-1.11.0-validation.md), [1.10.0](docs/release-1.10.0-validation.md), [1.9.0](docs/release-1.9.0-validation.md) 및 `docs/`의 이전 기록
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
-- [의존성 목록](docs/dependency-licenses-2.0.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
+- [의존성 목록](docs/dependency-licenses-2.0.1.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
 ProjectPane 소유 코드·문서는 MIT입니다. 제3자 코드·아이콘(Fluent UI System Icons, MIT)·SDK·설치 도구에는 각각의 원래 조건이 적용됩니다.

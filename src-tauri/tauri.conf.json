@@ -39,7 +39,7 @@
     "resources": {
       "../LICENSE": "licenses/LICENSE",
       "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
-      "../docs/dependency-licenses-2.0.0.md": "licenses/docs/dependency-licenses-2.0.0.md",
+      "../docs/dependency-licenses-2.0.1.md": "licenses/docs/dependency-licenses-2.0.1.md",
       "../docs/third-party-license-texts.md": "licenses/docs/third-party-license-texts.md",
       "../docs/fluent-icons-license.txt": "licenses/docs/fluent-icons-license.txt",
       "../docs/licenses/": "licenses/docs/licenses/",
