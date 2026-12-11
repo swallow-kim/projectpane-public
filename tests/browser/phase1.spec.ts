@@ -194,6 +194,15 @@ test('reopened unavailable folders keep a repairable address and palette shortcu
   await search(page, '명령'); await page.keyboard.press('Escape'); await expect(address).toBeFocused();
 });
 
+test('a tab closed right after typing a filter is reopened with that filter', async ({ page }) => {
+  await paletteFixture(page);
+  // No wait between typing and closing: the filter is still inside its typing delay.
+  await pane(page).getByRole('searchbox').fill('파일');
+  await page.keyboard.press('Control+w'); await expect(pane(page).getByRole('tab')).toHaveCount(1);
+  await page.keyboard.press('Control+Shift+t'); await expect(pane(page).getByRole('tab')).toHaveCount(2);
+  await expect(pane(page).getByRole('searchbox')).toHaveValue('파일');
+});
+
 test('protected tabs cannot close, restored tabs retain view but not selection, and project switch clears history', async ({ page }) => {
   await paletteFixture(page);
   const address = pane(page).getByRole('textbox', { name: '패널 1 주소' });

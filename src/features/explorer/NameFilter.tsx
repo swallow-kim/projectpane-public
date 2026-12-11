@@ -4,7 +4,7 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type
 import type { TabView } from './navigation';
 import { usePreference } from '../../shared/preferences';
 
-export type NameFilterHandle = { typeFilter: (key: string) => boolean; eraseFilter: () => boolean };
+export type NameFilterHandle = { typeFilter: (key: string) => boolean; eraseFilter: () => boolean; flushFilter: () => void };
 
 /**
  * The pane's name filter. It is drawn as an icon until it is focused or holds
@@ -47,6 +47,10 @@ export function NameFilter({ pane, view, disabled, change, ref, returnToList }: 
     setFilter(key); commitFilter(key);
     input.current.focus({ preventScroll: true });
     return true;
+  },
+  // Typed text still waiting for its delay is applied now, so a tab closed right after typing keeps it.
+  flushFilter() {
+    if (timer.current !== null && !composing.current) commitFilter(filter, true);
   },
   eraseFilter() {
     if (disabled || composing.current || !input.current || !filter) return false;

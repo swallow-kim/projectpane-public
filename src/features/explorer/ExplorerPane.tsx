@@ -156,6 +156,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
   const composition = useRef(false);
   const address = useRef<HTMLInputElement>(null);
   const nameFilter = useRef<NameFilterHandle>(null);
+  // The filter belongs to the shown tab; apply text still on its way before that tab is remembered as closed.
+  const closeTab = (id: string) => { if (id === tab.id) nameFilter.current?.flushFilter(); nav.close(id); };
   const content = useRef<HTMLDivElement>(null);
   const [tabFocusRequest, setTabFocusRequest] = useState(0);
   const fulfilledFocusRequest = useRef(0);
@@ -261,7 +263,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
         case 'new-tab': nav.add(); requestAnimationFrame(focusAddress); break;
         case 'close-tab':
           if (tab.protected) { setTabNotice(["닫기 보호된 탭입니다. 자물쇠 버튼으로 보호를 해제하세요.", "This tab is protected from closing. Use the lock button to unlock it."]); break; }
-          nav.close(tab.id); requestAnimationFrame(focusAddress); break;
+          closeTab(tab.id); requestAnimationFrame(focusAddress); break;
         case 'reopen-tab': nav.reopen(); requestAnimationFrame(focusAddress); break;
         case 'palette': case 'find-files': case 'compare': return false;
         case 'back': nav.travel(-1); break;
@@ -416,7 +418,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     onCompositionEndCapture={() => { composition.current = false; setComposing(false); }}>
     {/* Two rows above the list: the tabs, then navigation, address, refresh and filter. */}
     <div className="pane-header"><TabBar pane={pane} state={nav.state} composing={() => composition.current} select={nav.select}
-      add={() => { nav.add(); requestAnimationFrame(focusAddress); }} close={id => { nav.close(id); if (id === tab.id) requestAnimationFrame(focusAddress); }}
+      add={() => { nav.add(); requestAnimationFrame(focusAddress); }} close={id => { closeTab(id); if (id === tab.id) requestAnimationFrame(focusAddress); }}
       reopen={() => { nav.reopen(); requestAnimationFrame(focusAddress); }} protect={() => { setTabNotice(null); nav.protect(); }}
       move={direction => nav.setState(value => moveTab(value, value.activeId, direction))} />
       <div className="pane-bar"><form className="navigation-toolbar" onSubmit={event => {
