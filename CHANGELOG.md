@@ -1,9 +1,10 @@
 # 변경 내역
 
-## 2.0.1 — unreleased
+## 2.0.1 — 2026-12-11
 
 ### Changed
 
+- Choose the project color while creating a project. The new project dialog ([+] at the end of the project tabs) shows the same nine choices as Edit project: eight colors and the Windows accent color, which stays the default. The chosen color is saved with the project in the same write as the project itself, so its tab and the active pane use it from the start. Edit project still changes it later, and Duplicate keeps the original's color.
 - The top row is now the window's title bar: Windows no longer draws its own title bar above it, so the panes gain one row. Minimize, Maximize/Restore and Close buttons (46px, as in Windows; Close turns red on hover) sit at the right end of the row and can be reached with Tab. Drag an empty part of the row to move the window (Aero Snap and Win+arrow keys keep working), double-click it to maximize or restore, and right-click it or press Alt+Space for the Windows window menu. The window keeps its native resize borders, shadow and, on Windows 11, rounded corners. The row dims slightly while the window is inactive. While a dialog such as Settings is open, the bar still moves, maximizes, minimizes and closes the window. Project tabs are selected and reordered as before. The window title is still set for the taskbar and Alt+Tab. Windows 11 snap layouts on hovering the maximize button are not offered.
 - The "Layout" menu of the top row is renamed "Preset" (Korean: "배치" → "프리셋"); its items are still Save preset, Restore preset and Delete preset.
 - The file list no longer draws a frame around itself when it has keyboard focus; the active pane's border and the focused item's ring show focus.

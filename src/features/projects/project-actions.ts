@@ -2,7 +2,8 @@ import { t } from '../../shared/i18n';
 import type { ProjectColor } from '../../shared/projects';
 
 export type ProjectSummary = { readonly id: string; readonly name: string; readonly rootPath: string; readonly hasPreset: boolean; readonly color?: string | null };
-export type ProjectCreation = { readonly name: string; readonly rootPath: string };
+/** `color` is only read when creating: null or absent follows the Windows accent color. */
+export type ProjectCreation = { readonly name: string; readonly rootPath: string; readonly color?: ProjectColor | null };
 export type ProjectToolbarCapabilities = {
   readonly select?: boolean;
   readonly create?: boolean;
@@ -39,7 +40,7 @@ export interface ProjectToolbarProps {
 }
 
 export const projectActionText = () => ({
-  create: { label: t("새 프로젝트", "New project"), submit: t("만들기", "Create"), hint: t("이름과 루트 폴더 경로를 입력하세요.", "Enter a name and root folder path.") },
+  create: { label: t("새 프로젝트", "New project"), submit: t("만들기", "Create"), hint: t("이름과 루트 폴더 경로를 입력하고, 원하면 색을 고르세요.", "Enter a name and root folder path, and pick a color if you like.") },
   edit: { label: t("프로젝트 편집", "Edit project"), submit: t("변경하기", "Apply"), hint: t("이름과 루트 경로를 변경합니다. 열려 있는 폴더와 실제 파일은 이동하지 않습니다.", "Change the name and root path. Open folders and files will not be moved.") },
   duplicate: { label: t("복제", "Duplicate"), submit: t("복제하기", "Duplicate"), hint: t("프로젝트 설정을 복제합니다. 파일과 폴더는 복사하지 않습니다.", "Duplicate the project settings. Files and folders will not be copied.") },
   remove: { label: t("목록에서 제거", "Remove from list"), submit: t("제거하기", "Remove"), hint: t("파일과 폴더는 삭제되지 않습니다.", "Files and folders will not be deleted.") },
@@ -68,3 +69,14 @@ export const projectColorText = (color: ProjectColor | null): string => color ==
   teal: t("청록", "Teal"), blue: t("파랑", "Blue"), violet: t("보라", "Violet"), pink: t("분홍", "Pink"),
   red: t("빨강", "Red"), amber: t("호박색", "Amber"), green: t("초록", "Green"), slate: t("청회색", "Slate"),
 } as const)[color];
+
+/**
+ * The project the create dialog asks for: the trimmed name and root path and the chosen color.
+ * Editing and duplicating carry no color; editing changes it on its own, and a copy keeps the original's.
+ */
+export function projectDraft(action: ProjectAction, name: string, rootPath: string, color: ProjectColor | null): ProjectCreation {
+  const draft = { name: name.trim(), rootPath: rootPath.trim() };
+  return action === 'create' ? { ...draft, color } : draft;
+}
+/** Create options for a draft: a chosen color goes with the create request; the Windows accent sends none, as before. */
+export const projectCreateOptions = (draft: ProjectCreation): { readonly color?: ProjectColor } => draft.color ? { color: draft.color } : {};

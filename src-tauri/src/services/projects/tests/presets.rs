@@ -246,6 +246,42 @@ fn delete_preset_rejects_unknown_projects() {
 }
 
 #[test]
+fn create_stores_a_chosen_color_and_rejects_unknown_colors_like_set_color() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let (directory, service, _preset) = fixture();
+    let request = |color: &str| CreateRequest {
+        name: "colored".into(),
+        root_path: "C:\\colored".into(),
+        color: Some(color.into()),
+        workspace: None,
+    };
+    for color in PROJECT_COLORS {
+        let created = service.create(request(color)).unwrap();
+        let id = created.project.id.clone();
+        // One write: the new project has the color at revision 0, without a preset or session.
+        assert_eq!(created.project.color.as_deref(), Some(color));
+        assert_eq!(created.project.revision, 0);
+        assert!(!created.project.has_preset);
+        assert_eq!(created.workspace, Workspace::initial());
+        assert_eq!(
+            read_json(&document(&directory, &id, "project"))["color"],
+            color
+        );
+        assert!(!document(&directory, &id, "session").exists());
+        let reopened = ProjectService::new(ProjectStore::new(directory.path(), None).unwrap());
+        assert_eq!(listed(&reopened, &id), created.project);
+    }
+    let count = service.list().unwrap().projects.len();
+    assert_eq!(count, PROJECT_COLORS.len());
+    // The same colors set_color refuses are refused here, and nothing is added.
+    for color in ["magenta", "Teal", "", "#008080"] {
+        let invalid = service.create(request(color)).unwrap_err();
+        assert_eq!(invalid.code, "invalid_document", "{color}");
+    }
+    assert_eq!(service.list().unwrap().projects.len(), count);
+}
+
+#[test]
 fn set_color_persists_bumps_the_revision_and_rejects_unknown_colors() {
     let _guard = TEST_LOCK.lock().unwrap();
     let (directory, service, preset) = fixture();

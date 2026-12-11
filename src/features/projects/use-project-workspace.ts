@@ -8,7 +8,7 @@ import type { Workspace } from '../../shared/projects';
 import type { LoadedProject } from './project-client';
 import { createProjectClient } from './project-ipc-client';
 import { ProjectWorkspaceController, type SwitchHold } from './project-workspace-controller';
-import type { ProjectToolbarProps } from './project-actions';
+import { projectCreateOptions, type ProjectToolbarProps } from './project-actions';
 import { listenForProjectClose } from './project-close';
 
 const client = createProjectClient();
@@ -72,7 +72,8 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
     onReorder: ids => withCapture(current => current.reorder(ids)),
     onSelect: id => withCapture(current => current.select(id)),
     // A new project starts clean: the backend builds its workspace, so nothing on screen is sent.
-    onCreate: ({ name, rootPath }) => withCapture(current => current.mutate(() => client.create(name, rootPath))),
+    // A chosen color is stored with it in the same write, so the project never exists without it.
+    onCreate: draft => withCapture(current => current.mutate(() => client.create(draft.name, draft.rootPath, projectCreateOptions(draft)))),
     onEdit: (_id, { name, rootPath }) => withCapture(current => current.mutate(project => project ? client.edit(project, name, rootPath) : Promise.resolve(null))),
     onDuplicate: (_id, name) => withCapture(current => current.mutate(project => project ? client.duplicate(project, name) : Promise.resolve(null))),
     onRemoveFromList: () => withCapture(current => current.mutate(async project => { if (project) await client.remove(project); return null; }, true)),
