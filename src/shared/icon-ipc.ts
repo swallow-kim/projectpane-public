@@ -1,4 +1,5 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
+import { invoke } from './client-log';
 import { z } from 'zod';
 import { IpcFault, toFaultCode } from './fault';
 

@@ -1,6 +1,6 @@
 import { t, useLanguage } from '../../shared/i18n';
 import { useEffect, useId, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../shared/client-log';
 import { listen } from '@tauri-apps/api/event';
 import { closeNoticeSchema, parseOperationState, type CloseChoice, type OperationCloseState } from '../../shared/operations';
 

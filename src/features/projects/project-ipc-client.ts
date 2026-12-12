@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../shared/client-log';
 import { z } from 'zod';
 import { absoluteProjectPathSchema, MAX_PROJECT_BYTES, projectColorSchema, projectIdSchema, projectRevisionSchema, workspaceSchema } from '../../shared/projects';
 import type { ProjectClient } from './project-client';

@@ -1,5 +1,16 @@
 # 변경 내역
 
+## Unreleased
+
+### New
+
+- A diagnostic log you can hand over when reporting a problem. **More → Settings → Reporting a problem** shows the log folder and opens it in File Explorer. Besides start and stop, the log now records the app, Windows and WebView2 versions at start, the name and error code of each command that failed (normal endings such as a cancelled listing are left out, and one failure that keeps repeating is written three times at most), and errors the window did not handle, with paths and quoted text in their message masked. Each line carries a readable UTC time next to the millisecond timestamp. File names and paths are still never recorded, and nothing is sent anywhere. The three log files grow to 512 KB each (64 KB before), 1.5 MB in all.
+- Getting started guides in Korean and English ([한국어](docs/getting-started.ko.md), [English](docs/getting-started.md)): installing, the first project, everyday use, updates, known limitations and what to send with a problem report.
+
+### Fixed
+
+- A tab closed right after typing in its name filter came back from Ctrl+Shift+T without the filter. Text still inside the filter's typing delay is now applied before the tab closes.
+
 ## 2.0.1 — 2026-12-11
 
 ### Changed

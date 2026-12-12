@@ -204,11 +204,11 @@ pub async fn cancel_listing(
     if let Err(error) = &result
         && let Some(logger) = &desktop.logger
     {
-        logger.record(LogEvent {
-            event: EventKind::CancelFailed,
-            pane: u8::try_from(identity.pane).ok().filter(|pane| *pane < 4),
-            code: Some(error.code),
-        });
+        logger.record(LogEvent::new(
+            EventKind::CancelFailed,
+            u8::try_from(identity.pane).ok().filter(|pane| *pane < 4),
+            Some(error.code),
+        ));
     }
     result
 }
@@ -251,10 +251,10 @@ fn log_result<T>(
             Ok(_) => (success, None),
             Err(error) => (failure, Some(error.code)),
         };
-        logger.record(LogEvent {
+        logger.record(LogEvent::new(
             event,
-            pane: u8::try_from(pane).ok().filter(|pane| *pane < 4),
+            u8::try_from(pane).ok().filter(|pane| *pane < 4),
             code,
-        });
+        ));
     }
 }

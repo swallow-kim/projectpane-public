@@ -6,7 +6,7 @@
 
 ![패널 3개와 보라색 프로젝트가 열린 ProjectPane 2.0](docs/images/main-light.png)
 
-현재 버전은 **2.0.1**입니다. 바뀐 점은 [변경 내역](CHANGELOG.md), 모든 화면 요소의 설명은 [사용·복구 안내](docs/user-guide.md)를 참고하세요.
+현재 버전은 **2.0.1**입니다. 처음이라면 설치, 첫 프로젝트, 알려진 제약, 문제 보고 방법을 담은 [시작하기](docs/getting-started.ko.md)([English](docs/getting-started.md))부터 보세요. 바뀐 점은 [변경 내역](CHANGELOG.md), 모든 화면 요소의 설명은 [사용·복구 안내](docs/user-guide.md)를 참고하세요.
 
 ## 주요 기능
 
@@ -95,7 +95,7 @@ Windows 산출 경로는 `src-tauri/target/release/bundle/nsis/`입니다. 빌�
 
 ## 문서와 라이선스
 
-- [사용·복구 안내](docs/user-guide.md), [변경 내역](CHANGELOG.md)
+- [시작하기](docs/getting-started.ko.md)([English](docs/getting-started.md)), [사용·복구 안내](docs/user-guide.md), [변경 내역](CHANGELOG.md)
 - [업데이트 동작](docs/updater.md), [설치·배포](docs/distribution.md), [검증 범위](docs/validation.md)
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
 - 배포 검증 기록: [1.11.0](docs/release-1.11.0-validation.md), [1.10.0](docs/release-1.10.0-validation.md), [1.9.0](docs/release-1.9.0-validation.md) 및 `docs/`의 이전 기록

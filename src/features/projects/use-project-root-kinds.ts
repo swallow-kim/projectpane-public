@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../shared/client-log';
 import { z } from 'zod';
 import { desktop } from '../../shared/ipc';
 import { rootKind, type ProjectRootKind } from './project-root-kind';

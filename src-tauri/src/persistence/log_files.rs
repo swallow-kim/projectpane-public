@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) const MAX_LOG_BYTES: u64 = 64 * 1024;
+pub(super) const MAX_LOG_BYTES: u64 = 512 * 1024;
 pub(super) const LOG_NAMES: [&str; 3] = ["current.jsonl", "1.jsonl", "2.jsonl"];
 
 pub(super) struct LogFiles {
@@ -22,13 +22,19 @@ pub(super) struct LogFiles {
 #[serde(rename_all = "camelCase")]
 struct Record<'a> {
     timestamp_ms: u64,
+    /// The same moment in UTC, for a person reading the file.
+    time: String,
     #[serde(flatten)]
     event: &'a LogEvent,
 }
 
 impl LogFiles {
+    pub(super) fn directory_for(root: &std::path::Path) -> PathBuf {
+        root.join("logs")
+    }
+
     pub(super) fn open(root: PathBuf) -> Result<Self, LogError> {
-        let directory = root.join("logs");
+        let directory = Self::directory_for(&root);
         check_ancestors(&directory).map_err(|_| LogError::Io)?;
         fs::create_dir_all(&directory)?;
         let lock_path = root.join("logger.lock");
@@ -79,6 +85,7 @@ impl LogFiles {
             .unwrap_or(0);
         let mut bytes = serde_json::to_vec(&Record {
             timestamp_ms,
+            time: utc_text(timestamp_ms),
             event,
         })
         .map_err(|_| LogError::Io)?;
@@ -137,5 +144,41 @@ impl LogFiles {
             }
         }
         Ok(())
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` for milliseconds since 1970 (UTC, proleptic Gregorian).
+fn utc_text(timestamp_ms: u64) -> String {
+    let seconds = timestamp_ms / 1000;
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+    let rest = seconds % 86_400;
+    // Howard Hinnant's days-to-civil algorithm.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60,
+        timestamp_ms % 1000
+    )
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::utc_text;
+
+    #[test]
+    fn utc_text_matches_known_moments() {
+        assert_eq!(utc_text(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(utc_text(951_782_400_000), "2000-02-29T00:00:00.000Z");
+        assert_eq!(utc_text(1_797_048_195_123), "2026-12-12T04:03:15.123Z");
     }
 }

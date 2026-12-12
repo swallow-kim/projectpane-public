@@ -5,11 +5,7 @@ use projectpane_core::{
 use std::{fs, time::Duration};
 
 fn event() -> LogEvent {
-    LogEvent {
-        event: EventKind::AppStarted,
-        pane: None,
-        code: None,
-    }
+    LogEvent::new(EventKind::AppStarted, None, None)
 }
 
 #[test]
@@ -17,11 +13,11 @@ fn shutdown_from_clone_drains_and_closes_every_producer() {
     let directory = tempfile::tempdir().unwrap();
     let logger = BoundedLogger::start(directory.path().into()).unwrap();
     logger.record(event());
-    logger.record(LogEvent {
-        event: EventKind::AppStopped,
-        pane: Some(3),
-        code: Some(domain::FaultCode::IoError),
-    });
+    logger.record(LogEvent::new(
+        EventKind::AppStopped,
+        Some(3),
+        Some(domain::FaultCode::IoError),
+    ));
     logger.clone().shutdown(Duration::from_secs(2)).unwrap();
     let bytes = fs::read(directory.path().join("logs/current.jsonl")).unwrap();
     let records: Vec<serde_json::Value> = bytes
@@ -35,12 +31,13 @@ fn shutdown_from_clone_drains_and_closes_every_producer() {
     assert_eq!(records[1]["code"], "io_error");
     for record in records {
         let object = record.as_object().unwrap();
-        assert_eq!(object.len(), 4);
+        assert_eq!(object.len(), 5);
         assert!(
             object
                 .keys()
-                .all(|key| ["timestampMs", "event", "pane", "code"].contains(&key.as_str()))
+                .all(|key| ["timestampMs", "time", "event", "pane", "code"].contains(&key.as_str()))
         );
+        assert!(object["time"].as_str().unwrap().ends_with('Z'));
     }
     assert_eq!(logger.dropped_count(), 0);
     logger.record(event());
@@ -54,12 +51,12 @@ fn partial_tail_and_oversized_logs_recover_with_bounded_rotation() {
     fs::create_dir(&logs).unwrap();
     let line = b"{\"event\":\"app_started\",\"pane\":null,\"code\":null,\"timestampMs\":1}\n";
     let mut existing = Vec::new();
-    while existing.len() + line.len() <= 65536 {
+    while existing.len() + line.len() <= 512 * 1024 {
         existing.extend_from_slice(line);
     }
     existing.extend_from_slice(b"{\"interrupted");
     fs::write(logs.join("current.jsonl"), &existing).unwrap();
-    fs::write(logs.join("1.jsonl"), line.repeat(2000)).unwrap();
+    fs::write(logs.join("1.jsonl"), line.repeat(10_000)).unwrap();
     fs::write(logs.join("2.jsonl"), line).unwrap();
     let logger = BoundedLogger::start(directory.path().into()).unwrap();
     for _ in 0..100 {
@@ -69,7 +66,7 @@ fn partial_tail_and_oversized_logs_recover_with_bounded_rotation() {
     assert_eq!(fs::read_dir(&logs).unwrap().count(), 3);
     for name in ["current.jsonl", "1.jsonl", "2.jsonl"] {
         let bytes = fs::read(logs.join(name)).unwrap();
-        assert!(bytes.len() <= 65536);
+        assert!(bytes.len() <= 512 * 1024);
         assert!(bytes.ends_with(b"\n"));
         for line in bytes
             .split(|byte| *byte == b'\n')
@@ -107,4 +104,41 @@ fn writer_io_failure_disables_logging_and_surfaces_at_shutdown() {
         logger.shutdown(Duration::from_secs(2)),
         Err(projectpane_core::persistence::LogError::Io)
     );
+}
+
+#[test]
+fn optional_fields_appear_only_when_set_and_keep_redacted_detail() {
+    let directory = tempfile::tempdir().unwrap();
+    let logger = BoundedLogger::start(directory.path().into()).unwrap();
+    assert_eq!(
+        logger.directory(),
+        Some(directory.path().join("logs").as_path())
+    );
+    let mut started = event();
+    started.version = Some("9.9.9".into());
+    started.windows = Some("Windows 10 22H2 (19045.1)".into());
+    logger.record(started);
+    let mut failed = LogEvent::new(
+        EventKind::CommandFailed,
+        None,
+        Some(domain::FaultCode::AccessDenied),
+    );
+    failed.command = Some("start_listing".into());
+    failed.detail = Some(projectpane_core::persistence::redact_detail(
+        "denied at C:\\Users\\x\\a.txt",
+    ));
+    logger.record(failed);
+    logger.shutdown(Duration::from_secs(2)).unwrap();
+    let text = fs::read_to_string(directory.path().join("logs/current.jsonl")).unwrap();
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[0]["version"], "9.9.9");
+    assert!(records[0].get("command").is_none());
+    assert_eq!(records[1]["event"], "command_failed");
+    assert_eq!(records[1]["command"], "start_listing");
+    assert_eq!(records[1]["code"], "access_denied");
+    assert_eq!(records[1]["detail"], "denied at <path>");
+    assert!(!text.contains("Users"));
 }

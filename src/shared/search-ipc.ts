@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from './client-log';
 import { IpcFault, toFaultCode } from './fault';
 import { parseNameSearchRequest, parseSearchIdentity, parseSearchOffset, parseSearchReply, type SearchTransport } from './search-contracts';
 

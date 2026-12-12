@@ -1,4 +1,5 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
+import { invoke } from './client-log';
 import { MAX_FRAME, startupSchema, type StartupConfig } from './contracts';
 export type { StartupConfig } from './contracts';
 

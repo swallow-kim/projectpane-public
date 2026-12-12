@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-record-client-event"
+description = "Enables the record_client_event command without any pre-configured scope."
+commands.allow = ["record_client_event"]
+
+[[permission]]
+identifier = "deny-record-client-event"
+description = "Denies the record_client_event command without any pre-configured scope."
+commands.deny = ["record_client_event"]

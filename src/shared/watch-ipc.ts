@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from './client-log';
 import { toFaultCode } from './fault';
 import { parseWatchUpdate, type WatchUpdate } from './watch-contracts';
 

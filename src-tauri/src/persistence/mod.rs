@@ -9,6 +9,6 @@ pub mod recovery;
 mod state;
 
 pub use geometry::{WindowBounds, WorkArea, clamp_window};
-pub use logger::{BoundedLogger, EventKind, LogError, LogEvent};
+pub use logger::{BoundedLogger, EventKind, LogError, LogEvent, MAX_DETAIL_CHARS, redact_detail};
 pub use paths::resolve_data_root;
 pub use state::{StateError, WindowStateStore};

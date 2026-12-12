@@ -1,6 +1,6 @@
 import { t, useLanguage } from '../../shared/i18n';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../shared/client-log';
 import { desktop } from '../../shared/ipc';
 import { favoriteKey, parseFavorites, type Favorite, type Favorites } from './favorites';
 

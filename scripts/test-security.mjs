@@ -19,7 +19,9 @@ const operationCommands = ['get_operation_state', 'prepare_operation', 'capture_
 const copyCommands = ['begin_copy_capture', 'append_copy_capture', 'seal_copy_capture', 'discard_copy_capture', 'capture_copy_clipboard', 'publish_copy_capture', 'export_copy_capture', 'begin_copy_job', 'get_copy_job', 'list_copy_jobs', 'cancel_copy_job', 'read_copy_job_outcomes', 'begin_delete_job', 'describe_copy_capture'];
 const updateCommands = ['update_status', 'check_update', 'download_update', 'cancel_update_download', 'install_update', 'open_update_page'];
 const rootCommands = ['classify_project_roots'];
-const appCommands = [...p2Commands, ...projectCommands, ...rootCommands, ...operationCommands, ...copyCommands, ...updateCommands, 'poll_watch'].sort();
+// The local diagnostic log: its folder, opening it, and the window's own failures.
+const diagnosticCommands = ['log_location', 'open_log_folder', 'record_client_event'];
+const appCommands = [...p2Commands, ...projectCommands, ...rootCommands, ...operationCommands, ...copyCommands, ...updateCommands, ...diagnosticCommands, 'poll_watch'].sort();
 const eventPermissions = ['core:event:allow-listen', 'core:event:allow-unlisten'];
 // The custom title bar: its window buttons, and dragging or double-clicking the bar (data-tauri-drag-region).
 const windowPermissions = ['core:window:allow-minimize', 'core:window:allow-toggle-maximize', 'core:window:allow-internal-toggle-maximize',
@@ -177,7 +179,7 @@ test('registered IPC commands match the explicit listing, project and operation 
   const desktop = readFileSync(new URL('../src-tauri/src/desktop/mod.rs', import.meta.url), 'utf8');
   const handler = desktop.match(/tauri::generate_handler!\[([\s\S]*?)\]/);
   assert.ok(handler);
-  const registered = [...handler[1].matchAll(/(?:commands|projects|project_roots|operations|operation_close|copy_jobs|watch|explorer|archive_tools|updates)::([a-z_]+)/g)]
+  const registered = [...handler[1].matchAll(/(?:commands|projects|project_roots|operations|operation_close|copy_jobs|watch|explorer|archive_tools|updates|diagnostics)::([a-z_]+)/g)]
     .map((match) => match[1]).sort();
   assert.deepEqual(registered, appCommands);
   const projects = readFileSync(new URL('../src-tauri/src/desktop/projects.rs', import.meta.url), 'utf8');
@@ -190,6 +192,14 @@ test('registered IPC commands match the explicit listing, project and operation 
   const operations = ['operations.rs', 'operation_close.rs'].map(file => readFileSync(new URL(`../src-tauri/src/desktop/${file}`, import.meta.url), 'utf8')).join('\n');
   const mutations = [...operations.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z_]+)/g)].map(match => match[1]).sort();
   assert.deepEqual(mutations, [...operationCommands].sort());
+  const diagnostics = readFileSync(new URL('../src-tauri/src/desktop/diagnostics.rs', import.meta.url), 'utf8');
+  const logDefined = [...diagnostics.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z_]+)/g)].map(match => match[1]).sort();
+  assert.deepEqual(logDefined, [...diagnosticCommands].sort());
+  // Every diagnostic command answers the main window only, and the window's events are bounded and redacted.
+  assert.equal(diagnostics.match(/main_window\(&window\)\?/g)?.length, 3);
+  assert.match(diagnostics, /deny_unknown_fields/);
+  assert.match(diagnostics, /CLIENT_EVENT_BUDGET/);
+  assert.match(diagnostics, /redact_detail/);
 });
 
 test('project root classification remains bounded, read-only and main-window only', () => {

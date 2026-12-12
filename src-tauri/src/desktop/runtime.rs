@@ -10,7 +10,7 @@ use std::{
     path::Path,
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -22,6 +22,8 @@ pub struct DesktopState {
     normal: Mutex<Option<WindowBounds>>,
     pub ready: AtomicBool,
     stopped: AtomicBool,
+    /// Events the window has added to the log in this run (see `diagnostics`).
+    pub client_events: AtomicU32,
 }
 
 impl DesktopState {
@@ -77,7 +79,18 @@ impl DesktopState {
                 (None, None)
             }
         };
-        record(logger.as_ref(), EventKind::AppStarted, None);
+        if let Some(logger) = &logger {
+            // Which build ran where: the first thing a problem report needs.
+            let mut started = LogEvent::new(EventKind::AppStarted, None, None);
+            started.version = Some(
+                projectpane_core::domain::release::release_info()
+                    .version
+                    .to_owned(),
+            );
+            started.windows = super::diagnostics::windows_build();
+            started.webview = tauri::webview_version().ok();
+            logger.record(started);
+        }
         (
             Self {
                 logger,
@@ -85,6 +98,7 @@ impl DesktopState {
                 normal: Mutex::new(None),
                 ready: AtomicBool::new(false),
                 stopped: AtomicBool::new(false),
+                client_events: AtomicU32::new(0),
             },
             saved,
         )
@@ -166,10 +180,6 @@ impl DesktopState {
 
 pub fn record(logger: Option<&BoundedLogger>, event: EventKind, code: Option<FaultCode>) {
     if let Some(logger) = logger {
-        logger.record(LogEvent {
-            event,
-            pane: None,
-            code,
-        });
+        logger.record(LogEvent::new(event, None, code));
     }
 }

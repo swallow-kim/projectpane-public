@@ -1,4 +1,5 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
+import { invoke } from './client-log';
 import { launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseOffset, parsePath, parseReply, parseStaticVerbs, parseSyncReply, parseVerbId, type Identity, type StaticVerb, type Transport } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 import { beginIpcObservation, type IpcCommand } from './ipc-observation';

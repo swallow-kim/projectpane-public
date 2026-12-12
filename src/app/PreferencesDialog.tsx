@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePreference, writePreference, type Preferences } from '../shared/preferences';
 import { LanguageControl } from '../shared/LanguageControl';
+import { logLocation, openLogFolder } from '../shared/client-log';
 
 /** App settings that take effect at once, without a reload. */
 export function PreferencesDialog({ close, version }: { readonly close: () => void; /** The running version and its release date, as the status bar shows them. */ readonly version?: string | null }) {
@@ -16,6 +17,13 @@ export function PreferencesDialog({ close, version }: { readonly close: () => vo
   const incrementalWatch = usePreference('incrementalWatch');
   const diagnostics = usePreference('diagnostics');
   const [saveFailed, setSaveFailed] = useState(false);
+  const [logDirectory, setLogDirectory] = useState<string | null>(null);
+  const [openFailed, setOpenFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void logLocation().then(location => { if (live) setLogDirectory(location?.directory ?? null); });
+    return () => { live = false; };
+  }, []);
   useEffect(() => {
     // Closing returns focus to the control that opened the dialog.
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -51,6 +59,13 @@ export function PreferencesDialog({ close, version }: { readonly close: () => vo
     <label className="preferences-check"><input type="checkbox" checked={incrementalWatch} onChange={event => save('incrementalWatch', event.target.checked)} />{t('폴더 변경을 바뀐 항목만 반영 (실험 기능, 로컬 드라이브만)', 'Apply folder changes item by item (experimental, local drives only)')}</label>
     <p>{t('켜면 감시 중인 폴더가 바뀔 때 전체를 다시 읽지 않고 바뀐 항목만 목록에 넣거나 뺍니다. 변경이 많거나 네트워크 경로이면 지금처럼 전체를 다시 읽습니다.', 'When on, a watched folder that changes is not read again in full; only the changed items are added to or removed from the list. Many changes at once and network paths are still read in full.')}</p>
     <label className="preferences-check"><input type="checkbox" checked={diagnostics} onChange={event => save('diagnostics', event.target.checked)} />{t("상태 표시줄에 탐색 시간 표시 (진단)", "Show navigation times in the status bar (diagnostics)")}</label>
+    {logDirectory && <fieldset className="preferences-group preferences-report">
+      <legend>{t("문제 보고", "Reporting a problem")}</legend>
+      <p>{t("ProjectPane은 이 컴퓨터에 진단 로그를 남깁니다. 문제가 생기면 이 폴더의 파일 세 개(current.jsonl, 1.jsonl, 2.jsonl)와 버전, 한 일의 순서를 전달해 주세요. 로그에는 파일 이름과 경로를 적지 않으며 어디로도 보내지 않습니다.", "ProjectPane keeps a diagnostic log on this computer. To report a problem, send the three files in this folder (current.jsonl, 1.jsonl, 2.jsonl) with the version and the steps you took. The log does not record file names or paths and is not sent anywhere.")}</p>
+      <code className="preferences-path">{logDirectory}</code>
+      <div><button type="button" onClick={() => { setOpenFailed(false); void openLogFolder().catch(() => setOpenFailed(true)); }}>{t("로그 폴더 열기", "Open log folder")}</button></div>
+      {openFailed && <p role="alert">{t("로그 폴더를 열지 못했습니다. 위 경로를 탐색기 주소창에 붙여 넣으세요.", "The log folder could not be opened. Paste the path above into the File Explorer address bar.")}</p>}
+    </fieldset>}
     <div className="operation-dialog__actions">{version && <span className="preferences-version">ProjectPane <span className="sr-only">{t("버전", "Version")} </span><span className="app-version">{version}</span></span>}<button type="button" onClick={close}>{t("닫기", "Close")}</button></div>
   </dialog>, document.body);
 }

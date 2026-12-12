@@ -1,5 +1,5 @@
 import { t } from '../../shared/i18n';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../shared/client-log';
 import { z } from 'zod';
 import { MAX_FRAME } from '../../shared/contracts';
 import { IpcFault, toFaultCode } from '../../shared/fault';

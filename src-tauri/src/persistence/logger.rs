@@ -28,14 +28,115 @@ pub enum EventKind {
     WindowStateUnavailable,
     WindowRestoreFailed,
     AppStopped,
+    /// A command the window called failed; `command` and `code` say which and how.
+    CommandFailed,
+    /// The window met an error it did not handle; `detail` holds its redacted message.
+    ClientError,
 }
 
+/// One line of the diagnostic log. It never holds file names or paths: `detail` is
+/// redacted before it gets here, and the other text fields are fixed identifiers.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEvent {
     pub event: EventKind,
     pub pane: Option<u8>,
     pub code: Option<FaultCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl LogEvent {
+    pub fn new(event: EventKind, pane: Option<u8>, code: Option<FaultCode>) -> Self {
+        Self {
+            event,
+            pane,
+            code,
+            version: None,
+            windows: None,
+            webview: None,
+            command: None,
+            detail: None,
+        }
+    }
+}
+
+/// The longest `detail` a log line keeps, in characters.
+pub const MAX_DETAIL_CHARS: usize = 300;
+
+/// Makes an error message safe for the log: paths and quoted text (which may be
+/// file names) become `<path>` and `"…"`, control characters become spaces, and
+/// the result is cut to [`MAX_DETAIL_CHARS`].
+pub fn redact_detail(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    // A path runs to the next character that cannot follow it in a message.
+    let path_end = |mut at: usize| {
+        while at < chars.len()
+            && !matches!(
+                chars[at],
+                '"' | '\'' | '<' | '>' | '|' | ':' | '\n' | '\r' | '\t' | '`'
+            )
+        {
+            at += 1;
+        }
+        at
+    };
+    while index < chars.len() {
+        let c = chars[index];
+        let rest: String = chars[index..chars.len().min(index + 8)].iter().collect();
+        let drive = c.is_ascii_alphabetic()
+            && chars.get(index + 1) == Some(&':')
+            && matches!(chars.get(index + 2), Some('\\' | '/'))
+            && (index == 0 || !chars[index - 1].is_alphanumeric());
+        if drive {
+            out.push_str("<path>");
+            index = path_end(index + 2);
+        } else if rest.to_ascii_lowercase().starts_with("file://") {
+            out.push_str("<path>");
+            // A URL has no spaces; it ends at the first one.
+            index += 7;
+            while index < chars.len()
+                && !chars[index].is_whitespace()
+                && !matches!(chars[index], '"' | '\'' | '`' | ')')
+            {
+                index += 1;
+            }
+        } else if c == '\\' && chars.get(index + 1) == Some(&'\\') {
+            out.push_str("<path>");
+            index = path_end(index + 2);
+        } else if c == '"' || c == '\'' || c == '`' {
+            match chars[index + 1..].iter().position(|other| *other == c) {
+                Some(length) => {
+                    out.push(c);
+                    out.push('…');
+                    out.push(c);
+                    index += length + 2;
+                }
+                None => {
+                    out.push(c);
+                    index += 1;
+                }
+            }
+        } else {
+            out.push(if c.is_control() { ' ' } else { c });
+            index += 1;
+        }
+    }
+    let trimmed = out.trim();
+    match trimmed.char_indices().nth(MAX_DETAIL_CHARS) {
+        Some((cut, _)) => format!("{}…", &trimmed[..cut]),
+        None => trimmed.to_owned(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,10 +173,12 @@ struct Shared {
 #[derive(Clone)]
 pub struct BoundedLogger {
     shared: Arc<Shared>,
+    directory: Option<PathBuf>,
 }
 
 impl BoundedLogger {
     pub fn start(directory: PathBuf) -> Result<Self, LogError> {
+        let root = directory.clone();
         let (sender, receiver) = mpsc::sync_channel(128);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let completion = Arc::new((Mutex::new(None), Condvar::new()));
@@ -102,6 +205,7 @@ impl BoundedLogger {
             })?;
         wait_for_ready(ready_rx)?;
         Ok(Self {
+            directory: Some(LogFiles::directory_for(&root)),
             shared: Arc::new(Shared {
                 sender: Mutex::new(Some(sender)),
                 completion,
@@ -124,6 +228,11 @@ impl BoundedLogger {
                         Some(count.saturating_add(1))
                     });
         }
+    }
+
+    /// The folder that holds the log files, to show and open for a problem report.
+    pub fn directory(&self) -> Option<&std::path::Path> {
+        self.directory.as_deref()
     }
 
     pub fn dropped_count(&self) -> u64 {
@@ -193,13 +302,10 @@ mod tests {
                 completion: Arc::new((Mutex::new(None), Condvar::new())),
                 dropped: AtomicU64::new(0),
             }),
+            directory: None,
         };
         for _ in 0..140 {
-            logger.record(LogEvent {
-                event: EventKind::AppStarted,
-                pane: None,
-                code: None,
-            });
+            logger.record(LogEvent::new(EventKind::AppStarted, None, None));
         }
         assert_eq!(logger.dropped_count(), 12);
         assert_eq!(receiver.try_iter().count(), 128);
@@ -214,7 +320,29 @@ mod tests {
                 completion: Arc::new((Mutex::new(None), Condvar::new())),
                 dropped: AtomicU64::new(0),
             }),
+            directory: None,
         };
         assert_eq!(logger.shutdown(Duration::ZERO), Err(LogError::Timeout));
+    }
+
+    #[test]
+    fn redaction_removes_paths_and_quoted_names() {
+        assert_eq!(
+            redact_detail("TypeError: cannot read C:\\Users\\Kim Min\\보고서.docx: denied"),
+            "TypeError: cannot read <path>: denied"
+        );
+        assert_eq!(redact_detail("at \\\\server\\share\\a b"), "at <path>");
+        assert_eq!(
+            redact_detail("load file:///D:/x/y.js failed"),
+            "load <path> failed"
+        );
+        assert_eq!(
+            redact_detail("open \"한글.txt\" or 'a.txt'"),
+            "open \"…\" or '…'"
+        );
+        assert_eq!(redact_detail("it's\nfine"), "it's fine");
+        assert_eq!(redact_detail("ABC:\\x"), "ABC:\\x");
+        let long = "x".repeat(400);
+        assert_eq!(redact_detail(&long).chars().count(), MAX_DETAIL_CHARS + 1);
     }
 }

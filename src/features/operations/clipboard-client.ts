@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../shared/client-log';
 import { z } from 'zod';
 import { IpcFault } from '../../shared/fault';
 

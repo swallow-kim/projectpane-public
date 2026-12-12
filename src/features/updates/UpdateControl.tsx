@@ -1,6 +1,6 @@
 import { t, useLanguage } from '../../shared/i18n';
 import { useEffect, useId, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../../shared/client-log';
 import { UpdateController } from './update-client';
 
 const getErrorText = (): Record<string, string> => ({

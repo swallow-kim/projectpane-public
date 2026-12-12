@@ -1,6 +1,7 @@
 mod archive_tools;
 mod commands;
 mod copy_jobs;
+mod diagnostics;
 mod explorer;
 mod focus;
 mod geometry;
@@ -56,6 +57,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::find_entry,
             commands::activate_entry,
             commands::release_info,
+            diagnostics::log_location,
+            diagnostics::open_log_folder,
+            diagnostics::record_client_event,
             commands::set_window_project,
             commands::set_window_theme,
             commands::show_window_menu,

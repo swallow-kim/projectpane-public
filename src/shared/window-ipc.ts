@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from './client-log';
 import { z } from 'zod';
 import { readPreference, subscribePreferences, type Preferences } from './preferences';
 

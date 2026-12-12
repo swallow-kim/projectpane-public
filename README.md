@@ -6,7 +6,7 @@ A lightweight multi-pane, multi-tab file explorer for Windows, organised by proj
 
 ![ProjectPane 2.0 with three panes and a violet project](docs/images/main-light.png)
 
-The current version is **2.0.1**. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
+The current version is **2.0.1**. New here? Start with [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)): install, first project, known limitations and how to report a problem. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
 
 ## Why ProjectPane
 
@@ -95,7 +95,7 @@ This [public source repository](https://github.com/swallow-kim/projectpane-publi
 
 ## Documentation and license
 
-- [User and recovery guide](docs/user-guide.md) (Korean), [changelog](CHANGELOG.md)
+- [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)), [user and recovery guide](docs/user-guide.md) (Korean), [changelog](CHANGELOG.md)
 - [Update behavior](docs/updater.md), [installation and distribution](docs/distribution.md), [validation scope](docs/validation.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - Release validation records: [1.11.0](docs/release-1.11.0-validation.md), [1.10.0](docs/release-1.10.0-validation.md), [1.9.0](docs/release-1.9.0-validation.md) and earlier in `docs/`
