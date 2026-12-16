@@ -23,6 +23,7 @@
 ### Upgrade notes
 
 - Once the folder tree has been shown in a project, 2.0.2 and older cannot read that project's saved working state (or its preset, if saved since). Projects where the tree was never shown are saved exactly as before.
+- Once a file has been created with New file, 2.0.2 and older cannot read the operation log: they show no file operations and report that the service needs a check. Projects are not affected.
 
 ## 2.0.2 — 2026-12-12
 
