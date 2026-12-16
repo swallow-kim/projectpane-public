@@ -170,7 +170,7 @@ test('custom command permissions are generated through AppManifest', () => {
   const build = readFileSync(new URL('../src-tauri/build.rs', import.meta.url), 'utf8');
   const manifest = build.match(/AppManifest::new\(\)\.commands\(&\[([\s\S]*?)\]\)/);
   assert.ok(manifest, 'application commands must have generated permissions');
-  const names = [...manifest[1].matchAll(/"([a-z_]+)"/g)]
+  const names = [...manifest[1].matchAll(/"([a-z0-9_]+)"/g)]
     .map((match) => match[1]).sort();
   assert.deepEqual(names, appCommands);
 });
@@ -179,21 +179,21 @@ test('registered IPC commands match the explicit listing, project and operation 
   const desktop = readFileSync(new URL('../src-tauri/src/desktop/mod.rs', import.meta.url), 'utf8');
   const handler = desktop.match(/tauri::generate_handler!\[([\s\S]*?)\]/);
   assert.ok(handler);
-  const registered = [...handler[1].matchAll(/(?:commands|projects|project_roots|operations|operation_close|copy_jobs|watch|explorer|archive_tools|updates|diagnostics)::([a-z_]+)/g)]
+  const registered = [...handler[1].matchAll(/(?:commands|projects|project_roots|operations|operation_close|copy_jobs|watch|explorer|archive_tools|updates|diagnostics)::([a-z0-9_]+)/g)]
     .map((match) => match[1]).sort();
   assert.deepEqual(registered, appCommands);
   const projects = readFileSync(new URL('../src-tauri/src/desktop/projects.rs', import.meta.url), 'utf8');
-  const defined = [...projects.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z_]+)/g)]
+  const defined = [...projects.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)/g)]
     .map((match) => match[1]).sort();
   assert.deepEqual(defined, [...projectCommands].sort());
   const roots = readFileSync(new URL('../src-tauri/src/desktop/project_roots.rs', import.meta.url), 'utf8');
-  const rootDefined = [...roots.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z_]+)/g)].map(match => match[1]).sort();
+  const rootDefined = [...roots.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)/g)].map(match => match[1]).sort();
   assert.deepEqual(rootDefined, rootCommands);
   const operations = ['operations.rs', 'operation_close.rs'].map(file => readFileSync(new URL(`../src-tauri/src/desktop/${file}`, import.meta.url), 'utf8')).join('\n');
-  const mutations = [...operations.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z_]+)/g)].map(match => match[1]).sort();
+  const mutations = [...operations.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)/g)].map(match => match[1]).sort();
   assert.deepEqual(mutations, [...operationCommands].sort());
   const diagnostics = readFileSync(new URL('../src-tauri/src/desktop/diagnostics.rs', import.meta.url), 'utf8');
-  const logDefined = [...diagnostics.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z_]+)/g)].map(match => match[1]).sort();
+  const logDefined = [...diagnostics.matchAll(/#\[tauri::command\]\s+pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)/g)].map(match => match[1]).sort();
   assert.deepEqual(logDefined, [...diagnosticCommands].sort());
   // Every diagnostic command answers the main window only, and the window's events are bounded and redacted.
   assert.equal(diagnostics.match(/main_window\(&window\)\?/g)?.length, 3);
