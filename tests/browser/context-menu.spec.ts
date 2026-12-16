@@ -180,6 +180,33 @@ test('the empty-space menu lists the folder background commands', async ({ page 
   expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: null, verbId: 'background|terminal' });
 });
 
+test('a click aimed before late commands moved the items runs nothing', async ({ page }) => {
+  await registerStaticVerbs(page, { background: [{ id: 'background|terminal', label: '터미널에서 열기' }] });
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+    const previous = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command === 'list_static_verbs') await new Promise(resolve => Reflect.set(window, 'answerVerbs', resolve));
+      return previous(command, args);
+    };
+  });
+  await openEmptySpace(page);
+  const terminal = fileMenu(page).getByRole('menuitem', { name: '터미널에서 열기', exact: true });
+  const paste = await fileMenu(page).getByRole('menuitem', { name: '붙여넣기', exact: true }).boundingBox();
+  if (!paste) throw new Error('paste has no bounds');
+  await page.waitForTimeout(300);
+  await expect(terminal).toHaveCount(0);
+  await page.mouse.move(paste.x + paste.width / 2, paste.y + paste.height / 2);
+  await page.evaluate(() => Reflect.get(window, 'answerVerbs')());
+  await terminal.waitFor();
+  await page.mouse.click(paste.x + paste.width / 2, paste.y + paste.height / 2);
+  await expect(fileMenu(page)).toBeVisible();
+  expect(await verbCalls(page, 'run_static_verb')).toHaveLength(0);
+  await page.waitForTimeout(500);
+  await terminal.click();
+  await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
+});
+
 test('commands that arrive after the menu opened at the bottom stay inside the window', async ({ page }) => {
   await registerStaticVerbs(page, { background: Array.from({ length: 16 }, (_, index) => ({ id: `background|v${index}`, label: `${'긴 이름 '.repeat(index === 0 ? 40 : 1)}${index}` })) });
   const size = page.viewportSize();

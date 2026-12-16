@@ -20,6 +20,12 @@ export type FileMenuAction = {
   readonly run: (at?: { x: number; y: number }) => void;
 };
 
+// Items that join a menu already on screen push others away. A click this soon
+// after that was aimed at what was there before.
+const MOVED_CLICK_MS = 400;
+// Nobody has aimed at an item yet in a menu this new.
+const JUST_OPENED_MS = 150;
+
 export function FileContextMenu({ x, y, actions, close, run, label, alignEnd = false }: {
   readonly x: number; readonly y: number; readonly actions: readonly FileMenuAction[]; readonly close: () => void;
   // The menu's accessible name; file actions unless given.
@@ -30,6 +36,8 @@ export function FileContextMenu({ x, y, actions, close, run, label, alignEnd = f
 }) {
   const language = useLanguage();
   const menu = useRef<HTMLDivElement>(null);
+  const drawn = useRef<{ x: number; y: number; openedAt: number; tops: ReadonlyMap<string, number> } | null>(null);
+  const moved = useRef<{ until: number; ids: ReadonlySet<string> }>({ until: 0, ids: new Set() });
   // Placed again when items join the open menu, so a longer menu stays inside the window.
   useLayoutEffect(() => {
     const element = menu.current;
@@ -38,6 +46,14 @@ export function FileContextMenu({ x, y, actions, close, run, label, alignEnd = f
     const left = alignEnd ? x - bounds.width : x;
     element.style.left = `${Math.max(4, Math.min(left, window.innerWidth - bounds.width - 4))}px`;
     element.style.top = `${Math.max(4, Math.min(y, window.innerHeight - bounds.height - 4))}px`;
+    const tops = new Map([...element.querySelectorAll<HTMLButtonElement>(':scope > button')].map(button => [button.dataset.menuId ?? '', button.getBoundingClientRect().top]));
+    const last = drawn.current;
+    const now = performance.now();
+    const before = last && last.x === x && last.y === y ? last : null;
+    if (before && now - before.openedAt > JUST_OPENED_MS) {
+      moved.current = { until: now + MOVED_CLICK_MS, ids: new Set([...tops].filter(([id, top]) => before.tops.get(id) !== top).map(([id]) => id)) };
+    }
+    drawn.current = { x, y, openedAt: before?.openedAt ?? now, tops };
   }, [x, y, alignEnd, language, actions.length]);
   useLayoutEffect(() => {
     const element = menu.current;
@@ -65,7 +81,9 @@ export function FileContextMenu({ x, y, actions, close, run, label, alignEnd = f
     {actions.map((action, index) => <Fragment key={action.id}>
       {index > 0 && actions[index - 1]?.group !== action.group && <div role="separator" className="file-context-menu-separator" />}
       <button role={action.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={action.checked} type="button" data-menu-id={action.id} title={action.description} disabled={action.disabled} aria-keyshortcuts={action.shortcut}
-        onClick={() => {
+        onClick={event => {
+          // `detail` is 0 for the keyboard, which follows the focused item wherever it goes.
+          if (event.detail > 0 && performance.now() < moved.current.until && moved.current.ids.has(action.id)) return;
           close();
           if (run) run(action, { x, y }); else action.run({ x, y });
         }}>{checks && <span className="file-context-menu-check" aria-hidden="true">{action.checked && <CheckIcon size={14} />}</span>}<span className="file-context-menu-label">{action.label}{action.attention && <span className="attention-dot" aria-hidden="true" />}</span>{action.shortcut && <kbd aria-hidden="true">{action.shortcut}</kbd>}</button>

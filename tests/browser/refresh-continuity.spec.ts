@@ -392,6 +392,24 @@ test('a menu action run at once clears the alert of an earlier action that was n
   await expect(alert).toHaveCount(0);
 });
 
+test('an empty-space item chosen during refresh runs though the fresh rows take the focus', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  // A folder opened while empty has no focused row until its first entry arrives.
+  await page.evaluate(() => Reflect.set(window, 'listingEntries', []));
+  const address = pane.getByRole('textbox', { name: '패널 1 주소', exact: true });
+  await address.fill('C:\\Empty');
+  await address.press('Enter');
+  await expect(list.getByRole('option')).toHaveCount(0);
+  await expect(list).toHaveAttribute('aria-busy', 'false');
+  await startHeldRefresh(page, pane, list);
+  await list.click({ button: 'right' });
+  await page.getByRole('menu', { name: '파일 작업 메뉴', exact: true }).getByRole('menuitem', { name: '새 폴더', exact: true }).click();
+  await expect(pane.locator('footer').getByText('실행 대기 중: 새 폴더', { exact: true })).toBeVisible();
+  await releaseWith(page, [['entry-0', '한글.txt']]);
+  await expect(page.getByRole('dialog', { name: '새 폴더', exact: true })).toBeVisible();
+  await expect(pane.getByRole('alert').filter({ hasText: CHANGED })).toHaveCount(0);
+});
+
 test('a Windows command chosen during refresh runs after the swap', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
   await page.evaluate(() => {
