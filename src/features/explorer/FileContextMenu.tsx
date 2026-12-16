@@ -16,7 +16,7 @@ export type FileMenuAction = {
   readonly checked?: boolean;
   /** Draws a dot on the item, as for an update that is ready. */
   readonly attention?: boolean;
-  readonly shortcut?: 'F2' | 'Delete' | 'Shift+Delete' | 'Alt+Enter' | 'Ctrl+C' | 'Ctrl+X' | 'Ctrl+V' | 'Ctrl+Shift+C' | 'Ctrl+Shift+D';
+  readonly shortcut?: 'F2' | 'Delete' | 'Shift+Delete' | 'Alt+Enter' | 'Ctrl+C' | 'Ctrl+X' | 'Ctrl+V' | 'Ctrl+Shift+C' | 'Ctrl+Shift+D' | 'Ctrl+Shift+E';
   readonly run: (at?: { x: number; y: number }) => void;
 };
 

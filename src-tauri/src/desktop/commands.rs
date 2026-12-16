@@ -5,10 +5,11 @@ use super::{
 use projectpane_core::{
     domain::{
         ActivationReply, CancelNameSearch, Fault, FoundEntry, Identity, LaunchVerb, ListingView,
-        LocateReply, ReadNameSearch, Reply, SearchReply, StartNameSearch, SyncReply,
+        LocateReply, ReadNameSearch, ReadTreeFolder, Reply, SearchReply, StartNameSearch,
+        SyncReply, TreeFolderReply, TreeIdentity,
     },
     persistence::{EventKind, LogEvent},
-    services::{Broker, NameSearch},
+    services::{Broker, FolderTrees, NameSearch},
 };
 
 #[tauri::command]
@@ -237,6 +238,33 @@ pub async fn cancel_name_search(
     request: CancelNameSearch,
 ) -> Result<(), Fault> {
     search.cancel(request).await
+}
+
+/// The folders directly inside one folder, for the tree `request.identity` names.
+#[tauri::command]
+pub async fn read_tree_folder(
+    trees: tauri::State<'_, FolderTrees>,
+    request: ReadTreeFolder,
+) -> Result<TreeFolderReply, Fault> {
+    trees.read(request).await
+}
+
+/// Ends a tree's running read.
+#[tauri::command]
+pub async fn cancel_tree_read(
+    trees: tauri::State<'_, FolderTrees>,
+    identity: TreeIdentity,
+) -> Result<(), Fault> {
+    trees.cancel(identity).await
+}
+
+/// Ends the worker of a tree that is no longer shown.
+#[tauri::command]
+pub async fn close_tree(
+    trees: tauri::State<'_, FolderTrees>,
+    identity: TreeIdentity,
+) -> Result<(), Fault> {
+    trees.close(identity).await
 }
 
 fn log_result<T>(

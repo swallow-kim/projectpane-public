@@ -238,7 +238,8 @@ impl NameSearch {
             | WorkerResponse::Target(_)
             | WorkerResponse::Targets(_)
             | WorkerResponse::Found(_)
-            | WorkerResponse::Synced(_) => Err(Fault::new(FaultCode::ProtocolError)),
+            | WorkerResponse::Synced(_)
+            | WorkerResponse::Folders(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 

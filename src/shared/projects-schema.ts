@@ -27,6 +27,19 @@ export type ProjectColor = z.infer<typeof projectColorSchema>;
 /** Newest project and session document version; settings stay at version 1. */
 export const SCHEMA_VERSION = 2;
 const documentVersion = z.union([z.literal(1), z.literal(SCHEMA_VERSION)]);
+/** How narrow and how wide a folder tree can be, in pixels at 100 % scale. */
+export const TREE_MIN_WIDTH = 160, TREE_MAX_WIDTH = 600;
+// Where a tree sits, which is also what it follows: 'window' is the one beside the panes and follows the active
+// pane, 'pane' sits inside a pane and follows that pane. The app draws only 'window' so far and keeps the others.
+const treePlacementSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('window') }),
+  z.strictObject({ kind: z.literal('pane'), pane: z.number().int().min(0).max(3) }),
+]).readonly();
+export type TreePlacement = z.infer<typeof treePlacementSchema>;
+export const treePanelSchema = z.strictObject({
+  id: token, placement: treePlacementSchema, visible: z.boolean(), width: z.number().int().min(TREE_MIN_WIDTH).max(TREE_MAX_WIDTH),
+}).readonly();
+export type TreePanel = z.infer<typeof treePanelSchema>;
 // Layout 3: pane 0 is the tall pane and panes 1 and 2 are stacked (1 on top) in the other column.
 // `columns` is the left column's width percent and `rows` the top stacked pane's height percent.
 export const workspaceSchema = z.strictObject({
@@ -36,6 +49,10 @@ export const workspaceSchema = z.strictObject({
   // Which column holds the tall pane of layout 3. Kept for the other layouts too.
   tallSide: tallSideSchema.default('left'),
   panes: z.tuple([projectPaneSchema, projectPaneSchema, projectPaneSchema, projectPaneSchema]).readonly(),
+  // The folder trees shown or hidden so far, one for each place; left out while there is none,
+  // so a workspace that never had a tree stays readable by versions without trees.
+  trees: z.array(treePanelSchema).max(5).refine(trees => new Set(trees.map(tree => tree.id)).size === trees.length
+    && new Set(trees.map(tree => JSON.stringify(tree.placement))).size === trees.length).readonly().optional(),
 }).refine(workspace => {
   const tabs = workspace.panes.flatMap(pane => pane.tabs.map(tab => tab.id));
   return workspace.activePane < workspace.layout

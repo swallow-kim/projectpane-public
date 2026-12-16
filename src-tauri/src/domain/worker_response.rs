@@ -11,6 +11,7 @@ pub enum WorkerResponse {
     Found(PrefixMatch),
     Synced(SyncOutcome),
     Search(SearchBatch),
+    Folders(FolderBatch),
 }
 
 impl WorkerResponse {
@@ -59,6 +60,9 @@ impl WorkerResponse {
             }
             (Self::Search(batch), Request::SearchOpen { .. }) => batch.validate(0),
             (Self::Search(batch), Request::SearchRead { offset }) => batch.validate(*offset),
+            (Self::Folders(batch), Request::FoldersOpen { .. } | Request::FoldersNext) => {
+                batch.validate()
+            }
             _ => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
@@ -237,6 +241,19 @@ mod tests {
             located.validate(&find()).unwrap_err().code,
             FaultCode::ProtocolError
         );
+    }
+
+    #[test]
+    fn a_folder_batch_round_trips_and_answers_only_a_folder_request() {
+        let sent = Ok(WorkerResponse::Folders(FolderBatch {
+            folders: vec!["src".into()],
+            visited: 3,
+            complete: true,
+        }));
+        let received = wire(&sent).unwrap();
+        assert!(matches!(&received, WorkerResponse::Folders(batch) if batch.folders == ["src"]));
+        assert!(received.validate(&Request::FoldersNext).is_ok());
+        assert!(received.validate(&Request::Progress).is_err());
     }
 
     #[test]

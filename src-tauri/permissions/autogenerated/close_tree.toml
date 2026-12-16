@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-close-tree"
+description = "Enables the close_tree command without any pre-configured scope."
+commands.allow = ["close_tree"]
+
+[[permission]]
+identifier = "deny-close-tree"
+description = "Denies the close_tree command without any pre-configured scope."
+commands.deny = ["close_tree"]

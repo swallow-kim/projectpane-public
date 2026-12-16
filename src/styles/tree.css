@@ -1,0 +1,37 @@
+/* A folder tree: its title row and its rows. Beside the panes it stands in .tree-side, with the splitter that sets its width. */
+.explorer-workspace[data-tree] { display: flex; }
+.explorer-workspace[data-tree] > .panes { flex: 1; min-width: 360px; }
+.tree-side { display: flex; flex: 0 1 auto; min-width: 0; max-width: 50%; min-height: 216px; }
+.tree-side > .splitter { flex: none; width: var(--pane-gap); }
+
+.folder-tree { display: flex; flex: 0 1 auto; flex-direction: column; min-width: 120px; min-height: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-pane); }
+.folder-tree-head { display: flex; flex: none; align-items: center; justify-content: space-between; height: 30px; padding: 0 var(--space-3) 0 var(--space-4); background: var(--chrome); border-bottom: 1px solid var(--line); font-size: var(--fs-2); font-weight: 600; color: var(--text-2); }
+.folder-tree-head > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.folder-tree-close { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0; border-color: transparent; background: transparent; color: var(--text-2); }
+.folder-tree-close:not(:disabled):hover { background: var(--hover); color: var(--text); }
+
+/* Only the rows in view are drawn, each var(--row-h) tall (ROW_HEIGHT in fixed-list.ts). */
+.folder-tree-rows { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; contain: strict; }
+.folder-tree-rows:focus-visible { outline: none; }
+.tree-row { position: absolute; left: 0; right: 0; display: flex; align-items: center; height: var(--row-h); padding-right: var(--space-3); overflow: hidden; border-radius: 3px; white-space: nowrap; user-select: none; }
+.tree-row:hover { background: var(--hover); }
+.tree-row[aria-selected=true] { background: var(--accent-sel); }
+.folder-tree-rows:focus .tree-row[data-cursor=true] { outline: 1px solid var(--accent); outline-offset: -1px; }
+.tree-arrow { display: inline-grid; flex: none; place-items: center; width: 20px; height: 100%; color: var(--text-2); }
+.tree-arrow:hover { color: var(--text); }
+.tree-arrow[data-open] > svg { transform: rotate(90deg); }
+.tree-row > .entry-icon { vertical-align: 0; }
+.tree-name { flex: 0 1 auto; min-width: 24px; overflow: hidden; text-overflow: ellipsis; }
+.tree-note { flex: 1 1 0; min-width: 40px; margin-left: var(--space-3); overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-2); color: var(--text-2); }
+.tree-note[data-error] { color: var(--warn); }
+.tree-row[aria-selected=true] > .tree-note { color: var(--text); }
+/* Most folders answer at once; the note appears only for one that does not. */
+.tree-reading { animation: tree-reading 0s linear 150ms both; }
+@keyframes tree-reading { from { visibility: hidden; } to { visibility: visible; } }
+
+@media (forced-colors: active) {
+  .tree-row[aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .tree-row[aria-selected=true] > :is(.tree-arrow, .entry-icon, .tree-note) { color: HighlightText; }
+  .folder-tree-rows:focus .tree-row[data-cursor=true] { outline: 2px solid CanvasText; outline-offset: -2px; }
+  .tree-row:hover { outline: 1px solid CanvasText; outline-offset: -1px; }
+}

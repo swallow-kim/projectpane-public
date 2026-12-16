@@ -61,6 +61,22 @@ impl Workspace {
                 }
             }
         }
+        let mut trees = HashSet::new();
+        let mut places = HashSet::new();
+        for tree in &self.trees {
+            let place = match tree.placement {
+                TreePlacement::Window {} => None,
+                TreePlacement::Pane { pane } if pane < self.panes.len() => Some(pane),
+                TreePlacement::Pane { .. } => return Err(invalid()),
+            };
+            if !token(&tree.id)
+                || !trees.insert(&tree.id)
+                || !places.insert(place)
+                || !TREE_WIDTHS.contains(&tree.width)
+            {
+                return Err(invalid());
+            }
+        }
         Ok(())
     }
 }

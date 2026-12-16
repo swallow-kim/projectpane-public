@@ -98,6 +98,8 @@ impl Batch {
             | Request::ActivateMany { .. }
             | Request::SearchOpen { .. }
             | Request::SearchRead { .. }
+            | Request::FoldersOpen { .. }
+            | Request::FoldersNext
             | Request::Sync => false,
             Request::Advance => true,
             Request::Progress => self.entries.is_empty(),
@@ -195,6 +197,12 @@ pub enum Request {
     SearchRead {
         offset: usize,
     },
+    /// Starts naming the folders directly inside `path`, for a folder tree.
+    FoldersOpen {
+        path: String,
+    },
+    /// The next step of that read.
+    FoldersNext,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

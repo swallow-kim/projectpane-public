@@ -52,6 +52,34 @@ pub struct Workspace {
     #[serde(default)]
     pub tall_side: TallSide,
     pub panes: [Pane; 4],
+    /// The folder trees the person has shown or hidden, one for each place. Left
+    /// out while there is none, so a workspace that never had a tree is written
+    /// exactly as versions without trees write it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trees: Vec<TreePanel>,
+}
+/// One folder tree of the window: where it is and how it is drawn.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreePanel {
+    pub id: String,
+    pub placement: TreePlacement,
+    pub visible: bool,
+    /// Pixels at 100 % scale.
+    #[serde(deserialize_with = "integer")]
+    pub width: u32,
+}
+/// Where a tree sits, which is also what it follows: `Window` is the one beside
+/// the panes and follows the active pane; `Pane` sits inside a pane and follows
+/// that pane. The app draws only `Window` so far and keeps the others as they are.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum TreePlacement {
+    Window {},
+    Pane {
+        #[serde(deserialize_with = "integer")]
+        pane: usize,
+    },
 }
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +115,7 @@ impl Workspace {
             active_pane: 0,
             tall_side: TallSide::Left,
             panes: [pane(0), pane(1), pane(2), pane(3)],
+            trees: Vec::new(),
         }
     }
 }

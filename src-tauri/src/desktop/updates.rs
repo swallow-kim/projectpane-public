@@ -390,6 +390,7 @@ impl super::update_handoff::Handoff for LiveHandoff {
                     projectpane_core::services::stop_helpers(
                         &app.state::<projectpane_core::services::Broker>(),
                         &app.state::<projectpane_core::services::NameSearch>(),
+                        &app.state::<projectpane_core::services::FolderTrees>(),
                         &app.state::<projectpane_core::services::watch::WatchHub>(),
                         &app.state::<super::operation_runtime::DesktopOperations>()
                             .shell_host,

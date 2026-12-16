@@ -40,7 +40,8 @@ impl Broker {
             | WorkerResponse::Target(_)
             | WorkerResponse::Targets(_)
             | WorkerResponse::Found(_)
-            | WorkerResponse::Search(_) => Err(Fault::new(FaultCode::ProtocolError)),
+            | WorkerResponse::Search(_)
+            | WorkerResponse::Folders(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 
@@ -56,7 +57,8 @@ impl Broker {
             | WorkerResponse::Targets(_)
             | WorkerResponse::Found(_)
             | WorkerResponse::Synced(_)
-            | WorkerResponse::Search(_) => Err(Fault::new(FaultCode::ProtocolError)),
+            | WorkerResponse::Search(_)
+            | WorkerResponse::Folders(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 
@@ -120,7 +122,8 @@ impl Broker {
             | WorkerResponse::Targets(_)
             | WorkerResponse::Found(_)
             | WorkerResponse::Synced(_)
-            | WorkerResponse::Search(_) => Err(Fault::new(FaultCode::ProtocolError)),
+            | WorkerResponse::Search(_)
+            | WorkerResponse::Folders(_) => Err(Fault::new(FaultCode::ProtocolError)),
         }
     }
 

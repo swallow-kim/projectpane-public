@@ -1,0 +1,281 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IpcFault } from '../../shared/fault';
+import type { TreeFolders, TreeIdentity, TreeTransport } from '../../shared/tree-contracts';
+import { FolderTreeModel, isLeaf, MAX_TREE_NODES, PREEMPT_MS, volumeRoot } from './tree-model';
+
+/** Folders by path; a read of an absent one fails as not found, and a held one waits for `release`. */
+class Disk implements TreeTransport {
+  reads: string[] = [];
+  identities: TreeIdentity[] = [];
+  cancelled: TreeIdentity[] = [];
+  closed: TreeIdentity[] = [];
+  held = new Map<string, () => void>();
+  hold = new Set<string>();
+  capped = new Set<string>();
+  faults = new Map<string, IpcFault>();
+  constructor(readonly folders: Record<string, string[]>) {}
+  async read(identity: TreeIdentity, path: string): Promise<TreeFolders> {
+    this.reads.push(path); this.identities.push(identity);
+    if (this.hold.has(path)) await new Promise<void>(resolve => this.held.set(path, resolve));
+    const fault = this.faults.get(path);
+    if (fault) throw fault;
+    const folders = this.folders[path];
+    if (!folders) throw new IpcFault('not_found');
+    return { folders: [...folders], capped: this.capped.has(path) };
+  }
+  async cancel(identity: TreeIdentity) { this.cancelled.push(identity); }
+  async close(identity: TreeIdentity) { this.closed.push(identity); }
+}
+const settle = async () => { for (let turn = 0; turn < 40; turn++) await Promise.resolve(); };
+const ROOT = 'C:\\work';
+const disk = () => new Disk({
+  'C:\\': ['other', 'work'], 'C:\\other': ['deep'], 'C:\\other\\deep': [],
+  [ROOT]: ['docs', 'src'], [`${ROOT}\\docs`]: [], [`${ROOT}\\src`]: ['app', 'lib'], [`${ROOT}\\src\\app`]: ['ui'], [`${ROOT}\\src\\app\\ui`]: [], [`${ROOT}\\src\\lib`]: [],
+});
+const shown = (model: FolderTreeModel) => model.rows().map(({ node }) => `${'  '.repeat(node.depth)}${node.name}`);
+const node = (model: FolderTreeModel, name: string) => model.rows().find(row => row.node.name === name)!.node;
+async function opened(api = disk(), root = ROOT) {
+  const model = new FolderTreeModel('tree-window', api);
+  model.setRoot(root); await settle();
+  return { api, model };
+}
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }); });
+afterEach(() => { vi.useRealTimers(); });
+
+describe('a folder tree', () => {
+  it('starts at the project folder and reads only what is opened', async () => {
+    const { api, model } = await opened();
+    expect(shown(model)).toEqual(['work', '  docs', '  src']);
+    expect(api.reads).toEqual([ROOT]);
+    // Whether a folder holds folders is not asked before it is opened.
+    expect(isLeaf(node(model, 'docs'))).toBe(false);
+    model.expand(node(model, 'docs')); await settle();
+    expect(isLeaf(node(model, 'docs'))).toBe(true);
+    expect(node(model, 'docs').expanded).toBe(false);
+    expect(api.reads).toEqual([ROOT, `${ROOT}\\docs`]);
+  });
+
+  it('does not start or end a worker before its first read', () => {
+    const api = disk();
+    new FolderTreeModel('tree-window', api).dispose();
+    expect(api.reads).toEqual([]);
+    expect(api.closed).toEqual([]);
+  });
+
+  it('opens the folders above the followed one and makes it the keyboard row', async () => {
+    const { api, model } = await opened();
+    const reveal = model.reveal;
+    model.follow(`${ROOT}\\src\\app`); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src', '    app', '    lib']);
+    expect(model.cursor?.name).toBe('app');
+    expect(model.isTarget(model.cursor!)).toBe(true);
+    expect(model.reveal).toBeGreaterThan(reveal);
+    // The followed folder itself stays closed, so it is not read.
+    expect(api.reads).toEqual([ROOT, `${ROOT}\\src`]);
+  });
+
+  it('reads a folder once more when the followed one is not in it yet', async () => {
+    const { api, model } = await opened();
+    api.folders[ROOT] = ['docs', 'new', 'src'];
+    model.follow(`${ROOT}\\new`); await settle();
+    expect(model.cursor?.name).toBe('new');
+    expect(api.reads).toEqual([ROOT, ROOT]);
+    // One that stays missing ends at the nearest folder, without asking again and again.
+    model.follow(`${ROOT}\\hidden\\x`); await settle();
+    expect(model.cursor?.name).toBe('work');
+    expect(model.isTarget(model.cursor!)).toBe(false);
+    expect(api.reads).toEqual([ROOT, ROOT, ROOT]);
+  });
+
+  it('shows a folder outside the project below its drive only while it is followed', async () => {
+    const { api, model } = await opened();
+    model.follow('C:\\other\\deep'); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src', 'C:\\', '  other', '    deep', '  work']);
+    expect(model.cursor?.path).toBe('C:\\other\\deep');
+    model.follow(`${ROOT}\\docs`); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src']);
+    expect(api.reads).toEqual([ROOT, 'C:\\', 'C:\\other']);
+  });
+
+  it('keeps a folder chosen below the drive where it was chosen, also when it is in the project', async () => {
+    const { model } = await opened();
+    model.follow('C:\\other'); await settle();
+    model.moveTo(model.rows().find(row => row.node.path === ROOT && row.node.depth === 1)!.node);
+    model.follow(ROOT); await settle();
+    expect(model.cursor?.depth).toBe(1);
+    expect(shown(model)).toContain('C:\\');
+  });
+
+  it('names the drive or the share of a path', () => {
+    expect(volumeRoot('c:/a/b')).toBe('C:\\');
+    expect(volumeRoot('\\\\host\\share\\a\\b')).toBe('\\\\host\\share');
+    expect(volumeRoot('\\\\wsl.localhost\\Ubuntu\\home')).toBe('\\\\wsl.localhost\\Ubuntu');
+    expect(volumeRoot('not a path')).toBeNull();
+  });
+
+  it('follows names in a WSL distribution by their exact case, and others in any case', async () => {
+    const wsl = '\\\\wsl.localhost\\Ubuntu\\home';
+    const { model } = await opened(new Disk({ [wsl]: ['Src', 'src'], [`${wsl}\\src`]: [], [`${wsl}\\Src`]: [] }), wsl);
+    model.follow(`${wsl}\\src`); await settle();
+    expect(model.cursor?.name).toBe('src');
+    model.follow(`${wsl}\\SRC`); await settle();
+    expect(model.cursor?.name).toBe('home');
+    const other = await opened();
+    other.model.follow('c:\\WORK\\SRC'); await settle();
+    expect(other.model.cursor?.name).toBe('src');
+  });
+
+  it('closes and opens a folder, moving the keyboard row out of it and reading it again', async () => {
+    const { api, model } = await opened();
+    model.follow(`${ROOT}\\src\\app`); await settle();
+    const src = node(model, 'src');
+    model.collapse(src);
+    expect(shown(model)).toEqual(['work', '  docs', '  src']);
+    expect(model.cursor).toBe(src);
+    api.folders[`${ROOT}\\src`] = ['app', 'zoo'];
+    model.expand(src);
+    // The names read last time are shown until the new ones arrive.
+    expect(shown(model)).toEqual(['work', '  docs', '  src', '    app', '    lib']);
+    await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src', '    app', '    zoo']);
+  });
+
+  it('keeps open folders over a new reading and leaves a folder that is gone', async () => {
+    const { api, model } = await opened();
+    model.follow(`${ROOT}\\src\\app\\ui`); await settle();
+    api.folders[`${ROOT}\\src`] = ['app'];
+    model.refresh(); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src', '    app', '      ui']);
+    expect(model.cursor?.name).toBe('ui');
+    api.folders[ROOT] = ['docs'];
+    model.refresh(); await settle();
+    expect(shown(model)).toEqual(['work', '  docs']);
+    expect(model.cursor?.name).toBe('work');
+  });
+
+  it('reads the followed folder again once for each new listing, if it shows what is inside', async () => {
+    const { api, model } = await opened();
+    model.follow(ROOT);
+    model.listed(ROOT, 'a/0'); await settle();
+    expect(api.reads).toEqual([ROOT, ROOT]);
+    model.listed(ROOT, 'a/0'); await settle();
+    expect(api.reads).toHaveLength(2);
+    api.folders[ROOT] = ['docs', 'extra', 'src'];
+    model.listed(ROOT, 'a/1'); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  extra', '  src']);
+    // Closed, or never opened: nothing to bring up to date.
+    model.listed(`${ROOT}\\src`, 'b/0'); await settle();
+    expect(api.reads).toHaveLength(3);
+    // One that held no folders may hold some now.
+    model.expand(node(model, 'docs')); await settle();
+    api.folders[`${ROOT}\\docs`] = ['guide'];
+    model.listed(`${ROOT}\\docs`, 'c/0'); await settle();
+    expect(isLeaf(node(model, 'docs'))).toBe(false);
+  });
+
+  it('reads one folder at a time, with a later identity for each', async () => {
+    const api = disk();
+    api.hold.add(ROOT);
+    const { model } = await opened(api);
+    model.refresh();
+    expect(api.reads).toEqual([ROOT]);
+    api.hold.clear(); api.held.get(ROOT)!(); await settle();
+    expect(api.reads).toEqual([ROOT, ROOT]);
+    const generations = api.identities.map(identity => identity.generation);
+    expect(generations[1]).toBeGreaterThan(generations[0]!);
+    expect(api.identities.every(identity => identity.treeId === 'tree-window')).toBe(true);
+  });
+
+  it('lets a folder the person opens pass one that answers slowly, which is read again after it', async () => {
+    const { api, model } = await opened();
+    const src = `${ROOT}\\src`, docs = `${ROOT}\\docs`;
+    api.hold.add(src);
+    model.expand(node(model, 'src'));
+    model.expand(node(model, 'docs')); await settle();
+    expect(api.reads).toEqual([ROOT, src]);
+    vi.advanceTimersByTime(PREEMPT_MS); await settle();
+    expect(api.reads).toEqual([ROOT, src, docs, src]);
+    expect(isLeaf(node(model, 'docs'))).toBe(true);
+    // The first answer comes too late to count.
+    const late = api.held.get(src)!;
+    late(); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src', '    app', '    lib']);
+  });
+
+  it('ends a read when its folder is closed or the person cancels', async () => {
+    const { api, model } = await opened();
+    const src = `${ROOT}\\src`;
+    api.hold.add(src);
+    model.expand(node(model, 'src'));
+    expect(model.isReading(node(model, 'src'))).toBe(true);
+    model.collapse(node(model, 'src'));
+    expect(api.cancelled).toEqual([api.identities[1]]);
+    expect(model.busy).toBe(false);
+    model.expand(node(model, 'src'));
+    expect(model.cancel()).toBe(true);
+    expect(node(model, 'src').expanded).toBe(false);
+    expect(api.cancelled).toHaveLength(2);
+    expect(model.cancel()).toBe(false);
+  });
+
+  it('keeps an error on its folder and tries again when it is opened again', async () => {
+    const { api, model } = await opened();
+    const src = `${ROOT}\\src`;
+    api.faults.set(src, new IpcFault('timeout'));
+    model.expand(node(model, 'src')); await settle();
+    expect(node(model, 'src').error).toBe('timeout');
+    api.faults.clear();
+    model.toggle(node(model, 'src')); model.toggle(node(model, 'src')); await settle();
+    expect(node(model, 'src').error).toBeNull();
+    expect(shown(model)).toContain('    app');
+  });
+
+  it('takes a folder that was deleted out of the one that shows it', async () => {
+    const { api, model } = await opened();
+    delete api.folders[`${ROOT}\\src`]; api.folders[ROOT] = ['docs'];
+    model.expand(node(model, 'src')); await settle();
+    expect(shown(model)).toEqual(['work', '  docs']);
+  });
+
+  it('leaves out names that cannot be opened by path and reports a limit', async () => {
+    const api = new Disk({ [ROOT]: ['good', 'nul', 'trailing.', 'a:b'] });
+    api.capped.add(ROOT);
+    const { model } = await opened(api);
+    expect(shown(model)).toEqual(['work', '  good']);
+    expect(node(model, 'work').capped).toBe(true);
+  });
+
+  it('remembers the open folders of the projects shown last', async () => {
+    const { api, model } = await opened();
+    model.follow(`${ROOT}\\src\\app`); await settle();
+    const before = shown(model), reads = api.reads.length;
+    model.setRoot('C:\\other'); await settle();
+    expect(shown(model)).toEqual(['other', '  deep']);
+    model.setRoot(ROOT); await settle();
+    expect(shown(model)).toEqual(before);
+    expect(api.reads).toHaveLength(reads + 1);
+  });
+
+  it('forgets what is inside closed folders once it holds too many', async () => {
+    const names = Array.from({ length: 10_000 }, (_, index) => `d${index}`);
+    const tops = Array.from({ length: 6 }, (_, index) => `t${index}`);
+    const { model } = await opened(new Disk({ [ROOT]: tops, ...Object.fromEntries(tops.map(top => [`${ROOT}\\${top}`, names])) }));
+    for (const top of tops) { model.expand(node(model, top)); await settle(); model.collapse(node(model, top)); }
+    const kept = tops.reduce((sum, top) => sum + (node(model, top).children?.length ?? 0), 0);
+    expect(kept).toBeLessThan(MAX_TREE_NODES);
+  });
+
+  it('keeps two trees apart and ends each with its own close', async () => {
+    const api = disk();
+    const window = new FolderTreeModel('tree-window', api), pane = new FolderTreeModel('tree-pane-1', api);
+    window.setRoot(ROOT); pane.setRoot('C:\\other'); await settle();
+    expect(shown(window)).toEqual(['work', '  docs', '  src']);
+    expect(shown(pane)).toEqual(['other', '  deep']);
+    pane.dispose();
+    expect(api.closed.map(identity => identity.treeId)).toEqual(['tree-pane-1']);
+    expect(api.closed[0]!.generation).toBeGreaterThan(Math.max(...api.identities.map(identity => identity.generation)));
+    window.refresh(); await settle();
+    expect(shown(window)).toEqual(['work', '  docs', '  src']);
+  });
+});

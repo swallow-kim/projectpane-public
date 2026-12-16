@@ -10,6 +10,7 @@ use std::{
 mod activation;
 mod changes;
 mod entry;
+mod folders;
 mod native_id;
 mod search;
 #[cfg(windows)]
@@ -18,6 +19,7 @@ mod view;
 mod wire;
 use changes::{ChangeSource, recheck_name};
 use entry::StoredEntry;
+pub(crate) use view::compare_names;
 
 #[cfg(test)]
 mod payload_tests;
@@ -44,6 +46,8 @@ pub struct Listing {
     tracker: Option<Box<dyn ChangeSource>>,
     /// The file name search this worker runs, if it was asked for one.
     search: Option<search::Search>,
+    /// The folder a folder tree is reading, until it has been read to its end.
+    folders: Option<ReadDir>,
 }
 
 impl Listing {
@@ -96,6 +100,8 @@ impl Listing {
             | Request::ActivateMany { .. }
             | Request::SearchOpen { .. }
             | Request::SearchRead { .. }
+            | Request::FoldersOpen { .. }
+            | Request::FoldersNext
             | Request::Sync => Err(Fault::new(FaultCode::InvalidRequest)),
             Request::Window { offset, limit } => {
                 if limit == 0 || limit > BATCH_SIZE || offset > self.visible.len() {

@@ -47,6 +47,7 @@
 | Ctrl+Shift+P | 빠른 이동: 프로젝트, 열린 탭, 즐겨찾기, 최근 폴더, 명령 |
 | Ctrl+Shift+F | 프로젝트에서 파일 찾기 |
 | Ctrl+Shift+D | 두 패널 비교 켜기/끄기 |
+| Ctrl+Shift+E | 폴더 트리 표시/숨기기 |
 | Ctrl+L, F6 / Shift+F6 | 주소 편집, 다음/이전 패널 |
 | Alt+← / → / ↑, Backspace | 뒤로, 앞으로, 상위 폴더 / 뒤로 |
 | F5 | 새로 고침 |

@@ -66,6 +66,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::start_name_search,
             commands::read_name_search,
             commands::cancel_name_search,
+            commands::read_tree_folder,
+            commands::cancel_tree_read,
+            commands::close_tree,
             explorer::export_to_explorer,
             explorer::import_from_explorer,
             explorer::mark_cut_clipboard,
@@ -139,6 +142,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.manage(push::WatchOwner::default());
             app.manage(Broker::new(worker.clone(), Duration::from_secs(8)));
             app.manage(projectpane_core::services::NameSearch::new(
+                worker.clone(),
+                Duration::from_secs(8),
+            ));
+            app.manage(projectpane_core::services::FolderTrees::new(
                 worker.clone(),
                 Duration::from_secs(8),
             ));

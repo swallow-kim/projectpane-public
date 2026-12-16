@@ -4,9 +4,9 @@
 //! check is whether Windows still sees the file in use.
 
 use projectpane_core::{
-    domain::Identity,
+    domain::{Identity, ReadTreeFolder, TreeIdentity},
     platform::explorer::shell_client::ShellHostClient,
-    services::{Broker, NameSearch, stop_helpers, watch::WatchHub},
+    services::{Broker, FolderTrees, NameSearch, stop_helpers, watch::WatchHub},
 };
 use std::{path::Path, time::Duration};
 
@@ -45,6 +45,18 @@ async fn stopping_the_helpers_ends_a_windows_menu_host_left_from_an_earlier_menu
         .await
         .unwrap();
     let search = NameSearch::new(helper.clone(), Duration::from_secs(8));
+    let trees = FolderTrees::new(helper.clone(), Duration::from_secs(8));
+    trees
+        .read(ReadTreeFolder {
+            identity: TreeIdentity {
+                tree_id: "tree".into(),
+                generation: 1,
+            },
+            path: folder.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(trees.worker_pid("tree").is_some());
     let watch = WatchHub::new(helper.clone());
     watch.poll(vec![folder.clone()]).await.unwrap();
     // A menu opened earlier leaves its host running; warming starts one the same way.
@@ -53,7 +65,7 @@ async fn stopping_the_helpers_ends_a_windows_menu_host_left_from_an_earlier_menu
     assert!(shell_host.host_pid().is_some());
     assert!(!replaceable(&helper), "the running helpers hold the file");
 
-    stop_helpers(&broker, &search, &watch, &shell_host)
+    stop_helpers(&broker, &search, &trees, &watch, &shell_host)
         .await
         .unwrap();
 
