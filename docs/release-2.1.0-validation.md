@@ -23,8 +23,14 @@ Driven through a WebView2 debugging connection with isolated data, the same app 
 
 The final installer was run over an installed 2.0.0. It exited with code 0, the data files were unchanged, and the installed app opened with its existing data, reported version 2.1.0 and closed normally. No upgrade was made through the updater.
 
+## Publication
+
+[Release and downloads](https://github.com/swallow-kim/projectpane-public/releases/tag/v2.1.0).
+
+After publication on 2026-12-16, the tag pointed to the product build commit, and anonymous downloads of the installer, signature and latest.json matched SHA256SUMS.txt; the latest-release feed points to 2.1.0. The actual updater download test against the published feed matched the verified local package (1 passed).
+
 ## Automated checks
 
 On the Windows development machine: typecheck passed; Vitest 955 passed; the script tests passed; `cargo fmt --check` passed; clippy reported 0 warnings; `cargo test` passed; the full Playwright run 545 passed.
 
-The first GitHub Actions run on the product build commit failed in one Rust test, `a_folder_that_does_not_answer_in_time_costs_only_its_worker`: it gave a folder read one nanosecond to answer and the read was now and then faster. The test was corrected in `da7129c`, which changes no product code.
+The first GitHub Actions run on the product build commit failed in one Rust test, `a_folder_that_does_not_answer_in_time_costs_only_its_worker`: it gave a folder read one nanosecond to answer and the read was now and then faster. The test was corrected in `da7129c`, which changes no product code. GitHub Actions CI passed on `da7129c`.
