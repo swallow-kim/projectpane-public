@@ -53,6 +53,8 @@ fn main() {
             "clipboard_state",
             "list_static_verbs",
             "run_static_verb",
+            "show_folder_menu",
+            "open_folder_in",
             "warm_shell_menu",
             "prepare_shell_menu",
             "file_icons",

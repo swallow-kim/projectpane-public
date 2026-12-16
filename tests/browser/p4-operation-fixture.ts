@@ -183,8 +183,8 @@ export async function installOperations(page: Page, entryCount = 1) {
         if (action.name === 'collision') throw { code: 'busy' };
         const id = `operation-${++next}`;
         const preview: OperationPreview = { id, projectId: request.projectId, kind: action.kind === 'archive' ? (action.extract ? 'extract' : 'compress') : action.kind,
-          sources: action.kind === 'new_folder' ? [] : (action.kind === 'archive' || action.kind === 'copy_skip_existing' || action.kind === 'move') ? (action.selection?.entryIds ?? []).map((_, index) => `C:\\Temporary\\선택-${index}.txt`) : ['C:\\Temporary\\한글.txt'],
-          destination: action.kind === 'new_folder' ? `${action.parent}\\${action.name}` : action.kind === 'rename' ? `C:\\Temporary\\${action.name}`
+          sources: action.kind === 'new_folder' || action.kind === 'new_file' ? [] : (action.kind === 'archive' || action.kind === 'copy_skip_existing' || action.kind === 'move') ? (action.selection?.entryIds ?? []).map((_, index) => `C:\\Temporary\\선택-${index}.txt`) : ['C:\\Temporary\\한글.txt'],
+          destination: action.kind === 'new_folder' || action.kind === 'new_file' ? `${action.parent}\\${action.name}` : action.kind === 'rename' ? `C:\\Temporary\\${action.name}`
             : action.kind === 'copy_as' || action.kind === 'archive' ? `${action.destination}\\${Reflect.get(window, 'p4WrongCopyName') ? 'unexpected.txt' : action.name}` : action.destination ?? null };
         if (action.kind === 'copy_skip_existing') preview.skippedSources = preview.sources.slice(preview.sources.length - (Reflect.get(window, 'p4SkipCount') ?? preview.sources.length));
         prepared.set(id, preview);

@@ -25,13 +25,15 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
   useEffect(() => { if (!archive) return; let active = true; void listArchiveTools().then(value => { if (active) setTools(value); }).catch(() => { if (active) setToolError(true); }); return () => { active = false; }; }, [archive]);
   const builtinUnavailable = archive && draft.kind === 'extract' && draft.archiveFormat !== 'zip' && engine === 'windows';
   const rename = draft.kind === 'rename' ? draft.renameEntry : undefined;
+  // Nothing is at risk in making an empty file: the name is the only choice, so it needs no review step.
+  const newFile = draft.kind === 'new_file';
   const folder = rename?.kind === 'folder';
   const original = splitRenameName(rename?.name ?? '', folder);
-  const [value, setValue] = useState(rename ? original.stem : draft.archiveName ?? draft.destination ?? (draft.transfer ? draft.root : ''));
+  const [value, setValue] = useState(rename ? original.stem : newFile ? t("새 텍스트 문서.txt", "New Text Document.txt") : draft.archiveName ?? draft.destination ?? (draft.transfer ? draft.root : ''));
   const [extension, setExtension] = useState(original.extension);
   const finalName = joinRenameName(value, extension, folder);
   const extensionChanged = Boolean(rename && !folder && splitRenameName(finalName).extension.toLowerCase() !== original.extension.toLowerCase());
-  const validName = !rename || (validRenameName(finalName) && Boolean(value) && finalName !== rename.name);
+  const validName = newFile ? validRenameName(value) : !rename || (validRenameName(finalName) && Boolean(value) && finalName !== rename.name);
   const [copyWithName, setCopyWithName] = useState(false);
   const [copyName, setCopyName] = useState('');
   const [skipExisting, setSkipExisting] = useState(false);
@@ -50,6 +52,8 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
   const id = useId();
   useEffect(() => {
     dialog.current?.showModal(); input.current?.focus(); if (rename) input.current?.select();
+    // The extension stays when the suggested name is typed over.
+    if (newFile) input.current?.setSelectionRange(0, splitRenameName(value).stem.length);
     return () => { generation.current++; if (prepared.current && !sending.current) void discardFileAction(prepared.current).catch(() => {}); };
   }, []);
   useEffect(() => { if (!preview && !busy) input.current?.focus(); }, [preview, busy]);
@@ -79,7 +83,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
       const result = await prepareFileAction(draft, rename ? finalName : value, projectId, copyWithName ? copyName : undefined, skipExisting);
       if (epoch !== generation.current) { await discardFileAction(result.id); return; }
       prepared.current = result.id;
-      if (archive || (rename && !extensionChanged)) {
+      if (archive || newFile || (rename && !extensionChanged)) {
         sending.current = true;
         await executeFileAction(result.id, changedFolders(draft, result));
         prepared.current = null; submitted(draft); close();
@@ -94,7 +98,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
           // An accepted operation may have lost its reply. Never prepare a
           // second copy or discard the uncertain operation on dialog close.
           prepared.current = null; setUncertain(true); submitted(draft);
-          setError(() => draft.kind === 'copy' ? t("복사 실행 상태를 확인하지 못했습니다. 복사·삭제 작업에서 결과를 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy execution status could not be confirmed. Check Copy and delete jobs for results. It will not run again automatically.") : t("복사 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
+          setError(() => draft.kind === 'copy' ? t("복사 실행 상태를 확인하지 못했습니다. 복사·삭제 작업에서 결과를 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy execution status could not be confirmed. Check Copy and delete jobs for results. It will not run again automatically.") : t("작업 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
         } else setError(() => operationError(error, skipExisting ? 'copy_skip_existing' : copyWithName ? 'copy_as' : draft.kind));
       }
     } finally { sending.current = false; if (epoch === generation.current) setBusy(false); }
@@ -120,7 +124,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
       if (epoch === generation.current) setError(() => t("이전 확인을 취소하지 못했습니다. 조건 변경을 다시 누르거나 창을 닫아 주세요.", "The previous preview could not be cancelled. Click Change options again or close this dialog."));
     } finally { if (epoch === generation.current) setBusy(false); }
   };
-  const named = archive || draft.kind === 'new_folder' || draft.kind === 'rename';
+  const named = archive || draft.kind === 'new_folder' || newFile || draft.kind === 'rename';
   return <dialog ref={dialog} className="operation-dialog" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); if (!sending.current) close(); }}
     onKeyDown={event => { event.stopPropagation(); if ((event.key === 'Enter' || event.key === 'Escape') && (composing.current || settling.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}
     onKeyUp={() => { if (!composing.current) settling.current = false; }} onPointerDown={() => { if (!composing.current) settling.current = false; }}
@@ -148,16 +152,18 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
       {!named && <FavoriteDestination disabled={busy} choose={setValue} />}
       {draft.root && <p className="operation-path">{t("현재 폴더: ", "Current folder: ")}{draft.root}</p>}
       {draft.selection && <p>{t("선택한 항목 ", "Selected items: ")}{draft.selection.entryIds.length}{t("개", " items")}</p>}
-      <label className="operation-field">{rename ? t("이름", "Name") : archive ? (draft.kind === 'compress' ? t("ZIP 파일 이름", "ZIP filename") : t("새 압축 해제 폴더 이름", "New extraction folder name")) : named ? t("새 이름", "New name") : t("대상 폴더 절대 경로", "Destination folder absolute path")}<input ref={input} value={value} disabled={busy} autoComplete="off" spellCheck={false} required onChange={event => setValue(event.target.value)} /></label>
+      <label className="operation-field">{rename ? t("이름", "Name") : archive ? (draft.kind === 'compress' ? t("ZIP 파일 이름", "ZIP filename") : t("새 압축 해제 폴더 이름", "New extraction folder name")) : newFile ? t("파일 이름", "Filename") : named ? t("새 이름", "New name") : t("대상 폴더 절대 경로", "Destination folder absolute path")}<input ref={input} value={value} disabled={busy} autoComplete="off" spellCheck={false} required onChange={event => setValue(event.target.value)} /></label>
       {rename && !folder && <><label className="operation-field">{t("확장자", "Extension")}<input aria-describedby={`${id}-extension-help`} value={extension} disabled={busy} autoComplete="off" spellCheck={false} placeholder={t("없음", "None")} onChange={event => setExtension(event.target.value)} /></label><small id={`${id}-extension-help`}>{t("점(.) 없이 입력합니다. 비우면 확장자를 제거합니다.", "Enter without a dot (.). Leave blank to remove the extension.")}</small></>}
       {rename && <><p>{t("최종 파일명: ", "Final filename: ")}<output aria-label={t("최종 파일명", "Final filename")}>{finalName}</output></p>
         {!validRenameName(finalName) && <p role="alert">{t("Windows에서 사용할 수 있는 파일명을 입력하세요. 금지 문자·예약 이름·끝의 점이나 공백은 사용할 수 없습니다.", "Enter a valid Windows filename. Forbidden characters, reserved names, and trailing dots or spaces are not allowed.")}</p>}</>}
+      {newFile && <><small>{t("빈 파일을 만듭니다. 확장자는 자유롭게 바꾸거나 지울 수 있습니다.", "Creates an empty file. Change or remove the extension as you like.")}</small>
+        {value && !validName && <p role="alert">{t("Windows에서 사용할 수 있는 파일명을 입력하세요. 금지 문자·예약 이름·끝의 점이나 공백은 사용할 수 없습니다.", "Enter a valid Windows filename. Forbidden characters, reserved names, and trailing dots or spaces are not allowed.")}</p>}</>}
       {draft.kind === 'copy' && (draft.transfer?.count ?? draft.selection?.entryIds.length) === 1 && <>
         <label><input type="checkbox" checked={copyWithName} disabled={busy} onChange={event => { setCopyWithName(event.target.checked); if (event.target.checked) setSkipExisting(false); }} /> {t(" 다른 이름으로 복사 (파일 1개)", " Copy with a different name (one file)")}</label>
         {copyWithName && <label className="operation-field">{t("복사할 새 이름", "New copy name")}<input value={copyName} disabled={busy} autoComplete="off" spellCheck={false} maxLength={255} required onChange={event => setCopyName(event.target.value)} /></label>}
       </>}
       {draft.kind === 'copy' && <label><input type="checkbox" checked={skipExisting} disabled={busy} onChange={event => { setSkipExisting(event.target.checked); if (event.target.checked) setCopyWithName(false); }} /> {t(" 같은 이름의 기존 파일 모두 건너뛰기", " Skip all existing files with the same name")}</label>}
-      <div className="operation-dialog__actions"><button type="submit" disabled={busy || uncertain || builtinUnavailable || !value || !validName || (copyWithName && !copyName)}>{busy ? t("대상 확인 중…", "Checking destination…") : rename ? extensionChanged ? t("확장자 변경 확인", "Review extension change") : t("이름 변경", "Rename") : archive ? fileActionText[draft.kind] : draft.kind === 'copy' ? t("복사", "Copy") : t("대상 확인", "Review destination")}</button><button type="button" disabled={busy && sending.current} onClick={() => { if (!sending.current) close(); }}>{uncertain ? t("닫기", "Close") : t("취소", "Cancel")}</button></div>
+      <div className="operation-dialog__actions"><button type="submit" disabled={busy || uncertain || builtinUnavailable || !value || !validName || (copyWithName && !copyName)}>{busy ? t("대상 확인 중…", "Checking destination…") : rename ? extensionChanged ? t("확장자 변경 확인", "Review extension change") : t("이름 변경", "Rename") : archive ? fileActionText[draft.kind] : newFile ? t("만들기", "Create") : draft.kind === 'copy' ? t("복사", "Copy") : t("대상 확인", "Review destination")}</button><button type="button" disabled={busy && sending.current} onClick={() => { if (!sending.current) close(); }}>{uncertain ? t("닫기", "Close") : t("취소", "Cancel")}</button></div>
     </form>}
     {error && <p role="alert">{error?.()}</p>}
     </>}

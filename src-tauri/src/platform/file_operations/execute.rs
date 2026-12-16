@@ -78,12 +78,17 @@ impl Apartment {
                 &progress,
             );
         }
+        if let PreparedAction::NewFile { parent, name } = &plan.action {
+            return super::new_file::execute(parent, name, &cancel, &progress);
+        }
         let (plan, decisions) = super::skip_existing::dispatch(plan);
         if matches!(&plan.action, PreparedAction::Copy { sources, .. } if sources.is_empty()) {
             return super::skip_existing::decision_only(decisions);
         }
         let expected = match &plan.action {
-            PreparedAction::Archive { .. } | PreparedAction::CopySkipExisting { .. } => {
+            PreparedAction::Archive { .. }
+            | PreparedAction::NewFile { .. }
+            | PreparedAction::CopySkipExisting { .. } => {
                 return Err(Fault::new(FaultCode::InvalidState));
             }
             PreparedAction::Copy { sources, .. }
@@ -218,7 +223,9 @@ unsafe fn enqueue(
     // every generated HSTRING and IShellItem remains valid for its synchronous call.
     unsafe {
         match action {
-            PreparedAction::Archive { .. } => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
+            PreparedAction::Archive { .. } | PreparedAction::NewFile { .. } => {
+                Err(windows::Win32::Foundation::E_INVALIDARG.into())
+            }
             PreparedAction::CopySkipExisting { .. } => {
                 Err(windows::Win32::Foundation::E_INVALIDARG.into())
             }

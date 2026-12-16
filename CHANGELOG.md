@@ -4,10 +4,14 @@
 
 ### New
 
+- Right-clicking the empty space of a pane now offers **탐색기에서 해당 폴더 열기** (Open this folder in Explorer), **PowerShell 열기** (Open PowerShell, Windows PowerShell started in the current folder) and **Windows 메뉴 보기** (Show Windows menu, the Windows right-click menu of the folder itself).
+- **새 파일** (New file) in the right-click menu and next to **새 폴더** (New folder) below each pane creates an empty file. The suggested name is a text document; any extension, or none, can be typed instead. An existing file of that name is never replaced.
 - When the project tabs do not fit in the top row, a thin scroll bar lies over their bottom edge. Drag it, or turn the mouse wheel over the tabs, to scroll them sideways. It takes no room from the tabs and is not drawn while they all fit.
 
 ### Changed
 
+- Commands registered in Windows, such as Open in Visual Studio or Open Git Bash here, are listed directly in the right-click menu in a group of their own between separators, for files, folders and empty space. The "More commands" submenu is gone.
+- "Windows menu" in the right-click menu is now called "Show Windows menu" (Windows 메뉴 보기).
 - The down-arrow button of the top row is now **Check for updates** (업데이트 확인): it opens the update dialog and checks at once, and carries a dot when a new version is available. The job lists it used to open are in the More menu as **Jobs** (작업 기록); the More button and that item carry a dot while a job is running or needs review.
 
 ### Fixed

@@ -84,6 +84,7 @@ impl Fake {
                 ShellRequest::Warm { .. } => "warm",
                 ShellRequest::Prepare { .. } => "prepare",
                 ShellRequest::Show { .. } => "show",
+                ShellRequest::ShowBackground { .. } => "show_background",
                 ShellRequest::Cancel { .. } => "cancel",
             };
             queued.lock().unwrap().push(format!("queue({kind})"));
@@ -215,6 +216,25 @@ async fn show_calls_allow_set_foreground_before_writing_show() {
         (Some(7), 0x1234, vec![PATH.to_string()])
     );
     assert_eq!(*fake.log.lock().unwrap(), ["allow(4242)", "queue(show)"]);
+    host.done(id, Ok(true)).await;
+    assert_eq!(show.await.unwrap(), Ok(true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_folder_background_menu_is_asked_for_and_answered_as_a_show() {
+    let mut fake = Fake::new();
+    let client = Arc::clone(&fake.client);
+    let show =
+        tokio::spawn(async move { client.show_background(0x1234, PATH.into(), |_| {}).await });
+    let mut host = fake.host().await;
+    let Some(ShellRequest::ShowBackground { id, parent, path }) = host.request().await else {
+        panic!("expected show_background");
+    };
+    assert_eq!((parent, path.as_str()), (0x1234, PATH));
+    assert_eq!(
+        *fake.log.lock().unwrap(),
+        ["allow(4242)", "queue(show_background)"]
+    );
     host.done(id, Ok(true)).await;
     assert_eq!(show.await.unwrap(), Ok(true));
 }

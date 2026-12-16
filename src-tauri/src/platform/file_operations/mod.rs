@@ -18,6 +18,7 @@ mod lane;
 mod message_pump;
 mod move_tree;
 mod move_tree_sink;
+mod new_file;
 pub(crate) mod phase_probe;
 mod preflight;
 mod prepare;

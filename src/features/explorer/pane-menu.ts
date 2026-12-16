@@ -1,5 +1,5 @@
 import { t } from '../../shared/i18n';
-import type { Entry, LaunchVerb, StaticVerb } from '../../shared/contracts';
+import type { Entry, FolderProgram, LaunchVerb, StaticVerb } from '../../shared/contracts';
 import type { FileMenuAction } from './FileContextMenu';
 
 /** What the menu knows about the focused row. */
@@ -20,16 +20,21 @@ export type PaneMenuContext = {
   readonly run: {
     readonly open: (verb?: Exclude<LaunchVerb, 'default'>) => void;
     readonly native: (action: NativeMenuAction) => void;
+    /** The selection's Windows menu, or the folder's own with nothing selected. */
     readonly windowsMenu: (at?: { x: number; y: number }) => void;
     readonly transfer: (action: 'copy' | 'move' | 'paste') => void;
-    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'delete' | 'new_folder' | 'copy' | 'move') => void;
+    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'delete' | 'new_folder' | 'new_file' | 'copy' | 'move') => void;
+    /** Opens the current folder itself, whatever is selected. */
+    readonly openFolderIn: (program: FolderProgram) => void;
     readonly staticVerb: (id: string) => void;
     readonly refresh: () => void;
   };
 };
 
-// What the menu of the folder's empty space keeps.
-const EMPTY_SPACE = new Set(['other', 'paste', 'new-folder', 'refresh']);
+// What the menu of the folder's empty space keeps, besides the registered commands.
+const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
+// The id prefix of a command Windows registers.
+const COMMAND = 'command/';
 const ARCHIVE = /\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i;
 const ELEVATABLE = /\.(exe|bat|cmd|msi)$/i;
 // Shell actions and path copies take at most this many items at once.
@@ -49,16 +54,17 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     { id: 'open', group: 'open', label: t("열기", "Open"), opens: true, disabled: !steady || !one, run: () => run.open() },
     ...(oneFile ? [{ id: 'open-with', group: 'open' as const, label: t("연결 프로그램…", "Open with…"), opens: true, disabled: !steady, run: () => run.open('open_with') }] : []),
     ...(oneFile && ELEVATABLE.test(focused.name) ? [{ id: 'run-as', group: 'open' as const, label: t("관리자 권한으로 실행", "Run as administrator"), opens: true, disabled: !steady, run: () => run.open('run_as') }] : []),
-    ...(verbs.length ? [{
-      id: 'other', group: 'open' as const, label: t("다른 명령", "More commands"),
-      description: t("Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Commands registered in Windows. App operation history and recovery do not apply."),
-      disabled: !steady, run: () => {},
-      children: verbs.map(verb => ({ id: `other/${verb.id}`, group: 'open' as const, label: verb.label, disabled: !steady, run: () => run.staticVerb(verb.id) })),
-    }] : []),
+    ...(empty ? [
+      { id: 'folder-explorer', group: 'open' as const, label: t("탐색기에서 해당 폴더 열기", "Open this folder in Explorer"), disabled: !steady, run: () => run.openFolderIn('explorer') },
+      { id: 'folder-powershell', group: 'open' as const, label: t("PowerShell 열기", "Open PowerShell"), description: t("현재 폴더에서 Windows PowerShell을 엽니다.", "Opens Windows PowerShell in the current folder."), disabled: !steady, run: () => run.openFolderIn('powershell') },
+    ] : []),
     { id: 'reveal', group: 'open', label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !steady || nativeLimit, run: () => run.native('reveal') },
-    { id: 'windows-menu', group: 'open', label: t("Windows 메뉴", "Windows menu"),
-      description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly."),
-      disabled: !steady || transfer.busy || nativeLimit, run: at => run.windowsMenu(at) },
+    { id: 'windows-menu', group: 'open', label: t("Windows 메뉴 보기", "Show Windows menu"),
+      description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + (empty ? '' : t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly.")),
+      disabled: !steady || transfer.busy || (empty ? !transfer.available : nativeLimit), run: at => run.windowsMenu(at) },
+    ...verbs.map(verb => ({ id: `${COMMAND}${verb.id}`, group: 'commands' as const, label: verb.label,
+      description: t("Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "A command registered in Windows. App operation history and recovery do not apply."),
+      disabled: !steady, run: () => run.staticVerb(verb.id) })),
     { id: 'copy', group: 'clipboard', label: t("복사", "Copy"), shortcut: 'Ctrl+C', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('copy') },
     { id: 'cut', group: 'clipboard', label: t("잘라내기", "Cut"), shortcut: 'Ctrl+X', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('move') },
     { id: 'paste', group: 'clipboard', label: t("붙여넣기", "Paste"), shortcut: 'Ctrl+V', disabled: !steady || !transfer.available || transfer.busy, run: () => run.transfer('paste') },
@@ -77,10 +83,11 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     { id: 'compress', group: 'organize', label: t("압축하기…", "Compress…"), disabled: !steady || !selected || selected > MAX_FILE_ACTION_ITEMS, run: () => run.file('compress') },
     ...(one && ARCHIVE.test(focused?.name ?? '') ? [{ id: 'extract', group: 'organize' as const, label: t("압축 해제…", "Extract…"), disabled: !steady, run: () => run.file('extract') }] : []),
     { id: 'new-folder', group: 'create', label: t("새 폴더", "New folder"), disabled: !steady, run: () => run.file('new_folder') },
+    { id: 'new-file', group: 'create', label: t("새 파일", "New file"), description: t("이름과 확장자를 정해 빈 파일을 만듭니다.", "Creates an empty file with the name and extension you choose."), disabled: !steady, run: () => run.file('new_file') },
     { id: 'properties', group: 'info', label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !steady || !one, run: () => run.native('properties') },
     { id: 'refresh', group: 'info', label: t("새로 고침", "Refresh"), run: () => run.refresh() },
   ];
-  return empty ? items.filter(item => EMPTY_SPACE.has(item.id)) : items;
+  return empty ? items.filter(item => EMPTY_SPACE.has(item.id) || item.id.startsWith(COMMAND)) : items;
 }
 
 /**

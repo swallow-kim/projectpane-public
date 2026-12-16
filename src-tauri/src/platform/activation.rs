@@ -37,6 +37,66 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
     }
 }
 
+/// A Windows program the pane menu opens the current folder in.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderProgram {
+    Explorer,
+    Powershell,
+}
+
+/// Opens the folder at `path` in `program`.
+#[cfg(windows)]
+pub fn open_folder_in(
+    path: &str,
+    program: FolderProgram,
+    owner: Option<isize>,
+) -> Result<(), Fault> {
+    use std::ffi::OsStr;
+    let path = AbsolutePath::new(path.to_owned())?;
+    let folder = path.as_path().as_os_str();
+    let _apartment = StaApartment::initialize()?;
+    match program {
+        FolderProgram::Explorer => {
+            // The trailing separator keeps a program of the same name next to
+            // the folder, such as `tool.exe` for `tool`, from being run.
+            let mut target = folder.to_owned();
+            if !target.to_string_lossy().ends_with(['\\', '/']) {
+                target.push("\\");
+            }
+            let verb = wide(OsStr::new("explore"));
+            shell_execute(Some(&verb), &wide(&target), None, None, owner)
+        }
+        // The folder is only the working directory, never part of a command line.
+        FolderProgram::Powershell => shell_execute(
+            None,
+            &wide(powershell()?.as_os_str()),
+            Some(&wide(folder)),
+            None,
+            owner,
+        ),
+    }
+    .map_err(|error| Fault::new(launch_fault(error)))
+}
+
+/// Windows PowerShell under the system folder, never looked up through PATH.
+#[cfg(windows)]
+fn powershell() -> Result<std::path::PathBuf, Fault> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = [0u16; 260];
+    // SAFETY: the buffer holds the 260 UTF-16 units passed as its size.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err(Fault::new(FaultCode::NotFound));
+    }
+    Ok(
+        std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]))
+            .join(r"WindowsPowerShell\v1.0\powershell.exe"),
+    )
+}
+
 /// A NUL-terminated UTF-16 copy of `value`.
 #[cfg(windows)]
 pub(crate) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
@@ -165,6 +225,23 @@ fn launch_fault_maps_win32_codes() {
     assert_eq!(launch_fault(1223), FaultCode::LaunchCancelled);
     assert_eq!(launch_fault(1155), FaultCode::NoAssociation);
     assert_eq!(launch_fault(1260), FaultCode::LaunchFailed);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn powershell_is_the_one_in_the_system_folder() {
+    let path = powershell().unwrap();
+    assert!(path.is_absolute());
+    assert!(path.is_file(), "{path:?}");
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn open_folder_in_refuses_a_relative_path() {
+    for program in [FolderProgram::Explorer, FolderProgram::Powershell] {
+        let refused = open_folder_in("relative", program, None);
+        assert_eq!(refused.unwrap_err().code, FaultCode::InvalidPath);
+    }
 }
 
 #[cfg(all(test, windows))]

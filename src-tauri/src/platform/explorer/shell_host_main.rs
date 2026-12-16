@@ -4,7 +4,7 @@
 //! and `Done` leave as one `ShellEvent` per stdout line. stdout carries only
 //! protocol lines; short diagnostics, never paths, go to stderr.
 use super::{
-    context_menu::{MenuPhase, MenuSession},
+    context_menu::{MenuLease, MenuPhase, MenuSession},
     menu_host::ShellMenuHost,
     shell_protocol::{ShellEvent, ShellRequest, validate},
 };
@@ -112,6 +112,7 @@ fn request_id(request: &ShellRequest) -> u64 {
         ShellRequest::Warm { id, .. }
         | ShellRequest::Prepare { id, .. }
         | ShellRequest::Show { id, .. }
+        | ShellRequest::ShowBackground { id, .. }
         | ShellRequest::Cancel { id } => *id,
     }
 }
@@ -136,6 +137,9 @@ impl Output {
         self.emit(&ShellEvent::Done { id, result });
     }
 }
+
+/// Where a menu reports its phases.
+type PhaseSink = Box<dyn Fn(MenuPhase) + Send>;
 
 /// The host state the stdin loop hands to request threads.
 struct Host {
@@ -163,7 +167,15 @@ impl Host {
                 key,
                 parent,
                 paths,
-            } => self.show(id, key, parent, paths),
+            } => self.show(id, parent, move |menus, lease, parent, phase| match key {
+                Some(key) => menus.show_keyed(lease, parent, key, paths, phase),
+                None => menus.show(lease, parent, paths, phase),
+            }),
+            ShellRequest::ShowBackground { id, parent, path } => {
+                self.show(id, parent, move |menus, lease, parent, phase| {
+                    menus.show_background(lease, parent, path, phase)
+                });
+            }
             ShellRequest::Cancel { id } => {
                 let showing = self.showing.lock().unwrap_or_else(PoisonError::into_inner);
                 if *showing == Some(id) {
@@ -173,7 +185,15 @@ impl Host {
         }
     }
 
-    fn show(&self, id: u64, key: Option<u64>, parent: u64, paths: Vec<String>) {
+    /// Runs `menu`, which shows one menu over `parent`, on a request thread.
+    fn show(
+        &self,
+        id: u64,
+        parent: u64,
+        menu: impl FnOnce(&ShellMenuHost, MenuLease, usize, PhaseSink) -> Result<bool, Fault>
+        + Send
+        + 'static,
+    ) {
         let Ok(parent) = usize::try_from(parent) else {
             self.output
                 .done(id, Err(Fault::new(FaultCode::InvalidRequest)));
@@ -193,10 +213,7 @@ impl Host {
         let output = self.output.clone();
         self.spawn(id, move || {
             let phase = move |phase: MenuPhase| output.emit(&ShellEvent::Phase { id, phase });
-            let result = match key {
-                Some(key) => menus.show_keyed(lease, parent, key, paths, phase),
-                None => menus.show(lease, parent, paths, phase),
-            };
+            let result = menu(&menus, lease, parent, Box::new(phase));
             // The lease is released by now; a newer show may own the slot.
             let mut showing = showing.lock().unwrap_or_else(PoisonError::into_inner);
             if *showing == Some(id) {

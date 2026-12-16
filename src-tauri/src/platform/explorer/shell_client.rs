@@ -237,6 +237,31 @@ impl ShellHostClient {
             parent: parent as u64,
             paths,
         };
+        self.show_request(id, request, phase).await
+    }
+
+    /// As `show`, for the empty space of the open folder `path`.
+    pub async fn show_background(
+        &self,
+        parent: usize,
+        path: String,
+        phase: impl Fn(MenuPhase) + Send + Sync + 'static,
+    ) -> Result<bool, Fault> {
+        let id = self.id();
+        let request = ShellRequest::ShowBackground {
+            id,
+            parent: parent as u64,
+            path,
+        };
+        self.show_request(id, request, phase).await
+    }
+
+    async fn show_request(
+        &self,
+        id: u64,
+        request: ShellRequest,
+        phase: impl Fn(MenuPhase) + Send + Sync + 'static,
+    ) -> Result<bool, Fault> {
         validate(&request)?;
         let line = encode(&request)?;
         let _claim = self.claim_show(id)?;

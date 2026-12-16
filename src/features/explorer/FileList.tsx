@@ -13,7 +13,7 @@ import { iconKey } from './icon-cache';
 import { ROW_HEIGHT } from './fixed-list';
 import { INTERNAL_TRANSFER } from '../operations/use-file-transfer';
 import type { TransferMode } from '../../shared/operations';
-import { FileContextMenu, findMenuAction, type FileMenuAction } from './FileContextMenu';
+import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
 import { usePreference } from '../../shared/preferences';
 import { useMarquee } from './use-marquee';
 import { filterTypingKey } from './filter-typing';
@@ -107,8 +107,10 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   // entry of that moment. After the swap it runs only if both are unchanged and
   // still listed, as the item of the same id in the menu rebuilt from the
   // fresh snapshot, once the focused index points at the focused entry again.
+  // With nothing selected the item acts on the folder, so the focus, which the
+  // fresh rows may place on the first row, does not matter.
   const menuRun = useRef(0);
-  const [queuedMenu, setQueuedMenu] = useState<{ readonly token: number; readonly id: string; readonly at: { x: number; y: number }; readonly focusedIndex: number; readonly unchanged: () => boolean } | null>(null);
+  const [queuedMenu, setQueuedMenu] = useState<{ readonly token: number; readonly id: string; readonly at: { x: number; y: number }; readonly focusedIndex: number | null; readonly unchanged: () => boolean } | null>(null);
   const runMenuAction = (action: FileMenuAction, at: { x: number; y: number }) => {
     if (!listing.state.refreshing) {
       // A new item replaces the report of an earlier one that was not run.
@@ -118,11 +120,12 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     }
     const token = ++menuRun.current;
     const chosen = latestPosition.current;
-    const focusedId = chosen.focusedId;
+    const onFolder = chosen.selected.size === 0;
+    const focusedId = onFolder ? null : chosen.focusedId;
     const ids = [...new Set([...(focusedId ? [focusedId] : []), ...chosen.selected])];
     const unchanged = () => {
       const now = latestPosition.current;
-      return token === menuRun.current && now.focusedId === focusedId && now.selected.size === chosen.selected.size
+      return token === menuRun.current && (onFolder || now.focusedId === focusedId) && now.selected.size === chosen.selected.size
         && [...chosen.selected].every(id => now.selected.has(id));
     };
     const drop = (reason?: KeptDropReason) => {
@@ -146,8 +149,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
         if (focusedId && unchanged() && (await listing.entryAt(focusedIndex))?.id !== focusedId) { drop('changed'); return; }
       } catch { drop('changed'); return; }
       if (!unchanged()) { drop('changed'); return; }
-      onPosition(current => current.focusedId === focusedId && current.focusedIndex !== focusedIndex ? { ...current, focusedIndex } : current);
-      setQueuedMenu({ token, id: action.id, at, focusedIndex, unchanged });
+      if (focusedId) onPosition(current => current.focusedId === focusedId && current.focusedIndex !== focusedIndex ? { ...current, focusedIndex } : current);
+      setQueuedMenu({ token, id: action.id, at, focusedIndex: focusedId ? focusedIndex : null, unchanged });
     })();
   };
   // Runs after the focused index update above has been rendered, so the
@@ -155,10 +158,10 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   useEffect(() => {
     if (!queuedMenu || queuedMenu.token !== menuRun.current) return;
     setQueuedMenu(null);
-    const runnable = queuedMenu.unchanged() && (!position.focusedId || position.focusedIndex === queuedMenu.focusedIndex);
+    const runnable = queuedMenu.unchanged() && (queuedMenu.focusedIndex === null || position.focusedIndex === queuedMenu.focusedIndex);
     menuRun.current++;
     onMenuWait?.(null);
-    const latest = findMenuAction(latestMenuActions.current, queuedMenu.id);
+    const latest = latestMenuActions.current?.find(action => action.id === queuedMenu.id);
     if (!runnable || !latest || latest.disabled || listing.state.refreshing) { onMenuDropped?.('changed'); return; }
     latest.run(queuedMenu.at);
   }, [queuedMenu]);

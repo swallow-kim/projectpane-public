@@ -73,6 +73,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             explorer::clipboard_state,
             explorer::list_static_verbs,
             explorer::run_static_verb,
+            explorer::show_folder_menu,
+            explorer::open_folder_in,
             explorer::warm_shell_menu,
             explorer::prepare_shell_menu,
             explorer::file_icons,

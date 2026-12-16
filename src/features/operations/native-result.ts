@@ -20,7 +20,7 @@ export function nativeResultReason(hresult: number, kind?: 'copy' | 'recycle' | 
     case 0x80004004: return t("작업이 취소되었거나 앞선 항목의 실패로 멈춰 이 항목을 끝내지 못했습니다. 대상에 부분 결과가 남았는지 확인하세요.", "The job was cancelled or stopped after an earlier item failed, so this item was not finished. Check the destination for partial output.");
     case 0x80000000: return t("작업이 끝나기 전에 중단되어 이 항목의 결과를 확인하지 못했습니다. 원본과 대상을 확인하세요. 자동으로 다시 복사하지 않습니다.", "The job stopped before this item's result was recorded. Check the source and destination. Nothing is copied again automatically.");
     case 0x8000000c: return t("확인한 뒤 원본이 바뀌어 복사하지 않았습니다. 목록을 새로 고친 뒤 원본을 확인하고 다시 복사하세요.", "The source changed after it was checked, so it was not copied. Refresh the list, check the source and copy again.");
-    case 0x80070050: case 0x800700b7: return t("대상에 같은 이름의 항목이 있어 복사하지 않았습니다. 기존 항목은 변경하지 않았습니다.", "An item with the same name exists at the destination, so nothing was copied. The existing item was not changed.");
+    case 0x80070050: case 0x800700b7: return t("대상에 같은 이름의 항목이 있어 이 항목을 만들지 않았습니다. 기존 항목은 변경하지 않았습니다.", "An item with the same name exists at the destination, so this item was not created. The existing item was not changed.");
     case 0x800704d3: return t("복사가 취소되어 이 항목을 끝내지 못했습니다. 대상에 부분 결과가 남았는지 확인하세요.", "The copy was cancelled before this item finished. Check the destination for partial output.");
     case 0x80070002: case 0x80070003: return t("원본이나 대상 경로를 찾을 수 없습니다. 목록을 새로 고친 뒤 확인하세요.", "The source or destination path was not found. Refresh the list and check again.");
     case 0x800700ce: return t("경로나 이름이 너무 깁니다. 대상 경로를 짧게 하거나 이름을 줄인 뒤 다시 시도하세요.", "The path or name is too long. Shorten the destination path or the name, then try again.");

@@ -25,6 +25,10 @@ pub enum PreparedAction {
         parent: OperationSource,
         name: String,
     },
+    NewFile {
+        parent: OperationSource,
+        name: String,
+    },
     Rename {
         source: OperationSource,
         name: String,
@@ -132,7 +136,8 @@ impl OperationPlan {
                     }
                 }
             }
-            PreparedAction::NewFolder { parent, name } => {
+            PreparedAction::NewFolder { parent, name }
+            | PreparedAction::NewFile { parent, name } => {
                 parent.directory()?;
                 validate_leaf_name(name)?;
             }
