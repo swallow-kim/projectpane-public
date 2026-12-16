@@ -97,6 +97,10 @@ impl ProjectService {
                 }
             }
             bounded(&loaded)?;
+            if !loaded.read_only {
+                // A project that cannot be rewritten now still opens.
+                let _ = drop_stored_trees(tx, &project);
+            }
             if select(tx, Some(project.id.clone())).is_err() {
                 loaded
                     .warnings
@@ -108,6 +112,27 @@ impl ProjectService {
     }
 }
 
+/// 2.1.0 saved folder trees in these documents, which keeps 2.0.x from reading them.
+/// Opening the project writes such a document again without them, once. The window
+/// gets the trees with this load and keeps them in its own settings.
+fn drop_stored_trees(tx: &Transaction<'_>, project: &Project) -> io::Result<()> {
+    // Twice, so the backup beside each document is readable too.
+    if project
+        .preset
+        .as_ref()
+        .is_some_and(|preset| !preset.trees.is_empty())
+    {
+        for _ in 0..2 {
+            write_project(tx, project)?;
+        }
+    }
+    if let Some(saved) = session(tx, &project.id)?.filter(|s| !s.workspace.trees.is_empty()) {
+        for _ in 0..2 {
+            write_session(tx, &saved)?;
+        }
+    }
+    Ok(())
+}
 pub(super) fn bounded(value: &impl serde::Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(|_| api::fail("invalid_document"))?;
     // Reserve space for one possible post-write selection warning.

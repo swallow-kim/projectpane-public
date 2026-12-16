@@ -157,14 +157,7 @@ pub(super) fn recover(tx: &Transaction<'_>) -> io::Result<()> {
     // termination happens between either rotation or clearing the intent.
     for _ in 0..2 {
         if let Some(saved) = &saved {
-            let bytes = serialize_session(saved).map_err(contract)?;
-            tx.write(&format!("{}.session.json", intent.id), &bytes, |bytes| {
-                let original = parse_session(bytes).map_err(contract)?;
-                if original.project_id != intent.id {
-                    return Err(api::fail("invalid_document"));
-                }
-                Ok(())
-            })?;
+            write_session(tx, saved)?;
         }
         write_project(tx, &value)?;
         write_manifest(tx, &catalog)?;

@@ -13,7 +13,7 @@
 
 ### Upgrade notes
 
-- 2.1.1 clears the New file records of 2.1.0 from the operation log when it starts. It leaves the folder tree out of a project's working state the next time that is saved, and out of its preset the next time the project is changed (saving the preset, renaming, changing the color). Until then 2.0.2 and older still cannot read that file.
+- 2.1.1 clears the New file records of 2.1.0 from the operation log when it starts. It takes the folder tree out of a project's files the first time that project is opened. A project whose tree was shown in 2.1.0 and that has not been opened in 2.1.1 yet still cannot be read by 2.0.2 and older.
 
 ## 2.1.0 — 2026-12-16
 

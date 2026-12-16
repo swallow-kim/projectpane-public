@@ -341,3 +341,71 @@ fn a_damaged_session_still_warns_and_blocks_saving() {
     assert_eq!(loaded.warnings.len(), 1);
     assert_eq!(loaded.warnings[0].code, "invalid_document");
 }
+
+#[test]
+fn opening_a_project_of_2_1_0_hands_over_its_trees_and_takes_them_out_of_every_file() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let (directory, service, workspace) = fixture();
+    let created = create(&service);
+    let id = created.project.id;
+    service
+        .save_preset(PresetRequest {
+            project_id: id.clone(),
+            expected_revision: 0,
+            workspace: workspace.clone(),
+        })
+        .unwrap();
+    service
+        .save_session(SessionRequest {
+            project_id: id.clone(),
+            expected_project_revision: 1,
+            expected_session_revision: created.session_revision,
+            workspace,
+        })
+        .unwrap();
+    let trees = serde_json::json!([
+        { "id": "tree-window", "placement": { "kind": "window" }, "visible": true, "width": 300 }
+    ]);
+    let paths = ["project", "session"].map(|kind| document(&directory, &id, kind));
+    let mut plain = Vec::new();
+    for (path, at) in paths.iter().zip(["preset", "workspace"]) {
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        plain.push(value.clone());
+        value[at]["trees"] = trees.clone();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        std::fs::write(path.with_extension("json.bak"), &bytes).unwrap();
+    }
+    let load = || {
+        service
+            .load(LoadRequest {
+                project_id: id.clone(),
+                source: Source::Session,
+            })
+            .unwrap()
+    };
+    let loaded = load();
+    assert!(!loaded.read_only);
+    assert_eq!(
+        serde_json::to_value(&loaded.workspace.trees).unwrap(),
+        trees
+    );
+    let mut written = Vec::new();
+    for (path, plain) in paths.iter().zip(&plain) {
+        for path in [path.clone(), path.with_extension("json.bak")] {
+            let bytes = std::fs::read(&path).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(&value, plain);
+        }
+        written.push(std::fs::metadata(path).unwrap().modified().unwrap());
+    }
+    // Only once: the next time nothing is left to write.
+    assert!(load().workspace.trees.is_empty());
+    for (path, written) in paths.iter().zip(written) {
+        assert_eq!(
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+            written
+        );
+    }
+}

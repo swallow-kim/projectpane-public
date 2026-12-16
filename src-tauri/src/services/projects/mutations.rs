@@ -123,14 +123,7 @@ impl ProjectService {
                 revision: next(revision)?,
                 workspace: request.workspace,
             };
-            let bytes = serialize_session(&saved).map_err(contract)?;
-            tx.write(&format!("{}.session.json", value.id), &bytes, |bytes| {
-                let original = parse_session(bytes).map_err(contract)?;
-                if original.project_id != value.id {
-                    return Err(api::fail("invalid_document"));
-                }
-                Ok(())
-            })?;
+            write_session(tx, &saved)?;
             Ok(SessionSaved {
                 project_id: value.id,
                 project_revision: value.revision,

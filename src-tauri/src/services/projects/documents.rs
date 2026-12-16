@@ -139,6 +139,20 @@ pub(super) fn write_project(tx: &Transaction<'_>, value: &Project) -> io::Result
         Ok(())
     })
 }
+pub(super) fn write_session(tx: &Transaction<'_>, value: &Session) -> io::Result<()> {
+    let bytes = serialize_session(value).map_err(contract)?;
+    tx.write(
+        &format!("{}.session.json", value.project_id),
+        &bytes,
+        |bytes| {
+            let original = parse_session(bytes).map_err(contract)?;
+            if original.project_id != value.project_id {
+                return Err(fail("invalid_document"));
+            }
+            Ok(())
+        },
+    )
+}
 pub(super) fn metadata(value: &Project) -> Metadata {
     Metadata {
         id: value.id.clone(),
