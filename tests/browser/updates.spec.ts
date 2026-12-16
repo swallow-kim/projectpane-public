@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { moreButton, openMore } from './v2-ui-fixture';
+import { updateButton } from './v2-ui-fixture';
 
 async function updates(page: Page, installed = true, ephemeral = false, failed = false, slow = false) {
   await installProjects(page, ephemeral);
@@ -28,7 +28,7 @@ async function updates(page: Page, installed = true, ephemeral = false, failed =
     };
   }, { installed, failed, slow });
   await page.goto('/');
-  await openMore(page, 'update');
+  await updateButton(page).click();
   await expect(page.getByRole('dialog', { name: 'ProjectPane 업데이트' })).toBeVisible();
 }
 test('manual check, separate download/install choices, escaped notes and no unsolicited install', async ({ page }) => {
@@ -44,6 +44,17 @@ test('manual check, separate download/install choices, escaped notes and no unso
   await expect(dialog).toContainText('설정 저장을 확인');
   await expect(dialog.getByRole('button', { name: '닫기', exact: true })).toBeDisabled();
 });
+test('the update button checks at once, and opening it again keeps a version already found', async ({ page }) => {
+  await updates(page);
+  const dialog = page.getByRole('dialog', { name: 'ProjectPane 업데이트' });
+  const checks = () => page.evaluate(() => Reflect.get(window, 'updateCalls').filter((call: string) => call === 'check_update').length);
+  await expect(dialog).toContainText('새 버전 1.3.1');
+  expect(await checks()).toBe(1);
+  await page.keyboard.press('Escape');
+  await updateButton(page).click();
+  await expect(dialog).toContainText('새 버전 1.3.1');
+  expect(await checks()).toBe(1);
+});
 test('portable never offers an installer action', async ({ page }) => {
   await updates(page, false);
   const dialog = page.getByRole('dialog', { name: 'ProjectPane 업데이트' });
@@ -53,11 +64,10 @@ test('portable never offers an installer action', async ({ page }) => {
   await expect(dialog.getByRole('button', { name: '설치 후 다시 시작' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
-  // Focus returns to the More button, which now carries the update dot.
-  await expect(moreButton(page)).toBeFocused();
-  await expect(moreButton(page).locator('.attention-dot')).toBeVisible();
-  await moreButton(page).click();
-  await expect(page.getByRole('menuitem', { name: '새 업데이트', exact: true })).toBeVisible();
+  // Focus returns to the update button, which now says so and carries the dot.
+  await expect(updateButton(page)).toBeFocused();
+  await expect(updateButton(page)).toHaveAccessibleName('새 업데이트');
+  await expect(updateButton(page).locator('.attention-dot')).toBeVisible();
 });
 test('failed signature keeps installation unavailable', async ({ page }) => {
   await updates(page, true, false, true);

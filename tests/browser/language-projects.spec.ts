@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { findButton, jobsButton, layoutMenuButton, moreButton, openMore, projectAction } from './v2-ui-fixture';
+import { findButton, layoutMenuButton, moreButton, openMore, projectAction, updateButton } from './v2-ui-fixture';
 
 async function installEnglish(page: Page) {
   await installProjects(page, false, false, true);
@@ -88,7 +88,7 @@ test('favorite validation and save failures translate live without replacing ent
 
 test('English update errors preserve the download and install safety boundary', async ({ page }) => {
   await installEnglish(page);
-  await openMore(page, 'update');
+  await updateButton(page).click();
   const dialog = page.getByRole('dialog', { name: /^ProjectPane (updates|업데이트)$/ });
   await dialog.getByRole('button', { name: 'Check for updates', exact: true }).click();
   await expect(dialog).toContainText('Version 1.5.2 is available.');
@@ -127,7 +127,7 @@ test('English header controls remain on screen and do not overlap at 800 by 560'
     page.getByRole('group', { name: 'Pane layout', exact: true }),
     layoutMenuButton(page),
     findButton(page),
-    jobsButton(page),
+    updateButton(page),
     moreButton(page),
   ];
   const boxes = [];

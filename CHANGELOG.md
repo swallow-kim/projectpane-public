@@ -1,5 +1,15 @@
 # 변경 내역
 
+## Unreleased
+
+### New
+
+- When the project tabs do not fit in the top row, a thin scroll bar lies over their bottom edge. Drag it, or turn the mouse wheel over the tabs, to scroll them sideways. It takes no room from the tabs and is not drawn while they all fit.
+
+### Changed
+
+- The down-arrow button of the top row is now **Check for updates** (업데이트 확인): it opens the update dialog and checks at once, and carries a dot when a new version is available. The job lists it used to open are in the More menu as **Jobs** (작업 기록); the More button and that item carry a dot while a job is running or needs review.
+
 ## 2.0.2 — 2026-12-12
 
 ### New

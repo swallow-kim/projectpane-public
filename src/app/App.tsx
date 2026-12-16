@@ -41,12 +41,12 @@ import { CompareRunner, type CompareResult } from '../features/compare/compare-r
 import { releaseInfo, releaseText, setWindowProject, type ReleaseInfo } from '../shared/window-ipc';
 import { UpdateControl, type UpdateSummary } from '../features/updates/UpdateControl';
 import { MenuButton } from './MenuButton';
-import { JobsButton } from './JobsButton';
+import { JobsPanel } from './JobsPanel';
 import { DRAG_REGION, titleBarContextMenu, useWindowActive, WindowControls } from './WindowControls';
 import { HelpDialog } from './HelpDialog';
 import { StatusBar, type StatusNotice } from './StatusBar';
 import { applyAccent } from '../shared/theme';
-import { ChevronDownIcon, MoreIcon, SearchIcon } from '../shared/icons';
+import { ChevronDownIcon, MoreIcon, SearchIcon, UpdateIcon } from '../shared/icons';
 import type { FileMenuAction } from '../features/explorer/FileContextMenu';
 import { version as packageVersion } from '../../package.json';
 import { warmShellMenu } from '../features/operations/operation-client';
@@ -91,6 +91,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [showHelp, setShowHelp] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
   const closeUpdate = useCallback(() => setShowUpdate(false), []);
+  const [showJobs, setShowJobs] = useState(false);
+  const closeJobs = useCallback(() => setShowJobs(false), []);
   const [update, setUpdate] = useState<UpdateSummary>({ currentVersion: null, available: false });
   const [projectAction, setProjectAction] = useState<ProjectAction | null>(null);
   const [copyJobs, setCopyJobs] = useState<JobsState>({ present: false, attention: false, running: null });
@@ -396,13 +398,15 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     description: projectPresetMissing(projects.toolbar, action) ? t("저장된 프리셋이 없습니다", "No preset is saved") : undefined,
     run: () => setProjectAction(action),
   }));
+  const jobsAttention = copyJobs.attention || operationJobs.attention;
+  const updateLabel = update.available ? t("새 업데이트", "Update available") : t("업데이트 확인", "Check for updates");
   const moreItems: FileMenuAction[] = [
     // With one pane the item says in its own words why it cannot run: a disabled item shows no tooltip.
     { id: 'compare', group: 'organize', label: !compare && layout < 2 ? `${compareLabel(false)} (${t("패널 2개 이상 필요", "needs two panes")})` : compareLabel(compare !== null), shortcut: COMPARE_SHORTCUT, disabled: !compare && layout < 2,
       description: !compare && layout < 2 ? compareUnavailable() : t("두 패널에 보이는 폴더에서 서로 다른 항목을 표시합니다", "Marks the entries that differ between the folders shown in two panes"), run: toggleCompare },
+    ...(desktop ? [{ id: 'jobs', group: 'open' as const, label: t("작업 기록", "Jobs"), attention: jobsAttention, run: () => setShowJobs(true) }] : []),
     { id: 'settings', group: 'open', label: t("설정", "Settings"), run: () => setShowPreferences(true) },
-    ...(desktop ? [{ id: 'favorites', group: 'open' as const, label: t("즐겨찾기 관리", "Manage favorites"), run: () => setShowFavorites(true) },
-      { id: 'update', group: 'info' as const, label: update.available ? t("새 업데이트", "Update available") : t("업데이트 확인", "Check for updates"), attention: update.available, run: () => setShowUpdate(true) }] : []),
+    ...(desktop ? [{ id: 'favorites', group: 'open' as const, label: t("즐겨찾기 관리", "Manage favorites"), run: () => setShowFavorites(true) }] : []),
     { id: 'help', group: 'info', label: t("도움말", "Help"), run: () => setShowHelp(true) },
   ];
   const notices: StatusNotice[] = [
@@ -441,7 +445,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing}
       open={showUpdate} close={closeUpdate} onSummary={setUpdate} />}
     {/* One row, which is also the window's title bar: project tabs on the left; the pane map, layout presets, search,
-        jobs and the rest on the right, then the window buttons. Its empty parts drag the window. */}
+        updates and the rest on the right, then the window buttons. Its empty parts drag the window. */}
     <header className="top-bar app-header" data-window-active={windowActive} {...(desktop ? DRAG_REGION : {})} onContextMenu={desktop ? titleBarContextMenu : undefined}>
       <h1 className="sr-only">ProjectPane</h1>
       {projectsShown ? <ProjectTabs {...projects.toolbar} onAction={setProjectAction} /> : <div className="project-bar" {...(desktop ? DRAG_REGION : {})} />}
@@ -458,12 +462,15 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
         <button type="button" className="tool-button find-button" disabled={!projects.ready || shownBusy || closing} aria-label={`${findLabel} · Ctrl+Shift+P`} aria-keyshortcuts="Control+Shift+P"
           title={t("프로젝트·탭·즐겨찾기·최근 폴더·명령 (Ctrl+Shift+P)", "Projects, tabs, favorites, recent folders and commands (Ctrl+Shift+P)")} onClick={() => openPalette()}>
           <SearchIcon /><span className="find-button__label">{findLabel}</span><kbd>Ctrl+Shift+P</kbd></button>
-        {desktop && <JobsButton attention={copyJobs.attention || operationJobs.attention} empty={!copyJobs.present && !operationJobs.present}>
-          <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />
-          <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} onState={setOperationJobs} />
-        </JobsButton>}
-        <MenuButton className="icon-button more-button" label={t("더 보기", "More")} title={update.available ? t("더 보기 · 새 업데이트가 있습니다", "More · An update is available") : t("더 보기", "More")} items={moreItems} align="end">
-          <MoreIcon />{update.available && <span className="attention-dot" aria-hidden="true" />}</MenuButton>
+        {desktop && <button type="button" className="icon-button update-button" aria-label={updateLabel} title={updateLabel} aria-haspopup="dialog" onClick={() => setShowUpdate(true)}>
+          <UpdateIcon />{update.available && <span className="attention-dot" aria-hidden="true" />}</button>}
+        <JobsPanel open={showJobs} close={closeJobs} empty={!copyJobs.present && !operationJobs.present} button={<>
+          <MenuButton className="icon-button more-button" label={t("더 보기", "More")} title={jobsAttention ? t("더 보기 · 진행 중이거나 확인이 필요한 작업이 있습니다", "More · A job is running or needs review") : t("더 보기", "More")} describedBy="jobs-state" items={moreItems} align="end">
+            <MoreIcon />{jobsAttention && <span className="attention-dot" aria-hidden="true" />}</MenuButton>
+          <span id="jobs-state" className="sr-only">{jobsAttention ? t("진행 중이거나 확인이 필요한 작업이 있습니다.", "A job is running or needs review.") : ''}</span></>}>
+          {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />}
+          {desktop && <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} onState={setOperationJobs} />}
+        </JobsPanel>
       </div>
       {desktop && <WindowControls />}
     </header>

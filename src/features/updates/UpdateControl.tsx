@@ -20,7 +20,8 @@ export type UpdateSummary = { readonly currentVersion: string | null; readonly a
 
 /**
  * Checks for updates in the background and holds the update dialog. The dialog
- * opens from the "More" menu (`open`); `onSummary` tells the window the running
+ * opens from the top bar's update button (`open`) and checks at once, unless a
+ * new version is already known or being fetched; `onSummary` tells the window the running
  * version and whether a newer one is available.
  */
 export function UpdateControl({ ready, persisted, onPreparing, open, close, onSummary }: {
@@ -58,6 +59,12 @@ export function UpdateControl({ ready, persisted, onPreparing, open, close, onSu
   useEffect(() => {
     if (open) { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; dialog.current?.showModal(); }
     else if (dialog.current?.open) { dialog.current.close(); if (opener.current?.isConnected) opener.current.focus({ preventScroll: true }); }
+  }, [open]);
+  // The button that opens the dialog says "Check for updates", so opening it does that. A version that
+  // is already found, downloaded or installing is shown as it is: a check would start it over.
+  useEffect(() => {
+    const current = controllerRef.current;
+    if (open && current && !['checking', 'available', 'downloading', 'ready', 'preparing', 'installing'].includes(current.status?.phase ?? 'idle')) void current.run('check_update', { manual: true });
   }, [open]);
   const run = (command: 'check_update' | 'download_update' | 'install_update') => {
     setCancelError(false);

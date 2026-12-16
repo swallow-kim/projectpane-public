@@ -25,7 +25,7 @@ The current version is **2.0.2**. New here? Start with [Getting started](docs/ge
 
 ## Download and install
 
-Download the latest Windows x64 installer and its SHA256 checksum from [GitHub Releases](https://github.com/swallow-kim/projectpane-public/releases/latest). The installer installs for the current user only (no administrator rights) into `%LOCALAPPDATA%\ProjectPane`. Installed copies update from **More → Check for updates**.
+Download the latest Windows x64 installer and its SHA256 checksum from [GitHub Releases](https://github.com/swallow-kim/projectpane-public/releases/latest). The installer installs for the current user only (no administrator rights) into `%LOCALAPPDATA%\ProjectPane`. Installed copies update from the **Check for updates** button (the down arrow in the top row).
 
 The installer is not Authenticode-signed, so Windows SmartScreen may warn on first run; update packages are verified with the updater signature. Installing over an older version keeps your projects, settings and job records.
 

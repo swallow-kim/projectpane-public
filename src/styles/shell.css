@@ -19,7 +19,7 @@ main[data-switching], main[data-switching] * { cursor: progress !important; }
 .window-button--close:not(:disabled):active { background: var(--caption-close-pressed); color: var(--caption-close-glyph); }
 .window-button:focus-visible { outline-offset: -2px; }
 /* An inactive window dims its title bar, as Windows does; a pointer on a window button still shows it fully. */
-.top-bar[data-window-active=false] :is(.project-tabs, .project-add, .project-empty, .pane-map, .top-tools > button, .jobs-button, .window-button:not(:hover)) { opacity: var(--caption-inactive); }
+.top-bar[data-window-active=false] :is(.project-tabs, .project-add, .project-empty, .pane-map, .top-tools > button, .jobs > button, .window-button:not(:hover)) { opacity: var(--caption-inactive); }
 
 /* Pane map: five pictures of the layouts in one segmented control. */
 .pane-map { display: flex; align-items: stretch; height: var(--control-h); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface); overflow: hidden; }
@@ -51,12 +51,13 @@ main[data-switching], main[data-switching] * { cursor: progress !important; }
   .find-button__label, .find-button kbd { display: none; }
 }
 
-/* Jobs: one button; its panel holds the copy and delete jobs and the file operation log. */
+/* Jobs: a panel below the More button, opened from its menu. It holds the copy and delete jobs and the file operation log. */
 .jobs { position: relative; display: flex; }
 .jobs-panel[data-open=true] { position: absolute; top: calc(var(--control-h) + var(--space-3)); right: 0; z-index: 120; display: flex; flex-direction: column; gap: var(--space-2); width: min(340px, calc(100vw - 16px)); padding: var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-popup); box-shadow: var(--shadow-menu); }
 /* Closed, the panel takes no room but stays in the page: its lists keep announcing, and a dialog opened from one stays open. */
 .jobs-panel[data-open=false] { position: absolute; top: 100%; right: 0; width: 1px; height: 1px; overflow: hidden; }
 .jobs-panel[data-open=false] > :is(h2, p), .jobs-panel[data-open=false] .operation-tray > button { display: none; }
+.jobs-panel:focus { outline: none; }
 .jobs-panel h2 { padding: var(--space-1) var(--space-4); font-size: var(--fs-2); font-weight: 600; color: var(--text-2); }
 .jobs-empty { padding: var(--space-2) var(--space-4) var(--space-3); color: var(--text-2); }
 .operation-tray { display: flex; flex-direction: column; }

@@ -6,6 +6,7 @@ import { useProjectRootKinds } from './use-project-root-kinds';
 import { desktop } from '../../shared/ipc';
 import { AddIcon } from '../../shared/icons';
 import { FileContextMenu, type FileMenuAction } from '../explorer/FileContextMenu';
+import { TabScrollbar } from './TabScrollbar';
 import { projectActionAllowed, projectActionText, selectedProject, type ProjectAction, type ProjectToolbarProps } from './project-actions';
 
 const PROJECT_DRAG_TYPE = 'application/x-projectpane-project-tab';
@@ -84,6 +85,7 @@ export function ProjectTabs({ onAction, ...props }: ProjectToolbarProps & { read
   // Empty parts of the bar and of the tab strip drag the window (the row is its title bar); the tabs themselves do not.
   const dragRegion = desktop ? { 'data-tauri-drag-region': '' } : {};
   return <div className="project-bar" {...dragRegion} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') clearDrag(); }}>
+    <div className="project-strip">
     <div className="project-tabs" role="tablist" aria-label={t("프로젝트", "Projects")} ref={tabs} {...dragRegion} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(null); }}>
       {props.projects.length === 0 && <span className="project-empty" {...dragRegion}>{t("프로젝트 없음", "No projects")}</span>}
       {props.projects.map((project, index) => { const kind = getRootKind(project.rootPath); return <button type="button" role="tab" key={project.id}
@@ -168,6 +170,8 @@ ${kindLabel(kind)} · ${project.rootPath}`} disabled={!canSelect}
             tabs.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
           }
         }}><span className="project-dot" aria-hidden="true" /><span className="project-tab-name">{project.name}</span><span className="project-tab-kind" aria-hidden="true" hidden={kind === 'windows'}>{kindLabel(kind)}</span><span id={`${id}-root-${index}`} className="sr-only">{`${kindLabel(kind)} · ${project.rootPath}`}</span></button>; })}
+    </div>
+    <TabScrollbar strip={tabs} />
     </div>
     <span id={`${id}-tab-help`} className="sr-only">{t('좌우 화살표로 탭 탐색. Ctrl+Shift+좌우 화살표 또는 드래그로 순서 변경. 메뉴 키 또는 우클릭으로 편집, 복제, 목록에서 제거.', 'Arrow keys navigate tabs. Ctrl+Shift+Left/Right or drag to reorder. The Menu key or a right-click opens Edit, Duplicate and Remove from list.')}</span>
     <button type="button" className="icon-button project-add" aria-label={actions.create.label} title={actions.create.label} disabled={!projectActionAllowed(props, 'create')} onClick={() => onAction('create')}><AddIcon /></button>

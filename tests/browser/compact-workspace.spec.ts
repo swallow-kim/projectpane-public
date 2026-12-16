@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
 import { installOperations } from './p4-operation-fixture';
 import { expandOperations } from './compact-ui-fixture';
-import { jobsButton, moreButton } from './v2-ui-fixture';
+import { moreButton } from './v2-ui-fixture';
 
 for (const width of [375, 768, 1280]) {
   test(`many long project tabs keep the workspace compact at ${width}px`, async ({ page }, info) => {
@@ -60,15 +60,15 @@ test('operation history opens in a dialog without taking file-list layout space'
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   for (const height of [900, 650]) {
     await page.setViewportSize({ width: 960, height });
-    // The log is reached from the Jobs button of the top bar, which takes one control's room.
-    const collapsed = await jobsButton(page).boundingBox();
+    // The log is reached from the More menu of the top bar, which takes no room of its own.
+    const collapsed = await moreButton(page).boundingBox();
     expect(collapsed!.y + collapsed!.height).toBeLessThanOrEqual(height);
     expect(collapsed!.y).toBeLessThan(50);
     const before = await page.locator('.explorer-workspace').boundingBox();
     await expandOperations(page);
     const expanded = await page.locator('.operation-tray').boundingBox();
     expect(expanded!.height).toBeLessThan(40);
-    expect(await jobsButton(page).boundingBox()).toEqual(collapsed);
+    expect(await moreButton(page).boundingBox()).toEqual(collapsed);
     const history = page.getByRole('dialog', { name: '파일 작업 상태와 결과', exact: true });
     await expect(history).toBeVisible();
     expect(await page.locator('.explorer-workspace').boundingBox()).toEqual(before);

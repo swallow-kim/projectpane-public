@@ -54,7 +54,7 @@ function icon(source: string) {
 
 export const AddIcon = icon(addSvg);
 export const RefreshIcon = icon(arrowClockwiseSvg);
-export const JobsIcon = icon(arrowDownloadSvg);
+export const UpdateIcon = icon(arrowDownloadSvg);
 export const GoIcon = icon(arrowEnterSvg);
 export const BackIcon = icon(arrowLeftSvg);
 export const ForwardIcon = icon(arrowRightSvg);

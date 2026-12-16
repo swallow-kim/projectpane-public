@@ -1,6 +1,7 @@
 /* Project tabs: the left part of the top bar. */
 .project-bar { display: flex; flex: 1; align-items: flex-end; gap: var(--space-2); min-width: 0; }
-/* The tabs scroll sideways when they do not fit. */
+/* The tabs scroll sideways when they do not fit; a thin bar over their bottom edge then shows where. */
+.project-strip { position: relative; display: flex; min-width: 0; height: 100%; }
 .project-tabs { display: flex; align-items: flex-end; gap: var(--space-1); min-width: 0; height: 100%; padding-top: var(--space-3); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .project-tabs [role=tab] { position: relative; display: flex; flex: none; align-items: center; gap: var(--space-3); max-width: 200px; height: 100%; min-height: 0; padding: 0 var(--space-5); border: 1px solid transparent; border-bottom: 0; border-radius: var(--r-control) var(--r-control) 0 0; background: transparent; color: var(--text-2); white-space: nowrap; touch-action: pan-y; user-select: none; }
 .project-tabs [role=tab]:not(:disabled):hover { background: var(--hover); color: var(--text); }
@@ -14,6 +15,13 @@
 .project-empty { align-self: center; padding: 0 var(--space-4); color: var(--text-2); white-space: nowrap; }
 .project-add { align-self: center; }
 
+/* The thumb takes the pointer on 7px, and draws 2px at rest, 3px under a pointer on the tabs and 5px when held. */
+.tab-scrollbar { position: absolute; right: 0; bottom: 0; left: 0; height: 7px; overflow: hidden; pointer-events: none; }
+.tab-scrollbar__thumb { position: absolute; bottom: 0; left: 0; height: 100%; pointer-events: auto; touch-action: none; }
+.tab-scrollbar__thumb::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; height: 2px; border-radius: 2px; background: var(--faint); opacity: .6; transition: height 100ms ease-out, opacity 100ms ease-out; }
+.project-strip:hover .tab-scrollbar__thumb::after { height: 3px; opacity: 1; }
+.project-strip .tab-scrollbar__thumb:is(:hover, [data-dragging])::after { height: 5px; background: var(--text-2); opacity: 1; }
+
 /* A project's own color, wherever it is shown as a dot: its tab and the color picker. */
 .project-dot, .color-swatch__dot { flex: none; border-radius: 50%; background: var(--c-windows); }
 .project-dot { width: 8px; height: 8px; }
@@ -26,7 +34,11 @@
 [data-project-color=green] > :is(.project-dot, .color-swatch__dot) { background: var(--c-green); }
 [data-project-color=slate] > :is(.project-dot, .color-swatch__dot) { background: var(--c-slate); }
 
+@media (prefers-reduced-motion: reduce) {
+  .tab-scrollbar__thumb::after { transition: none; }
+}
 @media (forced-colors: active) {
+  .project-strip .tab-scrollbar__thumb::after { forced-color-adjust: none; background: ButtonText; opacity: 1; }
   .project-tabs [role=tab][aria-selected=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; }
   .project-dot, .color-swatch__dot { forced-color-adjust: none; }
 }

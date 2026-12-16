@@ -25,7 +25,7 @@
 
 ## 다운로드와 설치
 
-[GitHub Releases](https://github.com/swallow-kim/projectpane-public/releases/latest)에서 최신 Windows x64 설치 파일과 SHA256을 받습니다. 관리자 권한 없이 현재 사용자에게만 `%LOCALAPPDATA%\ProjectPane`에 설치됩니다. 설치한 앱은 **더 보기 → 업데이트 확인**으로 업데이트합니다.
+[GitHub Releases](https://github.com/swallow-kim/projectpane-public/releases/latest)에서 최신 Windows x64 설치 파일과 SHA256을 받습니다. 관리자 권한 없이 현재 사용자에게만 `%LOCALAPPDATA%\ProjectPane`에 설치됩니다. 설치한 앱은 맨 위 줄의 **업데이트 확인** 버튼(아래 화살표)으로 업데이트합니다.
 
 설치 파일에는 Authenticode 서명이 없어 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다. 업데이트 패키지는 updater 서명으로 검증합니다. 이전 버전 위에 설치해도 프로젝트·설정·작업 기록은 유지됩니다.
 

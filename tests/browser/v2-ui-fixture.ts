@@ -11,12 +11,12 @@ export async function useSyntheticTab(page: Page) {
   await page.addInitScript(() => { Reflect.set(window, '__projectpaneTest', { syntheticTab: true }); });
 }
 
-/** The "More" button of the top bar. Its name is the same with and without the update dot. */
+/** The "More" button of the top bar. Its name is the same with and without the jobs dot. */
 export const moreButton = (page: Page) => page.getByRole('button', { name: either('더 보기', 'More') });
 const MORE = {
   settings: either('설정', 'Settings'),
   favorites: either('즐겨찾기 관리', 'Manage favorites'),
-  update: either('업데이트 확인|새 업데이트', 'Check for updates|Update available'),
+  jobs: either('작업 기록', 'Jobs'),
   help: either('도움말', 'Help'),
 } as const;
 export async function openMore(page: Page, item: keyof typeof MORE) {
@@ -45,13 +45,15 @@ export async function chooseLanguage(page: Page, value: 'ko' | 'en') {
 /** The search-like button that opens the quick palette. */
 export const findButton = (page: Page) => page.getByRole('button', { name: /^(프로젝트, 폴더, 명령 찾기|Find projects, folders, commands) · Ctrl\+Shift\+P$/ });
 
-/** The one "Jobs" button of the top bar and its panel. */
-export const jobsButton = (page: Page) => page.getByRole('button', { name: either('작업', 'Jobs') });
+/** The top bar's update button, which opens the update dialog and checks. */
+export const updateButton = (page: Page) => page.locator('.top-tools').getByRole('button', { name: either('업데이트 확인|새 업데이트', 'Check for updates|Update available') });
+
+/** The panel with the job lists, opened from the More menu. */
+export const jobsPanel = (page: Page) => page.locator('.jobs-panel');
 export async function openJobs(page: Page) {
-  const button = jobsButton(page);
-  await expect(button).toBeVisible();
-  if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
-  await expect(button).toHaveAttribute('aria-expanded', 'true');
+  await expect(moreButton(page)).toBeVisible();
+  if (await jobsPanel(page).getAttribute('data-open') !== 'true') await openMore(page, 'jobs');
+  await expect(jobsPanel(page)).toHaveAttribute('data-open', 'true');
 }
 
 const projectTab = (page: Page) => page.getByRole('tablist', { name: either('프로젝트', 'Projects') }).getByRole('tab', { selected: true });

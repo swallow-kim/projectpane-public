@@ -34,7 +34,7 @@ A project is only a way of looking at folders. Creating or removing one never ch
 
 ## 4. Updates
 
-The app checks for a new version once a day and puts a dot on the **More** button when there is one. In **More → Check for updates** you start the download and the installation yourself. Installation waits until file operations have ended and projects are saved, and an update is installed only after its signature is verified. If your network blocks GitHub, the check fails; download the new installer from the releases page and install it over the old version. Projects and settings are kept.
+The app checks for a new version once a day and puts a dot on the **Check for updates** button (the down arrow at the right of the top row) when there is one. Click it to see the new version; you start the download and the installation yourself. Installation waits until file operations have ended and projects are saved, and an update is installed only after its signature is verified. If your network blocks GitHub, the check fails; download the new installer from the releases page and install it over the old version. Projects and settings are kept.
 
 ## 5. Known limitations
 
