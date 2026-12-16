@@ -148,10 +148,15 @@ async fn a_close_that_overtakes_the_first_read_still_refuses_it() {
 async fn a_folder_that_does_not_answer_in_time_costs_only_its_worker() {
     let root = tempfile::tempdir().unwrap();
     let trees = FolderTrees::new(HELPER.into(), Duration::from_nanos(1));
-    assert_eq!(
-        code(read(&trees, "a", 1, root.path()).await),
-        FaultCode::Timeout
-    );
+    // A quick answer can still arrive before the timer is looked at, so ask until one is late.
+    let mut late = None;
+    for generation in 1..=200 {
+        if let Err(fault) = read(&trees, "a", generation, root.path()).await {
+            late = Some(fault.code);
+            break;
+        }
+    }
+    assert_eq!(late, Some(FaultCode::Timeout));
     assert_eq!(trees.worker_pid("a"), None);
 }
 
