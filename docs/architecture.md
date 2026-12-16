@@ -31,7 +31,8 @@ ProjectPane 1.2.1은 React·TypeScript 프런트엔드와 Tauri·Rust 데스크�
 - 대상: `FolderTree`는 따라갈 위치(`target`)와 이동 명령(`open`)을 props로 받습니다. 패널은 트리가 보일 때만 `TreeTargets`에 현재 폴더와 목록 갱신을 알립니다.
 - 읽기: `services/folder_trees.rs`가 트리 id마다 worker를 하나씩 두고, `read_tree_folder`는 한 폴더의 바로 아래 폴더 이름만 읽습니다. worker는 첫 읽기에 시작하고 10초 쉬거나 트리를 숨기면 끝납니다. 단계마다 8초, 한 번의 읽기에 30초 제한이 있으며 새 읽기는 같은 트리의 앞선 읽기를 끝냅니다.
 - 갱신: 펼칠 때, F5, 대상 패널이 같은 폴더를 다시 나열했을 때만 읽습니다. 감시 경로를 추가하지 않습니다.
-- 저장: 작업 상태의 `trees[]`에 `id`, `placement`, `visible`, `width`를 둡니다. `placement`는 `{kind: "window"}` 또는 `{kind: "pane", pane}`이고 자리마다 하나입니다. 앱은 `window`만 그리고 `pane`은 그대로 보존합니다. 트리가 없으면 `trees`를 쓰지 않으므로 이전 버전과 같은 문서가 됩니다.
+- 저장: 앱 화면 설정(WebView `localStorage`)의 `projectpane.trees.v1.<프로젝트 id>`에 트리 목록을 두며 항목마다 `id`, `placement`, `visible`, `width`를 둡니다. `placement`는 `{kind: "window"}` 또는 `{kind: "pane", pane}`이고 자리마다 하나입니다. 앱은 `window`만 그리고 `pane`은 그대로 보존합니다. 프로젝트·작업 상태 파일에는 쓰지 않습니다. 2.1.0이 작업 상태에 남긴 `trees`는 읽어서 이어받고, 다음 저장 때 뺍니다.
+- 저장 호환: 2.0.x는 모르는 필드나 작업 종류가 하나라도 있으면 문서 전체를 거부합니다. `domain/readable_by_2_0.rs`의 테스트가 프로젝트·작업 상태·작업 기록에 2.0.2가 아는 것만 쓰는지 확인합니다.
 
 패널 안의 트리를 추가하려면 `toggle({kind: 'pane', pane})`로 기록을 만들고, 해당 패널 자리에 `PaneFolderTree`를 그 패널 번호로 배치합니다. worker, 모델, 저장 형식은 바꾸지 않습니다.
 

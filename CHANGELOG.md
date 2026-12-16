@@ -1,5 +1,20 @@
 # 변경 내역
 
+## 2.1.1 — 2026-12-16
+
+### Changed
+
+- Going back to 2.0.x works again after the folder tree or New file was used. Whether the tree is shown and how wide it is are still kept for each project, but in the app's own view settings, like the column widths, and no longer in the project files. Restoring a preset therefore leaves the tree as it is. A tree you had shown in 2.1.0 is taken over.
+- A file made with New file is listed under **Jobs** only until the app closes; it is no longer written to the operation log.
+
+### Fixed
+
+- One record in the operation log that the app cannot read, such as one from a newer version, no longer stops all file operations. It is passed over and left as it is, and the diagnostic log says so without naming it.
+
+### Upgrade notes
+
+- 2.1.1 clears the New file records of 2.1.0 from the operation log when it starts. It leaves the folder tree out of a project's working state the next time that is saved, and out of its preset the next time the project is changed (saving the preset, renaming, changing the color). Until then 2.0.2 and older still cannot read that file.
+
 ## 2.1.0 — 2026-12-16
 
 ### New

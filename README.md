@@ -35,7 +35,7 @@ The installer is not Authenticode-signed, so Windows SmartScreen may warn on fir
 
 **Upgrading from 1.x:** 2.0.0 saves projects in a new format that 1.x cannot read, so you cannot go back to 1.x afterwards. Copy `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` before upgrading if you want a way back. Details are in the [2.0.0 upgrade notes](CHANGELOG.md#200--2026-12-11).
 
-**Going back from 2.1.0:** 2.0.2 and older cannot read the saved working state of a project whose folder tree was shown, or the operation log after **New file** was used. Your files are not affected. Details are in the [2.1.0 upgrade notes](CHANGELOG.md#210--2026-12-16).
+**Going back to 2.0.x:** projects saved by 2.1.1 can be read by 2.0.x. Only 2.1.0 wrote a working state and an operation log that 2.0.x cannot read, once the folder tree or **New file** had been used; 2.1.1 puts them right as it starts and saves. Details are in the [2.1.1 upgrade notes](CHANGELOG.md#211--2026-12-16).
 
 Version 1.2.1 and earlier have no updater: install a newer version manually once. See [update behavior and failure recovery](docs/updater.md) and [installation and distribution](docs/distribution.md).
 
