@@ -21,6 +21,18 @@ fn replaceable(executable: &Path) -> bool {
         .is_ok()
 }
 
+/// Windows can keep the image of a process that has ended in use for some
+/// milliseconds (15 to 25 measured); a helper still running keeps it for good.
+async fn soon_replaceable(executable: &Path) -> bool {
+    for _ in 0..100 {
+        if replaceable(executable) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
 #[tokio::test]
 async fn stopping_the_helpers_ends_a_windows_menu_host_left_from_an_earlier_menu() {
     let root = tempfile::tempdir().unwrap();
@@ -70,7 +82,7 @@ async fn stopping_the_helpers_ends_a_windows_menu_host_left_from_an_earlier_menu
         .unwrap();
 
     assert!(
-        replaceable(&helper),
+        soon_replaceable(&helper).await,
         "no helper may still run the executable once they are stopped"
     );
     assert_eq!(shell_host.host_pid(), None);
