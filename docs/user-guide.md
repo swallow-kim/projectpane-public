@@ -1,6 +1,6 @@
-# ProjectPane 2.1.0 사용·복구 안내
+# ProjectPane 2.1.1 사용·복구 안내
 
-현재 소스(2.1.0)의 사용 안내입니다. 실제 게시된 파일은 GitHub Releases에서 확인하고, [설치·빌드](distribution.md)와 [지원 범위·검증 한계](validation.md)를 확인하세요. 버전별 변경은 [변경 내역](../CHANGELOG.md)에 있습니다.
+현재 소스(2.1.1)의 사용 안내입니다. 실제 게시된 파일은 GitHub Releases에서 확인하고, [설치·빌드](distribution.md)와 [지원 범위·검증 한계](validation.md)를 확인하세요. 버전별 변경은 [변경 내역](../CHANGELOG.md)에 있습니다.
 
 ## 2.1.1에서 바뀐 점
 

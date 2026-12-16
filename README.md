@@ -6,7 +6,7 @@ A lightweight multi-pane, multi-tab file explorer for Windows, organised by proj
 
 ![ProjectPane 2.1 with the folder tree and three panes of a violet project](docs/images/main-light.png)
 
-The current version is **2.1.0**. New here? Start with [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)): install, first project, known limitations and how to report a problem. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
+The current version is **2.1.1**. New here? Start with [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)): install, first project, known limitations and how to report a problem. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
 
 ## Why ProjectPane
 
@@ -107,6 +107,6 @@ This [public source repository](https://github.com/swallow-kim/projectpane-publi
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - Release validation records: [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) and earlier in `docs/`
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-2.1.0.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-2.1.1.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons (Fluent UI System Icons, MIT), SDKs and installer tools retain their respective licenses.
