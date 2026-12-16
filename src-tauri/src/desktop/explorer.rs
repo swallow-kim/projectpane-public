@@ -20,22 +20,10 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 use tauri::{Emitter, WebviewWindow};
-use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit};
+use tokio::sync::OwnedSemaphorePermit;
 
 /// Where a Windows menu reports its phases.
 type PhaseSink = Box<dyn Fn(MenuPhase) + Send + Sync>;
-
-/// One selection resolution per pane at a time between `export_to_explorer`
-/// and `prepare_shell_menu`. The pane's helper process takes one request at a
-/// time and refuses a second as `Busy`: an export waits here for a prepare
-/// that is resolving, and a prepare gives up when an export holds the turn.
-static SELECTION_TURNS: [AsyncMutex<()>; 4] = [const { AsyncMutex::const_new(()) }; 4];
-
-fn selection_turn(identity: &Identity) -> Result<&'static AsyncMutex<()>, Fault> {
-    SELECTION_TURNS
-        .get(identity.pane)
-        .ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
-}
 
 /// The key a prepared Windows menu is kept under: the listing and its
 /// selected entries, in any order.
@@ -112,15 +100,12 @@ pub async fn export_to_explorer(
         return Err(Fault::new(FaultCode::InvalidRequest));
     }
     let menu_key = shell_menu_key(&selection.identity, &selection.entry_ids);
-    // Behind a `prepare_shell_menu` still resolving in this pane, not `Busy`.
-    let turn = selection_turn(&selection.identity)?.lock().await;
     let mut paths: Vec<String> = broker
         .resolve_selection(&selection.identity, selection.entry_ids)
         .await?
         .into_iter()
         .map(|target| target.path)
         .collect();
-    drop(turn);
     if matches!(
         action,
         ExportAction::AbsolutePath | ExportAction::RelativePath
@@ -366,16 +351,12 @@ pub async fn prepare_shell_menu(
         return Err(Fault::new(FaultCode::Busy));
     }
     let key = shell_menu_key(&selection.identity, &selection.entry_ids);
-    let turn = selection_turn(&selection.identity)?
-        .try_lock()
-        .map_err(|_| Fault::new(FaultCode::Busy))?;
     let paths: Vec<String> = broker
-        .resolve_selection(&selection.identity, selection.entry_ids)
+        .resolve_ahead(&selection.identity, selection.entry_ids)
         .await?
         .into_iter()
         .map(|target| target.path)
         .collect();
-    drop(turn);
     let prepared = state.shell_host.prepare(key, paths).await;
     if let Some(line) = prepare_failure_line(&prepared) {
         eprintln!("{line}");

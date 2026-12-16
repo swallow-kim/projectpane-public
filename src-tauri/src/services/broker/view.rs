@@ -12,6 +12,15 @@ impl Broker {
     }
 
     async fn query(&self, identity: &Identity, request: Request) -> Result<WorkerResponse, Fault> {
+        let _turn = self.after_ahead(identity).await?;
+        self.query_now(identity, request).await
+    }
+
+    async fn query_now(
+        &self,
+        identity: &Identity,
+        request: Request,
+    ) -> Result<WorkerResponse, Fault> {
         let session = self.get(identity)?;
         let result = session
             .exchange_response(identity, request, self.deadline)
@@ -155,6 +164,30 @@ impl Broker {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
         resolve_bounded(entry_ids, |ids| self.resolve_activations(identity, ids)).await
+    }
+
+    /// Resolves a selection nobody asked for yet (the Windows menu built when
+    /// the app menu opens). `Busy` while the pane's worker serves a request; a
+    /// request made meanwhile waits for this one instead of being refused.
+    pub async fn resolve_ahead(
+        &self,
+        identity: &Identity,
+        entry_ids: Vec<String>,
+    ) -> Result<Vec<ActivationTarget>, Fault> {
+        identity.validate()?;
+        if entry_ids.is_empty() || entry_ids.len() > MAX_ACTIVATION_BATCH {
+            return Err(Fault::new(FaultCode::InvalidRequest));
+        }
+        let _turn = self.ahead[identity.pane]
+            .try_write()
+            .map_err(|_| Fault::new(FaultCode::Busy))?;
+        match self
+            .query_now(identity, Request::ActivateMany { entry_ids })
+            .await?
+        {
+            WorkerResponse::Targets(targets) => Ok(targets),
+            _ => Err(Fault::new(FaultCode::ProtocolError)),
+        }
     }
 
     pub async fn activate(

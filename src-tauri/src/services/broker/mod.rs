@@ -11,7 +11,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, RwLock, RwLockReadGuard, oneshot};
 
 /// How long a worker that finished its listing waits for the pane's next one.
 pub const PARK_GRACE: Duration = Duration::from_secs(2);
@@ -31,6 +31,9 @@ pub struct Broker {
     park_grace: Duration,
     slots: Arc<Slots>,
     starts: [AsyncMutex<()>; 4],
+    /// Held for writing while `resolve_ahead` uses the pane's worker. A request
+    /// the user made waits for it, as the worker refuses a second one as `Busy`.
+    ahead: [RwLock<()>; 4],
     native_launch: native_launch::NativeLauncher,
     reused: AtomicU64,
     spawned: AtomicU64,
@@ -71,6 +74,7 @@ impl Broker {
             park_grace,
             slots: Arc::new(Mutex::new(std::array::from_fn(|_| Slot::default()))),
             starts: std::array::from_fn(|_| AsyncMutex::new(())),
+            ahead: std::array::from_fn(|_| RwLock::new(())),
             native_launch: native_launch::NativeLauncher::default(),
             reused: AtomicU64::new(0),
             spawned: AtomicU64::new(0),
@@ -195,6 +199,12 @@ impl Broker {
             .ok_or_else(|| Fault::new(FaultCode::StaleRequest))
     }
 
+    /// Waits for a `resolve_ahead` in the pane and keeps a new one out.
+    async fn after_ahead(&self, identity: &Identity) -> Result<RwLockReadGuard<'_, ()>, Fault> {
+        identity.validate()?;
+        Ok(self.ahead[identity.pane].read().await)
+    }
+
     pub async fn read(&self, identity: Identity, offset: Option<usize>) -> Result<Reply, Fault> {
         let request = offset.map_or(Request::Advance, |offset| Request::Window {
             offset,
@@ -209,6 +219,7 @@ impl Broker {
         request: Request,
         deadline: Duration,
     ) -> Result<Reply, Fault> {
+        let _turn = self.after_ahead(&identity).await?;
         let session = self.get(&identity)?;
         let result = session.exchange(&identity, request, deadline).await;
         if result.as_ref().is_err_and(|e| e.code != FaultCode::Busy) {

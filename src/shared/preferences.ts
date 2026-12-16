@@ -12,7 +12,7 @@ export type Preferences = {
   legacyPasteNoticeShown: boolean;
 };
 
-export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', typing: 'filter', shellMenuPrebuild: false, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
+export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', typing: 'filter', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
 
 const accepts: { [K in keyof Preferences]: (value: unknown) => value is Preferences[K] } = {
   theme: (value): value is Preferences['theme'] => value === 'system' || value === 'light' || value === 'dark',

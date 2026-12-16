@@ -20,21 +20,31 @@ async function setup(page: Page, prebuild?: boolean) {
   await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 이름 변경', exact: true })).toBeEnabled();
 }
 
-test('with the setting off, opening the app menu prepares no Windows menu', async ({ page }) => {
+const setting = (page: Page) => page.getByRole('dialog', { name: '설정', exact: true })
+  .getByRole('checkbox', { name: '앱 메뉴를 열 때 Windows 메뉴를 미리 준비(우클릭마다 Windows 확장이 실행됩니다)', exact: true });
+
+test('turned off in settings, opening the app menu prepares no Windows menu', async ({ page }) => {
   await setup(page);
+  await openMore(page, 'settings');
+  await setting(page).uncheck();
+  await page.getByRole('dialog', { name: '설정', exact: true }).getByRole('button', { name: '닫기', exact: true }).click();
   await list(page).getByRole('option').nth(1).click({ button: 'right' });
   await windowsMenu(page).click();
   await expect.poll(() => calls(page, 'export_to_explorer')).toHaveLength(1);
   expect(await calls(page, 'prepare_shell_menu')).toEqual([]);
 });
 
-test('turned on in settings, opening the app menu prepares the Windows menu once for the selection', async ({ page }) => {
+test('a choice to keep it off from before it was on by default stays', async ({ page }) => {
+  await setup(page, false);
+  await openMore(page, 'settings');
+  await expect(setting(page)).not.toBeChecked();
+});
+
+test('by default, opening the app menu prepares the Windows menu once for the selection', async ({ page }) => {
   await setup(page);
   await openMore(page, 'settings');
+  await expect(setting(page)).toBeChecked();
   const dialog = page.getByRole('dialog', { name: '설정', exact: true });
-  const option = dialog.getByRole('checkbox', { name: '앱 메뉴를 열 때 Windows 메뉴를 미리 준비(우클릭마다 Windows 확장이 실행됩니다)', exact: true });
-  await expect(option).not.toBeChecked();
-  await option.check();
   await dialog.getByRole('button', { name: '닫기', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await list(page).getByRole('option').nth(1).click({ button: 'right' });

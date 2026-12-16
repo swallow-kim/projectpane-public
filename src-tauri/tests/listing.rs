@@ -207,6 +207,38 @@ async fn resolve_selection_matches_one_by_one() {
     broker.cancel(&id).await.unwrap();
 }
 
+/// The Windows menu built when the app menu opens resolves the selection in the
+/// worker the next command needs: Delete or Open chosen right then must wait
+/// for it, not fail as `Busy`.
+#[tokio::test]
+async fn a_request_waits_for_a_selection_resolved_ahead() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), b"unchanged").unwrap();
+    let broker = broker();
+    let id = identity(0, 1);
+    broker
+        .start(id.clone(), dir.path().to_string_lossy().into())
+        .await
+        .unwrap();
+    let ids = listed_ids(&broker, &id, 1).await;
+    for _ in 0..20 {
+        // Polled in this order: the first takes the worker, the second waits.
+        let (ahead, target) = tokio::join!(
+            broker.resolve_ahead(&id, ids.clone()),
+            broker.resolve_activation(&id, ids[0].clone()),
+        );
+        assert_eq!(ahead.unwrap()[0].path, target.unwrap().path);
+    }
+    // The other way around the early one gives way.
+    let (target, ahead) = tokio::join!(
+        broker.resolve_activation(&id, ids[0].clone()),
+        broker.resolve_ahead(&id, ids.clone()),
+    );
+    target.unwrap();
+    assert_eq!(ahead.unwrap_err().code, FaultCode::Busy);
+    broker.cancel(&id).await.unwrap();
+}
+
 #[tokio::test]
 async fn resolve_selection_handles_more_than_one_batch() {
     let dir = tempdir().unwrap();
