@@ -25,6 +25,10 @@ pub(super) fn prepare(
             parent: capture_source(&parent)?,
             name,
         },
+        OperationAction::NewFile { parent, name } => PreparedAction::NewFile {
+            parent: capture_source(&parent)?,
+            name,
+        },
         OperationAction::Rename { name, .. } => PreparedAction::Rename {
             source: sources
                 .pop()

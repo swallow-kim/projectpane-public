@@ -11,6 +11,7 @@ pub enum OperationKind {
     Compress,
     Extract,
     NewFolder,
+    NewFile,
     Rename,
     Copy,
     CopyAs,
@@ -51,6 +52,11 @@ impl OperationPreview {
             ),
             PreparedAction::NewFolder { parent, name } => (
                 OperationKind::NewFolder,
+                vec![],
+                Some(Path::new(&parent.path).join(name)),
+            ),
+            PreparedAction::NewFile { parent, name } => (
+                OperationKind::NewFile,
                 vec![],
                 Some(Path::new(&parent.path).join(name)),
             ),

@@ -71,7 +71,7 @@ export async function prepareFileAction(draft: FileActionDraft, value: string, p
   const action = skipExisting ? { kind: 'copy_skip_existing', selection: draft.selection, destination: value }
     : copyName !== undefined ? { kind: 'copy_as', selection: draft.selection, destination: value, name: copyName }
     : draft.kind === 'compress' || draft.kind === 'extract' ? { kind: 'archive', selection: draft.selection, destination: draft.root, name: value, extract: draft.kind === 'extract' }
-    : draft.kind === 'new_folder' ? { kind: draft.kind, parent: draft.root, name: value }
+    : draft.kind === 'new_folder' || draft.kind === 'new_file' ? { kind: draft.kind, parent: draft.root, name: value }
     : draft.kind === 'rename' ? { kind: draft.kind, selection: draft.selection, name: value }
     : { kind: draft.kind, selection: draft.selection, destination: value };
   const request = draft.transfer ? { projectId, token: draft.transfer.token, destination: value,
@@ -118,7 +118,8 @@ export function operationError(error: unknown, kind?: FileActionKind | 'copy_as'
     case 'destination_streams_unsupported': return t("대상 저장소는 이 항목의 추가 데이터 스트림(ADS)을 보존할 수 없어 복사를 중단했습니다. 해당 항목은 새로 만들지 않았습니다. ADS를 지원하는 대상 저장소를 선택하세요.", "Copying stopped because the destination cannot preserve this item’s alternate data streams (ADS). The item was not created. Choose destination storage that supports ADS.");
     case 'unsupported_provider': return t("이 저장소는 안전한 복사에 필요한 파일 식별 또는 생성 기능을 지원하지 않습니다. 원본과 대상 저장소를 확인하세요.", "This storage does not support the file identification or creation features required for safe copying. Check the source and destination storage.");
     case 'unsafe_reparse_point': return t("선택한 항목이나 상위 경로에 심볼릭 링크 또는 재분석 지점이 있어 처리하지 않았습니다. 링크를 따라가지 않습니다. 링크가 없는 실제 원본 경로와 대상 폴더를 직접 선택하세요.", "The selected item or a parent path contains a symbolic link or reparse point and was not processed. Links are not followed. Select the actual source path and destination folder without links.");
-    case 'destination_exists': return t("대상에 같은 이름의 항목이 있습니다. 기존 항목은 변경하지 않았습니다. 건너뛰기 또는 다른 이름으로 복사를 선택할 수 있습니다.", "An item with the same name exists at the destination. It was not changed. You can skip it or copy with a different name.");
+    case 'destination_exists': if (kind === 'new_folder' || kind === 'new_file') return t("같은 이름의 항목이 이미 있습니다. 기존 항목은 변경하지 않았습니다. 다른 이름을 입력하세요.", "An item with the same name already exists. It was not changed. Enter a different name.");
+      return t("대상에 같은 이름의 항목이 있습니다. 기존 항목은 변경하지 않았습니다. 건너뛰기 또는 다른 이름으로 복사를 선택할 수 있습니다.", "An item with the same name exists at the destination. It was not changed. You can skip it or copy with a different name.");
     case 'busy': return t("대상 이름이 이미 있거나 다른 작업을 처리 중입니다. 경로와 작업 상태를 확인하세요.", "The destination name already exists or another operation is in progress. Check the path and operation status.");
     case 'stale_request': return t("선택한 항목이 바뀌었습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "The selected items have changed. Refresh the list and select them again.");
     case 'invalid_request': case 'invalid_path': return kind === 'copy_skip_existing'

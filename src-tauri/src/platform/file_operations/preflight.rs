@@ -20,7 +20,7 @@ pub fn check_plan(plan: &OperationPlan) -> Result<(), Fault> {
             name,
             extract,
         } => super::archive::check(roots, descendants, destination, name, *extract)?,
-        PreparedAction::NewFolder { parent, name } => {
+        PreparedAction::NewFolder { parent, name } | PreparedAction::NewFile { parent, name } => {
             recheck(parent)?;
             absent(&Path::new(&parent.path).join(name))?;
         }

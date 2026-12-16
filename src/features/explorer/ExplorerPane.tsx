@@ -13,7 +13,7 @@ import { FavoriteButtons } from '../favorites/FavoriteButtons';
 import { BackIcon, CloseIcon, ForwardIcon, RefreshIcon, UpIcon } from '../../shared/icons';
 import { usePaneNavigation } from './use-pane-navigation';
 import { PaneFileActions } from '../operations/PaneFileActions';
-import type { FileActionDraft, FileActionKind } from '../../shared/operations';
+import { createsEntry, type FileActionDraft, type FileActionKind } from '../../shared/operations';
 import type { FileTransfer } from '../operations/use-file-transfer';
 import { prepareShellMenu } from '../operations/operation-client';
 import { navigationTiming } from './navigation-timing';
@@ -419,10 +419,10 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
   const requestFileAction = (kind: FileActionKind) => {
     if (!filesReady || composition.current || ((kind === 'recycle' || kind === 'delete') && !recycleEligible)) return;
     try {
-      if (!['copy', 'move', 'recycle', 'delete', 'new_folder'].includes(kind) && location.position.selected.size > 1024) { setTabNotice(["이 작업은 한 번에 최대 1,024개를 지원합니다. 선택을 줄여 다시 시도하세요.", "This action supports up to 1,024 items at a time. Select fewer items and try again."]); return; }
-      if (kind === 'new_folder') listing.operationIdentity(tab.id, location.path);
-      const selection = kind === 'new_folder' ? null : captureSelection();
-      if (kind !== 'new_folder' && !selection) return;
+      if (!['copy', 'move', 'recycle', 'delete', 'new_folder', 'new_file'].includes(kind) && location.position.selected.size > 1024) { setTabNotice(["이 작업은 한 번에 최대 1,024개를 지원합니다. 선택을 줄여 다시 시도하세요.", "This action supports up to 1,024 items at a time. Select fewer items and try again."]); return; }
+      if (createsEntry(kind)) listing.operationIdentity(tab.id, location.path);
+      const selection = createsEntry(kind) ? null : captureSelection();
+      if (!createsEntry(kind) && !selection) return;
       if (kind === 'compress' || kind === 'extract') {
         const entry = focusedEntry;
         if (!entry || (kind === 'extract' && (selection?.entryIds.length !== 1 || entry.kind !== 'file'))) return;

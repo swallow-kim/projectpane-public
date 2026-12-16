@@ -23,7 +23,7 @@ export type PaneMenuContext = {
     /** The selection's Windows menu, or the folder's own with nothing selected. */
     readonly windowsMenu: (at?: { x: number; y: number }) => void;
     readonly transfer: (action: 'copy' | 'move' | 'paste') => void;
-    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'delete' | 'new_folder' | 'copy' | 'move') => void;
+    readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'delete' | 'new_folder' | 'new_file' | 'copy' | 'move') => void;
     /** Opens the current folder itself, whatever is selected. */
     readonly openFolderIn: (program: FolderProgram) => void;
     readonly staticVerb: (id: string) => void;
@@ -32,7 +32,7 @@ export type PaneMenuContext = {
 };
 
 // What the menu of the folder's empty space keeps, besides the registered commands.
-const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell', 'windows-menu', 'paste', 'new-folder', 'refresh']);
+const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
 // The id prefix of a command Windows registers.
 const COMMAND = 'command/';
 const ARCHIVE = /\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i;
@@ -83,6 +83,7 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     { id: 'compress', group: 'organize', label: t("압축하기…", "Compress…"), disabled: !steady || !selected || selected > MAX_FILE_ACTION_ITEMS, run: () => run.file('compress') },
     ...(one && ARCHIVE.test(focused?.name ?? '') ? [{ id: 'extract', group: 'organize' as const, label: t("압축 해제…", "Extract…"), disabled: !steady, run: () => run.file('extract') }] : []),
     { id: 'new-folder', group: 'create', label: t("새 폴더", "New folder"), disabled: !steady, run: () => run.file('new_folder') },
+    { id: 'new-file', group: 'create', label: t("새 파일", "New file"), description: t("이름과 확장자를 정해 빈 파일을 만듭니다.", "Creates an empty file with the name and extension you choose."), disabled: !steady, run: () => run.file('new_file') },
     { id: 'properties', group: 'info', label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !steady || !one, run: () => run.native('properties') },
     { id: 'refresh', group: 'info', label: t("새로 고침", "Refresh"), run: () => run.refresh() },
   ];

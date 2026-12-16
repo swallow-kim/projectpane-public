@@ -33,7 +33,7 @@ describe('pane menu', () => {
   });
 
   it('the empty-space menu is short', () => {
-    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새로 고침']);
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   });
 
   it('the empty-space menu opens the folder itself and its Windows menu', () => {
@@ -99,8 +99,8 @@ describe('pane menu', () => {
 
   it('the empty-space menu lists the folder background commands between the folder items and paste', () => {
     const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|git_shell', label: 'Open Git Bash here' }] }));
-    expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새로 고침']);
-    expect(actions.map(action => action.group)).toEqual(['open', 'open', 'open', 'commands', 'clipboard', 'create', 'info']);
+    expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+    expect(actions.map(action => action.group)).toEqual(['open', 'open', 'open', 'commands', 'clipboard', 'create', 'create', 'info']);
   });
 
   it('the clipboard group is copy, cut, paste and the two path copies', () => {
@@ -109,7 +109,7 @@ describe('pane menu', () => {
   });
 
   it('empty space keeps paste and drops the Windows paste item', () => {
-    expect(buildPaneMenu(context({ selected: 0 })).map(item => item.id)).toEqual(['folder-explorer', 'folder-powershell', 'windows-menu', 'paste', 'new-folder', 'refresh']);
+    expect(buildPaneMenu(context({ selected: 0 })).map(item => item.id)).toEqual(['folder-explorer', 'folder-powershell', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
   });
 
   it('paste stays enabled without an app record', () => {

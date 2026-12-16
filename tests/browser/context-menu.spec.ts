@@ -75,7 +75,7 @@ test('the file menu shows its five groups in order with four separators', async 
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(4);
   expect(await labels(page)).toEqual(['열기', '연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴 보기',
     '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)',
-    '복사...', '이동...', '이름 변경', '휴지통으로 이동', '영구 삭제', '압축하기…', '새 폴더', 'Windows 속성', '새로 고침']);
+    '복사...', '이동...', '이름 변경', '휴지통으로 이동', '영구 삭제', '압축하기…', '새 폴더', '새 파일', 'Windows 속성', '새로 고침']);
   // Not an executable: no "Run as administrator".
   await expect(page.getByRole('menuitem', { name: '관리자 권한으로 실행', exact: true })).toHaveCount(0);
 });
@@ -94,7 +94,7 @@ const openEmptySpace = async (page: Page) => { await list(page).dispatchEvent('c
 test('the empty-space menu opens the folder and keeps paste, new folder and refresh', async ({ page }) => {
   await list(page).getByRole('option').first().click();
   await openEmptySpace(page);
-  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새로 고침']);
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(3);
   await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
 });
@@ -174,7 +174,7 @@ test('the empty-space menu lists the folder background commands', async ({ page 
   await openEmptySpace(page);
   const terminal = fileMenu(page).getByRole('menuitem', { name: '터미널에서 열기', exact: true });
   await expect(terminal).toBeVisible();
-  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '터미널에서 열기', '붙여넣기', '새 폴더', '새로 고침']);
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '터미널에서 열기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   await terminal.click();
   await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
   expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: null, verbId: 'background|terminal' });
@@ -212,7 +212,7 @@ test('commands that arrive after the menu opened at the bottom stay inside the w
   const size = page.viewportSize();
   if (!size) throw new Error('no viewport');
   await list(page).dispatchEvent('contextmenu', { clientX: size.width - 20, clientY: size.height - 20 });
-  await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(22);
+  await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(23);
   const bounds = await fileMenu(page).boundingBox();
   if (!bounds) throw new Error('menu has no bounds');
   expect(bounds.y).toBeGreaterThanOrEqual(0);

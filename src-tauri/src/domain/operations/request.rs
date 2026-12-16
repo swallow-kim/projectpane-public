@@ -24,6 +24,11 @@ pub enum OperationAction {
         parent: String,
         name: String,
     },
+    /// An empty file; the name carries any extension.
+    NewFile {
+        parent: String,
+        name: String,
+    },
     Rename {
         selection: OperationSelection,
         name: String,
@@ -61,7 +66,7 @@ pub struct PrepareOperation {
 impl PrepareOperation {
     pub fn selection(&self) -> Option<&OperationSelection> {
         match &self.action {
-            OperationAction::NewFolder { .. } => None,
+            OperationAction::NewFolder { .. } | OperationAction::NewFile { .. } => None,
             OperationAction::Archive { selection, .. }
             | OperationAction::Rename { selection, .. }
             | OperationAction::Copy { selection, .. }
@@ -99,7 +104,8 @@ impl PrepareOperation {
                     return Err(Fault::new(FaultCode::InvalidPath));
                 }
             }
-            OperationAction::NewFolder { parent, name } => {
+            OperationAction::NewFolder { parent, name }
+            | OperationAction::NewFile { parent, name } => {
                 validate_path(parent)?;
                 validate_leaf_name(name)?;
             }
