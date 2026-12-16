@@ -39,6 +39,8 @@ export class ProjectWorkspaceController {
   private fingerprint = '';
   private workspace: Workspace | null = null;
   private ephemeral = false;
+  // The project load that is running. Projects chosen meanwhile wait for it, and only the last one of them is loaded.
+  private loading: Promise<unknown> = Promise.resolve();
   // `hold.prepare` ran for a switch that has neither been shown nor undone yet.
   private holding = false;
   private retryLoad: { readonly id: string; readonly source: 'session' | 'preset' } | null = null;
@@ -88,6 +90,29 @@ export class ProjectWorkspaceController {
     const code = error instanceof Error ? error.message : String(error);
     this.update({ error: code.includes('no_preset') ? noPresetError : code.includes('revision_conflict') ? '다른 저장과 충돌했습니다. 현재 작업을 유지했습니다. 다시 불러오기 전에 변경을 확인하세요.' : '프로젝트 작업에 실패했습니다. 현재 작업을 유지했습니다. 다시 시도하세요.' });
   }
+  /** Loads a project once the load before it is over; null when another choice was made by then. */
+  private async loadNext(ticket: number, id: string, source: 'session' | 'preset'): Promise<LoadedProject | null> {
+    while (true) {
+      const before = this.loading;
+      await before;
+      if (ticket !== this.generation || this.disposed) return null;
+      if (before === this.loading) break;
+    }
+    const load = this.client.load(id, source);
+    this.loading = load.catch(() => { /* Told to the one who asked for it. */ });
+    const loaded = await load;
+    return ticket === this.generation && !this.disposed ? loaded : null;
+  }
+  /** Ends a switch in progress: the project on screen stays, with nothing in it read or restored again. */
+  stay(): void {
+    const selected = this.state.selected;
+    if (!this.state.switching || !selected || this.disposed) return;
+    const ticket = ++this.generation;
+    if (this.holding) { this.holding = false; this.hold.abandon(); }
+    this.update({ busy: false, switching: false });
+    // Loading a project makes it the one the next start opens, so that is set back to this one.
+    void this.loadNext(ticket, selected.id, 'session').catch(() => { /* Only the next start would open the other project. */ });
+  }
   async select(id: string, source: 'session' | 'preset' = 'session'): Promise<void> {
     this.retryLoad = null;
     let loading = false;
@@ -97,8 +122,8 @@ export class ProjectWorkspaceController {
       await this.writer?.flush();
       if (ticket !== this.generation || this.disposed) return;
       loading = true;
-      const loaded = await this.client.load(id, source);
-      if (ticket !== this.generation || this.disposed) return;
+      const loaded = await this.loadNext(ticket, id, source);
+      if (!loaded) return;
       // The project being left stays on screen until the next one can be shown.
       this.holding = true;
       await this.hold.prepare(loaded);

@@ -46,16 +46,44 @@ it('flushes dirty state before loading another project', async () => {
   expect(client.load).toHaveBeenCalledTimes(2);
   controller.dispose();
 });
+it('stays on the project on screen without restoring it when a switch is called off', async () => {
+  const { project, loaded, client, apply } = fixture();
+  const hold = { prepare: vi.fn(() => new Promise<void>(() => {})), commit: vi.fn((change: () => void) => change()), abandon: vi.fn() };
+  const controller = new ProjectWorkspaceController(client, apply, () => {}, hold);
+  await controller.initialize(false);
+  controller.stay();
+  expect(client.load).toHaveBeenCalledTimes(1);
+  // Called off while the other project is loading, and while its panes are read ahead.
+  const pending = deferred<LoadedProject>();
+  vi.mocked(client.load).mockReturnValueOnce(pending.promise);
+  const loading = controller.select('another');
+  await vi.waitFor(() => expect(client.load).toHaveBeenCalledTimes(2));
+  controller.stay(); pending.resolve(loaded); await loading;
+  expect(hold.prepare).not.toHaveBeenCalled();
+  void controller.select('another');
+  await vi.waitFor(() => expect(hold.prepare).toHaveBeenCalledTimes(1));
+  controller.stay();
+  expect(hold.abandon).toHaveBeenCalledTimes(1);
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(controller.state).toMatchObject({ selected: project, busy: false, switching: false, error: null });
+  // The next start opens the project that stayed.
+  await vi.waitFor(() => expect(client.load).toHaveBeenLastCalledWith(project.id, 'session'));
+  controller.dispose();
+});
 it('ignores an older project load after a newer selection', async () => {
   const { controller, client, loaded, apply } = fixture();
   await controller.initialize(true);
   const older = deferred<LoadedProject>();
   client.load = vi.fn().mockReturnValueOnce(older.promise).mockResolvedValueOnce(loaded);
   const first = controller.select('old');
-  await Promise.resolve();
-  await controller.select('new');
+  await vi.waitFor(() => expect(client.load).toHaveBeenCalledTimes(1));
+  // Chosen while the first one loads: only the last of them is loaded, and not before the first is over.
+  const passed = controller.select('passed'), last = controller.select('new');
+  await new Promise(resolve => setTimeout(resolve));
+  expect(client.load).toHaveBeenCalledTimes(1);
   older.resolve(loaded);
-  await first;
+  await Promise.all([first, passed, last]);
+  expect(vi.mocked(client.load).mock.calls.map(([id]) => id)).toEqual(['old', 'new']);
   expect(apply).toHaveBeenCalledTimes(1);
   controller.dispose();
 });

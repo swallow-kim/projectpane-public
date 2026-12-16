@@ -146,7 +146,7 @@ ${kindLabel(kind)} · ${project.rootPath}`} disabled={!canSelect}
         onPointerCancel={clearDrag}
         onLostPointerCapture={clearDrag}
         onFocus={() => setFocusedId(project.id)}
-        onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } if (project.id !== props.selectedId) props.onSelect(project.id); }}
+        onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } if (project.id !== props.selectedId || props.switching) props.onSelect(project.id); }}
         onKeyDown={event => {
           if (event.key === 'Enter' || event.key === ' ') suppressClick.current = false;
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;

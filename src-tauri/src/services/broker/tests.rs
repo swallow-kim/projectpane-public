@@ -22,6 +22,7 @@ async fn cancellation_keeps_slot_occupied_until_reaping_finishes() {
     broker.slots.lock().unwrap()[0] = Slot {
         generation: 1,
         session: Some(session.clone()),
+        starting: None,
     };
     // Hold the in-flight RPC lock to make the formerly racy interval deterministic.
     let held = session.pipes.lock().await;

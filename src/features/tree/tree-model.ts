@@ -9,6 +9,10 @@ const MAX_FORESTS = 4;
 export const MAX_TREE_NODES = 50_000;
 /** How long a running read may hold up a folder the person opens before it has to wait its turn again. */
 export const PREEMPT_MS = 300;
+/** At most one read repeated by itself in this time for a folder that keeps failing, so it does not hold up the others. */
+export const RETRY_PAUSE_MS = 60_000;
+/** Failures that say the folder did not answer, so it may answer later. */
+const UNANSWERED: ReadonlySet<FaultCode> = new Set(['timeout', 'io_error', 'worker_unavailable', 'busy']);
 
 export type TreeNode = {
   /** Its own for each node: one folder can be shown below two roots. */
@@ -23,6 +27,8 @@ export type TreeNode = {
   /** The last read stopped at a limit. */
   capped: boolean;
   error: FaultCode | null;
+  /** Not before this time is a failed read repeated by itself. */
+  retryAt: number;
 };
 export type TreeRow = { readonly node: TreeNode; readonly position: number; readonly siblings: number };
 type Read = { readonly node: TreeNode; readonly byPerson: boolean };
@@ -32,7 +38,7 @@ type Forest = { readonly root: TreeNode; outside: TreeNode | null; cursor: TreeN
 
 let lastKey = 0;
 function folder(name: string, path: string, parent: TreeNode | null): TreeNode {
-  return { key: ++lastKey, name, path, parent, depth: parent ? parent.depth + 1 : 0, expanded: false, children: null, capped: false, error: null };
+  return { key: ++lastKey, name, path, parent, depth: parent ? parent.depth + 1 : 0, expanded: false, children: null, capped: false, error: null, retryAt: 0 };
 }
 /** True for a folder known to hold no folders: it has no expander. */
 export function isLeaf(node: TreeNode): boolean { return node.children?.length === 0; }
@@ -198,11 +204,16 @@ export class FolderTreeModel {
    * The followed place shows the reading `listing` of the folder `path`. A new
    * one means the folder may have changed, so the tree reads it too if it shows
    * what is inside; the same one again (another sort, another pane) does not.
+   * Its drive answers now, so folders there that could not be read are tried again.
    */
   listed(path: string, listing: string) {
     if (this.disposed || !this.forest || this.listings.get(path) === listing) return;
     if (this.listings.size >= 256) this.listings.clear();
     this.listings.set(path, listing);
+    const volume = volumeRoot(path)?.toLowerCase();
+    const failed = this.rows().map(row => row.node).filter(node => node.error !== null && UNANSWERED.has(node.error) && performance.now() >= node.retryAt && volumeRoot(node.path)?.toLowerCase() === volume);
+    for (const node of failed) { node.retryAt = performance.now() + RETRY_PAUSE_MS; this.request(node, false); }
+    if (failed.length) this.changed();
     for (const root of this.roots()) {
       const names = namesBelow(root.path, path);
       if (!names) continue;
@@ -212,7 +223,7 @@ export class FolderTreeModel {
         shown &&= node.expanded;
         node = childNamed(node, name);
       }
-      if (!node || node.children === null) continue;
+      if (!node || node.children === null || failed.includes(node)) continue;
       if (shown && (node.expanded || isLeaf(node))) { this.request(node, false); this.changed(); }
       // Out of sight: only a folder that looked empty has to be asked again when it is opened.
       else if (isLeaf(node)) { node.children = null; this.changed(); }
@@ -229,7 +240,7 @@ export class FolderTreeModel {
   collapse(node: TreeNode) {
     if (!node.expanded) return;
     // Opening it again reads it again, so an error ends here.
-    node.expanded = false; node.error = null;
+    node.expanded = false; node.error = null; node.retryAt = 0;
     this.forget(value => isWithin(value, node));
     if (this.walk && isWithin(this.walk.node, node)) this.walk = null;
     if (this.forest && isWithin(this.forest.cursor, node)) this.forest.cursor = node;
@@ -325,7 +336,7 @@ export class FolderTreeModel {
     const known = new Map(node.children?.map(child => [child.name, child]));
     // A name Windows would read as something else has no path to open it by.
     node.children = reply.folders.filter(isPlainName).map(name => known.get(name) ?? folder(name, childPath(node.path, name), node));
-    node.capped = reply.capped; node.error = null;
+    node.capped = reply.capped; node.error = null; node.retryAt = 0;
     if (!node.children.length) node.expanded = false;
     const kept = new Set(node.children);
     const gone = (value: TreeNode): boolean => {

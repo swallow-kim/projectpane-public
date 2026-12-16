@@ -7,6 +7,7 @@ mod editing;
 mod loading;
 mod mutations;
 mod ordering;
+mod turn;
 
 // All store-using tests share the production process-wide writer. Serialize
 // independent fixtures, while keeping each test's deliberate races intact.
@@ -15,6 +16,7 @@ static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use crate::persistence::projects::ProjectStore;
 pub use api::*;
+pub use turn::ProjectTurn;
 
 pub struct ProjectService {
     store: ProjectStore,

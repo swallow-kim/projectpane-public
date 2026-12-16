@@ -10,6 +10,12 @@
 
 ### Fixed
 
+- Panes no longer stay at "Reading…" for good after switching projects while the folder being left has not answered yet, for example while WSL is still starting or a network drive is slow. Every later project was affected too, until the app was restarted. This was in every version since 2.0.0.
+- Switching to a project whose folder is large enough to still be read at that moment no longer ends in a "busy" error in that pane.
+- Clicking project tabs quickly one after another no longer fails with "The project action failed" while the project clicked before is still being loaded: the project clicked last opens as soon as that loading is over, and the ones clicked in between are not loaded.
+- Clicking the tab of the project on screen while another project is still loading stays on it, with its tabs and history as they were; before, the click did nothing and the other project opened.
+- When project tabs are clicked quickly, a reading that was called off before its process had started is no longer carried out, so the next project's folder in that pane does not wait for it.
+- Folders in the folder tree that did not answer in time are read again, at most once a minute, when a pane lists a folder on the same drive. Before, the message stayed until F5 or until the folder was closed and opened.
 - One record in the operation log that the app cannot read, such as one from a newer version, no longer stops all file operations. It is passed over and left as it is, and the diagnostic log says so without naming it.
 - A command chosen while the Windows menu is still being prepared, such as Delete or Open right after a right-click, waits for that short step instead of being refused as busy.
 

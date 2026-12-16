@@ -20,6 +20,13 @@ pub const PARK_GRACE: Duration = Duration::from_secs(2);
 struct Slot {
     generation: u64,
     session: Option<Arc<Session>>,
+    /// The listing being started, until a worker in `session` serves it.
+    starting: Option<Starting>,
+}
+
+struct Starting {
+    identity: Identity,
+    cancelled: bool,
 }
 
 type Slots = Mutex<[Slot; 4]>;
@@ -113,12 +120,20 @@ impl Broker {
                 return Err(Fault::new(FaultCode::StaleRequest));
             }
             slot.generation = identity.generation;
+            slot.starting = Some(Starting {
+                identity: identity.clone(),
+                cancelled: false,
+            });
             slot.session.take()
         };
         if let Some(old) = old {
             match old.try_claim(identity.clone(), path.clone()) {
                 Some(claim) => {
-                    self.put(identity.pane, &old)?;
+                    if !self.put(&identity, &old)? {
+                        drop(claim);
+                        old.stop().await;
+                        return Err(Fault::new(FaultCode::Cancelled));
+                    }
                     match claim.open(view.clone(), track_changes, self.deadline).await {
                         // The idle worker died between listings: replace it once.
                         Err(failed) if failed.transport => {
@@ -127,6 +142,7 @@ impl Broker {
                             if !take_if(&self.slots, identity.pane, &old)? {
                                 return Err(failed.fault);
                             }
+                            self.restarting(&identity)?;
                         }
                         result => {
                             self.reused.fetch_add(1, Ordering::Relaxed);
@@ -139,10 +155,17 @@ impl Broker {
                 None => old.stop().await,
             }
         }
+        // Cancelled while the worker before it ended: start none for it.
+        if self.start_cancelled(&identity)? {
+            return Err(Fault::new(FaultCode::Cancelled));
+        }
         let session =
             Arc::new(Session::spawn(&self.executable, identity.clone(), path.clone()).await?);
         self.spawned.fetch_add(1, Ordering::Relaxed);
-        self.put(identity.pane, &session)?;
+        if !self.put(&identity, &session)? {
+            session.stop().await;
+            return Err(Fault::new(FaultCode::Cancelled));
+        }
         let result = session
             .exchange(
                 &identity,
@@ -157,12 +180,61 @@ impl Broker {
         self.settle(&identity, result).await
     }
 
-    fn put(&self, pane: usize, session: &Arc<Session>) -> Result<(), Fault> {
+    /// Gives the pane's slot to the worker of `identity`, from where a cancel
+    /// finds it; `false` when the listing was cancelled before.
+    fn put(&self, identity: &Identity, session: &Arc<Session>) -> Result<bool, Fault> {
+        let mut slots = self
+            .slots
+            .lock()
+            .map_err(|_| Fault::new(FaultCode::InvalidState))?;
+        let slot = &mut slots[identity.pane];
+        if slot.starting.take().is_some_and(|start| start.cancelled) {
+            return Ok(false);
+        }
+        slot.session = Some(session.clone());
+        Ok(true)
+    }
+
+    /// The listing waits for a new worker again, and a cancel must find it.
+    fn restarting(&self, identity: &Identity) -> Result<(), Fault> {
         self.slots
             .lock()
-            .map_err(|_| Fault::new(FaultCode::InvalidState))?[pane]
-            .session = Some(session.clone());
+            .map_err(|_| Fault::new(FaultCode::InvalidState))?[identity.pane]
+            .starting = Some(Starting {
+            identity: identity.clone(),
+            cancelled: false,
+        });
         Ok(())
+    }
+
+    fn start_cancelled(&self, identity: &Identity) -> Result<bool, Fault> {
+        Ok(self
+            .slots
+            .lock()
+            .map_err(|_| Fault::new(FaultCode::InvalidState))?[identity.pane]
+            .starting
+            .as_ref()
+            .is_some_and(|start| start.cancelled))
+    }
+
+    /// The worker that serves `identity`, for a cancel. While the listing is
+    /// still being started there is none: the start is told to end instead.
+    fn cancelling(&self, identity: &Identity) -> Result<Option<Arc<Session>>, Fault> {
+        let mut slots = self
+            .slots
+            .lock()
+            .map_err(|_| Fault::new(FaultCode::InvalidState))?;
+        let slot = &mut slots[identity.pane];
+        if let Some(start) = &mut slot.starting
+            && start.identity == *identity
+        {
+            start.cancelled = true;
+        }
+        Ok(slot
+            .session
+            .as_ref()
+            .filter(|session| session.identity().as_ref() == Some(identity))
+            .cloned())
     }
 
     async fn settle(
@@ -233,9 +305,8 @@ impl Broker {
 
     pub async fn cancel(&self, identity: &Identity) -> Result<(), Fault> {
         identity.validate()?;
-        let session = match self.get(identity) {
-            Err(fault) if fault.code == FaultCode::StaleRequest => return Ok(()),
-            result => result?,
+        let Some(session) = self.cancelling(identity)? else {
+            return Ok(());
         };
         // An idle worker whose listing is complete waits for the pane's next listing.
         if let Some(parked) = session.park(identity) {

@@ -245,3 +245,45 @@ async fn reuse_latency_report() {
     );
     broker.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn cancel_reaches_a_listing_that_still_waits_for_the_worker_before_it() {
+    let root = fixture();
+    let broker = broker();
+    broker.start(identity(1), path(&root, "a")).await.unwrap();
+    // The worker before it is busy, so the next start first waits for it to end.
+    let _hold = broker.hold_worker(0).await.unwrap();
+    let next = identity(2);
+    let (started, cancelled) = tokio::join!(
+        biased;
+        broker.start(next.clone(), path(&root, "b")),
+        broker.cancel(&next),
+    );
+    cancelled.unwrap();
+    assert_eq!(started.unwrap_err().code, FaultCode::Cancelled);
+    assert_eq!(broker.worker_pid(0), None);
+    // The pane is free for the next listing.
+    let reply = broker.start(identity(3), path(&root, "b")).await.unwrap();
+    assert_eq!(names(&reply), ["b1"]);
+    broker.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_of_another_listing_leaves_a_waiting_one_alone() {
+    let root = fixture();
+    let broker = broker();
+    broker.start(identity(1), path(&root, "a")).await.unwrap();
+    let _hold = broker.hold_worker(0).await.unwrap();
+    let other = Identity {
+        request_id: "other".into(),
+        ..identity(2)
+    };
+    let (started, cancelled) = tokio::join!(
+        biased;
+        broker.start(identity(2), path(&root, "b")),
+        broker.cancel(&other),
+    );
+    cancelled.unwrap();
+    assert_eq!(names(&started.unwrap()), ["b1"]);
+    broker.shutdown().await.unwrap();
+}

@@ -73,3 +73,22 @@ test('coming back to a project shows its rows at once, at the place it was left'
   await expect.poll(() => list(page).evaluate(element => element.scrollTop)).toBe(150 * 26);
   await expect(list(page).locator('[aria-selected="true"]')).toHaveCount(0);
 });
+
+test('clicking the project on screen while another one is still loading stays on it', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const api = Reflect.get(window, '__TAURI_INTERNALS__'), invoke = api.invoke;
+    api.invoke = async (command: string, args: { request?: { projectId?: string } }) => {
+      if (command === 'load_project' && args.request?.projectId === 'beta') await new Promise<void>(resolve => { Reflect.set(window, 'releaseBeta', resolve); });
+      return invoke(command, args);
+    };
+  });
+  await projectTabs(page).getByRole('tab', { name: 'Beta', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'releaseBeta'))).toBe('function');
+  await projectTabs(page).getByRole('tab', { name: 'Alpha', exact: true }).click();
+  await page.evaluate(() => Reflect.get(window, 'releaseBeta')());
+  await expect(page.locator('main')).not.toHaveAttribute('data-switching', 'true');
+  await page.waitForTimeout(600);
+  await expect(activeProject(page)).toHaveAttribute('data-project-id', 'alpha');
+  await expect(row(page, 'Alpha-000')).toBeVisible();
+});

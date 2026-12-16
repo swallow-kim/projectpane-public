@@ -21,6 +21,8 @@ export interface ProjectToolbarProps {
   readonly projects: readonly ProjectSummary[];
   readonly selectedId: string | null;
   readonly saving?: boolean;
+  /** Another project is being loaded; the selected one stays on screen and can be chosen again to stay on it. */
+  readonly switching?: boolean;
   readonly error?: string | null;
   readonly readOnly?: boolean;
   readonly saveStatusText?: string;

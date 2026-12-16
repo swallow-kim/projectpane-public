@@ -7,7 +7,9 @@ import { PageCache } from './page-cache';
 export type PrefetchTarget = Readonly<{ first: number; last: number }>;
 
 /** Where the replies of a prefetch go once a pane has taken it over. */
-type Owner = Readonly<{ reply: (reply: Reply, cache: boolean) => void; fail: (error: unknown) => void }>;
+type Owner = Readonly<{ reply: (reply: Reply, cache: boolean) => void; fail: (error: unknown) => void;
+  /** False once the pane has gone on to another folder. */
+  wanted: () => boolean }>;
 
 /**
  * A listing started for the folder a pane is about to show, while the pane
@@ -25,12 +27,9 @@ export class ListingPrefetch {
   readonly startedAt = performance.now();
   /** Settles once the saved rows are cached, the listing failed, or the prefetch was cancelled. */
   readonly ready: Promise<void>;
-  /** Settles once the start has its answer (or failed, or was cancelled). */
-  readonly started: Promise<void>;
   /** Settles once this prefetch makes no more requests of its own. */
   readonly finished: Promise<void>;
   private settleReady!: () => void;
-  private settleStart!: () => void;
   private owner?: Owner;
   private closed = false;
   private done = false;
@@ -38,7 +37,6 @@ export class ListingPrefetch {
   constructor(private readonly api: Transport, readonly identity: Identity, readonly path: string, readonly view: ListingView,
     private readonly trackChanges: boolean, private readonly target: PrefetchTarget, after: Promise<void> = Promise.resolve()) {
     this.ready = new Promise(resolve => { this.settleReady = resolve; });
-    this.started = new Promise(resolve => { this.settleStart = resolve; });
     this.finished = this.run(after);
   }
 
@@ -59,7 +57,6 @@ export class ListingPrefetch {
     if (this.owner || this.closed) return;
     this.closed = true;
     this.finish();
-    this.settleStart();
     void this.api.cancel(this.identity).catch(() => { /* A replaced or finished listing is already gone. */ });
   }
 
@@ -94,8 +91,9 @@ export class ListingPrefetch {
     try {
       await after.catch(() => undefined);
       if (this.closed) return;
-      try { this.take(await this.api.start(this.identity, this.path, this.view, this.trackChanges), true); }
-      finally { this.settleStart(); }
+      // The pane went on to another folder before this one could start: do not read it at all.
+      if (this.owner && !this.owner.wanted()) return;
+      this.take(await this.api.start(this.identity, this.path, this.view, this.trackChanges), true);
       // Cancelled while the start was on its way: its listing exists now, so end it.
       if (this.closed) { void this.api.cancel(this.identity).catch(() => undefined); return; }
       while (!this.closed && !this.owner) {

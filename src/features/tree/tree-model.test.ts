@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IpcFault } from '../../shared/fault';
 import type { TreeFolders, TreeIdentity, TreeTransport } from '../../shared/tree-contracts';
-import { FolderTreeModel, isLeaf, MAX_TREE_NODES, PREEMPT_MS, volumeRoot } from './tree-model';
+import { FolderTreeModel, isLeaf, MAX_TREE_NODES, PREEMPT_MS, RETRY_PAUSE_MS, volumeRoot } from './tree-model';
 
 /** Folders by path; a read of an absent one fails as not found, and a held one waits for `release`. */
 class Disk implements TreeTransport {
@@ -229,6 +229,37 @@ describe('a folder tree', () => {
     model.toggle(node(model, 'src')); model.toggle(node(model, 'src')); await settle();
     expect(node(model, 'src').error).toBeNull();
     expect(shown(model)).toContain('    app');
+  });
+
+  it('tries folders that could not be read again when a pane lists a folder of the same drive', async () => {
+    const api = disk(), src = `${ROOT}\\src`, docs = `${ROOT}\\docs`;
+    api.faults.set(ROOT, new IpcFault('timeout'));
+    const { model } = await opened(api);
+    expect(node(model, 'work').error).toBe('timeout');
+    api.faults.clear();
+    // Another drive says nothing about this one.
+    model.listed('D:\\data', 'a/0'); await settle();
+    expect(api.reads).toEqual([ROOT]);
+    model.listed(`${src}\\app`, 'b/0'); await settle();
+    expect(node(model, 'work').error).toBeNull();
+    expect(shown(model)).toEqual(['work', '  docs', '  src']);
+    // A folder that may not be read stays so: asking again would not help.
+    api.faults.set(docs, new IpcFault('access_denied'));
+    model.expand(node(model, 'docs')); await settle();
+    const reads = api.reads.length;
+    model.listed(`${src}\\app`, 'b/1'); await settle();
+    expect(api.reads).toHaveLength(reads);
+  });
+
+  it('repeats a read that keeps failing only once in a while', async () => {
+    const api = disk();
+    api.faults.set(ROOT, new IpcFault('timeout'));
+    const { model } = await opened(api);
+    for (let listing = 0; listing < 5; listing++) { model.listed(`${ROOT}\\src`, `a/${listing}`); await settle(); }
+    expect(api.reads).toHaveLength(2);
+    vi.advanceTimersByTime(RETRY_PAUSE_MS);
+    model.listed(`${ROOT}\\src`, 'a/5'); await settle();
+    expect(api.reads).toHaveLength(3);
   });
 
   it('takes a folder that was deleted out of the one that shows it', async () => {

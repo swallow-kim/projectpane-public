@@ -95,11 +95,14 @@ export class ListingController {
   private frozen = false;
   // Remembered rows drawn where the listing has not delivered its own yet.
   private fallback?: PageCache;
-  // A taken-over prefetch whose start has not answered yet; reads wait for it.
-  private awaitingStart?: Promise<void>;
+  // A taken-over prefetch whose last request has not answered yet. The backend takes one request of a
+  // pane at a time, so the loop makes its own only after it.
+  private handover?: Promise<void>;
   // The latest prefetch; a start waits until it is done unless it was taken over.
   private lastPrefetch?: ListingPrefetch;
-  private runLoop: Promise<void> = Promise.resolve();
+  // What the loop waits for now. A prefetch waits for this and not for the loop itself: once the
+  // prefetch is taken over the loop goes on and waits for the prefetch, so neither would ever end.
+  private pending: Promise<unknown> = Promise.resolve();
   // A read of every row for a comparison, one page at a time, behind everything else the pane asks for.
   private scan?: EntryScan;
   constructor(private pane: number, private api: Transport, private changed: () => void) {}
@@ -171,7 +174,7 @@ export class ListingController {
     this.startCount++;
     // The backend takes one start per pane at a time: wait for the read in flight and an earlier prefetch.
     const prefetch = new ListingPrefetch(this.api, identity, path, view, this.trackChanges, target,
-      Promise.all([this.runLoop, previous && !previous.taken ? previous.finished : undefined]).then(() => undefined));
+      Promise.all([this.pending, previous && !previous.taken ? previous.finished : undefined]).then(() => undefined));
     this.lastPrefetch = prefetch;
     return prefetch;
   }
@@ -305,7 +308,7 @@ export class ListingController {
     this.windows = [];
     this.frozen = false;
     this.fallback = undefined;
-    this.awaitingStart = undefined;
+    this.handover = undefined;
     if (adopt) {
       if (this.lastPrefetch === adopt) this.lastPrefetch = undefined;
       // The prefetched pages are this listing's own rows; a seed only fills what is not read yet.
@@ -318,9 +321,11 @@ export class ListingController {
       adopt.handOff({
         reply: (reply, cache) => { this.accept(reply, cache); },
         fail: error => this.fail(identity, error),
+        // Not while the pane is held for yet another folder either: that one starts next.
+        wanted: () => !this.frozen && !!this.current && sameRequest(this.current, identity),
       });
+      this.handover = adopt.finished;
       if (adopt.reply) this.accept(adopt.reply, false);
-      else this.awaitingStart = adopt.started;
     } else if (seed) {
       this.cache.clear();
       for (const page of seed.pages) this.cache.put(page);
@@ -352,7 +357,7 @@ export class ListingController {
     this.replacement = undefined;
     this.frozen = false;
     this.fallback = undefined;
-    this.awaitingStart = undefined;
+    this.handover = undefined;
     this.cache.clear();
     this.state = { total: 0, revision: 0, status: 'idle' };
     if (previous) this.cancelDetached(previous);
@@ -598,7 +603,7 @@ export class ListingController {
   // A taken-over prefetch failed: the listing fails as a read of its own would.
   private fail(identity: Identity, error: unknown) {
     if (!this.current || !sameRequest(this.current, identity)) return;
-    this.awaitingStart = undefined;
+    this.handover = undefined;
     this.actions.clear();
     this.endScan('stale_request');
     this.windows = [];
@@ -647,9 +652,12 @@ export class ListingController {
   }
 
   private run() {
-    if (this.running) return this.runLoop;
-    this.runLoop = this.loop();
-    return this.runLoop;
+    if (!this.running) void this.loop();
+  }
+
+  private waitFor<T>(step: Promise<T>): Promise<T> {
+    this.pending = step.then(() => undefined, () => undefined);
+    return step;
   }
 
   private async loop() {
@@ -657,17 +665,17 @@ export class ListingController {
     try {
       while (this.current && !this.frozen) {
         const identity = this.current;
-        if (this.awaitingStart) {
-          const wait = this.awaitingStart;
-          await wait;
-          if (this.awaitingStart === wait) this.awaitingStart = undefined;
+        if (this.handover) {
+          const wait = this.handover;
+          await this.waitFor(wait);
+          if (this.handover === wait) this.handover = undefined;
           continue;
         }
         // The backend takes one start per pane at a time: a prefetch nobody took over finishes first.
         const earlier = this.desired ? this.lastPrefetch : undefined;
         if (earlier && !earlier.taken) {
           this.lastPrefetch = undefined;
-          await earlier.finished;
+          await this.waitFor(earlier.finished);
           continue;
         }
         const action = this.desired ? undefined : this.actions.take();
@@ -677,17 +685,17 @@ export class ListingController {
             this.desired = undefined;
             this.started = performance.now();
             this.startCount++;
-            const reply = await this.api.start(next.identity, next.path, next.view, next.trackChanges);
+            const reply = await this.waitFor(this.api.start(next.identity, next.path, next.view, next.trackChanges));
             if (!this.accept(reply, true)) this.cancelDetached(next.identity);
           } else if (action) {
-            await action.run();
+            await this.waitFor(action.run());
           } else if (this.windows.length) {
             const offset = this.windows.shift();
-            if (offset !== undefined) this.accept(await this.api.read(identity, offset), true);
+            if (offset !== undefined) this.accept(await this.waitFor(this.api.read(identity, offset)), true);
           } else if (this.state.status === 'loading') {
-            this.accept(await this.api.read(identity, null), false);
+            this.accept(await this.waitFor(this.api.read(identity, null)), false);
           } else if (this.scan) {
-            await this.scanStep(this.scan);
+            await this.waitFor(this.scanStep(this.scan));
           } else break;
         } catch (error) {
           if (!this.frozen && this.current && sameRequest(this.current, identity)) {

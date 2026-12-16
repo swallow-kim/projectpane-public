@@ -30,7 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 pub struct DesktopProjects {
     service: Option<Arc<ProjectService>>,
-    admission: Arc<tokio::sync::Semaphore>,
+    turn: ProjectTurn,
     closing: Mutex<CloseGate>,
 }
 impl DesktopProjects {
@@ -46,7 +46,7 @@ impl DesktopProjects {
         };
         Self {
             service: store.ok().map(ProjectService::new).map(Arc::new),
-            admission: Arc::new(tokio::sync::Semaphore::new(1)),
+            turn: ProjectTurn::default(),
             closing: Mutex::new(CloseGate::default()),
         }
     }
@@ -64,9 +64,7 @@ async fn execute<T: Send + 'static>(
     let service = Arc::clone(state.service.as_ref().ok_or(ProjectError {
         code: "unavailable",
     })?);
-    let permit = Arc::clone(&state.admission)
-        .try_acquire_owned()
-        .map_err(|_| ProjectError { code: "busy" })?;
+    let permit = state.turn.take().await?;
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         operation(&service)

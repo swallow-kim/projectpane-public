@@ -214,3 +214,125 @@ it('identity of a taken-over listing is the prefetch identity', async () => {
   expect(listing.requestId).toBe(prefetch?.identity.requestId);
   listing.dispose();
 });
+
+// A backend whose starts answer only when told to, or when their listing is cancelled.
+// As the desktop one, it refuses a start while another one of the pane still runs.
+function slowStarts() {
+  const running = new Map<string, { answer: () => void; fail: (code: 'cancelled' | 'timeout') => void }>();
+  const started: string[] = [], refused: string[] = [];
+  const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate: vi.fn(), find: vi.fn(), activate: vi.fn(),
+    start: vi.fn((identity: Identity, path: string) => {
+      if (running.size) { refused.push(path); return Promise.reject(new IpcFault('busy')); }
+      started.push(path);
+      return new Promise<Reply>((resolve, reject) => {
+        const end = (settle: () => void) => { if (running.delete(identity.requestId)) settle(); };
+        running.set(identity.requestId, {
+          answer: () => end(() => resolve({ identity, batch: { offset: 0, entries: [entry(path, 0)], total: 1, complete: true, capped: false, snapshotBytes: 0, capReason: null, revision: 0 } })),
+          fail: code => end(() => reject(new IpcFault(code))) });
+      });
+    }),
+    read: vi.fn(async () => { throw new IpcFault('stale_request'); }),
+    cancel: vi.fn(async (identity: Identity) => { running.get(identity.requestId)?.fail('cancelled'); }),
+  };
+  return { api, started, refused, answer: () => { for (const start of [...running.values()]) start.answer(); } };
+}
+const switchTo = (listing: ListingController, path: string) => {
+  const prefetch = listing.prefetch(path, `tab-${path.slice(1)}`, DEFAULT_VIEW, { first: 0, last: 30 }) ?? undefined;
+  return () => listing.navigate(path, `tab-${path.slice(1)}`, DEFAULT_VIEW, undefined, prefetch);
+};
+
+describe('a project switch away from a folder that has not answered', () => {
+  it('reads the next folder when the first one was opened at the start of the app', async () => {
+    const { api, started, refused, answer } = slowStarts();
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/slow', 'slow-tab');
+    await settle();
+    const show = switchTo(listing, '/next');
+    await settle();
+    // Nothing answered in the time a switch waits: the next project is shown anyway.
+    show();
+    await settle();
+    expect(started).toEqual(['/slow', '/next']);
+    answer(); await settle();
+    expect(listing.state.status).toBe('complete');
+    expect(listing.shownRow(0)?.name).toBe('/next-0');
+    expect(refused).toEqual([]);
+    listing.dispose();
+  });
+
+  it('reads the next folder after several switches, and none of those passed by before they began', async () => {
+    const { api, started, refused, answer } = slowStarts();
+    const listing = new ListingController(0, api, () => {});
+    switchTo(listing, '/slow')();
+    await settle();
+    switchTo(listing, '/passed')();
+    switchTo(listing, '/next')();
+    await settle();
+    answer(); await settle();
+    expect(listing.state.status).toBe('complete');
+    expect(listing.shownRow(0)?.name).toBe('/next-0');
+    expect(started.filter(path => path === '/passed')).toEqual([]);
+    expect(refused).toEqual([]);
+    listing.dispose();
+  });
+
+  it('reads another folder opened in the pane right after the switch', async () => {
+    const { api, refused, answer } = slowStarts();
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/slow', 'slow-tab');
+    await settle();
+    const show = switchTo(listing, '/next');
+    await settle();
+    show();
+    listing.navigate('/other', 'tab-next');
+    await settle();
+    answer(); await settle();
+    expect(listing.state.status).toBe('complete');
+    expect(listing.shownRow(0)?.name).toBe('/other-0');
+    expect(refused).toEqual([]);
+    listing.dispose();
+  });
+
+  it('starts only the last folder when the one being left ends while the next switch waits', async () => {
+    const { api, started, refused, answer } = slowStarts();
+    let ended = () => {};
+    // The backend ends the listing being left only some time after it was told to.
+    vi.mocked(api.cancel).mockImplementationOnce(async () => { ended = answer; });
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/slow', 'slow-tab');
+    await settle();
+    switchTo(listing, '/passed')();
+    await settle();
+    const show = switchTo(listing, '/next');
+    ended(); await settle();
+    show(); await settle();
+    answer(); await settle();
+    expect(listing.state.status).toBe('complete');
+    expect(listing.shownRow(0)?.name).toBe('/next-0');
+    expect(started).toEqual(['/slow', '/next']);
+    expect(refused).toEqual([]);
+    listing.dispose();
+  });
+
+  it('asks for one thing at a time when a large folder is still being read ahead at the takeover', async () => {
+    const { api, hold, release } = streamed(3000, 10, 500);
+    const read = vi.mocked(api.read).getMockImplementation()!;
+    let reading = 0, overlapped = 0;
+    vi.mocked(api.read).mockImplementation(async (identity, offset) => {
+      if (reading) { overlapped++; throw new IpcFault('busy'); }
+      reading++;
+      try { return await read(identity, offset); } finally { reading--; }
+    });
+    const listing = new ListingController(0, api, () => {});
+    hold(null);
+    const show = switchTo(listing, '/large');
+    await settle();
+    show(); await settle();
+    expect(listing.state.status).toBe('loading');
+    release(null); await settle();
+    expect(overlapped).toBe(0);
+    expect(listing.state.status).toBe('complete');
+    expect(listing.state.total).toBe(3000);
+    listing.dispose();
+  });
+});
