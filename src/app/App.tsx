@@ -170,10 +170,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const operations = useOperationState(operationDone, startup.push?.operations === true);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
-    { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1), trees: folderTrees.trees }, panes.current), loaded => {
+    { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
     if (!loaded) return;
     const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
-    setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide); folderTrees.restore(next.trees);
+    setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide); folderTrees.restore(loaded.project.id, loaded.workspace.trees);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
   }, favorites.flush, {
@@ -334,7 +334,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     return () => { binding.dispose(); focusRefresh.current = null; };
   }, [refreshFiles]);
   useEffect(() => { focusRefresh.current?.resume(); }, [projects.ready, projects.busy, transfer.busy, closing, fileAction]);
-  useEffect(() => { projects.capture(); }, [layout, columns, rows, tallSide, folderTrees.trees, projects.capture]);
+  useEffect(() => { projects.capture(); }, [layout, columns, rows, tallSide, projects.capture]);
   useEffect(() => { changeFileAction(null); setProjectAction(null); }, [projects.toolbar.selectedId, changeFileAction]);
   // A comparison ends by itself when the project changes or the layout hides one of its two panes.
   useEffect(() => { stopCompare(); }, [projects.toolbar.selectedId, stopCompare]);

@@ -71,12 +71,14 @@ pub struct OperationService {
     /// running progress. It has one listener; the driver's `wake` is separate.
     changes: Notify,
     started: AtomicBool,
+    unreadable_records: usize,
 }
 
 impl OperationService {
     pub fn open(root: &Path, override_path: Option<&OsStr>) -> Result<Arc<Self>, Fault> {
         let (journal, recovered) =
             OperationJournal::open(root, override_path).map_err(Fault::from)?;
+        let unreadable_records = journal.unreadable();
         let queue = OperationQueue::new(
             journal,
             recovered,
@@ -100,7 +102,13 @@ impl OperationService {
             wake: Notify::new(),
             changes: Notify::new(),
             started: AtomicBool::new(false),
+            unreadable_records,
         }))
+    }
+
+    /// Records in the operation log that this version cannot read and left alone.
+    pub fn unreadable_records(&self) -> usize {
+        self.unreadable_records
     }
 
     /// Resolves after the next change of the state, or at once when one

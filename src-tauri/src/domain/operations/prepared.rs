@@ -102,6 +102,28 @@ impl OperationSource {
 }
 
 impl OperationPlan {
+    /// Whether the operation log on disk keeps this action. 2.0.x stops all file
+    /// operations over a kind it does not know, so a kind added later must not be
+    /// written there. A new file needs no record: it is empty and replaces nothing,
+    /// so there is nothing to look into after a crash.
+    pub fn journaled(&self) -> bool {
+        match &self.action {
+            PreparedAction::NewFile { .. } => false,
+            PreparedAction::Archive { .. }
+            | PreparedAction::NewFolder { .. }
+            | PreparedAction::Rename { .. }
+            | PreparedAction::Copy { .. }
+            | PreparedAction::CopyAs { .. }
+            | PreparedAction::CopySkipExisting { .. }
+            | PreparedAction::CopyTree { .. }
+            | PreparedAction::Move { .. }
+            | PreparedAction::MoveTree { .. }
+            | PreparedAction::Recycle { .. }
+            | PreparedAction::RecycleBatch { .. }
+            | PreparedAction::RecycleTree { .. } => true,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), Fault> {
         if self.project_id.as_ref().is_some_and(|id| !valid_token(id)) {
             return Err(Fault::new(FaultCode::InvalidRequest));

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { projectAction } from './v2-ui-fixture';
 import { featureCalls, installFeatures, setFeatureFolder, type FeatureFolder, type FeatureOptions } from './v2-feature-fixture';
 
 const folder = (name: string) => ({ name, kind: 'folder' as const });
@@ -19,19 +20,19 @@ const address = (page: Page, pane = 1) => page.locator(`[data-pane="${pane - 1}"
 const current = (page: Page) => tree(page).getByRole('treeitem', { selected: true });
 const reads = async (page: Page) => (await featureCalls(page, 'read_tree_folder')).map(args => (args.request as { path: string }).path);
 
-async function open(page: Page, options: FeatureOptions = {}) {
+async function open(page: Page, options: FeatureOptions = {}, savedTrees = false) {
   await installProjects(page, false, false, false, 1, 2);
   // Every tab opens its project's folder.
-  await page.addInitScript(() => {
+  await page.addInitScript(withTrees => {
     const api = Reflect.get(window, '__TAURI_INTERNALS__'), invoke = api.invoke;
     api.invoke = async (command: string, args: Record<string, unknown>) => {
       const result = await invoke(command, args);
       if (command !== 'load_project') return result;
       const workspace = structuredClone(result.workspace);
       for (const pane of workspace.panes) for (const tab of pane.tabs) if (tab.path.value === 'missing') tab.path = { kind: 'relative', value: '' };
-      return { ...result, workspace };
+      return { ...result, workspace: withTrees ? { ...workspace, trees: Reflect.get(window, 'savedTrees') } : workspace };
     };
-  });
+  }, savedTrees);
   await installFeatures(page, { folders: FOLDERS, ...options });
   await page.goto('/');
   await expect(page.getByRole('listbox', { name: '패널 1 파일 목록' }).getByTitle('src', { exact: true })).toBeVisible();
@@ -50,7 +51,6 @@ test('the tree is off at first and costs nothing', async ({ page }) => {
   expect(await reads(page)).toEqual([]);
   await page.getByRole('button', { name: '2패널', exact: true }).click();
   await expect.poll(async () => (await sessions(page)).length).toBeGreaterThan(0);
-  // Nothing about trees is saved either, so versions without them can read the project.
   expect((await sessions(page)).every(trees => trees === null)).toBe(true);
 });
 
@@ -151,7 +151,7 @@ test('an unreadable folder says so on its row and one that never answers can be 
   expect(await featureCalls(page, 'cancel_tree_read')).toHaveLength(1);
 });
 
-test('visibility and width are saved with the project and come back', async ({ page }) => {
+test('visibility and width are kept for each project, and not in its files, and come back', async ({ page }) => {
   await openTree(page);
   const splitter = page.getByRole('separator', { name: '폴더 트리 폭' });
   await expect(splitter).toHaveAttribute('aria-valuenow', '240');
@@ -162,7 +162,8 @@ test('visibility and width are saved with the project and come back', async ({ p
   expect(Math.abs((await page.locator('.folder-tree').boundingBox())!.width - width)).toBeLessThanOrEqual(1);
   await splitter.press('ArrowRight');
   await expect(splitter).toHaveAttribute('aria-valuenow', String(width + 8));
-  await expect.poll(async () => (await sessions(page)).at(-1)).toEqual([{ id: 'tree-window', placement: { kind: 'window' }, visible: true, width: width + 8 }]);
+  // 2.0.x refuses a project file with trees in it, so they stay in the app's own settings.
+  expect(await page.evaluate(() => localStorage.getItem('projectpane.trees.v1.alpha'))).toBe(JSON.stringify([{ id: 'tree-window', placement: { kind: 'window' }, visible: true, width: width + 8 }]));
   // Each project has its own: Beta has not shown one.
   const projects = page.getByRole('tablist', { name: '프로젝트', exact: true });
   await projects.getByRole('tab', { name: 'Beta', exact: true }).click();
@@ -170,6 +171,46 @@ test('visibility and width are saved with the project and come back', async ({ p
   await projects.getByRole('tab', { name: 'Alpha', exact: true }).click();
   await expect(splitter).toHaveAttribute('aria-valuenow', String(width + 8));
   await expect(item(page, 'src')).toBeVisible();
+  expect((await sessions(page)).every(trees => trees === null)).toBe(true);
+  // The next start, too.
+  await page.reload();
+  await expect(splitter).toHaveAttribute('aria-valuenow', String(width + 8));
+});
+
+test('a tree 2.1.0 saved with the project is taken over once and leaves the project file', async ({ page }) => {
+  const saved = [{ id: 'tree-window', placement: { kind: 'window' }, visible: true, width: 300 }];
+  await page.addInitScript(trees => { Reflect.set(window, 'savedTrees', trees); }, saved);
+  await open(page, {}, true);
+  const splitter = page.getByRole('separator', { name: '폴더 트리 폭' });
+  await expect(splitter).toHaveAttribute('aria-valuenow', '300');
+  await page.keyboard.press('Control+Shift+E');
+  await expect(tree(page)).toHaveCount(0);
+  // The next save leaves them out, and the app's own setting counts from now on.
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  await expect.poll(async () => (await sessions(page)).length).toBeGreaterThan(0);
+  expect((await sessions(page)).every(trees => trees === null)).toBe(true);
+  await page.reload();
+  await expect(page.getByRole('listbox', { name: '패널 1 파일 목록' })).toBeVisible();
+  await expect(tree(page)).toHaveCount(0);
+});
+
+test('a copy of a project shows the tree like the original, and restoring a preset leaves it as it is', async ({ page }) => {
+  await openTree(page);
+  const project = page.getByRole('tablist', { name: '프로젝트', exact: true }).getByRole('tab', { selected: true });
+  await projectAction(page, '복제');
+  await page.getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill('Alpha copy');
+  await page.getByRole('button', { name: '복제하기', exact: true }).click();
+  await expect(project).toContainText('Alpha copy');
+  await expect(tree(page)).toBeVisible();
+  await projectAction(page, '현재 상태를 프리셋으로 저장');
+  await page.getByRole('button', { name: '프리셋 저장하기', exact: true }).click();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+E');
+  await expect(tree(page)).toHaveCount(0);
+  await projectAction(page, '프리셋 복원');
+  await page.getByRole('button', { name: '복원하기', exact: true }).click();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await expect(tree(page)).toHaveCount(0);
 });
 
 test('the menu, the palette and its own button show and hide it, and hiding ends its worker', async ({ page }) => {

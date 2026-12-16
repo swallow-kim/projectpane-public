@@ -2,6 +2,7 @@ import { projectErrorText } from './project-error-text';
 import { t, useLanguage } from '../../shared/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { copyTrees, forgetTrees } from '../tree/tree-storage';
 import { desktop } from '../../shared/ipc';
 import type { StartupConfig } from '../../shared/startup';
 import type { Workspace } from '../../shared/projects';
@@ -75,8 +76,13 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
     // A chosen color is stored with it in the same write, so the project never exists without it.
     onCreate: draft => withCapture(current => current.mutate(() => client.create(draft.name, draft.rootPath, projectCreateOptions(draft)))),
     onEdit: (_id, { name, rootPath }) => withCapture(current => current.mutate(project => project ? client.edit(project, name, rootPath) : Promise.resolve(null))),
-    onDuplicate: (_id, name) => withCapture(current => current.mutate(project => project ? client.duplicate(project, name) : Promise.resolve(null))),
-    onRemoveFromList: () => withCapture(current => current.mutate(async project => { if (project) await client.remove(project); return null; }, true)),
+    onDuplicate: (_id, name) => withCapture(current => current.mutate(async project => {
+      if (!project) return null;
+      const copy = await client.duplicate(project, name);
+      copyTrees(project.id, copy.project.id);
+      return copy;
+    })),
+    onRemoveFromList: () => withCapture(current => current.mutate(async project => { if (project) { await client.remove(project); forgetTrees(project.id); } return null; }, true)),
     onSaveCurrentAsPreset: () => withCapture(current => current.mutate(async project => {
       const workspace = project && latest.current.snapshot(project.rootPath);
       return project && workspace ? client.savePreset(project, workspace) : null;
@@ -94,7 +100,9 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
       if (project) withCapture(current => current.mutate(async () => {
         const workspace = latest.current.snapshot(project.rootPath);
         if (!workspace) throw new Error('Workspace not mounted');
-        return client.create(t("복구한 프로젝트", "Recovered project"), project.rootPath, { workspace });
+        const copy = await client.create(t("복구한 프로젝트", "Recovered project"), project.rootPath, { workspace });
+        copyTrees(project.id, copy.project.id);
+        return copy;
       }));
     },
     warnings: state?.warnings ?? [], closeWithin: (milliseconds: number) => controller.current?.closeWithin(milliseconds) ?? Promise.resolve(true) };

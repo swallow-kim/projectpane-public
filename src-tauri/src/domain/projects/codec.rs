@@ -122,13 +122,21 @@ pub fn parse_settings(bytes: &[u8]) -> Result<Settings, ProjectContractError> {
     value.validate()?;
     Ok(value)
 }
+/// The bytes to store. Folder trees are left out, so 2.0.x can read the document.
 pub fn serialize_project(value: &Project) -> Result<Vec<u8>, ProjectContractError> {
     value.validate()?;
-    serialize(value)
+    let mut stored = value.clone();
+    if let Some(preset) = &mut stored.preset {
+        preset.trees.clear();
+    }
+    serialize(&stored)
 }
+/// The bytes to store. Folder trees are left out, so 2.0.x can read the document.
 pub fn serialize_session(value: &Session) -> Result<Vec<u8>, ProjectContractError> {
     value.validate()?;
-    serialize(value)
+    let mut stored = value.clone();
+    stored.workspace.trees.clear();
+    serialize(&stored)
 }
 pub fn serialize_settings(value: &Settings) -> Result<Vec<u8>, ProjectContractError> {
     value.validate()?;

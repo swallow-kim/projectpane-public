@@ -1,14 +1,13 @@
 import { currentLocation, emptyPosition, type PaneState, type ExplorerTab } from '../features/explorer/navigation';
 import { ROW_HEIGHT } from '../features/explorer/fixed-list';
 import { DEFAULT_VIEW } from './listing-view';
-import { workspaceSchema, type TallSide, type TreePanel, type Workspace } from './projects-schema';
+import { workspaceSchema, type TallSide, type Workspace } from './projects-schema';
 import { normalizeAbsolutePath, toPathRef, resolvePathRef } from './projects-path';
 import { ProjectContractError, MAX_PROJECT_BYTES, utf8Bytes } from './projects-error';
 
 export type WorkspaceInput = {
   readonly layout: 1 | 2 | 3 | 4; readonly columns: number; readonly rows: number;
   readonly activePane: number; readonly tallSide?: TallSide; readonly panes: readonly PaneState[];
-  readonly trees?: readonly TreePanel[];
 };
 export type SnapshotWarning = 'synthetic_tabs_omitted' | 'empty_pane_replaced' | 'active_tab_reset';
 export function snapshotWorkspace(root: string, input: WorkspaceInput): {
@@ -41,13 +40,12 @@ export function snapshotWorkspace(root: string, input: WorkspaceInput): {
     return { id: `pane-${index}`, activeTabId, tabs };
   });
   const parsed = workspaceSchema.safeParse({ layout: input.layout, columns: input.columns,
-    rows: input.rows, activePane: input.activePane, tallSide: input.tallSide ?? 'left', panes,
-    ...(input.trees?.length ? { trees: input.trees } : {}) });
+    rows: input.rows, activePane: input.activePane, tallSide: input.tallSide ?? 'left', panes });
   if (!parsed.success) throw new ProjectContractError('invalid_document');
   if (utf8Bytes(JSON.stringify(parsed.data)) > MAX_PROJECT_BYTES) throw new ProjectContractError('payload_limit');
   return { workspace: parsed.data, warnings };
 }
-export function restoreWorkspace(root: string, workspace: Workspace): WorkspaceInput & { readonly tallSide: TallSide; readonly trees: readonly TreePanel[] } {
+export function restoreWorkspace(root: string, workspace: Workspace): WorkspaceInput & { readonly tallSide: TallSide } {
   normalizeAbsolutePath(root);
   const panes = workspace.panes.map(pane => ({
     activeId: pane.activeTabId,
@@ -60,5 +58,5 @@ export function restoreWorkspace(root: string, workspace: Workspace): WorkspaceI
     }),
   }));
   return { layout: workspace.layout, columns: workspace.columns, rows: workspace.rows,
-    activePane: workspace.activePane, tallSide: workspace.tallSide, panes, trees: workspace.trees ?? [] };
+    activePane: workspace.activePane, tallSide: workspace.tallSide, panes };
 }

@@ -350,13 +350,13 @@ fn tree(id: &str, placement: serde_json::Value, width: u32) -> serde_json::Value
     serde_json::json!({ "id": id, "placement": placement, "visible": true, "width": width })
 }
 #[test]
-fn folder_trees_round_trip_and_are_left_out_when_there_is_none() {
-    // A workspace without trees reads and is written as versions without trees do.
+fn folder_trees_of_2_1_0_are_read_but_never_written() {
+    // A workspace without trees reads and is written as 2.0.x does.
     let project = parsed(&fixture()).unwrap();
     assert!(project.preset.as_ref().unwrap().trees.is_empty());
     assert_eq!(serde_json::to_value(&project).unwrap(), fixture());
 
-    // The app draws the window's tree only, and keeps trees of panes.
+    // 2.1.0 saved its trees here: they are handed to the app, and left out of what is stored.
     let mut input = fixture();
     input["preset"]["trees"] = serde_json::json!([
         tree("tree-window", serde_json::json!({ "kind": "window" }), 240),
@@ -368,14 +368,16 @@ fn folder_trees_round_trip_and_are_left_out_when_there_is_none() {
     ]);
     let project = parsed(&input).unwrap();
     assert_eq!(serde_json::to_value(&project).unwrap(), input);
-    assert_eq!(
-        parse_project(&serialize_project(&project).unwrap()).unwrap(),
-        project
-    );
+    let stored: serde_json::Value =
+        serde_json::from_slice(&serialize_project(&project).unwrap()).unwrap();
+    assert_eq!(stored, fixture());
     let mut opened = session(2);
     opened["workspace"] = input["preset"].clone();
     let read = parse_session(&serde_json::to_vec(&opened).unwrap()).unwrap();
-    assert_eq!(serde_json::to_value(read).unwrap(), opened);
+    assert_eq!(serde_json::to_value(&read).unwrap(), opened);
+    let stored: serde_json::Value =
+        serde_json::from_slice(&serialize_session(&read).unwrap()).unwrap();
+    assert_eq!(stored, session(2));
 }
 #[test]
 fn folder_trees_reject_shared_ids_shared_places_and_bad_values() {

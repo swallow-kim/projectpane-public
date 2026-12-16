@@ -1,13 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { workspaceSchema, type TreePanel } from '../../shared/projects-schema';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workspaceSchema } from '../../shared/projects-schema';
 import { restoreWorkspace, snapshotWorkspace } from '../../shared/projects-state';
 import { createPane } from '../explorer/navigation';
+import { copyTrees, forgetTrees, readTrees, writeTrees } from './tree-storage';
 import { resizeTree, toggleTree, treeAt, TREE_DEFAULT_WIDTH } from './use-folder-trees';
 
 const WINDOW = { kind: 'window' } as const, PANE = { kind: 'pane', pane: 2 } as const;
 const root = 'C:\\work';
-const save = (trees?: readonly TreePanel[]) => snapshotWorkspace(root, { layout: 2, columns: 50, rows: 50, activePane: 0, trees,
-  panes: [0, 1, 2, 3].map(() => createPane(root)) }).workspace;
+const workspace = snapshotWorkspace(root, { layout: 2, columns: 50, rows: 50, activePane: 0, panes: [0, 1, 2, 3].map(() => createPane(root)) }).workspace;
 
 describe('the trees of a window', () => {
   it('has none at first, adds one when it is shown and keeps it when it is hidden', () => {
@@ -31,20 +31,44 @@ describe('the trees of a window', () => {
 });
 
 describe('saved trees', () => {
-  it('are left out until there is one, so older versions can still read the project', () => {
-    expect('trees' in save()).toBe(false);
-    expect('trees' in save([])).toBe(false);
-    expect(restoreWorkspace(root, save()).trees).toEqual([]);
+  const stored = new Map<string, string>();
+  beforeEach(() => {
+    stored.clear();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); }, removeItem: (key: string) => { stored.delete(key); } });
   });
-  it('come back as they were, also those at places the app does not draw yet', () => {
-    const trees = toggleTree(toggleTree([], WINDOW), PANE);
-    expect(restoreWorkspace(root, save(trees)).trees).toEqual(trees);
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const trees = toggleTree(toggleTree([], WINDOW), PANE);
+
+  it('are kept for each project apart from its files, also those at places the app does not draw yet', () => {
+    expect(readTrees('alpha')).toBeNull();
+    writeTrees('alpha', trees);
+    expect(readTrees('alpha')).toEqual(trees);
+    expect(readTrees('beta')).toBeNull();
+    copyTrees('alpha', 'copy'); copyTrees('beta', 'other');
+    expect(readTrees('copy')).toEqual(trees);
+    expect(readTrees('other')).toBeNull();
+    forgetTrees('alpha');
+    expect(readTrees('alpha')).toBeNull();
+  });
+  it('are never part of a workspace, which 2.0.x could not read then', () => {
+    const opened = restoreWorkspace(root, { ...workspace, trees });
+    expect('trees' in snapshotWorkspace(root, opened).workspace).toBe(false);
   });
   it('refuse shared ids, shared places, unknown places and other widths', () => {
-    const tree = toggleTree([], WINDOW)[0]!, workspace = save();
-    for (const trees of [[tree, tree], [tree, { ...tree, id: 'b' }], [{ ...tree, width: 159 }], [{ ...tree, width: 200.5 }],
-      [{ ...tree, placement: { kind: 'pane', pane: 4 } }], [{ ...tree, placement: { kind: 'dock' } }], [{ ...tree, extra: 1 }], null]) {
-      expect(workspaceSchema.safeParse({ ...workspace, trees }).success).toBe(false);
+    const tree = trees[0]!;
+    expect(workspaceSchema.safeParse({ ...workspace, trees }).success).toBe(true);
+    for (const bad of [[tree, tree], [tree, { ...tree, id: 'b' }], [{ ...tree, width: 159 }], [{ ...tree, width: 200.5 }],
+      [{ ...tree, placement: { kind: 'pane', pane: 4 } }], [{ ...tree, placement: { kind: 'dock' } }], [{ ...tree, extra: 1 }]]) {
+      expect(workspaceSchema.safeParse({ ...workspace, trees: bad }).success).toBe(false);
+      writeTrees('alpha', bad as never);
+      expect(readTrees('alpha')).toBeNull();
     }
+    stored.set([...stored.keys()][0]!, '{');
+    expect(readTrees('alpha')).toBeNull();
+  });
+  it('do no harm when storage is unavailable', () => {
+    vi.stubGlobal('localStorage', undefined);
+    writeTrees('alpha', trees); copyTrees('alpha', 'copy'); forgetTrees('alpha');
+    expect(readTrees('alpha')).toBeNull();
   });
 });

@@ -105,8 +105,7 @@ impl OperationQueue {
     pub fn prepare(&mut self, plan: OperationPlan) -> Result<String, Fault> {
         self.admission_ready()?;
         plan.validate()?;
-        if self.prepared.len() >= MAX_PREPARED_OPERATIONS
-            || self.journal.remaining() <= self.prepared.len()
+        if self.prepared.len() >= MAX_PREPARED_OPERATIONS || self.remaining() <= self.prepared.len()
         {
             return Err(Fault::new(FaultCode::ResourceLimit));
         }
@@ -150,7 +149,7 @@ impl OperationQueue {
             id: id.into(),
             plan,
         };
-        if self.journal.record_intent(&intent).is_err() {
+        if intent.plan.journaled() && self.journal.record_intent(&intent).is_err() {
             self.faulted = true;
             return Err(Fault::new(FaultCode::IoError));
         }
@@ -205,6 +204,17 @@ impl OperationQueue {
             .values()
             .map(|record| record.snapshot.clone())
             .collect()
+    }
+
+    /// How many more operations fit. Those the log on disk does not keep count too:
+    /// the list the window shows has the same limit.
+    fn remaining(&self) -> usize {
+        let unrecorded = self
+            .records
+            .values()
+            .filter(|record| !record.intent.plan.journaled())
+            .count();
+        self.journal.remaining().saturating_sub(unrecorded)
     }
 
     fn admission_ready(&self) -> Result<(), Fault> {

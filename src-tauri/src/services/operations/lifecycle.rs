@@ -26,7 +26,7 @@ impl OperationQueue {
                 .clone()
                 .ok_or_else(|| Fault::new(FaultCode::InvalidState))?,
         };
-        if self.journal.retire(&completion).is_err() {
+        if record.intent.plan.journaled() && self.journal.retire(&completion).is_err() {
             self.faulted = true;
             return Err(Fault::new(FaultCode::IoError));
         }
@@ -122,7 +122,8 @@ impl OperationQueue {
             id: id.into(),
             report,
         };
-        let saved = self.journal.record_completion(&completion).is_ok();
+        let saved =
+            !record.intent.plan.journaled() || self.journal.record_completion(&completion).is_ok();
         self.faulted |= !saved;
         record.snapshot.status = completion.report.status();
         record.snapshot.counts = completion.report.counts;

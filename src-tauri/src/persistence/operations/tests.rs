@@ -112,16 +112,64 @@ fn torn_result_is_unknown_and_original_bytes_are_preserved() {
 }
 
 #[test]
-fn torn_intent_and_future_schema_refuse_admission_without_erasing_evidence() {
-    for bytes in [b"{".as_slice(), br#"{"schemaVersion":2}"#] {
+fn an_unreadable_record_is_passed_over_and_kept_while_the_rest_stays_usable() {
+    let newer = serde_json::to_string(&intent("run-1"))
+        .unwrap()
+        .replace("new_folder", "new_symlink");
+    for bytes in [b"{".as_slice(), br#"{"schemaVersion":2}"#, newer.as_bytes()] {
         let root = tempfile::tempdir().unwrap();
-        let (journal, _) = OperationJournal::open(root.path(), None).unwrap();
+        let (mut journal, _) = OperationJournal::open(root.path(), None).unwrap();
+        journal.record_intent(&intent("run-0")).unwrap();
+        journal.record_completion(&cancelled("run-0")).unwrap();
         let path = journal.directory.join("run-1.intent.json");
         fs::write(&path, bytes).unwrap();
         drop(journal);
-        assert!(OperationJournal::open(root.path(), None).is_err());
+        for round in 0..2 {
+            let (mut journal, recovered) = OperationJournal::open(root.path(), None).unwrap();
+            assert_eq!(recovered.len(), 1 + round);
+            assert_eq!(recovered[0].status(), OperationStatus::Cancelled);
+            assert_eq!(journal.unreadable(), 1);
+            // It keeps its place in the limit, so the folder can never outgrow it.
+            assert_eq!(journal.remaining(), MAX_OPERATION_HISTORY - 2 - round);
+            if round == 0 {
+                journal.record_intent(&intent("run-2")).unwrap();
+            }
+        }
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
+}
+
+#[test]
+fn new_file_records_of_2_1_0_are_cleared_at_start_so_2_0_can_read_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut journal, _) = OperationJournal::open(root.path(), None).unwrap();
+    let directory = journal.directory.clone();
+    journal.record_intent(&intent("keep")).unwrap();
+    for id in ["done", "interrupted"] {
+        let mut record = intent(id);
+        record.plan.action = PreparedAction::NewFile {
+            parent: OperationSource {
+                path: r"D:\fixture".into(),
+                kind: EntryKind::Folder,
+                volume: 1,
+                file_index: 1,
+            },
+            name: "a.txt".into(),
+        };
+        files::create(&directory.join(format!("{id}.intent.json")), &record).unwrap();
+    }
+    files::create(&directory.join("done.result.json"), &cancelled("done")).unwrap();
+    drop(journal);
+    let (journal, recovered) = OperationJournal::open(root.path(), None).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].intent.id, "keep");
+    assert_eq!(journal.unreadable(), 0);
+    let mut names: Vec<_> = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["journal.lock", "keep.intent.json"]);
 }
 
 #[test]
@@ -219,8 +267,8 @@ fn restart_finishes_each_retirement_step_without_replaying_or_deleting_live_inte
 }
 
 #[test]
-fn corrupt_or_ambiguous_inventory_blocks_retirement_recovery_before_any_cleanup() {
-    for kind in ["torn", "future", "duplicate", "orphan"] {
+fn ambiguous_inventory_blocks_retirement_recovery_before_any_cleanup() {
+    for kind in ["duplicate", "orphan"] {
         let root = tempfile::tempdir().unwrap();
         let (mut journal, _) = OperationJournal::open(root.path(), None).unwrap();
         journal.record_intent(&intent("valid")).unwrap();
@@ -233,12 +281,6 @@ fn corrupt_or_ambiguous_inventory_blocks_retirement_recovery_before_any_cleanup(
         .unwrap();
         let bad = directory.join("zz-invalid.retired.json");
         match kind {
-            "torn" => fs::write(&bad, b"{").unwrap(),
-            "future" => {
-                let mut future = intent("zz-invalid");
-                future.schema_version = 2;
-                files::create(&bad, &future).unwrap();
-            }
             "duplicate" => {
                 files::create(&bad, &intent("zz-invalid")).unwrap();
                 files::create(

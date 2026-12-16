@@ -31,6 +31,7 @@ pub struct OperationJournal {
     directory: PathBuf,
     _lock: File,
     records: BTreeMap<String, OperationIntent>,
+    unreadable: usize,
     writable: bool,
 }
 
@@ -62,18 +63,31 @@ impl OperationJournal {
         let mut records = BTreeMap::new();
         let mut recovered = Vec::new();
         let mut retired = Vec::new();
+        let mut leftovers = Vec::new();
+        let mut unreadable = 0;
         for (id, entry) in names {
             let suffix = if entry.retired { "retired" } else { "intent" };
-            let intent: OperationIntent =
-                files::read(&directory.join(format!("{id}.{suffix}.json")))?.ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "missing_operation_intent")
-                })?;
-            intent.validate().map_err(files::invalid)?;
-            if intent.id != id {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "operation_id_mismatch",
-                ));
+            let intent = match files::read::<OperationIntent>(
+                &directory.join(format!("{id}.{suffix}.json")),
+            ) {
+                Ok(Some(intent)) if intent.id == id && intent.validate().is_ok() => intent,
+                // Torn, or written by a newer version. Only this record is passed over;
+                // its files stay as they are and keep their place in the history limit.
+                Ok(Some(_)) => {
+                    unreadable += 1;
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    unreadable += 1;
+                    continue;
+                }
+                Ok(None) => return Err(files::invalid("missing_operation_intent")),
+                Err(error) => return Err(error),
+            };
+            if !intent.plan.journaled() {
+                // 2.1.0 recorded new files too, which keeps 2.0.x from reading the log.
+                leftovers.push(id);
+                continue;
             }
             if entry.retired {
                 if let Some(result) = files::read::<OperationCompletion>(
@@ -113,11 +127,16 @@ impl OperationJournal {
         for id in retired {
             files::finish_retirement(&directory, &id)?;
         }
+        for id in leftovers {
+            files::finish_retirement(&directory, &id)?;
+            files::remove(&directory.join(format!("{id}.intent.json")))?;
+        }
         Ok((
             Self {
                 directory,
                 _lock: lock,
                 records,
+                unreadable,
                 writable: true,
             },
             recovered,
@@ -133,7 +152,7 @@ impl OperationJournal {
                 "operation_already_recorded",
             ));
         }
-        if self.records.len() >= MAX_OPERATION_HISTORY {
+        if self.remaining() == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
                 "operation_history_full",
@@ -178,7 +197,12 @@ impl OperationJournal {
     }
 
     pub fn remaining(&self) -> usize {
-        MAX_OPERATION_HISTORY.saturating_sub(self.records.len())
+        MAX_OPERATION_HISTORY.saturating_sub(self.records.len() + self.unreadable)
+    }
+
+    /// Records on disk that this version cannot read and passed over.
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
     }
 
     fn ready(&self) -> io::Result<()> {

@@ -85,6 +85,46 @@ fn reviewed_terminal_history_can_be_removed_but_never_reexecuted() {
 }
 
 #[test]
+fn a_new_file_is_listed_while_the_app_runs_and_never_written_to_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let mut service = queue(root.path(), "first-run");
+    let directory = service.journal.directory().to_owned();
+    let mut new_file = plan("a.txt");
+    let PreparedAction::NewFolder { parent, name } = new_file.action else {
+        unreachable!()
+    };
+    new_file.action = PreparedAction::NewFile { parent, name };
+    let capacity = service.remaining();
+    let id = service.prepare(new_file.clone()).unwrap();
+    service.submit(&id).unwrap();
+    let other = service.prepare(new_file).unwrap();
+    service.submit(&other).unwrap();
+    assert_eq!(service.start_next().unwrap().id, id);
+    let done = service.finish(&id, changed()).unwrap();
+    assert_eq!(done.status, OperationStatus::Succeeded);
+    assert!(done.journal_saved);
+    assert_eq!(
+        service.request_cancel(&other).unwrap().status,
+        OperationStatus::Cancelled
+    );
+    assert_eq!(service.snapshots().len(), 2);
+    assert_eq!(service.remaining(), capacity - 2);
+    service.forget(&id).unwrap();
+    assert_eq!(service.snapshots().len(), 1);
+    assert_eq!(service.remaining(), capacity - 1);
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+    // The log still takes the other operations, and only those come back.
+    let folder = service.prepare(plan("folder")).unwrap();
+    service.submit(&folder).unwrap();
+    service.start_next().unwrap();
+    service.finish(&folder, changed()).unwrap();
+    drop(service);
+    let restarted = queue(root.path(), "second-run");
+    assert_eq!(restarted.snapshots().len(), 1);
+    assert_eq!(restarted.snapshots()[0].id, folder);
+}
+
+#[test]
 fn submit_is_idempotent_and_only_one_immutable_operation_runs() {
     let root = tempfile::tempdir().unwrap();
     let mut queue = queue(root.path(), "run");

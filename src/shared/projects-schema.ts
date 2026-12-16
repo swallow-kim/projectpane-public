@@ -40,6 +40,9 @@ export const treePanelSchema = z.strictObject({
   id: token, placement: treePlacementSchema, visible: z.boolean(), width: z.number().int().min(TREE_MIN_WIDTH).max(TREE_MAX_WIDTH),
 }).readonly();
 export type TreePanel = z.infer<typeof treePanelSchema>;
+/** The folder trees shown or hidden so far, one for each place. */
+export const treePanelsSchema = z.array(treePanelSchema).max(5).refine(trees => new Set(trees.map(tree => tree.id)).size === trees.length
+  && new Set(trees.map(tree => JSON.stringify(tree.placement))).size === trees.length).readonly();
 // Layout 3: pane 0 is the tall pane and panes 1 and 2 are stacked (1 on top) in the other column.
 // `columns` is the left column's width percent and `rows` the top stacked pane's height percent.
 export const workspaceSchema = z.strictObject({
@@ -49,10 +52,9 @@ export const workspaceSchema = z.strictObject({
   // Which column holds the tall pane of layout 3. Kept for the other layouts too.
   tallSide: tallSideSchema.default('left'),
   panes: z.tuple([projectPaneSchema, projectPaneSchema, projectPaneSchema, projectPaneSchema]).readonly(),
-  // The folder trees shown or hidden so far, one for each place; left out while there is none,
-  // so a workspace that never had a tree stays readable by versions without trees.
-  trees: z.array(treePanelSchema).max(5).refine(trees => new Set(trees.map(tree => tree.id)).size === trees.length
-    && new Set(trees.map(tree => JSON.stringify(tree.placement))).size === trees.length).readonly().optional(),
+  // Only 2.1.0 saved the folder trees here. They are still read, to take them over into the view
+  // settings, and never written: 2.0.x refuses a workspace that holds them.
+  trees: treePanelsSchema.optional(),
 }).refine(workspace => {
   const tabs = workspace.panes.flatMap(pane => pane.tabs.map(tab => tab.id));
   return workspace.activePane < workspace.layout

@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { readTrees, writeTrees } from './tree-storage';
 import { TREE_MAX_WIDTH, TREE_MIN_WIDTH, type TreePanel, type TreePlacement } from '../../shared/projects-schema';
 
 export const TREE_DEFAULT_WIDTH = 240;
@@ -21,10 +22,18 @@ export function resizeTree(trees: readonly TreePanel[], id: string, width: numbe
   return trees.map(tree => tree.id === id && tree.width !== next ? { ...tree, width: next } : tree);
 }
 
-/** The open project's trees, at whatever place: saved and restored together with its panes. */
+type Shown = { readonly projectId: string | null; readonly trees: readonly TreePanel[] };
+/**
+ * The open project's trees, at whatever place. They belong to the window, not to the saved workspace:
+ * each project's are kept in the app's own view settings, like the column widths, so the project
+ * files stay readable by 2.0.x and restoring a preset leaves the trees as they are.
+ */
 export function useFolderTrees() {
-  const [trees, setTrees] = useState<readonly TreePanel[]>([]);
-  const toggle = useCallback((place: TreePlacement) => setTrees(current => toggleTree(current, place)), []);
-  const resize = useCallback((id: string, width: number) => setTrees(current => resizeTree(current, id, width)), []);
-  return useMemo(() => ({ trees, restore: setTrees, toggle, resize }), [trees, toggle, resize]);
+  const [{ projectId, trees }, setShown] = useState<Shown>({ projectId: null, trees: [] });
+  /** `saved` are the trees 2.1.0 saved with the workspace; they count until the project has its own setting. */
+  const restore = useCallback((id: string, saved?: readonly TreePanel[]) => setShown({ projectId: id, trees: readTrees(id) ?? saved ?? [] }), []);
+  useEffect(() => { if (projectId !== null && trees.length) writeTrees(projectId, trees); }, [projectId, trees]);
+  const toggle = useCallback((place: TreePlacement) => setShown(current => ({ ...current, trees: toggleTree(current.trees, place) })), []);
+  const resize = useCallback((id: string, width: number) => setShown(current => ({ ...current, trees: resizeTree(current.trees, id, width) })), []);
+  return useMemo(() => ({ trees, restore, toggle, resize }), [trees, restore, toggle, resize]);
 }

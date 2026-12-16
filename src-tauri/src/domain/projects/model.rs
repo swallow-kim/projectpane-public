@@ -52,9 +52,9 @@ pub struct Workspace {
     #[serde(default)]
     pub tall_side: TallSide,
     pub panes: [Pane; 4],
-    /// The folder trees the person has shown or hidden, one for each place. Left
-    /// out while there is none, so a workspace that never had a tree is written
-    /// exactly as versions without trees write it.
+    /// Folder trees, as 2.1.0 saved them. They are read, so the app can take them
+    /// over into its view settings, and never written again (see `serialize_project`):
+    /// 2.0.x refuses a workspace that holds them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trees: Vec<TreePanel>,
 }

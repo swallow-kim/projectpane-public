@@ -28,6 +28,8 @@ pub enum EventKind {
     WindowStateUnavailable,
     WindowRestoreFailed,
     AppStopped,
+    /// The operation log holds records this version cannot read; they were left alone.
+    OperationRecordsSkipped,
     /// A command the window called failed; `command` and `code` say which and how.
     CommandFailed,
     /// The window met an error it did not handle; `detail` holds its redacted message.

@@ -18,4 +18,6 @@ pub use worker_response::*;
 
 pub mod operations;
 pub mod projects;
+#[cfg(test)]
+mod readable_by_2_0;
 pub mod release;

@@ -1,5 +1,6 @@
 use projectpane_core::{
     domain::{Fault, FaultCode},
+    persistence::EventKind,
     services::operations::OperationService,
 };
 use std::{
@@ -33,6 +34,7 @@ impl DesktopOperations {
         let override_path = std::env::var_os("PROJECTPANE_DATA_DIR");
         let copies = Arc::new(std::sync::OnceLock::new());
         let initializing_copies = copies.clone();
+        let handle = app.clone();
         let owner = window.hwnd().map(|handle| handle.0 as usize);
         tauri::async_runtime::spawn(async move {
             let result = tauri::async_runtime::spawn_blocking(move || {
@@ -51,6 +53,13 @@ impl DesktopOperations {
             .and_then(|result| result);
             match result {
                 Ok((service, owner)) => {
+                    if service.unreadable_records() > 0 {
+                        super::runtime::record(
+                            handle.state::<super::DesktopState>().logger.as_ref(),
+                            EventKind::OperationRecordsSkipped,
+                            None,
+                        );
+                    }
                     sender.send_replace(Some(Ok(Arc::clone(&service))));
                     if service.run(owner).await.is_err() {
                         eprintln!("operation_driver_stopped_with_error");
