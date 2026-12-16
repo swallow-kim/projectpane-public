@@ -3,7 +3,7 @@
 //! and HWND/HMENU never leave it.
 use super::{
     OleApartment,
-    context_menu::{self, MenuLease, MenuPhase, Parked},
+    context_menu::{self, MenuLease, MenuPhase, MenuSource, Parked},
 };
 use crate::domain::{Fault, FaultCode};
 use std::{
@@ -70,6 +70,21 @@ impl ShellMenuHost {
         self.show_menu(lease, parent, None, paths, phase)
     }
 
+    /// As `show`, for the empty space of the open folder `path`.
+    pub fn show_background(
+        &self,
+        lease: MenuLease,
+        parent: usize,
+        path: String,
+        phase: impl Fn(MenuPhase) + Send + 'static,
+    ) -> Result<bool, Fault> {
+        let _showing = Showing::new(&self.showing);
+        self.run(move || {
+            discard_prepared();
+            context_menu::show(lease, parent, MenuSource::Background(path), phase)
+        })
+    }
+
     /// As `show`, but shows the menu `prepare` kept for the same `key` and the
     /// same `paths`, while it is fresh, instead of building one. A kept menu
     /// that does not match is dropped before the build.
@@ -94,8 +109,11 @@ impl ShellMenuHost {
     ) -> Result<bool, Fault> {
         let _showing = Showing::new(&self.showing);
         self.run(move || {
-            let prepared = take_prepared(key, &paths);
-            context_menu::show(lease, parent, paths, prepared, phase)
+            let source = match take_prepared(key, &paths) {
+                Some(prepared) => MenuSource::Prepared(prepared),
+                None => MenuSource::Items(paths),
+            };
+            context_menu::show(lease, parent, source, phase)
         })
     }
 
@@ -580,6 +598,19 @@ mod tests {
         assert_eq!(shown.unwrap_err().code, FaultCode::InvalidState);
         assert!(!holds_prepared(&host));
         assert_eq!(builds(&host), 5);
+    }
+
+    #[test]
+    fn a_background_show_drops_the_prepared_menu() {
+        let (root, path) = fixture();
+        let host = ShellMenuHost::new();
+        host.prepare(KEY, vec![path]).unwrap();
+        let session = Arc::new(MenuSession::default());
+        let folder = root.path().to_str().unwrap().to_owned();
+        let shown = host.show_background(session.begin().unwrap(), 0, folder, |_| {});
+        assert_eq!(shown.unwrap_err().code, FaultCode::InvalidState);
+        assert!(!holds_prepared(&host));
+        assert_eq!(builds(&host), 1);
     }
 
     #[test]

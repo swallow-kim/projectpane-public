@@ -1,5 +1,16 @@
 # 변경 내역
 
+## Unreleased
+
+### New
+
+- Right-clicking the empty space of a pane now offers **탐색기에서 해당 폴더 열기** (Open this folder in Explorer), **PowerShell 열기** (Open PowerShell, Windows PowerShell started in the current folder) and **Windows 메뉴 보기** (Show Windows menu, the Windows right-click menu of the folder itself).
+
+### Changed
+
+- Commands registered in Windows, such as Open in Visual Studio or Open Git Bash here, are listed directly in the right-click menu in a group of their own between separators, for files, folders and empty space. The "More commands" submenu is gone.
+- "Windows menu" in the right-click menu is now called "Show Windows menu" (Windows 메뉴 보기).
+
 ## 2.0.2 — 2026-12-12
 
 ### New

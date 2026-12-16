@@ -33,6 +33,8 @@ const MAX_LABEL_CHARS: usize = 200;
 const BUILTIN: [&str; 8] = [
     "open", "openas", "runas", "print", "printto", "edit", "explore", "find",
 ];
+/// The same, for the folder background only.
+const BUILTIN_BACKGROUND: [&str; 1] = ["powershell"];
 /// Values that mark a verb run by a COM handler, hidden or turned off.
 const SKIPPED_VALUES: [&str; 4] = [
     "ExplorerCommandHandler",
@@ -118,7 +120,10 @@ pub(crate) fn list(root: HKEY, scope: VerbScope<'_>) -> Vec<StaticVerb> {
                 return verbs;
             }
             let folded = name.to_lowercase();
-            if BUILTIN.contains(&folded.as_str()) || !seen.insert(folded) {
+            let offered = BUILTIN.contains(&folded.as_str())
+                || (scope == VerbScope::Background
+                    && BUILTIN_BACKGROUND.contains(&folded.as_str()));
+            if offered || !seen.insert(folded) {
                 continue;
             }
             if let Some(label) = static_label(&shell, &name) {
@@ -623,6 +628,19 @@ mod tests {
         root.verb(SYSTEM_SHELL, "RunAs", Some("x.exe"), &[]);
         root.verb(PROG_ID_SHELL, "PrintTo", Some("x.exe /pt"), &[]);
         assert_eq!(list(root.key, TXT), []);
+    }
+
+    #[test]
+    fn powershell_is_skipped_only_where_the_pane_menu_offers_it() {
+        let root = TestRoot::new();
+        for shell in [BACKGROUND_SHELL, FOLDER_SHELL] {
+            root.verb(shell, "Powershell", Some("x.exe"), &[]);
+        }
+        assert_eq!(list(root.key, VerbScope::Background), []);
+        assert_eq!(
+            ids(list(root.key, VerbScope::Folder)),
+            ["folder|Powershell"]
+        );
     }
 
     #[test]

@@ -5,9 +5,11 @@ use projectpane_core::{
         operations::{OperationSelection, OperationStatus, TransferPreview},
     },
     platform::explorer::{
-        self,
+        self, FolderProgram,
         clipboard::{self, ClipboardState},
+        context_menu::MenuPhase,
         icons::{self, FileIcon},
+        shell_client::ShellHostClient,
         static_verbs::{self, VerbScope},
     },
     services::{Broker, operations::OperationCloseState},
@@ -18,7 +20,10 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 use tauri::{Emitter, WebviewWindow};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit};
+
+/// Where a Windows menu reports its phases.
+type PhaseSink = Box<dyn Fn(MenuPhase) + Send + Sync>;
 
 /// One selection resolution per pane at a time between `export_to_explorer`
 /// and `prepare_shell_menu`. The pane's helper process takes one request at a
@@ -143,52 +148,10 @@ pub async fn export_to_explorer(
         .map_err(|_| Fault::new(FaultCode::IoError))?;
     }
     if matches!(action, ExportAction::ContextMenu) {
-        let runtime = state.service().await?.state().await?;
-        if !runtime.available
-            || runtime.close_state != OperationCloseState::Open
-            || runtime.operations.iter().any(|operation| {
-                matches!(
-                    operation.status,
-                    OperationStatus::Queued
-                        | OperationStatus::Running
-                        | OperationStatus::AwaitingUserDecision
-                        | OperationStatus::CancelRequested
-                        | OperationStatus::InterruptedUnknown
-                )
-            })
-        {
-            return Err(Fault::new(FaultCode::Busy));
-        }
-        let lease = state.shell_menu.begin()?;
-        if state.closing.load(Ordering::Acquire) {
-            return Err(Fault::new(FaultCode::Busy));
-        }
-        let owner = window
-            .hwnd()
-            .map_err(|_| Fault::new(FaultCode::InvalidState))?
-            .0 as usize;
-        let host = Arc::clone(&state.shell_host);
-        let events = window.clone();
-        // The menu is shown by the host process. A menu `prepare_shell_menu`
-        // built for this selection is shown as it is; any other kept menu is
-        // dropped and this one is built. Admission and the lease are held
-        // until the host answers, so a second request stays `Busy`.
-        let result = host
-            .show(owner, Some(menu_key), paths, move |phase| {
-                let _ = events.emit("projectpane-shell-menu", phase);
-            })
-            .await;
-        let phase = match &result {
-            Ok(true) => explorer::context_menu::MenuPhase::Invoked,
-            Ok(false) => explorer::context_menu::MenuPhase::Cancelled,
-            Err(_) => explorer::context_menu::MenuPhase::Failed,
-        };
-        // The final phase goes out while the lease is still held, so a new
-        // request cannot start before the page has seen this one end.
-        let _ = window.emit("projectpane-shell-menu", phase);
-        drop(lease);
-        drop(_permit);
-        return result;
+        return show_windows_menu(&window, &state, _permit, |host, owner, phase| async move {
+            host.show(owner, Some(menu_key), paths, phase).await
+        })
+        .await;
     }
     if matches!(action, ExportAction::Drag) {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -212,6 +175,113 @@ pub async fn export_to_explorer(
     })
     .await
     .map_err(|_| Fault::new(FaultCode::IoError))?
+}
+
+/// Shows a Windows menu in the shell menu host through `show` and tells the
+/// page when it is over. `Busy` while the app runs or closes file operations,
+/// or another Windows menu is open.
+async fn show_windows_menu<F, Fut>(
+    window: &WebviewWindow,
+    state: &DesktopOperations,
+    permit: OwnedSemaphorePermit,
+    show: F,
+) -> Result<bool, Fault>
+where
+    F: FnOnce(Arc<ShellHostClient>, usize, PhaseSink) -> Fut,
+    Fut: Future<Output = Result<bool, Fault>>,
+{
+    let runtime = state.service().await?.state().await?;
+    if !runtime.available
+        || runtime.close_state != OperationCloseState::Open
+        || runtime.operations.iter().any(|operation| {
+            matches!(
+                operation.status,
+                OperationStatus::Queued
+                    | OperationStatus::Running
+                    | OperationStatus::AwaitingUserDecision
+                    | OperationStatus::CancelRequested
+                    | OperationStatus::InterruptedUnknown
+            )
+        })
+    {
+        return Err(Fault::new(FaultCode::Busy));
+    }
+    let lease = state.shell_menu.begin()?;
+    if state.closing.load(Ordering::Acquire) {
+        return Err(Fault::new(FaultCode::Busy));
+    }
+    let owner = window
+        .hwnd()
+        .map_err(|_| Fault::new(FaultCode::InvalidState))?
+        .0 as usize;
+    let host = Arc::clone(&state.shell_host);
+    let events = window.clone();
+    // The menu is shown by the host process. A menu `prepare_shell_menu`
+    // built for this selection is shown as it is; any other kept menu is
+    // dropped and this one is built. Admission and the lease are held
+    // until the host answers, so a second request stays `Busy`.
+    let result = show(
+        host,
+        owner,
+        Box::new(move |phase| {
+            let _ = events.emit("projectpane-shell-menu", phase);
+        }),
+    )
+    .await;
+    let phase = match &result {
+        Ok(true) => MenuPhase::Invoked,
+        Ok(false) => MenuPhase::Cancelled,
+        Err(_) => MenuPhase::Failed,
+    };
+    // The final phase goes out while the lease is still held, so a new
+    // request cannot start before the page has seen this one end.
+    let _ = window.emit("projectpane-shell-menu", phase);
+    drop(lease);
+    drop(permit);
+    result
+}
+
+/// Shows the Windows menu of the empty space of the folder the listing opened.
+#[tauri::command]
+pub async fn show_folder_menu(
+    window: WebviewWindow,
+    broker: tauri::State<'_, Broker>,
+    state: tauri::State<'_, DesktopOperations>,
+    identity: Identity,
+) -> Result<bool, Fault> {
+    main_window(&window)?;
+    let permit = state
+        .admission
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Fault::new(FaultCode::Busy))?;
+    if state.closing.load(Ordering::Acquire) {
+        return Err(Fault::new(FaultCode::Busy));
+    }
+    let path = broker.listing_path(&identity)?;
+    show_windows_menu(&window, &state, permit, |host, owner, phase| async move {
+        host.show_background(owner, path, phase).await
+    })
+    .await
+}
+
+/// Opens the folder the listing opened in File Explorer or Windows PowerShell.
+#[tauri::command]
+pub async fn open_folder_in(
+    window: WebviewWindow,
+    broker: tauri::State<'_, Broker>,
+    identity: Identity,
+    program: FolderProgram,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    let path = broker.listing_path(&identity)?;
+    // The window owns any prompt Windows shows while starting the program.
+    let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
+    broker
+        .launch(identity, move || {
+            explorer::open_folder_in(&path, program, owner)
+        })
+        .await
 }
 
 /// Builds and discards a Windows menu in the shell menu host, so the next

@@ -58,7 +58,7 @@ test('keyboard menu supports navigation, escape and focus restoration', async ({
   await expect(page.getByRole('menu')).toBeVisible();
   await expect(page.getByRole('menuitem', { name: '열기', exact: true })).toBeFocused();
   // Paste stays enabled without an app record: it can paste from Windows.
-  for (const name of ['연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴', '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)', '복사...', '이동...', '이름 변경']) {
+  for (const name of ['연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴 보기', '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)', '복사...', '이동...', '이름 변경']) {
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitem', { name, exact: true })).toBeFocused();
   }
@@ -73,7 +73,7 @@ test('outside click dismisses menu without stealing the destination focus', asyn
 test('the file menu shows its five groups in order with four separators', async ({ page }) => {
   await list(page).getByRole('option').first().click({ button: 'right' });
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(4);
-  expect(await labels(page)).toEqual(['열기', '연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴',
+  expect(await labels(page)).toEqual(['열기', '연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴 보기',
     '복사', '잘라내기', '붙여넣기', '절대경로 복사', '상대경로 복사 (현재 폴더 기준)',
     '복사...', '이동...', '이름 변경', '휴지통으로 이동', '영구 삭제', '압축하기…', '새 폴더', 'Windows 속성', '새로 고침']);
   // Not an executable: no "Run as administrator".
@@ -89,13 +89,59 @@ test('the menu offers one copy, cut and paste', async ({ page }) => {
   expect([shortcuts['복사'], shortcuts['잘라내기'], shortcuts['붙여넣기'], shortcuts['절대경로 복사']]).toEqual(['Ctrl+C', 'Ctrl+X', 'Ctrl+V', 'Ctrl+Shift+C']);
 });
 
-test('the empty-space menu has three items', async ({ page }) => {
+const openEmptySpace = async (page: Page) => { await list(page).dispatchEvent('contextmenu', { clientX: 200, clientY: 400 }); await expect(fileMenu(page)).toBeVisible(); };
+
+test('the empty-space menu opens the folder and keeps paste, new folder and refresh', async ({ page }) => {
   await list(page).getByRole('option').first().click();
-  await list(page).dispatchEvent('contextmenu', { clientX: 200, clientY: 400 });
-  await expect(fileMenu(page)).toBeVisible();
-  expect(await labels(page)).toEqual(['붙여넣기', '새 폴더', '새로 고침']);
-  await expect(fileMenu(page).getByRole('separator')).toHaveCount(2);
+  await openEmptySpace(page);
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새로 고침']);
+  await expect(fileMenu(page).getByRole('separator')).toHaveCount(3);
   await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
+});
+
+// Answers the folder commands, or fails them with `fault`, and records them.
+const folderCommands = (page: Page, fault?: string) => page.evaluate(fault => {
+  const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+  const previous = bridge.invoke;
+  const calls: { command: string; args: unknown }[] = [];
+  Reflect.set(window, 'verbCalls', calls);
+  bridge.invoke = async (command, args) => {
+    if (command !== 'open_folder_in' && command !== 'show_folder_menu') return previous(command, args);
+    calls.push({ command, args: structuredClone(args) });
+    if (fault) throw { code: fault };
+    return command === 'show_folder_menu' ? true : null;
+  };
+}, fault);
+
+test('the empty-space menu opens the current folder in Explorer and PowerShell', async ({ page }) => {
+  await folderCommands(page);
+  for (const name of ['탐색기에서 해당 폴더 열기', 'PowerShell 열기']) {
+    await openEmptySpace(page);
+    await fileMenu(page).getByRole('menuitem', { name, exact: true }).click();
+    await expect(fileMenu(page)).toHaveCount(0);
+  }
+  await expect.poll(() => verbCalls(page, 'open_folder_in')).toHaveLength(2);
+  expect(await verbCalls(page, 'open_folder_in')).toEqual([
+    { identity: expect.objectContaining({ pane: 0 }), program: 'explorer' },
+    { identity: expect.objectContaining({ pane: 0 }), program: 'powershell' },
+  ]);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a folder that does not open says so', async ({ page }) => {
+  await folderCommands(page, 'access_denied');
+  await openEmptySpace(page);
+  await fileMenu(page).getByRole('menuitem', { name: 'PowerShell 열기', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('이 폴더를 열 권한이 없거나');
+});
+
+test('the empty-space menu asks for the Windows menu of the folder, not of a selection', async ({ page }) => {
+  await folderCommands(page);
+  await openEmptySpace(page);
+  await fileMenu(page).getByRole('menuitem', { name: 'Windows 메뉴 보기', exact: true }).click();
+  await expect(page.locator('.transfer-status')).toContainText('Windows 메뉴의 명령을 전달했습니다');
+  expect(await verbCalls(page, 'show_folder_menu')).toEqual([{ identity: expect.objectContaining({ pane: 0 }) }]);
+  expect(await exports(page)).toHaveLength(0);
 });
 
 test('open with asks Windows for the open-with verb of the file', async ({ page }) => {
@@ -105,45 +151,46 @@ test('open with asks Windows for the open-with verb of the file', async ({ page 
   expect((await calls(page, 'activate_entry'))[0]).toMatchObject({ entryId: 'entry-1', verb: 'open_with' });
 });
 
-test('other commands open a submenu of the commands Windows lists for the file', async ({ page }) => {
+test('the menu lists the commands Windows registers for the file, without a submenu', async ({ page }) => {
   await registerStaticVerbs(page, { 'entry-0': [{ id: 'file|code', label: 'Code로 열기' }, { id: 'file|scan', label: '검사' }] });
   await list(page).getByRole('option').first().click({ button: 'right' });
-  const other = fileMenu(page).getByRole('menuitem', { name: '다른 명령', exact: true });
-  await expect(other).toHaveAttribute('title', /Windows에 등록된 명령입니다\. 앱 작업 기록과 복구 기능은 적용되지 않습니다\./);
-  await expect(other).toHaveAttribute('aria-haspopup', 'menu');
-  expect((await labels(page)).slice(0, 3)).toEqual(['열기', '연결 프로그램…', '다른 명령']);
-  await other.focus(); await page.keyboard.press('ArrowRight');
-  const submenu = page.getByRole('menu', { name: '다른 명령', exact: true });
-  await expect(submenu.getByRole('menuitem', { name: 'Code로 열기', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(submenu.getByRole('menuitem', { name: '검사', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowLeft');
-  await expect(submenu).toHaveCount(0);
-  await expect(other).toBeFocused();
-  await other.click();
-  await page.keyboard.press('Escape');
-  await expect(submenu).toHaveCount(0);
-  await expect(fileMenu(page)).toBeVisible();
-  await other.click();
-  await submenu.getByRole('menuitem', { name: 'Code로 열기', exact: true }).click();
+  const code = fileMenu(page).getByRole('menuitem', { name: 'Code로 열기', exact: true });
+  await expect(code).toHaveAttribute('title', /Windows에 등록된 명령입니다\. 앱 작업 기록과 복구 기능은 적용되지 않습니다\./);
+  expect((await labels(page)).slice(0, 7)).toEqual(['열기', '연결 프로그램…', '탐색기에서 선택 항목 보기', 'Windows 메뉴 보기', 'Code로 열기', '검사', '복사']);
+  await expect(fileMenu(page).getByRole('separator')).toHaveCount(5);
+  await expect(fileMenu(page).getByRole('menuitem', { name: '열기', exact: true })).toBeFocused();
+  await code.click();
   await expect(page.getByRole('menu')).toHaveCount(0);
   await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
   expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: 'entry-0', verbId: 'file|code' });
   // The answer is kept per extension: another text file does not ask again.
   await list(page).getByRole('option').nth(1).click({ button: 'right' });
-  await expect(other).toBeVisible();
+  await expect(code).toBeVisible();
   expect(await verbCalls(page, 'list_static_verbs')).toHaveLength(1);
 });
 
-test('the empty-space menu offers the folder background commands', async ({ page }) => {
+test('the empty-space menu lists the folder background commands', async ({ page }) => {
   await registerStaticVerbs(page, { background: [{ id: 'background|terminal', label: '터미널에서 열기' }] });
-  await list(page).dispatchEvent('contextmenu', { clientX: 200, clientY: 400 });
-  await expect(fileMenu(page).getByRole('menuitem', { name: '다른 명령', exact: true })).toBeVisible();
-  expect(await labels(page)).toEqual(['다른 명령', '붙여넣기', '새 폴더', '새로 고침']);
-  await fileMenu(page).getByRole('menuitem', { name: '다른 명령', exact: true }).click();
-  await page.getByRole('menuitem', { name: '터미널에서 열기', exact: true }).click();
+  await openEmptySpace(page);
+  const terminal = fileMenu(page).getByRole('menuitem', { name: '터미널에서 열기', exact: true });
+  await expect(terminal).toBeVisible();
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '터미널에서 열기', '붙여넣기', '새 폴더', '새로 고침']);
+  await terminal.click();
   await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
   expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: null, verbId: 'background|terminal' });
+});
+
+test('commands that arrive after the menu opened at the bottom stay inside the window', async ({ page }) => {
+  await registerStaticVerbs(page, { background: Array.from({ length: 16 }, (_, index) => ({ id: `background|v${index}`, label: `${'긴 이름 '.repeat(index === 0 ? 40 : 1)}${index}` })) });
+  const size = page.viewportSize();
+  if (!size) throw new Error('no viewport');
+  await list(page).dispatchEvent('contextmenu', { clientX: size.width - 20, clientY: size.height - 20 });
+  await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(22);
+  const bounds = await fileMenu(page).boundingBox();
+  if (!bounds) throw new Error('menu has no bounds');
+  expect(bounds.y).toBeGreaterThanOrEqual(0);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(size.height);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
 });
 
 test('settings make a plain right-click open the Windows menu without a reload', async ({ page }) => {

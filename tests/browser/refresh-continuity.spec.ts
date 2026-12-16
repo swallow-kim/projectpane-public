@@ -392,7 +392,7 @@ test('a menu action run at once clears the alert of an earlier action that was n
   await expect(alert).toHaveCount(0);
 });
 
-test('a Windows command chosen from the submenu during refresh runs after the swap', async ({ page }) => {
+test('a Windows command chosen during refresh runs after the swap', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
   await page.evaluate(() => {
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
@@ -409,12 +409,11 @@ test('a Windows command chosen from the submenu during refresh runs after the sw
   const menu = page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
   // The first menu asks Windows for the commands; the one during the refresh reuses them.
   await list.getByRole('option').nth(1).click({ button: 'right' });
-  await expect(menu.getByRole('menuitem', { name: '다른 명령', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Code로 열기', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await startHeldRefresh(page, pane, list);
   await list.getByRole('option').nth(1).click({ button: 'right' });
-  await menu.getByRole('menuitem', { name: '다른 명령', exact: true }).click();
-  await page.getByRole('menu', { name: '다른 명령', exact: true }).getByRole('menuitem', { name: 'Code로 열기', exact: true }).click();
+  await menu.getByRole('menuitem', { name: 'Code로 열기', exact: true }).click();
   await expect(menu).toHaveCount(0);
   await expect(pane.locator('footer').getByText('실행 대기 중: Code로 열기', { exact: true })).toBeVisible();
   expect(await runs()).toEqual([]);

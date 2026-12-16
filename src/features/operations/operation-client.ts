@@ -1,7 +1,7 @@
 import { t } from '../../shared/i18n';
 import { invoke } from '../../shared/client-log';
 import { z } from 'zod';
-import { MAX_FRAME } from '../../shared/contracts';
+import { MAX_FRAME, parseIdentity, type Identity } from '../../shared/contracts';
 import { IpcFault, toFaultCode } from '../../shared/fault';
 import { normalizeAbsolutePath, normalizeRelativePath } from '../../shared/projects-path';
 import { ProjectContractError } from '../../shared/projects-error';
@@ -24,6 +24,10 @@ export async function exportToExplorer(selection: OperationSelection, action: Ex
     catch { throw new IpcFault('invalid_path'); }
   }
   return parsed('export_to_explorer', { selection, action, basePath }, z.boolean());
+}
+/** Shows the Windows menu of the empty space of the folder `identity` lists; true when a command was chosen. */
+export async function showFolderMenu(identity: Identity): Promise<boolean> {
+  return parsed('show_folder_menu', { identity: parseIdentity(identity) }, z.boolean());
 }
 /** Builds and discards a Windows menu in the desktop app, so the next one opens sooner. */
 export async function warmShellMenu(): Promise<void> {

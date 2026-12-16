@@ -42,6 +42,8 @@
     "allow-clipboard-state",
     "allow-list-static-verbs",
     "allow-run-static-verb",
+    "allow-show-folder-menu",
+    "allow-open-folder-in",
     "allow-warm-shell-menu",
     "allow-prepare-shell-menu",
     "allow-file-icons",

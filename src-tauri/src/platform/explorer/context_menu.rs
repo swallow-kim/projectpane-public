@@ -1,6 +1,6 @@
 //! Opt-in Shell menu. COM interfaces and HWND/HMENU never cross threads: `show`
 //! and `warm` run on the `menu_host` thread, which owns the OLE apartment.
-use super::{ShellSelection, native_error};
+use super::{Pidl, ShellSelection, native_error};
 use crate::domain::{Fault, FaultCode};
 use std::{
     cell::RefCell,
@@ -20,7 +20,7 @@ use windows::{
             Shell::{
                 CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
                 IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, SEE_MASK_NOASYNC,
-                SEE_MASK_UNICODE, SHBindToParent,
+                SEE_MASK_UNICODE, SHBindToObject, SHBindToParent,
             },
             WindowsAndMessaging::*,
         },
@@ -234,6 +234,17 @@ fn context(paths: &[String], owner: HWND) -> Result<IContextMenu, Fault> {
         unsafe { SHBindToParent(selection.items[0].0, None) }.map_err(native_error)?;
     unsafe { folder.GetUIObjectOf(owner, &selection.children(), None) }.map_err(native_error)
 }
+
+/// The menu Windows shows for the empty space of the open folder `path`.
+fn background_context(path: &str, owner: HWND) -> Result<IContextMenu, Fault> {
+    let folder = Pidl::parse(path)?;
+    // SAFETY: the absolute PIDL stays alive for the call; a null parent binds
+    // from the desktop. The folder object keeps its own copy.
+    let folder: IShellFolder =
+        unsafe { SHBindToObject(None, folder.0, None) }.map_err(native_error)?;
+    // SAFETY: the owner is null or a live window of this thread.
+    unsafe { folder.CreateViewObject(owner) }.map_err(native_error)
+}
 fn populate(menu: &IContextMenu) -> Result<(Popup, u32), Fault> {
     let popup = Popup(unsafe { CreatePopupMenu() }.map_err(native_error)?);
     // No CMF_CANRENAME: inline Shell rename has no view callback in this host.
@@ -255,17 +266,30 @@ fn command_offset(command: u32, count: u32) -> Result<Option<u16>, Fault> {
     }
     Ok(Some((command - FIRST_COMMAND) as u16))
 }
-fn invocation(owner: HWND, point: POINT, offset: u16) -> CMINVOKECOMMANDINFOEX {
+/// `directory` is null or a NUL-terminated folder the command starts in; it
+/// must outlive the returned value.
+fn invocation(owner: HWND, point: POINT, offset: u16, directory: PCWSTR) -> CMINVOKECOMMANDINFOEX {
     CMINVOKECOMMANDINFOEX {
         cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
         fMask: SEE_MASK_UNICODE | SEE_MASK_NOASYNC | CMIC_MASK_PTINVOKE,
         hwnd: owner,
         lpVerb: PCSTR(offset as usize as *const u8),
         lpVerbW: PCWSTR(offset as usize as *const u16),
+        lpDirectoryW: directory,
         nShow: SW_SHOWNORMAL.0,
         ptInvoke: point,
         ..Default::default()
     }
+}
+
+/// What `show` displays a menu for.
+pub(super) enum MenuSource {
+    /// A menu `prepare` built for the selection.
+    Prepared(Parked),
+    /// The selected items, all in one folder.
+    Items(Vec<String>),
+    /// The empty space of an open folder.
+    Background(String),
 }
 
 /// A populated Shell menu that is not shown. Fields drop in order: the popup,
@@ -281,7 +305,15 @@ struct Built {
 fn build(paths: &[String], owner: HWND) -> Result<Built, Fault> {
     #[cfg(test)]
     BUILDS.with(|count| count.set(count.get() + 1));
-    let menu = context(paths, owner)?;
+    populated(context(paths, owner)?)
+}
+
+/// As `build`, for the empty space of the folder `path`.
+fn build_background(path: &str, owner: HWND) -> Result<Built, Fault> {
+    populated(background_context(path, owner)?)
+}
+
+fn populated(menu: IContextMenu) -> Result<Built, Fault> {
     let forwarder = ForwardGuard::new(&menu);
     let (popup, count) = populate(&menu)?;
     Ok(Built {
@@ -351,13 +383,11 @@ pub(super) fn warm(path: String) -> Result<(), Fault> {
 
 /// Call on the `menu_host` thread. Returning true means InvokeCommand accepted
 /// the request, not that an extension's external work completed successfully.
-/// `prepared`, built by `prepare` for the same `paths`, is shown instead of a
-/// menu built here.
+/// A `MenuSource::Prepared` menu is shown as it is; any other is built here.
 pub(super) fn show(
     lease: MenuLease,
     parent: usize,
-    paths: Vec<String>,
-    prepared: Option<Parked>,
+    source: MenuSource,
     phase: impl Fn(MenuPhase),
 ) -> Result<bool, Fault> {
     let session = &lease.0;
@@ -385,17 +415,32 @@ pub(super) fn show(
     }
     let owner = OwnerWindow::new(Some(parent), point)?;
     phase(MenuPhase::Preparing);
-    let built = match prepared {
-        Some(prepared) => prepared.unpark(),
-        None => build(&paths, owner.hwnd)?,
+    let (built, directory) = match source {
+        MenuSource::Prepared(prepared) => (prepared.unpark(), None),
+        MenuSource::Items(paths) => (build(&paths, owner.hwnd)?, None),
+        // Explorer starts a background command in the open folder.
+        MenuSource::Background(path) => (build_background(&path, owner.hwnd)?, Some(wide(&path))),
     };
-    display(session, &built, parent, &owner, point, &phase)
+    display(
+        session,
+        &built,
+        directory.as_deref(),
+        parent,
+        &owner,
+        point,
+        &phase,
+    )
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
 }
 
 /// Shows a built menu with `TrackPopupMenuEx` and invokes the chosen command.
 fn display(
     session: &MenuSession,
     built: &Built,
+    directory: Option<&[u16]>,
     parent: HWND,
     owner: &OwnerWindow,
     point: POINT,
@@ -448,9 +493,10 @@ fn display(
     if session.cancelled.load(Ordering::Acquire) || !unsafe { IsWindow(Some(parent)) }.as_bool() {
         return Ok(false);
     }
-    let info = invocation(parent, point, offset);
+    let directory = directory.map_or(PCWSTR::null(), |path| PCWSTR(path.as_ptr()));
+    let info = invocation(parent, point, offset, directory);
     invoke_chosen(phase, || {
-        // SAFETY: `info` outlives the call and `built.menu` is the menu this offset came from.
+        // SAFETY: `info` and the directory it names outlive the call, and `built.menu` is the menu this offset came from.
         unsafe {
             built.menu.InvokeCommand(
                 (&info as *const CMINVOKECOMMANDINFOEX).cast::<CMINVOKECOMMANDINFO>(),
@@ -526,7 +572,7 @@ mod tests {
         assert_eq!(command_offset(4, 4).unwrap(), Some(3));
         assert!(command_offset(5, 4).is_err());
         assert!(command_offset(u32::MAX, 4).is_err());
-        let info = invocation(HWND::default(), POINT { x: -20, y: 30 }, 3);
+        let info = invocation(HWND::default(), POINT { x: -20, y: 30 }, 3, PCWSTR::null());
         assert_eq!(info.lpVerb.0 as usize, 3);
         assert_eq!(info.lpVerbW.0 as usize, 3);
         assert_ne!(info.fMask & SEE_MASK_NOASYNC, 0);
@@ -586,6 +632,25 @@ mod tests {
             drop(owner);
             drop(lease);
             assert!(!session.active());
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
+    fn folder_background_menu_builds_without_display_or_invocation() {
+        std::thread::spawn(|| {
+            let _ole = OleApartment::new().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("한글 빈 폴더");
+            std::fs::create_dir(&folder).unwrap();
+            let owner = OwnerWindow::new(None, POINT::default()).unwrap();
+            let built = build_background(folder.to_str().unwrap(), owner.hwnd).unwrap();
+            assert!(built.count > 0);
+            assert!(unsafe { GetMenuItemCount(Some(built.popup.0)) } > 0);
+            drop(built);
+            let missing = root.path().join("missing");
+            assert!(build_background(missing.to_str().unwrap(), owner.hwnd).is_err());
+            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         })
         .join()
         .unwrap();

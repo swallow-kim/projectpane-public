@@ -7,7 +7,7 @@ type Call = { readonly identity?: unknown; readonly entryIds?: readonly string[]
 
 const list = (page: Page) => page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
 const fileMenu = (page: Page) => page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
-const windowsMenu = (page: Page) => fileMenu(page).getByRole('menuitem', { name: 'Windows 메뉴', exact: true });
+const windowsMenu = (page: Page) => fileMenu(page).getByRole('menuitem', { name: 'Windows 메뉴 보기', exact: true });
 // The arguments of each recorded call to `command`, in order.
 const calls = (page: Page, command: string) => page.evaluate(command => (Reflect.get(window, 'p4Calls') as { command: string; args: Call }[])
   .filter(call => call.command === command).map(call => call.args), command);

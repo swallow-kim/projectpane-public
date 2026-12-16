@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildPaneMenu, staticVerbKey, type PaneMenuContext } from './pane-menu';
-import { findMenuAction, type FileMenuAction } from './FileContextMenu';
+import type { FileMenuAction } from './FileContextMenu';
 
 const context = (overrides: Partial<PaneMenuContext> = {}): PaneMenuContext => ({
   selected: 1, focused: { name: 'a.txt', kind: 'file', selected: true }, steady: true,
   transfer: { available: true, busy: false }, path: 'C:\\Work', recycleEligible: true,
-  run: { open: vi.fn(), native: vi.fn(), windowsMenu: vi.fn(), transfer: vi.fn(), file: vi.fn(), staticVerb: vi.fn(), refresh: vi.fn() },
+  run: { open: vi.fn(), native: vi.fn(), windowsMenu: vi.fn(), transfer: vi.fn(), file: vi.fn(), openFolderIn: vi.fn(), staticVerb: vi.fn(), refresh: vi.fn() },
   ...overrides,
 });
 const labels = (actions: readonly FileMenuAction[]) => actions.map(action => action.label);
@@ -33,7 +33,19 @@ describe('pane menu', () => {
   });
 
   it('the empty-space menu is short', () => {
-    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['붙여넣기', '새 폴더', '새로 고침']);
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새로 고침']);
+  });
+
+  it('the empty-space menu opens the folder itself and its Windows menu', () => {
+    const menu = context({ selected: 0, focused: undefined });
+    const actions = buildPaneMenu(menu);
+    item(actions, '탐색기에서 해당 폴더 열기')?.run(); item(actions, 'PowerShell 열기')?.run(); item(actions, 'Windows 메뉴 보기')?.run({ x: 1, y: 2 });
+    expect(vi.mocked(menu.run.openFolderIn).mock.calls).toEqual([['explorer'], ['powershell']]);
+    expect(menu.run.windowsMenu).toHaveBeenCalledWith({ x: 1, y: 2 });
+    expect(item(actions, 'Windows 메뉴 보기')?.disabled).toBe(false);
+    expect(item(actions, 'Windows 메뉴 보기')?.description).not.toContain('Shift');
+    // A selection keeps its own "show in Explorer" instead.
+    expect(labels(buildPaneMenu(context()))).not.toContain('PowerShell 열기');
   });
 
   it('shortcuts keep their actions', () => {
@@ -72,22 +84,23 @@ describe('pane menu', () => {
     expect(vi.mocked(menu.run.open).mock.calls).toEqual([[], ['open_with'], ['run_as']]);
   });
 
-  it('other commands appear only with registered verbs and run them by id', () => {
-    expect(labels(buildPaneMenu(context({ staticVerbs: [] })))).not.toContain('다른 명령');
+  it('registered commands are listed in the menu itself, in a group of their own', () => {
     const menu = context({ staticVerbs: [{ id: 'file|code', label: 'Code로 열기' }, { id: 'file|scan', label: 'Scan' }] });
     const actions = buildPaneMenu(menu);
-    expect(labels(actions).slice(0, 3)).toEqual(['열기', '연결 프로그램…', '다른 명령']);
-    const other = item(actions, '다른 명령');
-    expect(other?.group).toBe('open');
-    expect(other?.description).toContain('Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.');
-    expect(other?.children?.map(child => child.label)).toEqual(['Code로 열기', 'Scan']);
-    other?.children?.[0]?.run();
+    expect(actions.filter(action => action.group === 'commands').map(action => action.label)).toEqual(['Code로 열기', 'Scan']);
+    const groups = actions.map(action => action.group);
+    expect(groups.filter((group, index) => group !== groups[index - 1])).toEqual(['open', 'commands', 'clipboard', 'organize', 'create', 'info']);
+    const code = item(actions, 'Code로 열기');
+    expect(code?.description).toContain('Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.');
+    code?.run();
     expect(menu.run.staticVerb).toHaveBeenCalledWith('file|code');
+    expect(buildPaneMenu(context({ staticVerbs: [] })).some(action => action.group === 'commands')).toBe(false);
   });
 
-  it('the empty-space menu offers the folder background commands first', () => {
-    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|terminal', label: 'Terminal' }] }));
-    expect(labels(actions)).toEqual(['다른 명령', '붙여넣기', '새 폴더', '새로 고침']);
+  it('the empty-space menu lists the folder background commands between the folder items and paste', () => {
+    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|git_shell', label: 'Open Git Bash here' }] }));
+    expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새로 고침']);
+    expect(actions.map(action => action.group)).toEqual(['open', 'open', 'open', 'commands', 'clipboard', 'create', 'info']);
   });
 
   it('the clipboard group is copy, cut, paste and the two path copies', () => {
@@ -96,7 +109,7 @@ describe('pane menu', () => {
   });
 
   it('empty space keeps paste and drops the Windows paste item', () => {
-    expect(buildPaneMenu(context({ selected: 0 })).map(item => item.id)).toEqual(['paste', 'new-folder', 'refresh']);
+    expect(buildPaneMenu(context({ selected: 0 })).map(item => item.id)).toEqual(['folder-explorer', 'folder-powershell', 'windows-menu', 'paste', 'new-folder', 'refresh']);
   });
 
   it('paste stays enabled without an app record', () => {
@@ -108,13 +121,10 @@ describe('pane menu', () => {
     expect([byId.get('copy'), byId.get('cut'), byId.get('paste'), byId.get('absolute-path')]).toEqual(['Ctrl+C', 'Ctrl+X', 'Ctrl+V', 'Ctrl+Shift+C']);
   });
 
-  it('every action has a unique id and a child is found by its id path', () => {
-    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, staticVerbs: [{ id: 'file|code', label: 'Code' }] }));
-    const ids = actions.flatMap(action => [action.id, ...(action.children ?? []).map(child => child.id)]);
+  it('every action has a unique id', () => {
+    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, staticVerbs: [{ id: 'file|code', label: 'Code' }, { id: 'file|copy', label: 'Copy' }] }));
+    const ids = actions.map(action => action.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(findMenuAction(actions, 'other/file|code')?.label).toBe('Code');
-    expect(findMenuAction(actions, 'rename')?.label).toBe('이름 변경');
-    expect(findMenuAction(actions, 'other/file|missing')).toBeUndefined();
   });
 });
 

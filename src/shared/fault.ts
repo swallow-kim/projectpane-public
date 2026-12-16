@@ -51,6 +51,16 @@ export function launchFaultMessage(code: FaultCode): string {
     default: return faultMessage(code);
   }
 }
+/** Why the current folder did not open in File Explorer or PowerShell. */
+export function folderLaunchFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'busy':
+    case 'timeout': return launchFaultMessage(code);
+    case 'not_found': return t("폴더나 실행할 프로그램을 찾을 수 없습니다. 목록을 새로 고쳐 폴더가 있는지 확인하세요.", "The folder or the program was not found. Refresh the list to check that the folder still exists.");
+    case 'access_denied': return t("이 폴더를 열 권한이 없거나 프로그램 실행이 차단되었습니다.", "You do not have permission to open this folder, or the program is blocked.");
+    default: return t("이 폴더를 열지 못했습니다.", "This folder could not be opened.");
+  }
+}
 export function isRetryable(code: FaultCode): boolean {
   return code !== 'invalid_request' && code !== 'invalid_path' && code !== 'cancelled' && code !== 'stale_request';
 }

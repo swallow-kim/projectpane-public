@@ -1,7 +1,7 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
-import { desktop, listStaticVerbs, runStaticVerb } from '../../shared/ipc';
-import { faultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
+import { desktop, listStaticVerbs, openFolderIn, runStaticVerb } from '../../shared/ipc';
+import { faultMessage, folderLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { currentLocation, entryIdForName, folderName, moveTab, parentPath, rememberPosition, updateTab, type ListPosition, type PaneState, type PositionUpdate } from './navigation';
@@ -21,7 +21,7 @@ import { usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchPane, type WatchTarget } from './watch-refresh';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
 import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
-import type { Identity } from '../../shared/contracts';
+import type { FolderProgram, Identity } from '../../shared/contracts';
 import { sortByColumn } from './column-sort';
 import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
 import type { CompareSource } from '../compare/compare-runner';
@@ -106,12 +106,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
   const verbFetch = useRef<Promise<void>>(Promise.resolve());
   const prebuildShellMenu = usePreference('shellMenuPrebuild');
   const [verbError, setVerbError] = useState<FaultCode | null>(null);
+  const [folderError, setFolderError] = useState<FaultCode | null>(null);
   // The back and forward buttons' history menu, and the button that opened it.
   const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
   const historyOpener = useRef<HTMLButtonElement | null>(null);
   const closeHistory = useCallback(() => { setHistoryMenu(null); historyOpener.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => { setTabNotice(null); setHistoryMenu(null); }, [tab.id, nav.generation]);
-  useEffect(() => { setVerbError(null); }, [tab.id, nav.generation, location.path]);
+  useEffect(() => { setVerbError(null); setFolderError(null); }, [tab.id, nav.generation, location.path]);
   useEffect(() => {
     if (!tabNotice) return;
     const timer = setTimeout(() => setTabNotice(null), STATUS_NOTICE_MS);
@@ -312,6 +313,28 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     transfer?.exportNative(selection, 'context_menu', null);
     return true;
   };
+  // The folder's own commands, from its empty space: nothing needs to be selected.
+  const folderIdentity = (): Identity | null => {
+    if (!filesReady || composition.current) return null;
+    try { return listing.operationIdentity(tab.id, location.path); }
+    catch { setTabNotice(["현재 폴더를 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 시도하세요.", "Could not verify the current folder. Refresh the list and try again."]); return null; }
+  };
+  const openFolderMenu = (at: { x: number; y: number }) => {
+    if (transfer?.busy) return;
+    const identity = folderIdentity();
+    if (!identity) return;
+    onShellMenuPending?.(at);
+    transfer?.folderMenu(identity);
+  };
+  const openFolder = (program: FolderProgram) => {
+    const identity = folderIdentity();
+    if (!identity) return;
+    setFolderError(null);
+    void openFolderIn(identity, program).catch((error: unknown) => {
+      const code = toFaultCode(error);
+      if (code !== 'cancelled' && code !== 'stale_request') setFolderError(code);
+    });
+  };
   const openHistory = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     if (!canNavigate || tab.history.length < 2) return;
@@ -378,6 +401,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     verbError && alertNotice(verbError === 'invalid_request'
       ? t("이 명령은 더 이상 Windows에 등록되어 있지 않습니다. 메뉴를 다시 여세요.", "This command is no longer registered in Windows. Open the menu again.")
       : launchFaultMessage(verbError), () => setVerbError(null)),
+    folderError && alertNotice(folderLaunchFaultMessage(folderError), () => setFolderError(null)),
     nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
       ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
       : t("새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the requested action was not run. Try again shortly."), () => nav.dropKept(null)),
@@ -453,7 +477,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },
             native: (action: NativeMenuAction) => nativeAction(action),
-            windowsMenu: at => { openNativeMenu(at ?? focusedRowPoint()); },
+            windowsMenu: at => { if (location.position.selected.size) openNativeMenu(at ?? focusedRowPoint()); else openFolderMenu(at ?? focusedRowPoint()); },
+            openFolderIn: openFolder,
             transfer: transferAction,
             file: requestFileAction,
             staticVerb: runRegisteredVerb,

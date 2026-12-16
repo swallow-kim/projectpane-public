@@ -13,7 +13,7 @@ import { iconKey } from './icon-cache';
 import { ROW_HEIGHT } from './fixed-list';
 import { INTERNAL_TRANSFER } from '../operations/use-file-transfer';
 import type { TransferMode } from '../../shared/operations';
-import { FileContextMenu, findMenuAction, type FileMenuAction } from './FileContextMenu';
+import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
 import { usePreference } from '../../shared/preferences';
 import { useMarquee } from './use-marquee';
 import { filterTypingKey } from './filter-typing';
@@ -158,7 +158,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     const runnable = queuedMenu.unchanged() && (!position.focusedId || position.focusedIndex === queuedMenu.focusedIndex);
     menuRun.current++;
     onMenuWait?.(null);
-    const latest = findMenuAction(latestMenuActions.current, queuedMenu.id);
+    const latest = latestMenuActions.current?.find(action => action.id === queuedMenu.id);
     if (!runnable || !latest || latest.disabled || listing.state.refreshing) { onMenuDropped?.('changed'); return; }
     latest.run(queuedMenu.at);
   }, [queuedMenu]);

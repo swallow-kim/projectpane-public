@@ -3,7 +3,8 @@ import { t, locale, useLanguage } from '../../shared/i18n';
 import { beginCopyJob, captureCopyClipboard, discardCopyCapture, exportCopyCapture, stageCopy } from './copy-job-client';
 import { useEffect, useRef, useState } from 'react';
 import type { FileActionDraft, OperationSelection, TransferMode, TransferPreview } from '../../shared/operations';
-import { captureTransfer, exportToExplorer, operationError, type ExplorerExportAction } from './operation-client';
+import type { Identity } from '../../shared/contracts';
+import { captureTransfer, exportToExplorer, operationError, showFolderMenu, type ExplorerExportAction } from './operation-client';
 import { clipboardSequence, markCutClipboard, newClipboardMarker, publishCopyCapture, readClipboardState } from './clipboard-client';
 import { choosePasteSource, type ClipboardRecord } from './clipboard-record';
 import { trackPointerTransfer } from './pointer-transfer';
@@ -14,10 +15,15 @@ import { readPreference, writePreference } from '../../shared/preferences';
 // The Windows menu command never ran when the host failed before it, so these codes need no "check whether it ran" hint.
 const hostFailureCodes: readonly FaultCode[] = ['shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly'];
 
-function shellMenuFailure(error: unknown): string {
+const shellMenuNotice = (accepted: boolean) => accepted
+  ? t("Windows 메뉴의 명령을 전달했습니다 · Windows가 처리하며 앱 작업 기록에 남지 않습니다", "Windows menu command sent · Handled by Windows; not recorded in the app log")
+  : t("Windows 메뉴를 취소했습니다", "Windows menu cancelled");
+
+function shellMenuFailure(error: unknown, folder = false): string {
   const code = toFaultCode(error);
   if (hostFailureCodes.includes(code)) return faultMessage(code);
   const detail = code === 'shell_command_interrupted' ? faultMessage(code) : operationError(error);
+  if (folder) return t('Windows 메뉴를 처리하지 못했습니다. 명령이 실행됐는지 확인한 뒤, 기본 메뉴 또는 ‘탐색기에서 해당 폴더 열기’를 사용하세요. {error}', 'The Windows menu could not be processed. Check whether the command ran, then use the standard menu or Open this folder in Explorer. {error}', { error: detail });
   return t('Windows 메뉴를 처리하지 못했습니다. 명령이 실행됐는지 확인한 뒤, 기본 메뉴 또는 ‘탐색기에서 선택 항목 보기’를 사용하세요. {error}', 'The Windows menu could not be processed. Check whether the command ran, then use the standard menu or Show selected items in File Explorer. {error}', { error: detail });
 }
 
@@ -26,6 +32,7 @@ function stageLabel(stage: string | null): string {
     case '복사 작업 시작': return t('복사 작업 시작', 'Starting copy job');
     case '선택 항목 수집': return t('선택 항목 수집', 'Collecting selected items');
     case 'Windows로 선택 항목 전달': return t('Windows로 선택 항목 전달', 'Sending selected items to Windows');
+    case 'Windows 메뉴 열기': return t('Windows 메뉴 열기', 'Opening the Windows menu');
     case 'Windows 클립보드 읽기': return t('Windows 클립보드 읽기', 'Reading Windows clipboard');
     case '끌어온 항목 수집': return t('끌어온 항목 수집', 'Collecting dropped items');
     default: return t('파일 요청', 'File request');
@@ -271,7 +278,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         return;
       }
       if (epoch === generation.current) setNotice(() => action === 'reveal' ? t("탐색기에 선택 항목 표시를 요청했습니다", "Requested selected items in File Explorer")
-        : action === 'context_menu' ? accepted ? t("Windows 메뉴의 명령을 전달했습니다 · Windows가 처리하며 앱 작업 기록에 남지 않습니다", "Windows menu command sent · Handled by Windows; not recorded in the app log") : t("Windows 메뉴를 취소했습니다", "Windows menu cancelled")
+        : action === 'context_menu' ? shellMenuNotice(accepted)
         : action === 'properties' ? t("Windows 속성 창을 요청했습니다", "Requested Windows properties")
         : accepted ? t("외부 앱에 복사 요청을 전달했습니다", "Copy request sent to the external app") : t("외부 끌기를 취소했습니다", "External drag cancelled"));
     }
@@ -279,6 +286,18 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       ? t("경로를 클립보드에 복사하지 못했습니다. 선택 항목과 현재 패널의 기준 폴더를 확인하고 다시 시도하세요.", "Paths could not be copied to the clipboard. Check the selection and the current panel’s base folder, then try again.")
       : action === 'context_menu' ? shellMenuFailure(error)
       : operationError(error)); }
+    finally { finish(); }
+  };
+  // The Windows menu of the folder's empty space: no selection goes with it.
+  const folderMenu = async (identity: Identity) => {
+    if (!begin()) return;
+    const epoch = generation.current;
+    try {
+      setStage('Windows 메뉴 열기');
+      const accepted = await showFolderMenu(identity);
+      writePreference('shellMenuUsed', true);
+      if (epoch === generation.current) setNotice(() => shellMenuNotice(accepted));
+    } catch (error) { if (epoch === generation.current) setError(() => shellMenuFailure(error, true)); }
     finally { finish(); }
   };
   // Copies a capture to `root`; keeps it only while a name-conflict dialog needs it.
@@ -364,6 +383,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       return true;
     },
     exportNative: (selection: OperationSelection, action: Exclude<ExplorerExportAction, 'drag'>, basePath: string | null = null) => { void exportNative(selection, action, basePath); },
+    folderMenu: (identity: Identity) => { void folderMenu(identity); },
     /** Copies items dropped from outside the app; the clipboard is never read. */
     importNative: (root: string, paths: readonly string[]) => { void importNative(root, paths); },
     beginPointerDrag: (selection: OperationSelection, event: PointerEvent, started: () => void) => {

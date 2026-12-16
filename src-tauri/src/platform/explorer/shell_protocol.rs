@@ -22,7 +22,13 @@ pub enum ShellRequest {
         parent: u64,
         paths: Vec<String>,
     },
-    /// `id` is the id of the `Show` to cancel.
+    /// The menu of the empty space of the open folder `path`; answered as `Show`.
+    ShowBackground {
+        id: u64,
+        parent: u64,
+        path: String,
+    },
+    /// `id` is the id of the `Show` or `ShowBackground` to cancel.
     Cancel {
         id: u64,
     },
@@ -63,7 +69,9 @@ fn check_paths(paths: &[String]) -> Result<(), Fault> {
 /// Accepts 1..=`MAX_ACTIVATION_BATCH` non-empty paths.
 pub fn validate(request: &ShellRequest) -> Result<(), Fault> {
     match request {
-        ShellRequest::Warm { path, .. } => check_paths(std::slice::from_ref(path)),
+        ShellRequest::Warm { path, .. } | ShellRequest::ShowBackground { path, .. } => {
+            check_paths(std::slice::from_ref(path))
+        }
         ShellRequest::Prepare { paths, .. } | ShellRequest::Show { paths, .. } => {
             check_paths(paths)
         }
@@ -89,6 +97,26 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<ShellRequest>(&line).unwrap(),
             request
+        );
+    }
+
+    #[test]
+    fn background_request_round_trips_and_needs_a_path() {
+        let request = |path: &str| ShellRequest::ShowBackground {
+            id: 7,
+            parent: 0x1234,
+            path: path.into(),
+        };
+        let line = serde_json::to_string(&request("C:\\t")).unwrap();
+        assert!(line.contains("\"type\":\"show_background\""));
+        assert_eq!(
+            serde_json::from_str::<ShellRequest>(&line).unwrap(),
+            request("C:\\t")
+        );
+        assert_eq!(validate(&request("C:\\t")), Ok(()));
+        assert_eq!(
+            validate(&request("")),
+            Err(Fault::new(FaultCode::InvalidRequest))
         );
     }
 
