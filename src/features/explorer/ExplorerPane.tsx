@@ -1,6 +1,6 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
-import { desktop, listStaticVerbs, openFolderIn, runStaticVerb } from '../../shared/ipc';
+import { desktop, listStaticVerbs, openFolderIn, powershell7Installed, runStaticVerb } from '../../shared/ipc';
 import { faultMessage, folderLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
@@ -20,7 +20,7 @@ import { navigationTiming } from './navigation-timing';
 import { usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchPane, type WatchTarget } from './watch-refresh';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
-import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
+import { buildPaneMenu, cachedPowershell7, cachedStaticVerbs, forgetStaticVerbs, rememberPowershell7, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
 import type { FolderProgram, Identity } from '../../shared/contracts';
 import { sortByColumn } from './column-sort';
 import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
@@ -372,8 +372,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     if (!target) return;
     const key = verbKey;
     verbRequests.current.add(key);
+    // Both answers join the open menu at once, so its items move one time only.
+    const powershell7 = key === 'background' ? powershell7Installed().catch(() => false) : null;
     verbFetch.current = listStaticVerbs(target.identity, target.entryId)
-      .then(verbs => { rememberStaticVerbs(key, verbs); setVerbsArrived(value => value + 1); }, () => {})
+      .then(async verbs => {
+        if (powershell7) rememberPowershell7(await powershell7);
+        rememberStaticVerbs(key, verbs); setVerbsArrived(value => value + 1);
+      }, () => {})
       .finally(() => verbRequests.current.delete(key));
   }, [menuOpen, verbKey, filesReady]);
   // With the setting on, opening this menu builds the Windows menu for the
@@ -485,6 +490,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
           selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           staticVerbs: verbKey === null ? undefined : cachedStaticVerbs(verbKey),
+          powershell7: cachedPowershell7(),
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },
             native: (action: NativeMenuAction) => nativeAction(action),

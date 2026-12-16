@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-powershell7-installed"
+description = "Enables the powershell7_installed command without any pre-configured scope."
+commands.allow = ["powershell7_installed"]
+
+[[permission]]
+identifier = "deny-powershell7-installed"
+description = "Denies the powershell7_installed command without any pre-configured scope."
+commands.deny = ["powershell7_installed"]

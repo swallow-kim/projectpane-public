@@ -114,7 +114,7 @@ export function parseActivation(value: unknown, expected: Identity): Activation 
 export const launchVerbSchema = z.enum(['default', 'open_with', 'run_as']);
 export type LaunchVerb = z.infer<typeof launchVerbSchema>;
 /** What the empty-space menu opens the current folder in. */
-export type FolderProgram = 'explorer' | 'powershell';
+export type FolderProgram = 'explorer' | 'powershell' | 'powershell7';
 
 export const MAX_STATIC_VERBS = 16;
 /** `<file|folder|background>|<registry verb name>`; a key name has no backslash. */

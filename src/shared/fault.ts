@@ -51,7 +51,7 @@ export function launchFaultMessage(code: FaultCode): string {
     default: return faultMessage(code);
   }
 }
-/** Why the current folder did not open in File Explorer or PowerShell. */
+/** Why the current folder did not open in File Explorer, Windows PowerShell or PowerShell 7. */
 export function folderLaunchFaultMessage(code: FaultCode): string {
   switch (code) {
     case 'busy':

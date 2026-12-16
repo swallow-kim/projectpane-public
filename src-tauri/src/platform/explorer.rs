@@ -12,7 +12,7 @@ pub mod static_verbs;
 // entry point can enable external moves until recovery integration is complete.
 #[cfg(test)]
 pub(crate) mod external_move;
-pub use super::activation::{FolderProgram, open_folder_in};
+pub use super::activation::{FolderProgram, open_folder_in, powershell7_installed};
 use crate::domain::{AbsolutePath, ActivationKind, ActivationTarget, Fault, FaultCode};
 use std::{collections::HashSet, path::Path, ptr};
 use windows::{

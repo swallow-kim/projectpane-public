@@ -94,28 +94,30 @@ const openEmptySpace = async (page: Page) => { await list(page).dispatchEvent('c
 test('the empty-space menu opens the folder and keeps paste, new folder and refresh', async ({ page }) => {
   await list(page).getByRole('option').first().click();
   await openEmptySpace(page);
-  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(3);
   await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
 });
 
 // Answers the folder commands, or fails them with `fault`, and records them.
-const folderCommands = (page: Page, fault?: string) => page.evaluate(fault => {
+const folderCommands = (page: Page, fault?: string, powershell7 = false) => page.evaluate(({ fault, powershell7 }) => {
   const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
   const previous = bridge.invoke;
   const calls: { command: string; args: unknown }[] = [];
   Reflect.set(window, 'verbCalls', calls);
   bridge.invoke = async (command, args) => {
+    if (command === 'powershell7_installed') return powershell7;
+    if (powershell7 && command === 'list_static_verbs') return [];
     if (command !== 'open_folder_in' && command !== 'show_folder_menu') return previous(command, args);
     calls.push({ command, args: structuredClone(args) });
     if (fault) throw { code: fault };
     return command === 'show_folder_menu' ? true : null;
   };
-}, fault);
+}, { fault, powershell7 });
 
 test('the empty-space menu opens the current folder in Explorer and PowerShell', async ({ page }) => {
   await folderCommands(page);
-  for (const name of ['탐색기에서 해당 폴더 열기', 'PowerShell 열기']) {
+  for (const name of ['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기']) {
     await openEmptySpace(page);
     await fileMenu(page).getByRole('menuitem', { name, exact: true }).click();
     await expect(fileMenu(page)).toHaveCount(0);
@@ -128,10 +130,21 @@ test('the empty-space menu opens the current folder in Explorer and PowerShell',
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+test('the empty-space menu offers PowerShell 7 where it is installed', async ({ page }) => {
+  await folderCommands(page, undefined, true);
+  await openEmptySpace(page);
+  const pwsh = fileMenu(page).getByRole('menuitem', { name: 'PowerShell 7 열기', exact: true });
+  await expect(pwsh).toBeVisible();
+  expect((await labels(page)).slice(0, 4)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'PowerShell 7 열기', 'Windows 메뉴 보기']);
+  await page.waitForTimeout(500);
+  await pwsh.click();
+  await expect.poll(() => verbCalls(page, 'open_folder_in')).toEqual([{ identity: expect.objectContaining({ pane: 0 }), program: 'powershell7' }]);
+});
+
 test('a folder that does not open says so', async ({ page }) => {
   await folderCommands(page, 'access_denied');
   await openEmptySpace(page);
-  await fileMenu(page).getByRole('menuitem', { name: 'PowerShell 열기', exact: true }).click();
+  await fileMenu(page).getByRole('menuitem', { name: 'Windows PowerShell 열기', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('이 폴더를 열 권한이 없거나');
 });
 
@@ -174,7 +187,7 @@ test('the empty-space menu lists the folder background commands', async ({ page 
   await openEmptySpace(page);
   const terminal = fileMenu(page).getByRole('menuitem', { name: '터미널에서 열기', exact: true });
   await expect(terminal).toBeVisible();
-  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '터미널에서 열기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', '터미널에서 열기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   await terminal.click();
   await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
   expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: null, verbId: 'background|terminal' });

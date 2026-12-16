@@ -269,10 +269,10 @@ fn load_indirect(source: &str) -> Option<String> {
 }
 
 /// An open registry key, closed on drop.
-struct Key(HKEY);
+pub(crate) struct Key(HKEY);
 
 impl Key {
-    fn open(parent: HKEY, path: &str) -> Option<Self> {
+    pub(crate) fn open(parent: HKEY, path: &str) -> Option<Self> {
         let path = wide(OsStr::new(path));
         let mut key = ptr::null_mut();
         // SAFETY: the path is NUL-terminated and outlives the call; the handle
@@ -299,7 +299,7 @@ impl Key {
     }
 
     /// A string value; `None` reads the key's default value.
-    fn string(&self, name: Option<&str>) -> Option<String> {
+    pub(crate) fn string(&self, name: Option<&str>) -> Option<String> {
         let name = name.map(|name| wide(OsStr::new(name)));
         let name = name.as_ref().map_or(ptr::null(), |name| name.as_ptr());
         let mut buffer = vec![0u16; 256];

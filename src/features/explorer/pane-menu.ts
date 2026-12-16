@@ -17,6 +17,8 @@ export type PaneMenuContext = {
   readonly recycleEligible: boolean;
   /** The commands Windows lists for this menu, once they have arrived. */
   readonly staticVerbs?: readonly StaticVerb[];
+  /** PowerShell 7 is installed; Windows PowerShell always is. */
+  readonly powershell7?: boolean;
   readonly run: {
     readonly open: (verb?: Exclude<LaunchVerb, 'default'>) => void;
     readonly native: (action: NativeMenuAction) => void;
@@ -32,7 +34,7 @@ export type PaneMenuContext = {
 };
 
 // What the menu of the folder's empty space keeps, besides the registered commands.
-const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
+const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell', 'folder-powershell7', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
 // The id prefix of a command Windows registers.
 const COMMAND = 'command/';
 const ARCHIVE = /\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i;
@@ -56,7 +58,8 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     ...(oneFile && ELEVATABLE.test(focused.name) ? [{ id: 'run-as', group: 'open' as const, label: t("관리자 권한으로 실행", "Run as administrator"), opens: true, disabled: !steady, run: () => run.open('run_as') }] : []),
     ...(empty ? [
       { id: 'folder-explorer', group: 'open' as const, label: t("탐색기에서 해당 폴더 열기", "Open this folder in Explorer"), disabled: !steady, run: () => run.openFolderIn('explorer') },
-      { id: 'folder-powershell', group: 'open' as const, label: t("PowerShell 열기", "Open PowerShell"), description: t("현재 폴더에서 Windows PowerShell을 엽니다.", "Opens Windows PowerShell in the current folder."), disabled: !steady, run: () => run.openFolderIn('powershell') },
+      { id: 'folder-powershell', group: 'open' as const, label: t("Windows PowerShell 열기", "Open Windows PowerShell"), description: t("현재 폴더에서 Windows에 포함된 PowerShell 5.1을 엽니다.", "Opens PowerShell 5.1, which comes with Windows, in the current folder."), disabled: !steady, run: () => run.openFolderIn('powershell') },
+      ...(context.powershell7 ? [{ id: 'folder-powershell7', group: 'open' as const, label: t("PowerShell 7 열기", "Open PowerShell 7"), description: t("현재 폴더에서 따로 설치한 PowerShell 7(pwsh)을 엽니다.", "Opens the separately installed PowerShell 7 (pwsh) in the current folder."), disabled: !steady, run: () => run.openFolderIn('powershell7') }] : []),
     ] : []),
     { id: 'reveal', group: 'open', label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !steady || nativeLimit, run: () => run.native('reveal') },
     { id: 'windows-menu', group: 'open', label: t("Windows 메뉴 보기", "Show Windows menu"),
@@ -109,4 +112,8 @@ export function staticVerbKey(selected: number, focused: PaneMenuEntry | undefin
 const staticVerbCache = new Map<string, readonly StaticVerb[]>();
 export const cachedStaticVerbs = (key: string) => staticVerbCache.get(key);
 export const rememberStaticVerbs = (key: string, verbs: readonly StaticVerb[]) => { staticVerbCache.set(key, verbs); };
+// Asked once with the folder background's commands; a later install shows after a restart.
+let powershell7 = false;
+export const cachedPowershell7 = () => powershell7;
+export const rememberPowershell7 = (installed: boolean) => { powershell7 = installed; };
 export const forgetStaticVerbs = (key: string) => { staticVerbCache.delete(key); };

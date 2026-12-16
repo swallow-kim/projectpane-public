@@ -265,7 +265,16 @@ pub async fn show_folder_menu(
     .await
 }
 
-/// Opens the folder the listing opened in File Explorer or Windows PowerShell.
+/// Whether the menu of a folder's empty space offers PowerShell 7.
+#[tauri::command]
+pub async fn powershell7_installed(window: WebviewWindow) -> Result<bool, Fault> {
+    main_window(&window)?;
+    tokio::task::spawn_blocking(explorer::powershell7_installed)
+        .await
+        .map_err(|_| Fault::new(FaultCode::IoError))
+}
+
+/// Opens the folder the listing opened in File Explorer, Windows PowerShell or PowerShell 7.
 #[tauri::command]
 pub async fn open_folder_in(
     window: WebviewWindow,

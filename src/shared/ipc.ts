@@ -59,7 +59,7 @@ export const transport: Transport = {
   },
 };
 
-async function verbRequest(command: 'list_static_verbs' | 'run_static_verb' | 'open_folder_in', args: Readonly<Record<string, unknown>>): Promise<unknown> {
+async function verbRequest(command: 'list_static_verbs' | 'run_static_verb' | 'open_folder_in' | 'powershell7_installed', args: Readonly<Record<string, unknown>>): Promise<unknown> {
   try {
     return await invoke<unknown>(command, args);
   } catch (error) {
@@ -78,7 +78,14 @@ export async function runStaticVerb(identity: Identity, entryId: string | null, 
   if (result !== null && result !== undefined) throw new IpcFault('protocol_error');
 }
 
-/** Opens the folder the listing of `identity` shows in File Explorer or Windows PowerShell. */
+/** Whether PowerShell 7 is installed for the empty-space menu to offer. */
+export async function powershell7Installed(): Promise<boolean> {
+  const result = await verbRequest('powershell7_installed', {});
+  if (typeof result !== 'boolean') throw new IpcFault('protocol_error');
+  return result;
+}
+
+/** Opens the folder the listing of `identity` shows in File Explorer, Windows PowerShell or PowerShell 7. */
 export async function openFolderIn(identity: Identity, program: FolderProgram): Promise<void> {
   const result = await verbRequest('open_folder_in', { identity: parseIdentity(identity), program });
   if (result !== null && result !== undefined) throw new IpcFault('protocol_error');

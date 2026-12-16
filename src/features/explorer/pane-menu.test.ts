@@ -33,19 +33,29 @@ describe('pane menu', () => {
   });
 
   it('the empty-space menu is short', () => {
-    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   });
 
   it('the empty-space menu opens the folder itself and its Windows menu', () => {
     const menu = context({ selected: 0, focused: undefined });
     const actions = buildPaneMenu(menu);
-    item(actions, '탐색기에서 해당 폴더 열기')?.run(); item(actions, 'PowerShell 열기')?.run(); item(actions, 'Windows 메뉴 보기')?.run({ x: 1, y: 2 });
+    item(actions, '탐색기에서 해당 폴더 열기')?.run(); item(actions, 'Windows PowerShell 열기')?.run(); item(actions, 'Windows 메뉴 보기')?.run({ x: 1, y: 2 });
     expect(vi.mocked(menu.run.openFolderIn).mock.calls).toEqual([['explorer'], ['powershell']]);
     expect(menu.run.windowsMenu).toHaveBeenCalledWith({ x: 1, y: 2 });
     expect(item(actions, 'Windows 메뉴 보기')?.disabled).toBe(false);
     expect(item(actions, 'Windows 메뉴 보기')?.description).not.toContain('Shift');
     // A selection keeps its own "show in Explorer" instead.
-    expect(labels(buildPaneMenu(context()))).not.toContain('PowerShell 열기');
+    expect(labels(buildPaneMenu(context()))).not.toContain('Windows PowerShell 열기');
+  });
+
+  it('PowerShell 7 follows Windows PowerShell only where it is installed', () => {
+    const menu = context({ selected: 0, focused: undefined, powershell7: true });
+    const actions = buildPaneMenu(menu);
+    expect(labels(actions).slice(0, 4)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'PowerShell 7 열기', 'Windows 메뉴 보기']);
+    item(actions, 'PowerShell 7 열기')?.run();
+    expect(vi.mocked(menu.run.openFolderIn).mock.calls).toEqual([['powershell7']]);
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).not.toContain('PowerShell 7 열기');
+    expect(labels(buildPaneMenu(context({ powershell7: true })))).not.toContain('PowerShell 7 열기');
   });
 
   it('shortcuts keep their actions', () => {
@@ -99,7 +109,7 @@ describe('pane menu', () => {
 
   it('the empty-space menu lists the folder background commands between the folder items and paste', () => {
     const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|git_shell', label: 'Open Git Bash here' }] }));
-    expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+    expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
     expect(actions.map(action => action.group)).toEqual(['open', 'open', 'open', 'commands', 'clipboard', 'create', 'create', 'info']);
   });
 
