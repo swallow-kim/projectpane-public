@@ -6,10 +6,12 @@
 
 - Going back to 2.0.x works again after the folder tree or New file was used. Whether the tree is shown and how wide it is are still kept for each project, but in the app's own view settings, like the column widths, and no longer in the project files. Restoring a preset therefore leaves the tree as it is. A tree you had shown in 2.1.0 is taken over.
 - A file made with New file is listed under **Jobs** only until the app closes; it is no longer written to the operation log.
+- The setting "앱 메뉴를 열 때 Windows 메뉴를 미리 준비(우클릭마다 Windows 확장이 실행됩니다)" (prepare the Windows menu when the app menu opens) is now on by default, so **Show Windows menu** opens sooner. The menu is prepared in the helper process and the app menu does not wait for it. If you have changed this setting before, your choice stays.
 
 ### Fixed
 
 - One record in the operation log that the app cannot read, such as one from a newer version, no longer stops all file operations. It is passed over and left as it is, and the diagnostic log says so without naming it.
+- A command chosen while the Windows menu is still being prepared, such as Delete or Open right after a right-click, waits for that short step instead of being refused as busy.
 
 ### Upgrade notes
 
