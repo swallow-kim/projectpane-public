@@ -345,3 +345,65 @@ fn serialized_payload_is_bounded_even_when_individual_fields_are_valid() {
         ProjectContractError::PayloadLimit
     );
 }
+
+fn tree(id: &str, placement: serde_json::Value, width: u32) -> serde_json::Value {
+    serde_json::json!({ "id": id, "placement": placement, "visible": true, "width": width })
+}
+#[test]
+fn folder_trees_round_trip_and_are_left_out_when_there_is_none() {
+    // A workspace without trees reads and is written as versions without trees do.
+    let project = parsed(&fixture()).unwrap();
+    assert!(project.preset.as_ref().unwrap().trees.is_empty());
+    assert_eq!(serde_json::to_value(&project).unwrap(), fixture());
+
+    // The app draws the window's tree only, and keeps trees of panes.
+    let mut input = fixture();
+    input["preset"]["trees"] = serde_json::json!([
+        tree("tree-window", serde_json::json!({ "kind": "window" }), 240),
+        tree(
+            "tree-pane-1",
+            serde_json::json!({ "kind": "pane", "pane": 1 }),
+            160
+        ),
+    ]);
+    let project = parsed(&input).unwrap();
+    assert_eq!(serde_json::to_value(&project).unwrap(), input);
+    assert_eq!(
+        parse_project(&serialize_project(&project).unwrap()).unwrap(),
+        project
+    );
+    let mut opened = session(2);
+    opened["workspace"] = input["preset"].clone();
+    let read = parse_session(&serde_json::to_vec(&opened).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(read).unwrap(), opened);
+}
+#[test]
+fn folder_trees_reject_shared_ids_shared_places_and_bad_values() {
+    let window = || serde_json::json!({ "kind": "window" });
+    let pane = |pane: u32| serde_json::json!({ "kind": "pane", "pane": pane });
+    for trees in [
+        serde_json::json!([tree("a", window(), 240), tree("a", pane(0), 240)]),
+        serde_json::json!([tree("a", window(), 240), tree("b", window(), 240)]),
+        serde_json::json!([tree("a", pane(2), 240), tree("b", pane(2), 240)]),
+        serde_json::json!([tree("a", pane(4), 240)]),
+        serde_json::json!([tree("", window(), 240)]),
+        serde_json::json!([tree("a", window(), 159)]),
+        serde_json::json!([tree("a", window(), 601)]),
+        serde_json::json!([tree("a", serde_json::json!({ "kind": "floating" }), 240)]),
+        serde_json::json!([tree(
+            "a",
+            serde_json::json!({ "kind": "window", "pane": 0 }),
+            240
+        )]),
+        serde_json::json!([{ "id": "a", "placement": window(), "width": 240 }]),
+        serde_json::json!(null),
+    ] {
+        let mut input = fixture();
+        input["preset"]["trees"] = trees.clone();
+        assert_eq!(
+            parsed(&input).unwrap_err(),
+            ProjectContractError::InvalidDocument,
+            "{trees}"
+        );
+    }
+}

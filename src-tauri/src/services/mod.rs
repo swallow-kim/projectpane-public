@@ -1,7 +1,9 @@
 mod broker;
+mod folder_trees;
 mod id;
 mod name_search;
 pub use broker::Broker;
+pub use folder_trees::{FolderTrees, TREE_WORKER_IDLE};
 pub use name_search::NameSearch;
 pub mod operations;
 pub mod projects;
@@ -12,18 +14,20 @@ pub mod watch;
 pub mod copy_jobs;
 
 /// Stops every helper process the app runs from the helper executable: the
-/// listing workers, the name search worker, the watch worker and the Windows
+/// listing workers, the name search worker, the folder tree workers, the watch worker and the Windows
 /// menu host. Each refuses new work afterwards. The update handoff calls this
 /// before it checks that no process holds the executable.
 #[cfg(windows)]
 pub async fn stop_helpers(
     broker: &Broker,
     search: &NameSearch,
+    trees: &FolderTrees,
     watch: &watch::WatchHub,
     shell_host: &crate::platform::explorer::shell_client::ShellHostClient,
 ) -> Result<(), crate::domain::Fault> {
     broker.shutdown().await?;
     search.shutdown().await?;
+    trees.shutdown().await?;
     watch.shutdown().await?;
     shell_host.shutdown().await
 }

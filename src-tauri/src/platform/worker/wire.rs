@@ -35,6 +35,8 @@ impl Listing {
                 .search_open(path, &query, &exclude)
                 .map(WorkerResponse::Search),
             Request::SearchRead { offset } => self.search_read(offset).map(WorkerResponse::Search),
+            Request::FoldersOpen { path } => self.folders_open(path).map(WorkerResponse::Folders),
+            Request::FoldersNext => self.folders_next().map(WorkerResponse::Folders),
             other => self.handle(other).map(WorkerResponse::Batch),
         }
     }

@@ -144,6 +144,11 @@ fn natural_ignore_case(a: &OsStr, b: &OsStr) -> Ordering {
         )
     }
 }
+/// Two names in the order a file list sorted by name shows them.
+pub(crate) fn compare_names(a: &str, b: &str) -> Ordering {
+    let (a, b) = (OsStr::new(a), OsStr::new(b));
+    natural_ignore_case(a, b).then_with(|| super::native_id::compare(a, b))
+}
 fn natural_ascii(mut a: &[u8], mut b: &[u8]) -> Ordering {
     while !a.is_empty() && !b.is_empty() {
         if a[0].is_ascii_digit() && b[0].is_ascii_digit() {

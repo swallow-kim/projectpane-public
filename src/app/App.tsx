@@ -35,7 +35,7 @@ import { FavoritesContext, useFavoritesStore } from '../features/favorites/use-f
 import { FavoritesDialog } from '../features/favorites/FavoritesDialog';
 import { PreferencesDialog } from './PreferencesDialog';
 import { QuickPalette, type PaletteMode } from '../features/navigation/QuickPalette';
-import { COMPARE_SHORTCUT, compareLabel, compareUnavailable, paletteItems, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
+import { COMPARE_SHORTCUT, compareLabel, compareUnavailable, paletteItems, TREE_SHORTCUT, treeLabel, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
 import { comparePair } from '../features/compare/compare-diff';
 import { CompareRunner, type CompareResult } from '../features/compare/compare-runner';
 import { releaseInfo, releaseText, setWindowProject, type ReleaseInfo } from '../shared/window-ipc';
@@ -53,6 +53,10 @@ import { warmShellMenu } from '../features/operations/operation-client';
 import { ownChanges } from '../features/operations/own-changes';
 import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
+import { FolderTree } from '../features/tree/FolderTree';
+import { TreeTargets, useTreeTarget } from '../features/tree/tree-targets';
+import { treeAt, useFolderTrees } from '../features/tree/use-folder-trees';
+import { TREE_MAX_WIDTH, TREE_MIN_WIDTH } from '../shared/projects-schema';
 
 // The Windows menu is warmed after the first listing and this long without input.
 const SHELL_MENU_WARM_IDLE_MS = 3000;
@@ -80,6 +84,13 @@ const PANE_MAP = [
   { layout: 1, side: null, cells: 1 }, { layout: 2, side: null, cells: 2 }, { layout: 3, side: 'left', cells: 3 },
   { layout: 3, side: 'right', cells: 3 }, { layout: 4, side: null, cells: 4 },
 ] as const;
+
+// The tree beside the panes, which follows the active one. A tree inside a pane would be placed and bound here the same way.
+const WINDOW_TREE = { kind: 'window' } as const;
+/** A folder tree bound to one pane: it follows that pane and opens folders in it. */
+function PaneFolderTree({ pane, targets, ...props }: { readonly pane: number; readonly targets: TreeTargets } & Omit<Parameters<typeof FolderTree>[0], 'target'>) {
+  return <FolderTree {...props} target={useTreeTarget(targets, pane)} />;
+}
 
 const pushListen: PushListen = (event, handler) => listen(event, () => handler());
 
@@ -127,6 +138,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [rows, setRows] = useState(50);
   // Which column holds the tall pane (pane 0) of the three-pane layout.
   const [tallSide, setTallSide] = useState<TallSide>('left');
+  const folderTrees = useFolderTrees();
+  const [treeTargets] = useState(() => new TreeTargets());
+  const windowTree = treeAt(folderTrees.trees, WINDOW_TREE);
+  const treeShown = desktop && windowTree?.visible === true;
   const [fileAction, setFileAction] = useState<FileActionDraft | null>(null);
   const fileActionOpen = useRef(false);
   const pendingRefresh = useRef<'all' | 'unwatched' | null>(null);
@@ -153,10 +168,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const operations = useOperationState(operationDone, startup.push?.operations === true);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
-    { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
+    { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1), trees: folderTrees.trees }, panes.current), loaded => {
     if (!loaded) return;
     const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
-    setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide);
+    setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide); folderTrees.restore(next.trees);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
   }, favorites.flush, {
@@ -249,7 +264,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const openPalette = (mode: PaletteMode = 'go') => {
     if (!projects.ready || projects.busy || closing || composing.current || document.querySelector('dialog[open]')) return;
     setPalette({ mode, items: paletteItems(projects.toolbar.projects, panes.current.map(pane => pane?.snapshot()), favorites.folders, Math.min(active.current ?? 0, layout - 1), layout,
-      { on: compare !== null, available: layout >= 2 }) });
+      { on: compare !== null, available: layout >= 2 }, desktop ? { on: treeShown } : undefined) });
   };
   const paletteOpen = useRef(openPalette); paletteOpen.current = openPalette;
   // Turns "compare two panes" on for the active pane and one other visible pane, or off.
@@ -265,7 +280,17 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     // The two panes report their listings once they are drawn as compared; that first report starts the reading.
     setCompare({ panes: pair, result: runner.result });
   };
+  const treeFocus = useRef(false);
   const compareToggle = useRef(toggleCompare); compareToggle.current = toggleCompare;
+  // Shows the window's folder tree with the keyboard focus in it, or hides it and gives the focus back to the active pane.
+  const toggleTree = () => {
+    if (!desktop || !projects.ready || projects.busy || closing) return;
+    const focused = document.activeElement?.closest('.folder-tree') !== null;
+    folderTrees.toggle(WINDOW_TREE);
+    if (!treeShown) treeFocus.current = true;
+    else if (focused) panes.current[Math.min(active.current ?? 0, layout - 1)]?.focusList?.();
+  };
+  const treeToggle = useRef(toggleTree); treeToggle.current = toggleTree;
   const runPalette = (action: PaletteAction) => {
     if (projects.busy || closing) return;
     const pane = panes.current[Math.min(active.current ?? 0, layout - 1)];
@@ -277,6 +302,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     if (action.kind === 'folder') { pane?.openFolder?.(action.path); return; }
     if (action.kind === 'reveal') { pane?.reveal?.(action.path, action.name); return; }
     if (action.command === 'compare') { toggleCompare(); return; }
+    if (action.command === 'tree') { toggleTree(); return; }
     if (action.command === 'protect') pane?.protectTab?.();
     else pane?.shortcut(action.command);
   };
@@ -306,7 +332,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     return () => { binding.dispose(); focusRefresh.current = null; };
   }, [refreshFiles]);
   useEffect(() => { focusRefresh.current?.resume(); }, [projects.ready, projects.busy, transfer.busy, closing, fileAction]);
-  useEffect(() => { projects.capture(); }, [layout, columns, rows, tallSide, projects.capture]);
+  useEffect(() => { projects.capture(); }, [layout, columns, rows, tallSide, folderTrees.trees, projects.capture]);
   useEffect(() => { changeFileAction(null); setProjectAction(null); }, [projects.toolbar.selectedId, changeFileAction]);
   // A comparison ends by itself when the project changes or the layout hides one of its two panes.
   useEffect(() => { stopCompare(); }, [projects.toolbar.selectedId, stopCompare]);
@@ -334,13 +360,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     const captureKeydown = (event: KeyboardEvent) => {
       if (guard.shouldSuppress(event, composing.current)) { event.preventDefault(); return; }
       // The project toolbar isolates its own keyboard events. Only the window's own
-      // commands cross that boundary: the palette in either mode and "compare two
-      // panes". Dialogs and IME still own input.
+      // commands cross that boundary: the palette in either mode, "compare two
+      // panes" and the folder tree. Dialogs and IME still own input.
       const shortcut = paneShortcut(event, composing.current);
-      if ((shortcut === 'palette' || shortcut === 'find-files' || shortcut === 'compare') && !document.querySelector('dialog[open]')) {
+      if ((shortcut === 'palette' || shortcut === 'find-files' || shortcut === 'compare' || shortcut === 'tree') && !document.querySelector('dialog[open]')) {
         event.preventDefault();
         if (event.repeat) return;
-        if (shortcut === 'compare') compareToggle.current(); else paletteOpen.current(shortcut === 'palette' ? 'go' : 'find');
+        if (shortcut === 'compare') compareToggle.current(); else if (shortcut === 'tree') treeToggle.current(); else paletteOpen.current(shortcut === 'palette' ? 'go' : 'find');
       }
     };
     const keyup = (event: KeyboardEvent) => { guard.keyup(event.code); };
@@ -400,6 +426,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     // With one pane the item says in its own words why it cannot run: a disabled item shows no tooltip.
     { id: 'compare', group: 'organize', label: !compare && layout < 2 ? `${compareLabel(false)} (${t("패널 2개 이상 필요", "needs two panes")})` : compareLabel(compare !== null), shortcut: COMPARE_SHORTCUT, disabled: !compare && layout < 2,
       description: !compare && layout < 2 ? compareUnavailable() : t("두 패널에 보이는 폴더에서 서로 다른 항목을 표시합니다", "Marks the entries that differ between the folders shown in two panes"), run: toggleCompare },
+    ...(desktop ? [{ id: 'tree', group: 'organize' as const, label: treeLabel(treeShown), shortcut: TREE_SHORTCUT, disabled: !projects.ready || projects.busy || closing, run: toggleTree } satisfies FileMenuAction] : []),
     { id: 'settings', group: 'open', label: t("설정", "Settings"), run: () => setShowPreferences(true) },
     ...(desktop ? [{ id: 'favorites', group: 'open' as const, label: t("즐겨찾기 관리", "Manage favorites"), run: () => setShowFavorites(true) },
       { id: 'update', group: 'info' as const, label: update.available ? t("새 업데이트", "Update available") : t("업데이트 확인", "Check for updates"), attention: update.available, run: () => setShowUpdate(true) }] : []),
@@ -470,10 +497,16 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {fileAction && (fileAction.kind === 'recycle' || fileAction.kind === 'delete'
       ? <DeleteDialog draft={fileAction} mode={fileAction.kind === 'recycle' ? 'recycle' : 'permanent'} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => transfer.submitted(fileAction)} />
       : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={draft => { transfer.submitted(draft); operations.refresh(); }} />)}
-    <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")}>
+    <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")} data-tree={treeShown || undefined}>
+    {treeShown && <div className="tree-side" inert={projects.busy}>
+      <PaneFolderTree key={windowTree.id} id={windowTree.id} width={windowTree.width} pane={shownActive} targets={treeTargets} projectRoot={projects.rootPath} projectName={project?.name}
+        paused={projects.busy} takeFocus={treeFocus} open={path => panes.current[shownActive]?.showFolder?.(path)} close={toggleTree} />
+      <Splitter axis="columns" value={windowTree.width} change={width => folderTrees.resize(windowTree.id, width)}
+        pixels={{ min: TREE_MIN_WIDTH, max: TREE_MAX_WIDTH, label: t("폴더 트리 폭", "Folder tree width") }} />
+    </div>}
     <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) var(--pane-gap) minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) var(--pane-gap) minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath} projectName={project?.name}
-        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead}
+        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead} onTreeTarget={treeShown ? treeTargets.report : undefined}
         compare={compare && compare.panes.includes(pane) ? { other: compare.panes[compare.panes[0] === pane ? 1 : 0], status: compare.result.status, marks: compare.result.marks[compare.panes[0] === pane ? 0 : 1], changed: compareChanged, off: stopCompare } : undefined}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { if (active.current !== pane) setActive(pane); projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}

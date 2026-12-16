@@ -47,6 +47,7 @@ Development and validation happen mainly on Windows 10 x64. Windows 11, a physic
 | Ctrl+Shift+P | Quick palette: projects, open tabs, favorites, recent folders, commands |
 | Ctrl+Shift+F | Find files in the project |
 | Ctrl+Shift+D | Compare two panes (on/off) |
+| Ctrl+Shift+E | Show or hide the folder tree |
 | Ctrl+L, F6 / Shift+F6 | Edit the address; next / previous pane |
 | Alt+← / → / ↑, Backspace | Back, forward, up one level; back |
 | F5 | Refresh |

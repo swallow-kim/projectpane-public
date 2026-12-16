@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-tree-folder"
+description = "Enables the read_tree_folder command without any pre-configured scope."
+commands.allow = ["read_tree_folder"]
+
+[[permission]]
+identifier = "deny-read-tree-folder"
+description = "Denies the read_tree_folder command without any pre-configured scope."
+commands.deny = ["read_tree_folder"]

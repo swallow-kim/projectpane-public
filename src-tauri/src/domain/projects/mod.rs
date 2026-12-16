@@ -17,6 +17,8 @@ pub const SCHEMA_VERSION: u32 = 2;
 pub const PROJECT_COLORS: [&str; 8] = [
     "teal", "blue", "violet", "pink", "red", "amber", "green", "slate",
 ];
+/// How narrow and how wide a folder tree can be, in pixels.
+pub const TREE_WIDTHS: std::ops::RangeInclusive<u32> = 160..=600;
 pub const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -12,6 +12,7 @@ import './styles/shell.css';
 import './styles/project-tabs.css';
 import './styles/pane.css';
 import './styles/list.css';
+import './styles/tree.css';
 import './styles/menus.css';
 import './styles/dialogs.css';
 import './styles/status-bar.css';

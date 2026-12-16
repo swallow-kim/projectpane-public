@@ -54,6 +54,8 @@ function seedCache(seed: ListingSeed) {
 // One runner per pane. Navigation is coalesced to the latest request, and window
 // reads take priority over enumeration. Inactive tabs never start a worker.
 export class ListingController {
+  /** How many times `sync` swapped in changes; with the request it names one reading of the folder. */
+  syncs = 0;
   private displayCache = new PageCache();
   get cache() { return this.displayCache; }
   // Keep at most eight displayed and eight replacement pages while revalidating.
@@ -239,6 +241,7 @@ export class ListingController {
           const offset = Math.min(Math.floor(this.viewport.first / PAGE_SIZE) * PAGE_SIZE, last);
           const reply = await this.api.read(identity, offset);
           if (epoch !== this.viewEpoch) return 'busy';
+          this.syncs++;
           if (!this.accept(reply, true)) throw new IpcFault('stale_request');
         } catch (error) {
           if (epoch === this.viewEpoch) {

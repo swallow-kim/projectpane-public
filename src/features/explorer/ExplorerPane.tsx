@@ -26,6 +26,7 @@ import { sortByColumn } from './column-sort';
 import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
 import type { CompareSource } from '../compare/compare-runner';
 import { MAX_COMPARE_ENTRIES } from '../compare/compare-diff';
+import type { TreeTarget } from '../tree/tree-targets';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
@@ -34,6 +35,9 @@ export type PaneHandle = {
   readonly initializeRoot?: (root: string) => void;
   readonly selectTab?: (id: string) => void;
   readonly openFolder?: (path: string) => void;
+  /** Opens `path` and leaves the keyboard focus where it is. */
+  readonly showFolder?: (path: string) => void;
+  readonly focusList?: () => void;
   /** Opens `path` and selects the entry `name` in it, with the keyboard focus in the list. */
   readonly reveal?: (path: string, name: string) => void;
   /** The shown folder for "compare two panes"; null when the pane shows no folder listing. */
@@ -55,7 +59,9 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, projectName, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, projectName, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare, onTreeTarget }: {
+  /** Set while a folder tree is shown: takes the folder this pane shows, and each new listing of it. */
+  readonly onTreeTarget?: (pane: number, target: TreeTarget) => void;
   /** Set while this pane is one of the two being compared. */
   readonly compare?: PaneCompare;
   readonly onShellMenuPending?: (at: { x: number; y: number } | null) => void;
@@ -194,6 +200,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
   const compareError = listingShown && listing.state.status === 'error';
   const compareTooMany = listingShown && listing.state.total > MAX_COMPARE_ENTRIES;
   useEffect(() => { if (compared) compareChanged?.(); }, [compared, compareChanged, compareKey, compareReady, compareError, compareTooMany, visible, tab.source]);
+  const treePath = tab.source === 'real' && location.path ? location.path : null;
+  const treeListed = treePath && compareReady ? `${listing.requestId}/${listing.syncs}` : null;
+  useEffect(() => { onTreeTarget?.(pane, { path: treePath, listed: treeListed }); }, [onTreeTarget, pane, treePath, treeListed]);
   // A narrow pane shortens this with an ellipsis; its tooltip keeps the whole text.
   const selectionText = t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) });
   const selectDiffering = () => {
@@ -212,16 +221,18 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     if (tab.source !== 'real' || listing.state.status !== 'loading') return false;
     listing.stop(); return true;
   };
+  const showFolder = (path: string): boolean => {
+    if (tab.source === 'synthetic') {
+      if (nav.state.tabs.length >= 32) { setTabNotice(["탭이 32개입니다. 실제 폴더 탭에서 열거나 탭을 닫으세요.", "There are 32 tabs. Open this folder in an existing folder tab or close a tab."]); return false; }
+      nav.add(path);
+    } else nav.navigate(path);
+    return true;
+  };
   useImperativeHandle(ref, () => ({
     initializeRoot: nav.initializeRoot,
     selectTab: id => { nav.select(id); setTabFocusRequest(value => value + 1); },
-    openFolder: path => {
-      if (tab.source === 'synthetic') {
-        if (nav.state.tabs.length >= 32) { setTabNotice(["탭이 32개입니다. 실제 폴더 탭에서 열거나 탭을 닫으세요.", "There are 32 tabs. Open this folder in an existing folder tab or close a tab."]); return; }
-        nav.add(path);
-      } else nav.navigate(path);
-      requestAnimationFrame(focusAddress);
-    },
+    openFolder: path => { if (showFolder(path)) requestAnimationFrame(focusAddress); },
+    showFolder, focusList,
     reveal: (path, name) => {
       if (tab.source === 'synthetic') {
         if (nav.state.tabs.length >= 32) { setTabNotice(["탭이 32개입니다. 실제 폴더 탭에서 열거나 탭을 닫으세요.", "There are 32 tabs. Open this folder in an existing folder tab or close a tab."]); return; }
@@ -265,7 +276,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
           if (tab.protected) { setTabNotice(["닫기 보호된 탭입니다. 자물쇠 버튼으로 보호를 해제하세요.", "This tab is protected from closing. Use the lock button to unlock it."]); break; }
           closeTab(tab.id); requestAnimationFrame(focusAddress); break;
         case 'reopen-tab': nav.reopen(); requestAnimationFrame(focusAddress); break;
-        case 'palette': case 'find-files': case 'compare': return false;
+        case 'palette': case 'find-files': case 'compare': case 'tree': return false;
         case 'back': nav.travel(-1); break;
         case 'forward': nav.travel(1); break;
         case 'up': nav.up(); break;

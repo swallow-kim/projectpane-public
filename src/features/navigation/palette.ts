@@ -3,7 +3,7 @@ import { currentLocation, tabLabel, type PaneState } from '../explorer/navigatio
 import type { Favorite } from '../favorites/favorites';
 
 export type PaletteAction = { kind: 'project'; id: string } | { kind: 'tab'; pane: number; id: string }
-  | { kind: 'folder'; path: string } | { kind: 'command'; command: 'new-tab' | 'reopen-tab' | 'refresh' | 'address' | 'protect' | 'compare' }
+  | { kind: 'folder'; path: string } | { kind: 'command'; command: 'new-tab' | 'reopen-tab' | 'refresh' | 'address' | 'protect' | 'compare' | 'tree' }
   // Opens `path` in the active pane and selects the entry `name` in it (a file search result).
   | { kind: 'reveal'; path: string; name: string };
 /** `disabled` items are listed with the reason as their detail and cannot be run. */
@@ -11,12 +11,14 @@ export type PaletteItem = { id: string; label: string; detail: string; group: st
 /** The state of "compare two panes" when the palette opens: whether it is on, and whether two panes are visible. */
 export type CompareCommand = { readonly on: boolean; readonly available: boolean };
 export const COMPARE_SHORTCUT = 'Ctrl+Shift+D';
+export const TREE_SHORTCUT = 'Ctrl+Shift+E';
+export const treeLabel = (on: boolean) => on ? t("폴더 트리 숨기기", "Hide folder tree") : t("폴더 트리 표시", "Show folder tree");
 export const compareLabel = (on: boolean) => on ? t("두 패널 비교 끄기", "Turn off compare two panes") : t("두 패널 비교 켜기", "Compare two panes");
 export const compareUnavailable = () => t("패널이 둘 이상 보일 때 사용할 수 있습니다", "Needs at least two visible panes");
 export function localizePalette(items: readonly PaletteItem[]): PaletteItem[] {
   return items.map(item => item.localize ? { ...item, ...item.localize() } : item);
 }
-export function paletteItems(projects: readonly { id: string; name: string }[], panes: readonly (PaneState | undefined)[], favorites: readonly Favorite[], active: number, visible = panes.length, compare?: CompareCommand): PaletteItem[] {
+export function paletteItems(projects: readonly { id: string; name: string }[], panes: readonly (PaneState | undefined)[], favorites: readonly Favorite[], active: number, visible = panes.length, compare?: CompareCommand, tree?: { readonly on: boolean }): PaletteItem[] {
   const items: PaletteItem[] = [];
   for (const project of projects.slice(0, 512)) items.push({ id: `project-${project.id}`, group: t("프로젝트", "Projects"), label: project.name, detail: t("저장된 프로젝트로 전환", "Switch to a saved project"), action: { kind: 'project', id: project.id } });
   // Only the panes the layout shows offer their tabs; a hidden pane keeps its tabs but is not a destination.
@@ -38,6 +40,7 @@ export function paletteItems(projects: readonly { id: string; name: string }[], 
   for (const [command, label, detail] of commands) items.push({ id: `command-${command}`, group: t("명령", "Commands"), label, detail, action: { kind: 'command', command } });
   const compareDetail = () => compare?.on || compare?.available ? COMPARE_SHORTCUT : compareUnavailable();
   if (compare) items.push({ id: 'command-compare', group: t("명령", "Commands"), label: compareLabel(compare.on), detail: compareDetail(), disabled: !compare.on && !compare.available, action: { kind: 'command', command: 'compare' } });
+  if (tree) items.push({ id: 'command-tree', group: t("명령", "Commands"), label: treeLabel(tree.on), detail: TREE_SHORTCUT, action: { kind: 'command', command: 'tree' } });
   // Keep a text resolver alongside the stable action. An open palette can then react to
   // language changes without changing user names, paths, selection, or workspace state.
   return items.map(item => {
@@ -58,6 +61,7 @@ export function paletteItems(projects: readonly { id: string; name: string }[], 
         address: t('현재 주소 편집', 'Edit current address'),
         protect: t('현재 탭 닫기 보호 전환', 'Toggle protection from closing for current tab'),
         compare: compareLabel(compare?.on === true),
+        tree: treeLabel(tree?.on === true),
       };
       return { label: labels[action.command], group: t('명령', 'Commands'), detail: action.command === 'protect' ? t('폴더 이동은 허용 · 현재 작업 공간에만 적용', 'Navigation allowed · Applies to this workspace only') : item.detail };
     };

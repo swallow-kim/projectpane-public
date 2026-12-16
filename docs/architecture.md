@@ -6,6 +6,7 @@ ProjectPane 1.2.1은 React·TypeScript 프런트엔드와 Tauri·Rust 데스크�
 
 - src/app: 창 레이아웃, 프로젝트·패널 구성과 전역 UI.
 - src/features/explorer: 탭·탐색·선택·필터·가상 목록·페이지 캐시·키보드 입력.
+- src/features/tree: 폴더 트리의 상태 모델·화면·대상 패널 연결.
 - src/features/projects: 프로젝트 저장·복원·프리셋과 종료 흐름.
 - src/features/operations: 파일 작업 준비·실행·진행·결과 및 드롭 처리.
 - src/shared: IPC 계약과 입력·응답 검증.
@@ -21,6 +22,18 @@ ProjectPane 1.2.1은 React·TypeScript 프런트엔드와 Tauri·Rust 데스크�
 폴더 열거는 worker에서 수행하고 UI는 필요한 표시 창만 요청합니다. 스냅샷 identity와 view revision으로 오래된 정렬·필터·탐색 응답을 구분합니다. 페이지 캐시와 가상 목록의 표시 행을 제한하며, 전체 목록을 DOM에 만들지 않습니다. 폴더 크기를 재귀 계산하거나 디스크를 상시 색인하지 않습니다.
 
 감시 이벤트와 명시적 새로고침은 기존 목록 수명 계약을 따릅니다. 데이터 준비 중에는 오래된 선택에 대한 파일 작업을 막습니다. worker와 호스트는 같은 빌드로 배포해야 합니다.
+
+### 폴더 트리
+
+트리는 패널 번호가 아니라 **트리 id**로 구분합니다. 지금은 창 왼쪽의 트리 하나만 그리지만, 아래 구조는 여러 트리를 전제로 합니다.
+
+- 상태: `FolderTreeModel`을 트리마다 하나씩 만듭니다. 루트, 펼친 폴더, 키보드 위치, 읽기 대기열이 그 안에 있으며 패널을 모릅니다.
+- 대상: `FolderTree`는 따라갈 위치(`target`)와 이동 명령(`open`)을 props로 받습니다. 패널은 트리가 보일 때만 `TreeTargets`에 현재 폴더와 목록 갱신을 알립니다.
+- 읽기: `services/folder_trees.rs`가 트리 id마다 worker를 하나씩 두고, `read_tree_folder`는 한 폴더의 바로 아래 폴더 이름만 읽습니다. worker는 첫 읽기에 시작하고 10초 쉬거나 트리를 숨기면 끝납니다. 단계마다 8초, 한 번의 읽기에 30초 제한이 있으며 새 읽기는 같은 트리의 앞선 읽기를 끝냅니다.
+- 갱신: 펼칠 때, F5, 대상 패널이 같은 폴더를 다시 나열했을 때만 읽습니다. 감시 경로를 추가하지 않습니다.
+- 저장: 작업 상태의 `trees[]`에 `id`, `placement`, `visible`, `width`를 둡니다. `placement`는 `{kind: "window"}` 또는 `{kind: "pane", pane}`이고 자리마다 하나입니다. 앱은 `window`만 그리고 `pane`은 그대로 보존합니다. 트리가 없으면 `trees`를 쓰지 않으므로 이전 버전과 같은 문서가 됩니다.
+
+패널 안의 트리를 추가하려면 `toggle({kind: 'pane', pane})`로 기록을 만들고, 해당 패널 자리에 `PaneFolderTree`를 그 패널 번호로 배치합니다. worker, 모델, 저장 형식은 바꾸지 않습니다.
 
 ### 읽기 worker 미리 띄우기 (2.0 결정: 하지 않음)
 

@@ -45,6 +45,8 @@ pub fn run() {
             | Request::Activate { .. }
             | Request::ActivateMany { .. }
             | Request::SearchOpen { .. }
+            | Request::FoldersOpen { .. }
+            | Request::FoldersNext
             | Request::SearchRead { .. }
             | Request::Sync => panic!("unexpected fixture request"),
         };

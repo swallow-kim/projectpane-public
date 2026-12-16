@@ -9,8 +9,8 @@ export type ShortcutKey = {
   readonly defaultPrevented?: boolean;
 };
 
-// 'palette', 'find-files' and 'compare' belong to the window, not to a pane; the app handles them before any pane does.
-export type PaneShortcut = 'address' | 'next' | 'previous' | 'cancel' | 'new-tab' | 'close-tab' | 'reopen-tab' | 'palette' | 'find-files' | 'compare' | 'back' | 'forward' | 'up' | 'refresh';
+// 'palette', 'find-files', 'compare' and 'tree' belong to the window, not to a pane; the app handles them before any pane does.
+export type PaneShortcut = 'address' | 'next' | 'previous' | 'cancel' | 'new-tab' | 'close-tab' | 'reopen-tab' | 'palette' | 'find-files' | 'compare' | 'tree' | 'back' | 'forward' | 'up' | 'refresh';
 
 export function paneShortcut(event: ShortcutKey, composing: boolean): PaneShortcut | null {
   if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229 || event.metaKey) return null;
@@ -30,6 +30,7 @@ export function paneShortcut(event: ShortcutKey, composing: boolean): PaneShortc
         case 'p': return 'palette';
         case 'f': return 'find-files';
         case 'd': return 'compare';
+        case 'e': return 'tree';
         default: return null;
       }
     }

@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 
 // Backend emulation for the version 2 features, layered over the project
 // fixture (install that one first): folders with their own entries, file name
-// search over those folders, and the window commands (title, title bar theme,
+// search and folder trees over those folders, and the window commands (title, title bar theme,
 // release information). Every command the page sends is recorded in
 // window.featureCalls. Folders not named here, and every other command, are
 // answered by the project fixture as before.
@@ -19,6 +19,8 @@ export type FeatureOptions = {
   readonly windowCommands?: boolean;
   /** Whether the window starts maximized; toggle_maximize flips it and sends tauri://resize, as Tauri does. */
   readonly maximized?: boolean;
+  /** Folders a tree cannot read, with the fault; 'never' leaves the read unanswered. */
+  readonly treeFaults?: Readonly<Record<string, string>>;
   readonly search?: {
     /** Matches revealed by each read of a running search. */
     readonly step?: number;
@@ -144,6 +146,17 @@ export async function installFeatures(page: Page, options: FeatureOptions = {}) 
         const state = current as typeof current;
         if (state && state.identity.generation === request.identity.generation && !state.cancelled) state.revealed = Math.min(state.matches.length, state.revealed + search.step);
         return searchReply(request.identity, request.offset);
+      }
+      if (command === 'cancel_tree_read' || command === 'close_tree') return null;
+      if (command === 'read_tree_folder') {
+        const { identity, path } = args.request as { identity: unknown; path: string };
+        const fault = options.treeFaults?.[path];
+        if (fault === 'never') return new Promise(() => {});
+        if (fault) throw { code: fault };
+        const folder = folders.get(norm(path));
+        if (!folder) throw { code: 'not_found' };
+        const names = folder.rows.filter(row => row.kind === 'folder').map(row => row.name).sort((a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : 1);
+        return { identity, folders: names.slice(0, 10_000), capped: names.length > 10_000 };
       }
       const identity = args?.identity as Identity | undefined;
       if (command === 'start_listing') {

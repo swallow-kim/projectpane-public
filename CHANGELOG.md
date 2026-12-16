@@ -1,5 +1,16 @@
 # 변경 내역
 
+## Unreleased
+
+### New
+
+- A folder tree beside the panes (Ctrl+Shift+E, or "Show folder tree" in the More menu and the quick palette). It starts at the project folder and follows the active pane: the folder shown there is highlighted and the folders above it open by themselves. Click a folder, or press Enter on it, to open it in the active pane; the arrow in front of it, or Left and Right, opens and closes it in the tree only. A folder outside the project is shown below its drive or share while the pane is in it. Drag the edge of the tree to set its width (160 to 600 pixels). The tree is off until you show it, and whether it is shown and how wide it is are saved with each project.
+- The tree reads only the names of the folders inside a folder you open, when you open it, on F5 and when the followed pane lists that folder again. It keeps no index, adds no folder watching and does not look ahead, so a folder keeps its arrow until it is opened once and found to hold no folders. Its reads run in a process of their own that ends after 10 seconds without use and when the tree is hidden; a folder that does not answer within 8 seconds says so on its row. At most 10,000 folders are shown inside one folder.
+
+### Upgrade notes
+
+- Once the folder tree has been shown in a project, 2.0.2 and older cannot read that project's saved working state (or its preset, if saved since). Projects where the tree was never shown are saved exactly as before.
+
 ## 2.0.2 — 2026-12-12
 
 ### New
