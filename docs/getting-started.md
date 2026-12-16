@@ -24,9 +24,12 @@ A project is only a way of looking at folders. Creating or removing one never ch
 ## 3. Everyday use
 
 - **Layout:** the picture buttons at the right of the top row choose one, two, three or four panes. Drag the border between panes to resize them.
-- **Tabs:** Ctrl+T new tab, Ctrl+W close tab, Ctrl+Shift+T reopen a closed tab. Each pane holds up to 32 tabs.
+- **Tabs:** Ctrl+T new tab, Ctrl+W close tab, Ctrl+Shift+T reopen a closed tab. Each pane holds up to 32 tabs. When the project tabs in the top row do not fit, drag the thin bar under them or turn the mouse wheel over them.
 - **Moving around:** type a path in the address box (Ctrl+L) or double-click a folder. Alt+← back, Alt+↑ up one level, F6 next pane.
+- **Folder tree:** Ctrl+Shift+E (or **More → Show folder tree**) shows a tree beside the panes that follows the active pane. Click a folder to open it there; press the keys again to hide the tree.
 - **File operations:** Ctrl+C, Ctrl+X and Ctrl+V share File Explorer's clipboard. When a name already exists, nothing is overwritten; you choose to skip or copy under another name. Delete asks before sending items to the Recycle Bin.
+- **New folder, New file:** use the buttons below each pane or the right-click menu. A new file is empty and can have any extension. Past and running jobs are under **More → Jobs**.
+- **Open in a terminal:** right-click the empty space of a pane to open the folder in File Explorer, Windows PowerShell or PowerShell 7 (listed only if it is installed).
 - **Finding things:** Ctrl+Shift+P finds projects, tabs, favorites and commands; Ctrl+Shift+F finds file names in the project. Typing in a list starts a name filter (Esc clears it).
 - **Comparing:** Ctrl+Shift+D compares the folders in two panes and marks what differs.
 - **Windows menu:** Shift+right-click an item for the Windows right-click menu. **More → Settings** can make it the default.
@@ -34,7 +37,7 @@ A project is only a way of looking at folders. Creating or removing one never ch
 
 ## 4. Updates
 
-The app checks for a new version once a day and puts a dot on the **Check for updates** button (the down arrow at the right of the top row) when there is one. Click it to see the new version; you start the download and the installation yourself. Installation waits until file operations have ended and projects are saved, and an update is installed only after its signature is verified. If your network blocks GitHub, the check fails; download the new installer from the releases page and install it over the old version. Projects and settings are kept.
+The app checks for a new version once a day and puts a dot on the **Check for updates** button (the down arrow at the right of the top row) when there is one. Click it at any time to check at once and see the new version; you start the download and the installation yourself. Installation waits until file operations have ended and projects are saved, and an update is installed only after its signature is verified. If your network blocks GitHub, the check fails; download the new installer from the releases page and install it over the old version. Projects and settings are kept.
 
 ## 5. Known limitations
 
@@ -44,6 +47,7 @@ The app checks for a new version once a day and puts a dot on the **Check for up
 - Development and testing happen mainly on Windows 10. Windows 11, a physical Korean IME, multi-monitor DPI and real drag-and-drop with File Explorer have not finished validation.
 - Browsing very large folders back and forth for a long time can take memory past the 250 MiB target.
 - Windows 11 snap layouts on the maximize button are not available.
+- Once you have shown the folder tree in a project or used **New file**, 2.0.2 and older cannot read that project's working state or the operation log.
 
 ## 6. When something goes wrong
 

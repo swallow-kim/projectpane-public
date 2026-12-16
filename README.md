@@ -4,7 +4,7 @@
 
 A lightweight multi-pane, multi-tab file explorer for Windows, organised by project. Give each project a root folder and ProjectPane remembers its panes, tabs and folders, so switching between pieces of work takes one click instead of a dozen Explorer windows.
 
-![ProjectPane 2.0 with three panes and a violet project](docs/images/main-light.png)
+![ProjectPane 2.1 with the folder tree and three panes of a violet project](docs/images/main-light.png)
 
 The current version is **2.1.0**. New here? Start with [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)): install, first project, known limitations and how to report a problem. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
 
@@ -12,14 +12,18 @@ The current version is **2.1.0**. New here? Start with [Getting started](docs/ge
 
 - **Projects, not windows.** Each project has a root folder, its own tabs and layout, and an optional saved preset. Switch projects with the tabs at the top; the window title names the open project.
 - **Up to four panes.** One, two, three (a tall pane on the left or right) or four panes, each with up to 32 folder tabs. Pick a layout from the pictures in the top bar.
+- **A folder tree when you want one.** Ctrl+Shift+E shows a tree beside the panes that follows the active pane. It is off until you turn it on, for each project separately, and reads only the folders you open.
 - **Find files without an index.** Ctrl+Shift+F searches file and folder names under the project root as you type. Nothing runs in the background and nothing is indexed.
 - **Compare two folders.** Ctrl+Shift+D marks what differs between two panes (only here, newer, size differs, kind differs) and selects the differences for copying.
-- **Careful file operations.** Copy, cut and paste work with File Explorer's clipboard; conflicts offer skip or copy under another name and nothing is overwritten. Moves and deletions ask first, long copies and deletes run as jobs you can follow and cancel, and results are recorded.
+- **Careful file operations.** Copy, cut and paste work with File Explorer's clipboard; conflicts offer skip or copy under another name and nothing is overwritten. **New file** makes an empty file with any name and extension. Moves and deletions ask first, long copies and deletes run as jobs you can follow and cancel, and results are recorded.
+- **Terminals and tools one right-click away.** Right-click the empty space of a pane to open the folder in File Explorer, Windows PowerShell or PowerShell 7 (where it is installed), or with the commands Windows has registered, such as Open Git Bash here.
 - **Windows integration.** Windows file-type icons, the Windows right-click menu (Shift+right-click), Open with, Properties, Show in Explorer, dropping files in from Explorer (as a copy), ZIP compression and extraction, and handoff to 7-Zip, WinRAR or Bandizip.
 - **Fits your desktop.** Light, dark or system theme, Windows high-contrast support, a colour per project, and Korean or English.
 - **Updates itself, with your say.** It checks once a day; downloading and installing are separate choices you make, and installation waits until file operations have ended and projects are saved.
 
 ![Dark theme](docs/images/main-dark.png)
+
+![Right-click menu of a pane's empty space, with Windows PowerShell and PowerShell 7](docs/images/empty-space-menu.png)
 
 ![Comparing two panes: badges mark entries that differ](docs/images/compare.png)
 
@@ -30,6 +34,8 @@ Download the latest Windows x64 installer and its SHA256 checksum from [GitHub R
 The installer is not Authenticode-signed, so Windows SmartScreen may warn on first run; update packages are verified with the updater signature. Installing over an older version keeps your projects, settings and job records.
 
 **Upgrading from 1.x:** 2.0.0 saves projects in a new format that 1.x cannot read, so you cannot go back to 1.x afterwards. Copy `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` before upgrading if you want a way back. Details are in the [2.0.0 upgrade notes](CHANGELOG.md#200--2026-12-11).
+
+**Going back from 2.1.0:** 2.0.2 and older cannot read the saved working state of a project whose folder tree was shown, or the operation log after **New file** was used. Your files are not affected. Details are in the [2.1.0 upgrade notes](CHANGELOG.md#210--2026-12-16).
 
 Version 1.2.1 and earlier have no updater: install a newer version manually once. See [update behavior and failure recovery](docs/updater.md) and [installation and distribution](docs/distribution.md).
 
@@ -99,7 +105,7 @@ This [public source repository](https://github.com/swallow-kim/projectpane-publi
 - [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)), [user and recovery guide](docs/user-guide.md) (Korean), [changelog](CHANGELOG.md)
 - [Update behavior](docs/updater.md), [installation and distribution](docs/distribution.md), [validation scope](docs/validation.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
-- Release validation records: [1.11.0](docs/release-1.11.0-validation.md), [1.10.0](docs/release-1.10.0-validation.md), [1.9.0](docs/release-1.9.0-validation.md) and earlier in `docs/`
+- Release validation records: [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) and earlier in `docs/`
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
 - [Dependency inventory](docs/dependency-licenses-2.1.0.md), [full third-party notices](docs/third-party-license-texts.md)
 

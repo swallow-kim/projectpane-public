@@ -4,7 +4,7 @@
 
 프로젝트 단위로 정리하는 Windows용 경량 멀티패널·멀티탭 파일 탐색기입니다. 프로젝트마다 루트 폴더를 정해 두면 패널·탭·폴더 구성을 기억하므로, 탐색기 창을 여러 개 열어 두지 않고 클릭 한 번으로 작업을 오갈 수 있습니다.
 
-![패널 3개와 보라색 프로젝트가 열린 ProjectPane 2.0](docs/images/main-light.png)
+![폴더 트리와 패널 3개, 보라색 프로젝트가 열린 ProjectPane 2.1](docs/images/main-light.png)
 
 현재 버전은 **2.1.0**입니다. 처음이라면 설치, 첫 프로젝트, 알려진 제약, 문제 보고 방법을 담은 [시작하기](docs/getting-started.ko.md)([English](docs/getting-started.md))부터 보세요. 바뀐 점은 [변경 내역](CHANGELOG.md), 모든 화면 요소의 설명은 [사용·복구 안내](docs/user-guide.md)를 참고하세요.
 
@@ -12,14 +12,18 @@
 
 - **창이 아니라 프로젝트로.** 프로젝트마다 루트 폴더, 탭과 화면 배치, 필요하면 저장해 두는 프리셋이 있습니다. 상단 프로젝트 탭으로 전환하며 창 제목에 열린 프로젝트 이름이 표시됩니다.
 - **최대 4패널.** 1·2·3(긴 패널 왼쪽 또는 오른쪽)·4패널을 상단의 배치 그림 버튼으로 고르고, 패널마다 폴더 탭을 32개까지 엽니다.
+- **필요할 때만 켜는 폴더 트리.** Ctrl+Shift+E를 누르면 패널 왼쪽에 활성 패널을 따라가는 폴더 트리가 나타납니다. 기본은 꺼짐이고 프로젝트마다 따로 켜며, 펼친 폴더만 읽습니다.
 - **색인 없는 파일 찾기.** Ctrl+Shift+F로 프로젝트 루트 아래의 파일·폴더 이름을 입력하는 대로 찾습니다. 백그라운드 작업이나 색인은 없습니다.
 - **두 폴더 비교.** Ctrl+Shift+D로 두 패널의 다른 항목(한쪽에만, 더 최신, 크기 다름, 종류 다름)을 표시하고 다른 항목만 선택해 복사할 수 있습니다.
-- **신중한 파일 작업.** 복사·잘라내기·붙여넣기는 탐색기 클립보드와 함께 동작하며, 이름이 겹치면 건너뛰기나 다른 이름 복사를 고르고 덮어쓰지 않습니다. 이동·삭제는 먼저 확인하고, 오래 걸리는 복사·삭제는 진행을 보며 취소할 수 있는 작업으로 실행하고 결과를 기록합니다.
+- **신중한 파일 작업.** 복사·잘라내기·붙여넣기는 탐색기 클립보드와 함께 동작하며, 이름이 겹치면 건너뛰기나 다른 이름 복사를 고르고 덮어쓰지 않습니다. **새 파일**은 원하는 이름과 확장자로 빈 파일을 만듭니다. 이동·삭제는 먼저 확인하고, 오래 걸리는 복사·삭제는 진행을 보며 취소할 수 있는 작업으로 실행하고 결과를 기록합니다.
+- **우클릭 한 번으로 터미널과 도구.** 패널의 빈 곳을 우클릭해 현재 폴더를 탐색기, Windows PowerShell, PowerShell 7(설치된 경우)로 열거나 Git Bash 열기처럼 Windows에 등록된 명령을 실행합니다.
 - **Windows 연동.** Windows 파일 형식 아이콘, Windows 우클릭 메뉴(Shift+우클릭), 연결 프로그램, 속성, 탐색기에서 보기, 탐색기에서 끌어 온 파일 복사, ZIP 압축·해제, 7-Zip·WinRAR·반디집으로 전달.
 - **화면에 맞게.** 밝게·어둡게·시스템 테마, Windows 고대비 지원, 프로젝트별 색, 한국어·영어.
 - **업데이트는 사용자가 결정.** 하루 한 번 새 버전을 확인하고, 다운로드와 설치는 각각 사용자가 선택합니다. 설치는 파일 작업이 끝나고 프로젝트가 저장된 뒤에만 시작합니다.
 
 ![어두운 테마](docs/images/main-dark.png)
+
+![패널 빈 곳의 우클릭 메뉴: Windows PowerShell과 PowerShell 7](docs/images/empty-space-menu.png)
 
 ![두 패널 비교: 다른 항목에 표시가 붙습니다](docs/images/compare.png)
 
@@ -30,6 +34,8 @@
 설치 파일에는 Authenticode 서명이 없어 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다. 업데이트 패키지는 updater 서명으로 검증합니다. 이전 버전 위에 설치해도 프로젝트·설정·작업 기록은 유지됩니다.
 
 **1.x에서 올리는 경우:** 2.0.0은 프로젝트를 1.x가 읽을 수 없는 새 형식으로 저장하므로 이후 1.x로 되돌릴 수 없습니다. 되돌릴 여지를 남기려면 올리기 전에 `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` 폴더를 복사해 두세요. 자세한 내용은 [2.0.0 업그레이드 안내](CHANGELOG.md#200--2026-12-11)에 있습니다.
+
+**2.1.0에서 이전 버전으로 되돌리는 경우:** 폴더 트리를 표시한 적이 있는 프로젝트의 작업 상태와, **새 파일**을 쓴 뒤의 작업 기록은 2.0.2 이하에서 읽을 수 없습니다. 실제 파일에는 영향이 없습니다. 자세한 내용은 [2.1.0 업그레이드 안내](CHANGELOG.md#210--2026-12-16)에 있습니다.
 
 1.2.1 이하에는 updater가 없으므로 새 버전을 한 번 수동으로 설치해야 합니다. [업데이트 동작·실패 복구](docs/updater.md)와 [설치·배포](docs/distribution.md)를 참고하세요.
 
@@ -99,7 +105,7 @@ Windows 산출 경로는 `src-tauri/target/release/bundle/nsis/`입니다. 빌�
 - [시작하기](docs/getting-started.ko.md)([English](docs/getting-started.md)), [사용·복구 안내](docs/user-guide.md), [변경 내역](CHANGELOG.md)
 - [업데이트 동작](docs/updater.md), [설치·배포](docs/distribution.md), [검증 범위](docs/validation.md)
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
-- 배포 검증 기록: [1.11.0](docs/release-1.11.0-validation.md), [1.10.0](docs/release-1.10.0-validation.md), [1.9.0](docs/release-1.9.0-validation.md) 및 `docs/`의 이전 기록
+- 배포 검증 기록: [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) 및 `docs/`의 이전 기록
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
 - [의존성 목록](docs/dependency-licenses-2.1.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
