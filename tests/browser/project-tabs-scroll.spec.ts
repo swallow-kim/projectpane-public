@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
+import { projectAction, projectDialog } from './v2-ui-fixture';
 
 // Project tabs that do not fit: a thin bar over the strip's bottom edge shows
 // the position, its thumb can be dragged, and a plain mouse wheel scrolls.
@@ -72,4 +73,19 @@ test('the bar comes and goes with the window width', async ({ page }) => {
   await expect(bar(page)).toBeVisible();
   await page.setViewportSize({ width: 1920, height: 900 });
   await expect(bar(page)).toBeHidden();
+});
+
+test('a project created while the tabs do not fit is scrolled into view', async ({ page }) => {
+  await open(page, 14);
+  await projectAction(page, '새 프로젝트');
+  const dialog = projectDialog(page, '새 프로젝트');
+  await dialog.getByRole('textbox', { name: '프로젝트 이름' }).fill('Created');
+  await dialog.getByRole('textbox', { name: '루트 경로' }).fill('C:\\Created');
+  await dialog.getByRole('button', { name: '만들기', exact: true }).click();
+  const created = page.locator('.project-tabs [role=tab][aria-selected=true]');
+  await expect(created).toContainText('Created');
+  await expect.poll(async () => {
+    const tab = (await created.boundingBox())!, area = (await strip(page).boundingBox())!;
+    return tab.x >= area.x - 1 && tab.x + tab.width <= area.x + area.width + 1;
+  }).toBe(true);
 });

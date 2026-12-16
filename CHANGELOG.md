@@ -10,6 +10,10 @@
 
 - The down-arrow button of the top row is now **Check for updates** (업데이트 확인): it opens the update dialog and checks at once, and carries a dot when a new version is available. The job lists it used to open are in the More menu as **Jobs** (작업 기록); the More button and that item carry a dot while a job is running or needs review.
 
+### Fixed
+
+- The tab of a project created while the project tabs do not all fit is scrolled into view; before, it was added out of sight.
+
 ## 2.0.2 — 2026-12-12
 
 ### New

@@ -59,7 +59,8 @@ export function ProjectTabs({ onAction, ...props }: ProjectToolbarProps & { read
   useEffect(() => {
     setFocusedId(props.selectedId);
     tabs.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [props.selectedId]);
+    // A new project is selected before the list holds it: run again once its tab is drawn.
+  }, [props.selectedId, selected?.id]);
   useEffect(() => {
     if (!pending || props.saving) return;
     setPending(null);
