@@ -17,4 +17,9 @@ describe('project relative navigation', () => {
     expect(() => resolveNavigationPath(input, 'C:\\Project')).toThrow();
   });
   it('does not change navigation without a selected project', () => expect(resolveNavigationPath('relative')).toBe('relative'));
+  it('takes only full paths in a project rooted at This PC', () => {
+    expect(resolveNavigationPath('D:\\Work', undefined, true)).toBe('D:\\Work');
+    expect(resolveNavigationPath('\\\\nas\\share', undefined, true)).toBe('\\\\nas\\share');
+    for (const input of ['relative', 'C:', '\\Users']) expect(() => resolveNavigationPath(input, undefined, true)).toThrow();
+  });
 });

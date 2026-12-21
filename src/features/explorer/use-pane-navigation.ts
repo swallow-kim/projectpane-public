@@ -23,7 +23,7 @@ export type KeptDropReason = 'changed' | 'unsettled';
 /** What the list knows about the entry it asks to open, and how Windows should open a file. */
 export type ActivateOptions = { readonly name?: string; readonly kind?: Entry['kind']; readonly verb?: LaunchVerb };
 
-export function usePaneNavigation(pane: number, initialPath: string | undefined, visible: boolean, restored?: PaneState, projectRoot?: string) {
+export function usePaneNavigation(pane: number, initialPath: string | undefined, visible: boolean, restored?: PaneState, projectRoot?: string, homeRoot = false) {
   const [state, setState] = useState(() => restored ?? createPane(initialPath));
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
@@ -126,7 +126,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     // Every outcome replaces older launch alerts so two alerts never stack.
     setLaunchError(null);
     setKeptDropped(null);
-    try { nextPath = resolveNavigationPath(nextPath, projectRoot); }
+    try { nextPath = resolveNavigationPath(nextPath, projectRoot, homeRoot); }
     catch { setActionError('invalid_path'); return false; }
     setActionError(null);
     if (nextPath === path) { flushScroll(); listing.refresh(path, id, view.current); return false; }

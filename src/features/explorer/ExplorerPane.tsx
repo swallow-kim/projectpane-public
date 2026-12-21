@@ -93,7 +93,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   readonly activate: () => void;
 }) {
   useLanguage();
-  const nav = usePaneNavigation(pane, initialPath, visible, restored, projectRoot);
+  const nav = usePaneNavigation(pane, initialPath, visible, restored, projectRoot, homeRoot);
   useEffect(() => { onWorkspaceChange?.(); }, [nav.state, onWorkspaceChange]);
   const { tab, location, listing } = nav;
   // The tab shows "This PC": drives and other places, not a folder.

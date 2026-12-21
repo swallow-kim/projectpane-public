@@ -19,8 +19,15 @@ export type PlaceDetails = NonNullable<z.infer<typeof detailsSchema>>;
 export type PlaceGroup = 'drives' | 'network' | 'wsl';
 
 /** Drives, the network locations added in File Explorer and WSL distributions. Nothing is opened to list them. */
-export async function listPlaces(call: typeof invoke = invoke): Promise<readonly Place[]> {
-  return z.array(placeSchema).max(256).parse(await call('list_places'));
+let listing: Promise<readonly Place[]> | null = null;
+export function listPlaces(call: typeof invoke = invoke): Promise<readonly Place[]> {
+  const read = () => call('list_places').then(value => z.array(placeSchema).max(256).parse(value));
+  if (call !== invoke) return read();
+  // Panes that ask together share one read.
+  if (listing) return listing;
+  const asked = listing = read(), done = () => { if (listing === asked) listing = null; };
+  asked.then(done, done);
+  return asked;
 }
 /** The volume name and space of a drive; null when the drive gives none in time. */
 const asking = new Map<string, Promise<PlaceDetails | null>>();

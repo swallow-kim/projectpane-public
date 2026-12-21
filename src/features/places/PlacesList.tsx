@@ -41,7 +41,8 @@ export function PlacesList({ pane, visible, position, onPosition, open, onBack, 
       if (token !== run.current) return;
       setPlaces(found); setFailed(false);
       for (const place of found.filter(isDrive)) void placeDetails(place.path).then(value => {
-        if (token === run.current) setDetails(current => new Map(current).set(place.path, value));
+        // A drive that gives nothing this time keeps the name and space it gave before.
+        if (token === run.current && value) setDetails(current => new Map(current).set(place.path, value));
       }, () => { /* The drive is listed without its name and space. */ });
     }, () => { if (token === run.current) setFailed(true); });
   };

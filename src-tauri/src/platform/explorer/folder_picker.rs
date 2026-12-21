@@ -148,8 +148,14 @@ fn show(request: &PickRequest) -> windows::core::Result<Option<String>> {
         if !request.title.is_empty() {
             dialog.SetTitle(&HSTRING::from(request.title.as_str()))?;
         }
-        if let Some(start) = &request.start {
-            // A start folder that is gone or unreachable leaves the dialog's own default.
+        // A network path is not looked up before the dialog shows: a server that
+        // does not answer would hold the dialog back.
+        if let Some(start) = request
+            .start
+            .as_ref()
+            .filter(|start| !start.starts_with("\\\\"))
+        {
+            // A start folder that is gone leaves the dialog's own default.
             let item: windows::core::Result<IShellItem> =
                 SHCreateItemFromParsingName(&HSTRING::from(start.as_str()), None);
             if let Ok(item) = item {

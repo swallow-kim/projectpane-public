@@ -127,6 +127,10 @@ test('a project can take This PC as its root, and the project file still names a
   await expect(home(page)).toBeVisible();
   await expect(pane1(page).locator('.address-path')).toHaveText('모든 드라이브');
   // The project tab names This PC, not the drive kept in the file.
+  // Only a full path is taken in the address box: anything else could not be saved with the project.
+  await address(page).fill('Users'); await address(page).press('Enter');
+  await expect(pane1(page).getByRole('alert')).toBeVisible();
+  await expect(home(page)).toBeVisible();
   await expect(page.locator('[role="tab"][data-project-id="created-2"]')).toHaveAttribute('title', /내 PC$/);
   // A drive is shown from the project's name; the name goes back to This PC.
   await place(page, /\(D:\)/).dblclick();

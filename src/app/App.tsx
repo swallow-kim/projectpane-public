@@ -470,7 +470,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
     {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} version={versionText} />}
     {showHelp && <HelpDialog close={() => setShowHelp(false)} />}
-    {palette && <QuickPalette items={palette.items} mode={palette.mode} findRoot={projectsShown && projects.rootPath ? uiRoot ?? volumeRoot(panes.current[shownActive]?.folder?.() ?? '') : null} dismiss={() => setPalette(null)} run={runPalette} />}
+    {palette && <QuickPalette items={palette.items} mode={palette.mode} findRoot={projectsShown && projects.rootPath ? uiRoot ?? volumeRoot(panes.current[shownActive]?.folder?.() ?? '') ?? projects.rootPath : null} dismiss={() => setPalette(null)} run={runPalette} />}
     {projectsShown && projectAction && <ProjectActionDialog key={`${projectAction}-${project?.id ?? ''}`} {...projects.toolbar} action={projectAction} close={() => setProjectAction(null)} />}
     {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} readOnly={Boolean(projects.toolbar.readOnly)} onPreparing={setUpdatePreparing}
       open={showUpdate} close={closeUpdate} onSummary={setUpdate} />}

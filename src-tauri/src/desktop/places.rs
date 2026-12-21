@@ -10,6 +10,8 @@ use tauri::WebviewWindow;
 /// How long a drive may take to give its name and space. A drive that takes
 /// longer is listed without them.
 const DETAILS_LIMIT: Duration = Duration::from_secs(3);
+/// How long the whole list may take.
+const LIST_LIMIT: Duration = Duration::from_secs(5);
 
 // Drives being asked now. A dead network drive can hold its thread for a long
 // time; while it does, the same drive is not asked again, so threads cannot pile up.
@@ -26,9 +28,19 @@ fn main_only(window: &WebviewWindow) -> Result<(), Fault> {
 #[tauri::command]
 pub async fn list_places(window: WebviewWindow) -> Result<Vec<Place>, Fault> {
     main_only(&window)?;
-    tauri::async_runtime::spawn_blocking(list)
-        .await
-        .map_err(|_| Fault::new(FaultCode::IoError))
+    // The drives come from Windows at once. The network locations are read from
+    // the user's profile, which can itself sit on a server that does not answer.
+    tauri::async_runtime::spawn_blocking(|| {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(list());
+        });
+        receive.recv_timeout(LIST_LIMIT)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| Fault::new(FaultCode::IoError))
 }
 
 /// `None` when the path is not a drive root, the drive does not answer in
