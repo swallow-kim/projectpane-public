@@ -100,11 +100,11 @@ export function PlacesList({ pane, visible, position, onPosition, open, onBack, 
             const info = details.get(place.path), title = placeTitle(place, info);
             const where = place.target ?? (isDrive(place) ? '' : place.path);
             return <div key={place.path} role="option" id={`place-${pane}-${index}`} className="place-row" aria-selected={index === focusedIndex} data-focused={index === focusedIndex}
-              data-place={place.path} title={where ? `${title} · ${where}` : title}
+              data-place={place.path} data-wide={!isDrive(place) || undefined} title={where ? `${title} · ${where}` : title}
               onClick={() => { list.current?.focus({ preventScroll: true }); focus(index); }} onDoubleClick={() => open(place.path)}>
               <span className="file-name"><PlaceIcon kind={place.kind} /><span className="file-name__text">{title}</span></span>
               <span className="kind">{where ? `${kindLabel(place.kind)} · ${where}` : kindLabel(place.kind)}</span>
-              <span className="size">{spaceText(info)}</span>
+              {isDrive(place) && <span className="size">{spaceText(info)}</span>}
             </div>;
           })}
         </div>;

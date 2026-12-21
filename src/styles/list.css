@@ -90,6 +90,7 @@
 .places-group { padding: var(--space-4) var(--space-4) var(--space-1); font-size: var(--fs-2); font-weight: 600; color: var(--text-2); }
 .place-row { display: grid; gap: var(--space-4); align-items: center; height: 26px; margin-right: 12px; padding: 0 var(--space-4); overflow: hidden; border-radius: 3px; user-select: none; }
 .place-row .file-name { display: flex; align-items: center; }
+.place-row[data-wide] .kind { grid-column: 2 / -1; }
 .place-row .entry-icon { color: var(--text-2); }
 .place-row:hover { background: var(--hover); }
 .place-row[aria-selected=true] { background: var(--sel-idle); }
