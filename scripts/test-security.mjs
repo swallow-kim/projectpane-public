@@ -8,6 +8,7 @@ const p2Commands = [
   'list_archive_tools', 'launch_archive_tool', 'startup_config', 'start_listing', 'read_listing', 'cancel_listing',
   'set_listing_view', 'sync_listing', 'locate_entry', 'find_entry', 'activate_entry', 'release_info', 'set_window_project', 'set_window_theme', 'show_window_menu', 'start_name_search', 'read_name_search', 'cancel_name_search', 'read_tree_folder', 'cancel_tree_read', 'close_tree', 'export_to_explorer', 'import_from_explorer', 'mark_cut_clipboard', 'clipboard_sequence', 'clipboard_state',
   'list_static_verbs', 'run_static_verb', 'show_folder_menu', 'open_folder_in', 'powershell7_installed', 'warm_shell_menu', 'prepare_shell_menu', 'file_icons',
+  'pick_folder', 'list_places', 'place_details',
 ];
 const projectCommands = [
   'list_favorites', 'save_favorites',
@@ -179,7 +180,7 @@ test('registered IPC commands match the explicit listing, project and operation 
   const desktop = readFileSync(new URL('../src-tauri/src/desktop/mod.rs', import.meta.url), 'utf8');
   const handler = desktop.match(/tauri::generate_handler!\[([\s\S]*?)\]/);
   assert.ok(handler);
-  const registered = [...handler[1].matchAll(/(?:commands|projects|project_roots|operations|operation_close|copy_jobs|watch|explorer|archive_tools|updates|diagnostics)::([a-z0-9_]+)/g)]
+  const registered = [...handler[1].matchAll(/(?:commands|projects|project_roots|operations|operation_close|copy_jobs|watch|explorer|places|archive_tools|updates|diagnostics)::([a-z0-9_]+)/g)]
     .map((match) => match[1]).sort();
   assert.deepEqual(registered, appCommands);
   const projects = readFileSync(new URL('../src-tauri/src/desktop/projects.rs', import.meta.url), 'utf8');
