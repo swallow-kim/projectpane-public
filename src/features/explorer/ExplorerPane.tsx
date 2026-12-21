@@ -182,6 +182,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     fulfilledListFocus.current = listFocusRequest;
     focusList();
   }, [visible, listFocusRequest, tab.id, location.path]);
+  // Each folder, tab and project draws a new list. When the list that is replaced held the keyboard
+  // focus, the new one takes it, so arrow keys, Enter and Backspace keep working without a click.
+  const listLeftFocused = useRef(false);
+  useLayoutEffect(() => {
+    if (!listLeftFocused.current) return;
+    listLeftFocused.current = false;
+    if (visible && (!document.activeElement || document.activeElement === document.body)) focusList();
+  }, [visible, nav.generation, tab.id, location.path]);
   // Changes the shown folder's selection, focus and scroll place; a change made for a folder or tab already left is dropped.
   const changePosition = (change: PositionUpdate) => nav.setState(state => {
     if (!visible || state.activeId !== tab.id) return state;
@@ -511,6 +519,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
         canDrop={() => filesReady && !composition.current && (transfer?.canDrop() ?? false)} endDrag={() => transfer?.endDrag()}
         drop={(token, mode) => { if (filesReady && !composition.current) transfer?.drop(token, mode, location.path); }}
         compareMarks={compare?.marks}
+        onLeaveFocused={() => { listLeftFocused.current = true; }}
         position={location.position} onPosition={changePosition} onActivate={nav.activate} />
       {notices.length > 0 && <div className="pane-notices">{notices.map((notice, index) => <Fragment key={index}>{notice}</Fragment>)}</div>}
       </div>

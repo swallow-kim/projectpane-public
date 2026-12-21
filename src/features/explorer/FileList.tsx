@@ -39,7 +39,7 @@ export type MenuWait = { readonly label: string; readonly name?: string };
 
 const NO_MODIFIERS = { ctrlKey: false, shiftKey: false, metaKey: false } as const;
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, view, sort, toggleFoldersFirst, compareMarks }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, onLeaveFocused, view, sort, toggleFoldersFirst, compareMarks }: {
   /** With "compare two panes" on: this folder's entries that differ from the other pane's, by entry id. */
   readonly compareMarks?: CompareMarks;
   // The folder and tab shown here. Until the pane's listing is for both, it is
@@ -50,6 +50,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   /** Reports a kept item that was not run; `null` clears that report when an item runs. */
   readonly onMenuDropped?: (reason: KeptDropReason | null) => void;
   readonly onMenuOpenChange?: (open: boolean) => void;
+  /** This list is being replaced (another folder, tab or project) while it holds the keyboard focus. */
+  readonly onLeaveFocused?: () => void;
   readonly typeFilter?: (key: string) => boolean;
   /** The tab's sort and filter, shown on the column titles. */
   readonly view: TabView;
@@ -93,6 +95,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const menuOpen = menu !== null && menuReady;
   useEffect(() => { onMenuOpenChange?.(menuOpen); }, [menuOpen]);
   useEffect(() => () => onMenuOpenChange?.(false), []);
+  // A layout cleanup runs while the list is still in the page, so it can still tell that it has the focus.
+  const leaveFocused = useRef(onLeaveFocused); leaveFocused.current = onLeaveFocused;
+  useLayoutEffect(() => () => { if (scroller.current && document.activeElement === scroller.current) leaveFocused.current?.(); }, []);
   // With the Windows menu as the default, a plain right-click on a row asks
   // Windows first and Shift+right-click opens this app's menu.
   const contextMenu = usePreference('contextMenu');

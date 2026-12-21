@@ -377,3 +377,34 @@ test('the back button menu jumps to an older folder', async ({ page }) => {
   await expect(row(page, 'Alpha-000')).toBeVisible();
   await expect(forward(page)).toBeEnabled();
 });
+
+test('the list keeps the keyboard through folder moves without another click', async ({ page }) => {
+  await folderFixture(page);
+  await row(page, 'Alpha-000').click();
+  await page.keyboard.press('Enter');
+  await expect(address(page)).toHaveValue('C:\\Alpha\\Alpha-000');
+  await expect(row(page, 'Alpha-000-000')).toBeVisible();
+  await expect(list(page)).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(address(page)).toHaveValue('C:\\Alpha\\Alpha-000\\Alpha-000-001');
+  await expect(row(page, 'Alpha-000-001-000')).toBeVisible();
+  await expect(list(page)).toBeFocused();
+  await page.keyboard.press('Backspace');
+  await expect(address(page)).toHaveValue('C:\\Alpha\\Alpha-000');
+  await expect(list(page)).toBeFocused();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(address(page)).toHaveValue('C:\\Alpha');
+  await expect(list(page)).toBeFocused();
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(address(page)).toHaveValue('C:\\Alpha\\Alpha-000');
+  await expect(list(page)).toBeFocused();
+});
+
+test('a folder opened from the address bar leaves the keyboard in the address bar', async ({ page }) => {
+  await folderFixture(page);
+  await address(page).fill('C:\\Alpha\\docs');
+  await address(page).press('Enter');
+  await expect(row(page, 'docs-000')).toBeVisible();
+  await expect(address(page)).toBeFocused();
+});
