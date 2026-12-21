@@ -107,7 +107,7 @@ This [public source repository](https://github.com/swallow-kim/projectpane-publi
 - [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)), [user and recovery guide](docs/user-guide.md) (Korean), [changelog](CHANGELOG.md)
 - [Update behavior](docs/updater.md), [installation and distribution](docs/distribution.md), [validation scope](docs/validation.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
-- Release validation records: [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) and earlier in `docs/`
+- Release validation records: [2.2.0](docs/release-2.2.0-validation.md), [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) and earlier in `docs/`
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
 - [Dependency inventory](docs/dependency-licenses-2.2.0.md), [full third-party notices](docs/third-party-license-texts.md)
 

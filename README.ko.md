@@ -107,7 +107,7 @@ Windows 산출 경로는 `src-tauri/target/release/bundle/nsis/`입니다. 빌�
 - [시작하기](docs/getting-started.ko.md)([English](docs/getting-started.md)), [사용·복구 안내](docs/user-guide.md), [변경 내역](CHANGELOG.md)
 - [업데이트 동작](docs/updater.md), [설치·배포](docs/distribution.md), [검증 범위](docs/validation.md)
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
-- 배포 검증 기록: [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) 및 `docs/`의 이전 기록
+- 배포 검증 기록: [2.2.0](docs/release-2.2.0-validation.md), [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) 및 `docs/`의 이전 기록
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
 - [의존성 목록](docs/dependency-licenses-2.2.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
