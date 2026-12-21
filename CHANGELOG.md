@@ -1,5 +1,27 @@
 # 변경 내역
 
+## 2.2.0 — 2026-12-21
+
+### New
+
+- **내 PC** (This PC), the place above every drive. **Up one level** (Alt+↑) from the root of a drive or share shows it, and a tab without a folder shows it too. It lists the drives, the network drives Windows reconnects at sign-in (also while they are not connected), the network locations added in File Explorer with "Add a network location", and the installed WSL distributions. Arrow keys and Enter, or a double click, open a place; F5 reads the list again. Nothing here can be copied, moved or deleted.
+- The list appears at once: it is read from what Windows has registered, without opening a drive, contacting a server or starting WSL. The volume name and free space of each drive arrive separately, and a drive that does not answer within three seconds is listed without them.
+- A project can take **내 PC** as its root: tick **내 PC를 루트로 사용** (Use This PC as the root) when creating or editing a project. New tabs of such a project start at This PC, addresses are drawn from the project's name followed by the drive, and the folder tree and **Find files** work on the drive of the active pane.
+- **찾아보기…** (Browse) beside the root path of a new or edited project and beside the folder path of a favorite opens the Windows folder dialog and fills the path. Nothing is saved until the dialog's own button is pressed. The Windows dialog runs in the helper process.
+
+### Changed
+
+- **설치 후 다시 시작** (Install and restart) in the update dialog no longer needs a saved project. Without one the dialog says that the open tabs will not be restored after the installation. In a project that is read-only (recovery mode) the button stays off, and the dialog now says why.
+- An empty tab is called **내 PC** instead of **실제 폴더** (Folder) and shows the list of places instead of an empty pane.
+
+### Fixed
+
+- The file list keeps the keyboard after moving to another folder. Before, opening a folder with Enter or going up or back with Backspace, Alt+↑ or Alt+← could leave no pane with the keyboard, so the next arrow key did nothing until the list was clicked again.
+
+### Upgrade notes
+
+- Project files are unchanged, so 2.0.x and 2.1.x read everything 2.2.0 saves. Whether a project is rooted at This PC is kept in the app's own view settings; an older version shows such a project rooted at the drive its file names (the first fixed drive, usually `C:\`), and shows a This PC tab as an empty tab.
+
 ## 2.1.1 — 2026-12-16
 
 ### Changed

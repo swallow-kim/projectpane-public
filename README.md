@@ -10,7 +10,7 @@ The current version is **2.1.1**. New here? Start with [Getting started](docs/ge
 
 ## Why ProjectPane
 
-- **Projects, not windows.** Each project has a root folder, its own tabs and layout, and an optional saved preset. Switch projects with the tabs at the top; the window title names the open project.
+- **Projects, not windows.** Each project has a root folder, its own tabs and layout, and an optional saved preset. A project that spans several drives can take **This PC** as its root: the list of drives, network locations and WSL distributions, also reached with Alt+↑ from the top of any drive. Switch projects with the tabs at the top; the window title names the open project.
 - **Up to four panes.** One, two, three (a tall pane on the left or right) or four panes, each with up to 32 folder tabs. Pick a layout from the pictures in the top bar.
 - **A folder tree when you want one.** Ctrl+Shift+E shows a tree beside the panes that follows the active pane. It is off until you turn it on, for each project separately, and reads only the folders you open.
 - **Find files without an index.** Ctrl+Shift+F searches file and folder names under the project root as you type. Nothing runs in the background and nothing is indexed.
@@ -19,7 +19,7 @@ The current version is **2.1.1**. New here? Start with [Getting started](docs/ge
 - **Terminals and tools one right-click away.** Right-click the empty space of a pane to open the folder in File Explorer, Windows PowerShell or PowerShell 7 (where it is installed), or with the commands Windows has registered, such as Open Git Bash here.
 - **Windows integration.** Windows file-type icons, the Windows right-click menu (Shift+right-click), Open with, Properties, Show in Explorer, dropping files in from Explorer (as a copy), ZIP compression and extraction, and handoff to 7-Zip, WinRAR or Bandizip.
 - **Fits your desktop.** Light, dark or system theme, Windows high-contrast support, a colour per project, and Korean or English.
-- **Updates itself, with your say.** It checks once a day; downloading and installing are separate choices you make, and installation waits until file operations have ended and projects are saved.
+- **Updates itself, with your say.** It checks once a day; downloading and installing are separate choices you make, and installation waits until file operations have ended and the open project is saved.
 
 ![Dark theme](docs/images/main-dark.png)
 
@@ -35,7 +35,7 @@ The installer is not Authenticode-signed, so Windows SmartScreen may warn on fir
 
 **Upgrading from 1.x:** 2.0.0 saves projects in a new format that 1.x cannot read, so you cannot go back to 1.x afterwards. Copy `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` before upgrading if you want a way back. Details are in the [2.0.0 upgrade notes](CHANGELOG.md#200--2026-12-11).
 
-**Going back to 2.0.x:** projects saved by 2.1.1 can be read by 2.0.x. Only 2.1.0 wrote a working state and an operation log that 2.0.x cannot read, once the folder tree or **New file** had been used; 2.1.1 puts the log right when it starts and a project when you open it. Details are in the [2.1.1 upgrade notes](CHANGELOG.md#211--2026-12-16).
+**Going back to 2.1.x or 2.0.x:** projects saved by 2.2.0 and 2.1.1 can be read by 2.1.x and 2.0.x. A project rooted at This PC opens there rooted at the drive its file names, usually `C:\`. Only 2.1.0 wrote a working state and an operation log that 2.0.x cannot read, once the folder tree or **New file** had been used; 2.1.1 puts the log right when it starts and a project when you open it. Details are in the [2.1.1 upgrade notes](CHANGELOG.md#211--2026-12-16).
 
 Version 1.2.1 and earlier have no updater: install a newer version manually once. See [update behavior and failure recovery](docs/updater.md) and [installation and distribution](docs/distribution.md).
 
