@@ -23,8 +23,17 @@ export async function listPlaces(call: typeof invoke = invoke): Promise<readonly
   return z.array(placeSchema).max(256).parse(await call('list_places'));
 }
 /** The volume name and space of a drive; null when the drive gives none in time. */
-export async function placeDetails(path: string, call: typeof invoke = invoke): Promise<PlaceDetails | null> {
-  return detailsSchema.parse(await call('place_details', { path }));
+const asking = new Map<string, Promise<PlaceDetails | null>>();
+/** Every pane showing "This PC" asks at once; they share one question per drive. */
+export function placeDetails(path: string, call: typeof invoke = invoke): Promise<PlaceDetails | null> {
+  const key = path.toLowerCase(), pending = call === invoke ? asking.get(key) : undefined;
+  if (pending) return pending;
+  const asked = call('place_details', { path }).then(value => detailsSchema.parse(value));
+  if (call !== invoke) return asked;
+  const done = () => { if (asking.get(key) === asked) asking.delete(key); };
+  asking.set(key, asked);
+  asked.then(done, done);
+  return asked;
 }
 
 export const isDrive = (place: Place) => /^[a-z]:\\$/i.test(place.path);

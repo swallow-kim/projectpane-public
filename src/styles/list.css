@@ -83,7 +83,7 @@
 
 /* "This PC": drives, network locations and WSL distributions, in three columns. */
 .places { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.places-heading, .place-row { grid-template-columns: minmax(140px, 2fr) minmax(90px, 2fr) minmax(110px, 1fr); min-width: 0; }
+.places-heading, .place-row { grid-template-columns: minmax(130px, 2fr) minmax(70px, 1.4fr) minmax(176px, 1.2fr); min-width: 0; }
 .places-heading > :last-child { text-align: end; }
 .places-list { flex: 1; min-height: 90px; padding-bottom: var(--space-4); overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; }
 .places-list:focus-visible { outline: none; }

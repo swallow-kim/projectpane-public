@@ -126,6 +126,8 @@ test('a project can take This PC as its root, and the project file still names a
   expect(Object.keys(created).some(key => /home/i.test(key))).toBe(false);
   await expect(home(page)).toBeVisible();
   await expect(pane1(page).locator('.address-path')).toHaveText('모든 드라이브');
+  // The project tab names This PC, not the drive kept in the file.
+  await expect(page.locator('[role="tab"][data-project-id="created-2"]')).toHaveAttribute('title', /내 PC$/);
   // A drive is shown from the project's name; the name goes back to This PC.
   await place(page, /\(D:\)/).dblclick();
   await expect(address(page)).toHaveValue('D:\\');

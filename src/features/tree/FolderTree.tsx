@@ -108,6 +108,9 @@ function TreeRows({ model, projectRoot, projectName, target, open, paused, takeF
   const rowId = (index: number) => `${prefix}-${index}`;
   // The keyboard row may be scrolled out of the rows that are drawn.
   const drawn = list.rows.some(row => row.index === at);
+  // At "This PC" there is no folder to follow yet.
+  if (!root) return <div ref={scroller} className="folder-tree-rows" tabIndex={0} aria-label={t("폴더 트리", "Folder tree")}>
+    <p className="tree-empty">{t("드라이브나 폴더를 열면 여기에 폴더 트리가 표시됩니다.", "Open a drive or a folder to see its folders here.")}</p></div>;
   return <div ref={scroller} className="folder-tree-rows" role="tree" tabIndex={0} aria-label={t("폴더 트리", "Folder tree")} aria-busy={model.busy}
     aria-activedescendant={drawn ? rowId(at) : undefined} onKeyDown={keyDown}>
     <div role="presentation" style={{ position: 'relative', height: list.totalSize }}>

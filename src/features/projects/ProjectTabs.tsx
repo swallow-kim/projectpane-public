@@ -92,7 +92,7 @@ export function ProjectTabs({ onAction, ...props }: ProjectToolbarProps & { read
       {props.projects.map((project, index) => { const kind = getRootKind(project.rootPath); return <button type="button" role="tab" key={project.id}
         data-project-id={project.id} aria-selected={project.id === selected?.id} aria-controls="project-workspace"
         tabIndex={project.id === focusId ? 0 : -1} title={`${project.name}
-${kindLabel(kind)} · ${project.rootPath}`} disabled={!canSelect}
+${kindLabel(kind)} · ${project.homeRoot ? t("내 PC", "This PC") : project.rootPath}`} disabled={!canSelect}
         aria-label={project.name} aria-describedby={`${id}-root-${index} ${id}-tab-help`} aria-keyshortcuts={canReorder ? 'Control+Shift+ArrowLeft Control+Shift+ArrowRight' : undefined}
         aria-haspopup="menu"
         draggable={!desktop && canReorder} data-root-kind={kind} data-project-color={project.color ?? undefined}
@@ -170,7 +170,7 @@ ${kindLabel(kind)} · ${project.rootPath}`} disabled={!canSelect}
             event.preventDefault();
             tabs.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
           }
-        }}><span className="project-dot" aria-hidden="true" /><span className="project-tab-name">{project.name}</span><span className="project-tab-kind" aria-hidden="true" hidden={kind === 'windows'}>{kindLabel(kind)}</span><span id={`${id}-root-${index}`} className="sr-only">{`${kindLabel(kind)} · ${project.rootPath}`}</span></button>; })}
+        }}><span className="project-dot" aria-hidden="true" /><span className="project-tab-name">{project.name}</span><span className="project-tab-kind" aria-hidden="true" hidden={kind === 'windows'}>{kindLabel(kind)}</span><span id={`${id}-root-${index}`} className="sr-only">{`${kindLabel(kind)} · ${project.homeRoot ? t("내 PC", "This PC") : project.rootPath}`}</span></button>; })}
     </div>
     <TabScrollbar strip={tabs} />
     </div>
