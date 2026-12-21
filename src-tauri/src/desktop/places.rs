@@ -1,7 +1,7 @@
 //! "This PC": the list of drives, network locations and WSL distributions,
 //! and the volume name and space of one drive.
-use crate::{
-    domain::fault::{Fault, FaultCode},
+use projectpane_core::{
+    domain::{Fault, FaultCode},
     platform::places::{Place, PlaceDetails, list_places as list, place_details as details},
 };
 use std::{collections::HashSet, sync::Mutex, time::Duration};
