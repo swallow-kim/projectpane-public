@@ -46,7 +46,7 @@ it('disables restoring and deleting a preset the project does not have, and says
 });
 it('renders update safety instructions and controls in English', () => {
   setLanguage('en');
-  const html = renderToStaticMarkup(createElement(UpdateControl, { ready: false, persisted: false, onPreparing: noop, open: true, close: noop }));
+  const html = renderToStaticMarkup(createElement(UpdateControl, { ready: false, persisted: false, readOnly: false, onPreparing: noop, open: true, close: noop }));
   expect(html).toContain('ProjectPane updates');
   expect(html).toContain('Installation not confirmed');
   expect(html).toContain('In-app installation is unavailable for ZIP');

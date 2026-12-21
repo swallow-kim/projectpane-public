@@ -2,8 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
 import { updateButton } from './v2-ui-fixture';
 
-async function updates(page: Page, installed = true, ephemeral = false, failed = false, slow = false) {
-  await installProjects(page, ephemeral);
+async function updates(page: Page, installed = true, ephemeral = false, failed = false, slow = false, readOnly = false) {
+  await installProjects(page, ephemeral, readOnly);
   await page.addInitScript(({ installed, failed, slow }) => {
     const api = Reflect.get(window, '__TAURI_INTERNALS__');
     const original = api.invoke;
@@ -77,13 +77,23 @@ test('failed signature keeps installation unavailable', async ({ page }) => {
   await expect(dialog.getByRole('alert')).toContainText('설치를 시작하지 않았습니다');
   await expect(dialog.getByRole('button', { name: '설치 후 다시 시작' })).toHaveCount(0);
 });
-test('an unsaved temporary workspace must be saved before restart', async ({ page }) => {
+test('without a saved project the update installs and says tabs are not restored', async ({ page }) => {
   await updates(page, true, true);
   const dialog = page.getByRole('dialog', { name: 'ProjectPane 업데이트' });
   await dialog.getByRole('button', { name: '업데이트 확인', exact: true }).click();
   await dialog.getByRole('button', { name: '다운로드', exact: true }).click();
+  await expect(dialog).toContainText('열린 탭이 복원되지 않습니다');
+  await dialog.getByRole('button', { name: '설치 후 다시 시작' }).click();
+  await expect(dialog).toContainText('설정 저장을 확인');
+  expect(await page.evaluate(() => Reflect.get(window, 'updateCalls').includes('install_update'))).toBe(true);
+});
+test('read-only projects keep installation unavailable and say why', async ({ page }) => {
+  await updates(page, true, false, false, false, true);
+  const dialog = page.getByRole('dialog', { name: 'ProjectPane 업데이트' });
+  await dialog.getByRole('button', { name: '업데이트 확인', exact: true }).click();
+  await dialog.getByRole('button', { name: '다운로드', exact: true }).click();
   await expect(dialog.getByRole('button', { name: '설치 후 다시 시작' })).toBeDisabled();
-  await expect(dialog).toContainText('프로젝트로 저장한 뒤 설치');
+  await expect(dialog).toContainText('읽기 전용 상태라');
 });
 
 test('cancelling a pending download returns to available without invoking install', async ({ page }) => {

@@ -24,8 +24,12 @@ export type UpdateSummary = { readonly currentVersion: string | null; readonly a
  * new version is already known or being fetched; `onSummary` tells the window the running
  * version and whether a newer one is available.
  */
-export function UpdateControl({ ready, persisted, onPreparing, open, close, onSummary }: {
-  readonly ready: boolean; readonly persisted: boolean; readonly onPreparing: (value: boolean) => void;
+export function UpdateControl({ ready, persisted, readOnly, onPreparing, open, close, onSummary }: {
+  readonly ready: boolean;
+  /** A saved project is open: an installation restores its tabs. */
+  readonly persisted: boolean;
+  /** Projects cannot be saved now, so the save before an installation cannot be confirmed. */
+  readonly readOnly: boolean; readonly onPreparing: (value: boolean) => void;
   readonly open: boolean; readonly close: () => void; readonly onSummary?: (summary: UpdateSummary) => void;
 }) {
   useLanguage();
@@ -90,7 +94,8 @@ export function UpdateControl({ ready, persisted, onPreparing, open, close, onSu
       {status?.previousInstall === 'completed' && <p role="status">{t("현재 버전으로 업데이트된 것을 확인했습니다.", "The update to the current version is confirmed.")}</p>}
       {status?.previousInstall === 'unconfirmed' && <p role="alert">{t("이전 설치의 완료를 확인하지 못했습니다. 현재 버전을 확인하세요. 설치는 자동 재시도하지 않습니다.", "The previous installation could not be confirmed complete. Check the current version. Installation is not retried automatically.")}</p>}
       {!status?.installed && <p>{t("ZIP / 개발 실행 또는 설치 경로를 확인하지 못한 경우 앱 내 설치를 지원하지 않습니다. 릴리스 페이지의 설치 안내를 사용하세요. ZIP판은 새 버전을 별도 폴더에 풀어 사용하세요.", "In-app installation is unavailable for ZIP or development builds, or when the installation path cannot be verified. Follow the instructions on the releases page. For ZIP builds, extract the new version to a separate folder.")}</p>}
-      {status?.installed && !persisted && <p>{t("열린 탭을 복원하려면 현재 작업 공간을 프로젝트로 저장한 뒤 설치하세요.", "Save the current workspace as a project before installing if you want to restore open tabs.")}</p>}
+      {status?.installed && readOnly && <p>{t("프로젝트가 읽기 전용 상태라 저장을 확인할 수 없어 설치할 수 없습니다. 앱을 다시 시작한 뒤 설치하세요.", "Projects are read-only now, so saving cannot be confirmed and installation is unavailable. Restart the app, then install.")}</p>}
+      {status?.installed && !readOnly && !persisted && <p>{t("저장된 프로젝트가 없어 설치 후 열린 탭이 복원되지 않습니다. 복원하려면 먼저 현재 작업 공간을 프로젝트로 저장하세요.", "No saved project is open, so open tabs are not restored after installing. To restore them, save the current workspace as a project first.")}</p>}
       <div role="status" aria-live="polite">
         {phase === 'checking' && t("새 버전을 확인하고 있습니다…", "Checking for a new version…")}
         {phase === 'current' && t("현재 최신 정식판입니다.", "You have the latest stable version.")}
@@ -108,7 +113,7 @@ export function UpdateControl({ ready, persisted, onPreparing, open, close, onSu
         {phase === 'downloading' && <button onClick={() => { setCancelError(false); void invoke('cancel_update_download').catch(() => setCancelError(true)); }}>{t("다운로드 취소", "Cancel download")}</button>}
         <button disabled={busy} onClick={() => run('check_update')}>{t("업데이트 확인", "Check for updates")}</button>
         {status?.installed && phase === 'available' && <button disabled={busy} onClick={() => run('download_update')}>{t("다운로드", "Download")}</button>}
-        {status?.installed && phase === 'ready' && <button disabled={busy || !persisted} onClick={() => run('install_update')}>{t("설치 후 다시 시작", "Install and restart")}</button>}
+        {status?.installed && phase === 'ready' && <button disabled={busy || readOnly} onClick={() => run('install_update')}>{t("설치 후 다시 시작", "Install and restart")}</button>}
         <button disabled={working} onClick={() => void releasePage()}>{t("릴리스 페이지", "Releases page")}</button>
         <button disabled={working} onClick={close}>{t("닫기", "Close")}</button>
       </div>

@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { deferred } from './test-deferred';
-import { listenForProjectClose } from './project-close';
+import { closesWithoutSaving, listenForProjectClose } from './project-close';
 
 const ipc = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
@@ -59,4 +59,12 @@ it('disposed listeners never acknowledge a pending save', async () => {
   await pending.promise;
   expect(ipc.invoke).not.toHaveBeenCalled();
   expect(ipc.handlers.size).toBe(0);
+});
+
+it('an update goes on without a project, but not while projects are read-only or not loaded', () => {
+  expect(closesWithoutSaving(false, true)).toBe(true);
+  expect(closesWithoutSaving(false, null)).toBe(true);
+  expect(closesWithoutSaving(true, false)).toBe(true);
+  expect(closesWithoutSaving(true, true)).toBe(false);
+  expect(closesWithoutSaving(true, null)).toBe(false);
 });

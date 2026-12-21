@@ -469,7 +469,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {showHelp && <HelpDialog close={() => setShowHelp(false)} />}
     {palette && <QuickPalette items={palette.items} mode={palette.mode} findRoot={projectsShown && projects.rootPath ? projects.rootPath : null} dismiss={() => setPalette(null)} run={runPalette} />}
     {projectsShown && projectAction && <ProjectActionDialog key={`${projectAction}-${project?.id ?? ''}`} {...projects.toolbar} action={projectAction} close={() => setProjectAction(null)} />}
-    {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} onPreparing={setUpdatePreparing}
+    {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} readOnly={Boolean(projects.toolbar.readOnly)} onPreparing={setUpdatePreparing}
       open={showUpdate} close={closeUpdate} onSummary={setUpdate} />}
     {/* One row, which is also the window's title bar: project tabs on the left; the pane map, layout presets, search,
         updates and the rest on the right, then the window buttons. Its empty parts drag the window. */}

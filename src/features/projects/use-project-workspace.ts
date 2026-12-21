@@ -10,7 +10,7 @@ import type { LoadedProject } from './project-client';
 import { createProjectClient } from './project-ipc-client';
 import { ProjectWorkspaceController, type SwitchHold } from './project-workspace-controller';
 import { projectCreateOptions, type ProjectToolbarProps } from './project-actions';
-import { listenForProjectClose } from './project-close';
+import { closesWithoutSaving, listenForProjectClose } from './project-close';
 
 const client = createProjectClient();
 export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: string) => Workspace | null,
@@ -25,7 +25,7 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
   const capture = useCallback((requirePersisted = false) => {
     const current = controller.current;
     const project = current?.state.selected;
-    if (!project || current.state.readOnly) return !requirePersisted;
+    if (!project || current.state.readOnly) return closesWithoutSaving(requirePersisted, current ? current.state.readOnly : null);
     try {
       const workspace = latest.current.snapshot(project.rootPath);
       if (workspace) current.changed(workspace);
