@@ -11,6 +11,12 @@
 .operation-dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-4); margin-top: var(--space-6); }
 .operation-field { display: flex; flex-direction: column; gap: var(--space-3); }
 .operation-field input { width: 100%; }
+/* A folder path field with its Browse button; a failure message takes its own line. */
+.path-field { display: flex; flex-direction: column; gap: var(--space-2); }
+.path-field__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.path-field__row input { flex: 1 1 0; min-width: 0; width: auto; }
+.path-field__row .browse-folder { flex: none; white-space: nowrap; }
+.browse-folder__failed { flex: 1 0 100%; font-size: var(--fs-2); color: var(--text-2); }
 .operation-path, .operation-paths, .operation-result-items { overflow-wrap: anywhere; word-break: break-word; }
 .operation-paths { max-height: 260px; overflow: auto; }
 .operation-paths dt { font-weight: 600; }

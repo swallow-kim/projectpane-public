@@ -1,5 +1,6 @@
 import { t, useLanguage } from '../../shared/i18n';
 import { useEffect, useId, useRef, useState } from 'react';
+import { BrowseFolderButton } from '../../shared/BrowseFolderButton';
 import { createPortal } from 'react-dom';
 import { favoriteKey, favoriteSchema, type Favorite } from './favorites';
 import { normalizeAbsolutePath } from '../../shared/projects-path';
@@ -38,7 +39,9 @@ export function FavoritesDialog({ close, open, canNewTab = true }: { readonly cl
     {!store.ready && !store.error && <p role="status">{t("불러오는 중…", "Loading…")}</p>}
     {editing !== null ? <form onSubmit={event => { event.preventDefault(); event.stopPropagation(); void submit(); }}>
       <label className="operation-field">{t("즐겨찾기 이름", "Favorite name")}<input autoFocus value={name} maxLength={256} disabled={store.busy} onChange={event => setName(event.target.value)} /></label>
-      <label className="operation-field">{t("폴더 경로", "Folder path")}<input value={path} disabled={store.busy} spellCheck={false} onChange={event => setPath(event.target.value)} /></label>
+      <div className="operation-field path-field"><label htmlFor={`${id}-path`}>{t("폴더 경로", "Folder path")}</label>
+        <div className="path-field__row"><input id={`${id}-path`} value={path} disabled={store.busy} spellCheck={false} onChange={event => setPath(event.target.value)} />
+          <BrowseFolderButton start={path} choose={setPath} disabled={store.busy} /></div></div>
       <div className="operation-dialog__actions"><button type="submit" disabled={store.busy}>{t("저장", "Save")}</button><button type="button" disabled={store.busy} onClick={() => setEditing(null)}>{t("편집 취소", "Cancel editing")}</button></div>
     </form> : <>
       <ul className="favorites-list">{store.folders.map((folder, index) => <li key={favoriteKey(folder.path)}>

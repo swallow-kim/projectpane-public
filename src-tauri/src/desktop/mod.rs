@@ -79,6 +79,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             explorer::show_folder_menu,
             explorer::open_folder_in,
             explorer::powershell7_installed,
+            explorer::pick_folder,
             explorer::warm_shell_menu,
             explorer::prepare_shell_menu,
             explorer::file_icons,
@@ -169,6 +170,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .on_navigation(|url| navigation::allowed(url, cfg!(debug_assertions)))
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .build()?;
+            app.manage(explorer::FolderPicker::new(worker.clone()));
             app.manage(operation_runtime::DesktopOperations::initialize(
                 app.handle(),
                 &window,

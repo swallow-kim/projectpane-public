@@ -59,6 +59,7 @@ fn main() {
             "show_folder_menu",
             "open_folder_in",
             "powershell7_installed",
+            "pick_folder",
             "warm_shell_menu",
             "prepare_shell_menu",
             "file_icons",

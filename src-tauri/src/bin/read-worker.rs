@@ -7,6 +7,13 @@ fn main() {
         return;
     }
     #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--pick-folder") {
+        if projectpane_core::platform::explorer::folder_picker::run().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--watch") {
         if projectpane_core::platform::change_watch::run().is_err() {
             std::process::exit(1);

@@ -259,6 +259,60 @@ pub async fn powershell7_installed(window: WebviewWindow) -> Result<bool, Fault>
         .map_err(|_| Fault::new(FaultCode::IoError))
 }
 
+/// Shows the Windows "select folder" dialog from the helper process, one at a time.
+pub struct FolderPicker {
+    worker: std::path::PathBuf,
+    open: std::sync::atomic::AtomicBool,
+}
+
+impl FolderPicker {
+    pub fn new(worker: std::path::PathBuf) -> Self {
+        Self {
+            worker,
+            open: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+/// Clears `FolderPicker::open` when the command returns or is dropped.
+struct PickerClaim<'a>(&'a std::sync::atomic::AtomicBool);
+impl Drop for PickerClaim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Lets the user choose a folder in the Windows dialog. `start` is where the
+/// dialog opens; `None` is returned when the dialog is cancelled.
+#[tauri::command]
+pub async fn pick_folder(
+    window: WebviewWindow,
+    picker: tauri::State<'_, FolderPicker>,
+    start: Option<String>,
+    title: String,
+) -> Result<Option<String>, Fault> {
+    use std::sync::atomic::Ordering;
+    main_window(&window)?;
+    if picker.open.swap(true, Ordering::AcqRel) {
+        return Err(Fault::new(FaultCode::Busy));
+    }
+    let _claim = PickerClaim(&picker.open);
+    let owner = window
+        .hwnd()
+        .ok()
+        .map_or(0, |handle| handle.0 as usize as u64);
+    let start = start.filter(|start| !start.trim().is_empty());
+    explorer::folder_picker::pick(
+        &picker.worker,
+        explorer::folder_picker::PickRequest {
+            owner,
+            start,
+            title,
+        },
+    )
+    .await
+}
+
 /// Opens the folder the listing opened in File Explorer, Windows PowerShell or PowerShell 7.
 #[tauri::command]
 pub async fn open_folder_in(

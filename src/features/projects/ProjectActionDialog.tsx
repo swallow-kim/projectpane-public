@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { PROJECT_COLORS, type ProjectColor } from '../../shared/projects';
 import { accentName } from '../../shared/theme';
 import { useModal } from '../../shared/use-modal';
+import { BrowseFolderButton } from '../../shared/BrowseFolderButton';
 import { projectActionAllowed, projectActionText, projectColorText, projectDraft, selectedProject, type ProjectAction, type ProjectCreation, type ProjectToolbarProps } from './project-actions';
 
 /** Confirms one project action: a form for creating, editing and duplicating, a plain confirmation for the rest. */
@@ -67,10 +68,14 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
           <input id={`${id}-name`} ref={input} value={name} required disabled={!enabled} autoComplete="off"
             onChange={event => setName(event.currentTarget.value)} />
         </label>
-        {(action === 'create' || action === 'edit') && <label htmlFor={`${id}-root`}>{t("루트 경로", "Root path")}
-          <input id={`${id}-root`} value={rootPath} required disabled={!enabled} autoComplete="off" spellCheck={false}
-            placeholder={t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
-        </label>}
+        {(action === 'create' || action === 'edit') && <div className="path-field">
+          <label htmlFor={`${id}-root`}>{t("루트 경로", "Root path")}</label>
+          <div className="path-field__row">
+            <input id={`${id}-root`} value={rootPath} required disabled={!enabled} autoComplete="off" spellCheck={false}
+              placeholder={t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
+            <BrowseFolderButton start={rootPath} choose={setRootPath} disabled={!enabled} />
+          </div>
+        </div>}
       </div>}
       {action === 'create' && <ColorChoices name={`${id}-color`} shown={color} disabled={!enabled} pick={setColor}
         hint={t("새 프로젝트의 색이 탭, 활성 패널, 선택한 항목에 쓰입니다.", "The new project’s color marks its tab, the active pane and selected items.")} />}
