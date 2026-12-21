@@ -81,7 +81,7 @@ export function folderName(path: string): string {
 }
 export function tabLabel(tab: ExplorerTab): string {
   if (tab.source === 'synthetic') return t("10만 항목", "100,000 items");
-  return folderName(currentLocation(tab).path) || t("실제 폴더", "Folder");
+  return folderName(currentLocation(tab).path) || t("내 PC", "This PC");
 }
 export function updateTab(pane: PaneState, tab: ExplorerTab): PaneState {
   const tabs = pane.tabs.map(value => value.id === tab.id ? tab : value);
@@ -191,4 +191,8 @@ export function upTarget(path: string): { path: string; focusId: string } | null
   const clean = path.replace(/[\\/]+$/, '');
   const name = clean.slice(Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/')) + 1);
   return name ? { path: parent, focusId: entryIdForName(name) } : null;
+}
+/** A drive or share root: the folder that has "This PC" above it. */
+export function isVolumeRoot(path: string): boolean {
+  return path !== '' && parentPath(path) === null;
 }

@@ -1,6 +1,6 @@
 import { Fragment, type Ref } from 'react';
 import { t, useLanguage } from '../../shared/i18n';
-import { GoIcon } from '../../shared/icons';
+import { GoIcon, ThisPcIcon } from '../../shared/icons';
 import { addressParts } from './address-parts';
 
 /**
@@ -8,10 +8,10 @@ import { addressParts } from './address-parts';
  * keyboards and screen readers use. While it is not focused and holds the
  * current folder, the path is drawn over it in short form: inside the project
  * root as the root's name followed by the relative folders, elsewhere as the
- * whole path. A drawn folder goes to that folder when clicked; any other click
+ * whole path. "This PC" is drawn by its name, since its path is empty. A drawn folder goes to that folder when clicked; any other click
  * or focus (Ctrl+L) shows the full path for editing.
  */
-export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot, projectName, navigate, canNavigate, composing, busy }: {
+export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot, projectName, homeRoot = false, atHome = false, navigate, canNavigate, composing, busy }: {
   readonly pane: number;
   readonly input: Ref<HTMLInputElement>;
   /** The folder shown in the pane. */
@@ -20,6 +20,10 @@ export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot,
   readonly changeDraft: (draft: string) => void;
   readonly projectRoot?: string;
   readonly projectName?: string;
+  /** The project's root is "This PC". */
+  readonly homeRoot?: boolean;
+  /** The pane shows "This PC" (its path is empty). */
+  readonly atHome?: boolean;
   readonly navigate: (path: string) => void;
   readonly canNavigate: boolean;
   /** An IME composition is open in the pane. */
@@ -28,8 +32,8 @@ export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot,
   readonly busy: boolean;
 }) {
   useLanguage();
-  const drawn = path !== '' && draft === path;
-  const parts = drawn ? addressParts(path, projectRoot, projectName) : null;
+  const drawn = draft === path && (path !== '' || atHome);
+  const parts = drawn ? addressParts(path, projectRoot, projectName, homeRoot) : null;
   const last = parts ? parts.segments.length - 1 : -1;
   return <div className="address" data-drawn={drawn || undefined} data-inside={parts?.root ? true : undefined}>
     <input title={path || draft} ref={input} aria-label={t('패널 {number} 주소', 'Pane {number} address', { number: pane + 1 })} placeholder={t("절대 경로 (예: C:\\Work)", "Absolute path (e.g. C:\\Work)")}
@@ -38,6 +42,7 @@ export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot,
         if (event.key === 'Enter' && (composing() || event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
       }} />
     {parts && <div className="address-path" aria-hidden="true">
+      {!parts.root && !parts.segments.length && <span className="address-segment address-home" data-current="true"><ThisPcIcon />{t("내 PC", "This PC")}</span>}
       {parts.root && (parts.segments.length
         ? <button type="button" tabIndex={-1} className="address-root" disabled={!canNavigate} title={parts.root.path} onClick={() => navigate(parts.root!.path)}><i className="root-marker" />{parts.root.label}</button>
         : <span className="address-root"><i className="root-marker" />{parts.root.label}</span>)}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { resolveNavigationPath } from './navigation-path';
 import { desktop } from '../../shared/ipc';
 import { toFaultCode, type FaultCode } from '../../shared/fault';
-import { addTab, childPath, closeTab, createPane, currentLocation, emptyPosition, isPlainName, navigateTab, upTarget, rememberPosition, travelTab, travelToTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
+import { addTab, childPath, closeTab, createPane, currentLocation, emptyPosition, isPlainName, isVolumeRoot, navigateTab, upTarget, rememberPosition, travelTab, travelToTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
 import type { ScrollHandle } from './use-list-position';
 import { useListing } from './use-listing';
 import { SETTLE_WAIT_MS, type ListingSeed, type SyncResult } from './listing';
@@ -11,6 +11,7 @@ import { navigationTiming } from './navigation-timing';
 import type { Entry, LaunchVerb } from '../../shared/contracts';
 import type { ListingPrefetch } from './listing-prefetch';
 import { ROW_HEIGHT } from './fixed-list';
+import { placeId } from '../places/places';
 
 // Keep "Opening" readable even when the launch reply comes back at once.
 const OPENING_MIN_MS = 1500;
@@ -135,6 +136,16 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     listing.stop();
     update(value => navigateTab(value, nextPath, focusId));
     return true;
+  };
+  // To "This PC", the location above every drive: nothing is read for it here, its list reads itself.
+  const home = (focusId?: string) => {
+    if (!desktop || source !== 'real' || path === '') return;
+    setLaunchError(null); setKeptDropped(null); setActionError(null);
+    flushScroll();
+    rememberRows();
+    listing.stop();
+    // The place is focused, not selected: nothing at "This PC" can be selected for a file action.
+    update(value => rememberPosition(navigateTab(value, ''), { ...emptyPosition(), focusedId: focusId ?? null }));
   };
   const viewRequest = useRef(0);
   const changeView = (next: TabView) => {
@@ -273,7 +284,12 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     travelTo: (cursor: number) => {
       if (leaveFor(cursor)) update(value => travelToTab(value, cursor));
     },
-    up: () => { const target = upTarget(path); if (target) navigate(target.path, target.focusId); },
+    up: () => {
+      const target = upTarget(path);
+      if (target) navigate(target.path, target.focusId);
+      else if (isVolumeRoot(path)) home(placeId(path));
+    },
+    home,
     // A reload retains the shown rows, so no first-rows paint marks its end; it is not timed.
     // Returns whether a new read started.
     reload: () => {

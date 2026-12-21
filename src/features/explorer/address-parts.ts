@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n';
 import { folderName, parentPath } from './navigation';
 
 export type AddressSegment = { readonly label: string; readonly path: string };
@@ -20,14 +21,17 @@ function ancestors(path: string): string[] {
 
 /**
  * How the address shows a folder: inside the project root as the root followed
- * by the relative folders, elsewhere as the whole path. Windows paths compare
+ * by the relative folders, elsewhere as the whole path.
+ * With `homeRoot` the root is "This PC", above every drive. Windows paths compare
  * without case; a root with or without its last separator is the same folder.
  */
-export function addressParts(path: string, projectRoot: string | undefined, projectName: string | undefined): AddressParts {
-  if (!path) return { root: null, segments: [] };
+export function addressParts(path: string, projectRoot: string | undefined, projectName: string | undefined, homeRoot = false): AddressParts {
+  // A project rooted at "This PC" holds every folder: the drive or share follows the project's name.
+  const home: AddressSegment | null = homeRoot ? { label: projectName || t("내 PC", "This PC"), path: '' } : null;
+  if (!path) return { root: home, segments: [] };
   const chain = ancestors(path);
   const segment = (item: string): AddressSegment => ({ label: parentPath(item) === null ? trimmed(item) || item : folderName(item), path: item });
   const rootIndex = projectRoot ? chain.findIndex(item => comparable(item) === comparable(projectRoot)) : -1;
-  if (rootIndex < 0) return { root: null, segments: chain.map(segment) };
+  if (rootIndex < 0) return { root: home, segments: chain.map(segment) };
   return { root: { label: projectName || folderName(chain[rootIndex]!), path: chain[rootIndex]! }, segments: chain.slice(rootIndex + 1).map(segment) };
 }

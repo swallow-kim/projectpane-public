@@ -6,6 +6,8 @@ pub mod change_watch;
 pub mod explorer;
 #[cfg(windows)]
 pub mod file_operations;
+#[cfg(windows)]
+pub mod places;
 pub mod project_roots;
 #[cfg(windows)]
 pub mod recovery_observation;

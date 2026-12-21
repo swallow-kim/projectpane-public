@@ -9,6 +9,7 @@ mod navigation;
 mod operation_close;
 mod operation_runtime;
 mod operations;
+mod places;
 mod project_close_gate;
 mod project_roots;
 mod projects;
@@ -85,6 +86,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             explorer::file_icons,
             projects::list_projects,
             project_roots::classify_project_roots,
+            places::list_places,
+            places::place_details,
             projects::reorder_projects,
             projects::list_favorites,
             projects::save_favorites,

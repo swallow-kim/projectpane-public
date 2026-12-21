@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-places"
+description = "Enables the list_places command without any pre-configured scope."
+commands.allow = ["list_places"]
+
+[[permission]]
+identifier = "deny-list-places"
+description = "Denies the list_places command without any pre-configured scope."
+commands.deny = ["list_places"]

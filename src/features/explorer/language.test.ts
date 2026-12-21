@@ -49,9 +49,9 @@ it('translates only generated tab labels and preserves user folder names', () =>
   const synthetic = createTab('', 'synthetic');
   setLanguage('en');
   expect(tabLabel(folder)).toBe('한국어 폴더');
-  expect(tabLabel(empty)).toBe('Folder');
+  expect(tabLabel(empty)).toBe('This PC');
   expect(tabLabel(synthetic)).toBe('100,000 items');
   setLanguage('ko');
-  expect(tabLabel(empty)).toBe('실제 폴더');
+  expect(tabLabel(empty)).toBe('내 PC');
   expect(tabLabel(synthetic)).toBe('10만 항목');
 });

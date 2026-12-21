@@ -31,7 +31,7 @@ test('all selected rows stay distinct with Ctrl held released hovered inactive a
   await appearance(pane, [0, 2]);
   await page.keyboard.up('Control'); await appearance(pane, [0, 2]);
   await row(4).hover(); await appearance(pane, [0, 2]);
-  await page.locator('[data-pane="1"] .file-list').focus(); await appearance(pane, [0, 2]);
+  await page.locator('[data-pane="1"] [role="listbox"]').focus(); await appearance(pane, [0, 2]);
   await page.screenshot({ path: info.outputPath('inactive-multiple.png') });
   await pane.getByRole('button', { name: '새로 고침', exact: true }).click();
   await expect(pane.getByRole('listbox')).toHaveAttribute('aria-busy', 'false'); await appearance(pane, [0, 2]);

@@ -4,7 +4,9 @@ import { desktop, listStaticVerbs, openFolderIn, powershell7Installed, runStatic
 import { faultMessage, folderLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
-import { currentLocation, entryIdForName, folderName, moveTab, parentPath, rememberPosition, updateTab, type ListPosition, type PaneState, type PositionUpdate } from './navigation';
+import { HOME, homeLabel } from '../places/places';
+import { PlacesList } from '../places/PlacesList';
+import { currentLocation, entryIdForName, folderName, moveTab, rememberPosition, updateTab, type ListPosition, type PaneState, type PositionUpdate } from './navigation';
 import type { PaneShortcut } from './shortcuts';
 import { TabBar } from './TabBar';
 import { NameFilter, type NameFilterHandle } from './NameFilter';
@@ -44,6 +46,8 @@ export type PaneHandle = {
   readonly compareSource?: () => CompareSource | null;
   readonly protectTab?: () => void;
   readonly transferTarget?: () => string | null;
+  /** The folder the shown tab is at; empty at "This PC". */
+  readonly folder?: () => string;
   readonly watchTarget?: () => WatchTarget | null;
   readonly watched?: () => boolean;
   readonly watchStatus?: (key: string, unavailable: boolean, dirty?: boolean) => void;
@@ -59,7 +63,7 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, projectName, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare, onTreeTarget }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, projectName, homeRoot = false, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare, onTreeTarget }: {
   /** Set while a folder tree is shown: takes the folder this pane shows, and each new listing of it. */
   readonly onTreeTarget?: (pane: number, target: TreeTarget) => void;
   /** Set while this pane is one of the two being compared. */
@@ -78,6 +82,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
   readonly pane: number;
   readonly initialPath: string | undefined;
   readonly projectRoot?: string;
+  /** The project's root is "This PC": every address is drawn from the project's name. */
+  readonly homeRoot?: boolean;
   /** The project's name, shown as the root of addresses inside the project. */
   readonly projectName?: string;
   /** The pane that keyboard commands go to; it is drawn with the accent color. */
@@ -90,6 +96,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
   const nav = usePaneNavigation(pane, initialPath, visible, restored, projectRoot);
   useEffect(() => { onWorkspaceChange?.(); }, [nav.state, onWorkspaceChange]);
   const { tab, location, listing } = nav;
+  // The tab shows "This PC": drives and other places, not a folder.
+  const atHome = desktop && tab.source === 'real' && location.path === HOME;
   const listingComplete = tab.source === 'real' && ['complete', 'capped'].includes(listing.state.status);
   useEffect(() => { if (listingComplete) onListingComplete?.(); }, [listingComplete, onListingComplete]);
   const diagnostics = usePreference('diagnostics');
@@ -155,7 +163,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
     onWatchRead?.(pane, watchRead());
   }, [selectionPending, watchKey, visible]);
   // A reload the user asked for reads the folder now; a watch read still waiting for it is dropped.
+  // "This PC" has no listing: its list reads the drives again when this changes.
+  const [placesRefresh, setPlacesRefresh] = useState(0);
+  const [placesCount, setPlacesCount] = useState(0);
   const reload = () => {
+    if (atHome) { setPlacesRefresh(value => value + 1); return; }
     if (!nav.reload()) return;
     pendingRefresh.current = null;
     onReload?.(pane);
@@ -264,6 +276,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
       : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, readAll: signal => listing.readAll(signal) },
     protectTab: nav.protect,
     transferTarget: () => visible && filesReady && !composition.current ? location.path : null,
+    folder: () => tab.source === 'real' ? location.path : '',
     watchTarget: () => visible && tab.source === 'real' && watchablePath(location.path)
       ? { key: watchKey, path: location.path,
         ready: !composition.current && !selectionPending && !listing.state.viewPending && ['complete', 'capped'].includes(listing.state.status) }
@@ -362,7 +375,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
   };
   // Newest first; the current entry is shown but cannot be chosen.
   const historyActions: FileMenuAction[] = tab.history.map((entry, index) => ({ id: `history-${index}`, group: 'open' as const,
-    label: folderName(entry.path), description: entry.path, disabled: index === tab.cursor, run: () => nav.travelTo(index) })).reverse();
+    label: folderName(entry.path) || homeLabel(), description: entry.path, disabled: index === tab.cursor, run: () => nav.travelTo(index) })).reverse();
   const menuEntry: PaneMenuEntry | undefined = focusedEntry && { name: focusedEntry.name, kind: focusedEntry.kind, selected: location.position.selected.has(focusedEntry.id) };
   const verbKey = canNavigate ? staticVerbKey(location.position.selected.size, menuEntry) : null;
   // The entry a registered command applies to; none for the folder's empty space.
@@ -475,21 +488,23 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
       }}>
         <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace) · 우클릭: 탐색 기록", "Back (Alt+← · Backspace) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)} onContextMenu={openHistory}><BackIcon /></button>
         <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→) · 우클릭: 탐색 기록", "Forward (Alt+→) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)} onContextMenu={openHistory}><ForwardIcon /></button>
-        <button type="button" aria-label={t("상위 폴더", "Up one level")} title={t("상위 폴더 (Alt+↑)", "Up one level (Alt+↑)")} disabled={!canNavigate || parentPath(location.path) === null} onClick={nav.up}><UpIcon /></button>
+        <button type="button" aria-label={t("상위 폴더", "Up one level")} title={t("상위 폴더 (Alt+↑)", "Up one level (Alt+↑)")} disabled={!canNavigate || location.path === HOME} onClick={nav.up}><UpIcon /></button>
         <AddressBar pane={pane} input={address} path={location.path} draft={tab.draft} changeDraft={draft => nav.update(value => ({ ...value, draft }))}
-          projectRoot={projectRoot} projectName={projectName} navigate={path => { if (!composition.current) nav.navigate(path); }} canNavigate={canNavigate} composing={() => composition.current} busy={composing} />
-        <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || !location.path} onClick={reload}><RefreshIcon /></button>
+          projectRoot={projectRoot} projectName={projectName} homeRoot={homeRoot} atHome={atHome} navigate={path => { if (composition.current) return; if (path === HOME) nav.home(); else nav.navigate(path); }} canNavigate={canNavigate} composing={() => composition.current} busy={composing} />
+        <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || (!location.path && !atHome)} onClick={reload}><RefreshIcon /></button>
         {!synthetic && listing.state.status === 'loading' && <button type="button" className="text-button" onClick={() => listing.stop()}>{t("취소", "Cancel")}</button>}
         {!synthetic && <FavoriteButtons path={location.path} canNewTab={nav.state.tabs.length < 32} disabled={!canNavigate || composing} open={(path, newTab) => { if (newTab) nav.add(path); else nav.navigate(path); }} />}
       </form>
-      <NameFilter ref={nameFilter} key={`${nav.generation}/view/${tab.id}/${location.path}`} pane={pane} view={tab.view} disabled={!canNavigate} change={nav.changeView}
+      <NameFilter ref={nameFilter} key={`${nav.generation}/view/${tab.id}/${location.path}`} pane={pane} view={tab.view} disabled={!canNavigate || atHome} change={nav.changeView}
         returnToList={() => content.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus({ preventScroll: true })} />
       </div></div>
     <div ref={content} className="pane-content" id={`pane-content-${pane}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
       {/* Notices are drawn over the list so they never move its rows. */}
       <div className="pane-list">
-      {!synthetic && <ListingFeedback state={listing.state} retry={reload} />}
-      <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
+      {!synthetic && !atHome && <ListingFeedback state={listing.state} retry={reload} />}
+      {atHome ? <PlacesList key={`${nav.generation}/${tab.id}/home`} pane={pane} visible={visible} position={location.position} onPosition={changePosition}
+        open={path => nav.navigate(path)} onBack={() => nav.travel(-1)} onLeaveFocused={() => { listLeftFocused.current = true; }} onCount={setPlacesCount}
+        refresh={placesRefresh} composing={() => composition.current} /> : <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         scrollHandle={nav.scroll}
         view={tab.view} sort={canNavigate ? key => nav.changeView(sortByColumn(tab.view, key)) : undefined}
         toggleFoldersFirst={canNavigate ? () => nav.changeView({ ...tab.view, foldersFirst: !tab.view.foldersFirst }) : undefined}
@@ -520,14 +535,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, acti
         drop={(token, mode) => { if (filesReady && !composition.current) transfer?.drop(token, mode, location.path); }}
         compareMarks={compare?.marks}
         onLeaveFocused={() => { listLeftFocused.current = true; }}
-        position={location.position} onPosition={changePosition} onActivate={nav.activate} />
+        position={location.position} onPosition={changePosition} onActivate={nav.activate} />}
       {notices.length > 0 && <div className="pane-notices">{notices.map((notice, index) => <Fragment key={index}>{notice}</Fragment>)}</div>}
       </div>
     </div>
     {historyMenu && <FileContextMenu x={historyMenu.x} y={historyMenu.y} label={t("탐색 기록", "History")} actions={historyActions} close={closeHistory} />}
     {compare && <CompareStrip pane={pane} compare={compare} selectDiffering={selectDiffering} />}
     {/* The bottom row: what the list holds on the left, the file actions on the right. */}
-    <footer><div className="pane-status"><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
+    <footer><div className="pane-status"><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : atHome ? homeLabel() : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : atHome ? placesCount : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
         : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined} title={selectionText}>{selectionText}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}

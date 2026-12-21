@@ -54,6 +54,8 @@
     "allow-file-icons",
     "allow-list-projects",
     "allow-classify-project-roots",
+    "allow-list-places",
+    "allow-place-details",
     "allow-reorder-projects",
     "allow-list-favorites",
     "allow-save-favorites",

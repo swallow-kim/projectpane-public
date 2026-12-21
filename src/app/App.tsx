@@ -54,6 +54,7 @@ import { ownChanges } from '../features/operations/own-changes';
 import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
 import { FolderTree } from '../features/tree/FolderTree';
+import { volumeRoot } from '../features/tree/tree-model';
 import { TreeTargets, useTreeTarget } from '../features/tree/tree-targets';
 import { treeAt, useFolderTrees } from '../features/tree/use-folder-trees';
 import { TREE_MAX_WIDTH, TREE_MIN_WIDTH } from '../shared/projects-schema';
@@ -186,6 +187,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     abandon: () => { panes.current.forEach(pane => pane?.abandon?.()); },
   });
   const { capture } = projects;
+  // What panes, the tree and searches take as the project's root folder; none for a project rooted at "This PC".
+  const uiRoot = projects.homeRoot ? undefined : projects.rootPath;
   // A pane's folder or tab changed, so its watch target may have too.
   const workspaceChanged = useCallback(() => { capture(); watchBinding.current?.check(); }, [capture]);
   const transferTarget = useCallback((x: number, y: number) => {
@@ -408,8 +411,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
 
   const changeLayout = (count: LayoutCount, side: TallSide = tallSide) => {
     setTallSide(side);
-    if (count > layout && projects.rootPath) {
-      for (let index = layout; index < count; index++) panes.current[index]?.initializeRoot?.(projects.rootPath);
+    if (count > layout && uiRoot) {
+      for (let index = layout; index < count; index++) panes.current[index]?.initializeRoot?.(uiRoot);
     }
     setLayout(count);
     if (active.current !== null && active.current >= count) {
@@ -467,7 +470,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
     {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} version={versionText} />}
     {showHelp && <HelpDialog close={() => setShowHelp(false)} />}
-    {palette && <QuickPalette items={palette.items} mode={palette.mode} findRoot={projectsShown && projects.rootPath ? projects.rootPath : null} dismiss={() => setPalette(null)} run={runPalette} />}
+    {palette && <QuickPalette items={palette.items} mode={palette.mode} findRoot={projectsShown && projects.rootPath ? uiRoot ?? volumeRoot(panes.current[shownActive]?.folder?.() ?? '') : null} dismiss={() => setPalette(null)} run={runPalette} />}
     {projectsShown && projectAction && <ProjectActionDialog key={`${projectAction}-${project?.id ?? ''}`} {...projects.toolbar} action={projectAction} close={() => setProjectAction(null)} />}
     {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} readOnly={Boolean(projects.toolbar.readOnly)} onPreparing={setUpdatePreparing}
       open={showUpdate} close={closeUpdate} onSummary={setUpdate} />}
@@ -506,13 +509,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={draft => { transfer.submitted(draft); operations.refresh(); }} />)}
     <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")} data-tree={treeShown || undefined}>
     {treeShown && <div className="tree-side" inert={projects.busy}>
-      <PaneFolderTree key={windowTree.id} id={windowTree.id} width={windowTree.width} pane={shownActive} targets={treeTargets} projectRoot={projects.rootPath} projectName={project?.name}
+      <PaneFolderTree key={windowTree.id} id={windowTree.id} width={windowTree.width} pane={shownActive} targets={treeTargets} projectRoot={uiRoot} projectName={project?.name}
         paused={projects.busy} takeFocus={treeFocus} open={path => panes.current[shownActive]?.showFolder?.(path)} close={toggleTree} />
       <Splitter axis="columns" value={windowTree.width} change={width => folderTrees.resize(windowTree.id, width)}
         pixels={{ min: TREE_MIN_WIDTH, max: TREE_MAX_WIDTH, label: t("폴더 트리 폭", "Folder tree width") }} />
     </div>}
     <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) var(--pane-gap) minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) var(--pane-gap) minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
-      {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.rootPath ?? startup.folders[pane]} projectRoot={projects.rootPath} projectName={project?.name}
+      {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.homeRoot ? '' : projects.rootPath ?? startup.folders[pane]} projectRoot={uiRoot} homeRoot={projects.homeRoot} projectName={project?.name}
         restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead} onTreeTarget={treeShown ? treeTargets.report : undefined}
         compare={compare && compare.panes.includes(pane) ? { other: compare.panes[compare.panes[0] === pane ? 1 : 0], status: compare.result.status, marks: compare.result.marks[compare.panes[0] === pane ? 0 : 1], changed: compareChanged, off: stopCompare } : undefined}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { if (active.current !== pane) setActive(pane); projects.capture(); }} />)}

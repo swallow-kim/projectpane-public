@@ -39,6 +39,8 @@
 .address input:hover { border-color: var(--line); }
 .address input:focus { border-color: var(--field-line); background: var(--surface); }
 .address[data-drawn] input:not(:focus) { color: transparent; }
+/* "This PC" is drawn over an empty box: its hint would show through. */
+.address[data-drawn] input:not(:focus)::placeholder { color: transparent; }
 .address-path { position: absolute; inset: 0; display: flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-3); overflow: hidden; white-space: nowrap; color: var(--text-2); pointer-events: none; }
 .address:has(input:focus) .address-path { display: none; }
 .address[data-inside] .address-path { color: var(--text); }
@@ -50,6 +52,7 @@
 .root-marker { flex: none; width: 7px; height: 7px; background: var(--accent); border-radius: 1px; transform: rotate(45deg); }
 .address-separator { color: var(--faint); }
 .address-path .address-segment { padding: 0 3px; }
+.address-path .address-home { display: inline-flex; align-items: center; gap: 5px; }
 .address-path .address-segment[data-current] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The Open button takes room only while an address is being entered. */
 .address-go { display: none; }

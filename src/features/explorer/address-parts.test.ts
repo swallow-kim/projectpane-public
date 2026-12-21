@@ -26,3 +26,13 @@ it('shows a folder outside the root, or without a project, as the whole path', (
   // A sibling whose name only starts like the root is outside it.
   expect(addressParts(String.raw`C:\Work\app-old\src`, root, 'App').root).toBe(null);
 });
+
+it('a project rooted at This PC shows every folder from the project name, the drive or share first', () => {
+  expect(addressParts('D:\\Work\\docs', undefined, '모든 드라이브', true)).toEqual({
+    root: { label: '모든 드라이브', path: '' },
+    segments: [{ label: 'D:', path: 'D:\\' }, { label: 'Work', path: 'D:\\Work' }, { label: 'docs', path: 'D:\\Work\\docs' }] });
+  expect(addressParts('\\\\nas\\media', undefined, '모든 드라이브', true)).toEqual({ root: { label: '모든 드라이브', path: '' }, segments: [{ label: '\\\\nas\\media', path: '\\\\nas\\media' }] });
+  // At This PC itself the root stands alone; without such a project nothing is drawn from a root.
+  expect(addressParts('', undefined, '모든 드라이브', true)).toEqual({ root: { label: '모든 드라이브', path: '' }, segments: [] });
+  expect(addressParts('', undefined, undefined)).toEqual({ root: null, segments: [] });
+});

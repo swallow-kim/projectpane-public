@@ -65,6 +65,8 @@ fn main() {
             "file_icons",
             "list_projects",
             "classify_project_roots",
+            "list_places",
+            "place_details",
             "reorder_projects",
             "list_favorites",
             "save_favorites",

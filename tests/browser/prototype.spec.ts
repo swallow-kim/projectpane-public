@@ -26,7 +26,7 @@ test('composition Enter stays in the address field and inactive tabs do not clai
   await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
   await input.dispatchEvent('compositionend', { data: '트' });
   await expect(input).toHaveValue('한글 프로젝트');
-  await page.getByRole('tab', { name: '실제 폴더', exact: true }).first().click();
+  await page.getByRole('tab', { name: '내 PC', exact: true }).first().click();
   await expect(page.getByRole('listbox').first().getByRole('option')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '열기', exact: true }).first()).toBeDisabled();
   await expect(page.locator('footer [role=status]').first()).toContainText('폴더 경로를 입력하세요');
@@ -44,7 +44,7 @@ test('fixed rows survive resize, empty-tab shrink, and keyboard return to the be
   await page.keyboard.press('Home');
   await page.keyboard.press('ArrowDown');
   await expect(list.locator('[aria-posinset="2"]')).toHaveAttribute('aria-selected', 'true');
-  await pane.getByRole('tab', { name: '실제 폴더', exact: true }).click();
+  await pane.getByRole('tab', { name: '내 PC', exact: true }).click();
   await expect(list.getByRole('option')).toHaveCount(0);
   await pane.getByRole('tab', { name: '10만 항목', exact: true }).click();
   await expect(list.locator('[aria-posinset="1"]')).toBeVisible();
@@ -96,7 +96,7 @@ test('mocked IPC streams data, fetches offscreen windows and stops on tab deacti
   });
   await page.goto('/');
   expect(await page.evaluate(() => window.starts)).toBe(0);
-  await page.getByRole('tab', { name: '실제 폴더', exact: true }).first().click();
+  await page.getByRole('tab', { name: '내 PC', exact: true }).first().click();
   await page.getByRole('textbox', { name: '패널 1 주소' }).fill('/mock-fixture');
   await page.getByRole('button', { name: '열기', exact: true }).first().click();
   await expect(page.locator('footer [role=status]').first()).toContainText('조회 완료 · 3,000개');

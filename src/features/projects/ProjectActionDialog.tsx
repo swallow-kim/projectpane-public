@@ -6,6 +6,8 @@ import { PROJECT_COLORS, type ProjectColor } from '../../shared/projects';
 import { accentName } from '../../shared/theme';
 import { useModal } from '../../shared/use-modal';
 import { BrowseFolderButton } from '../../shared/BrowseFolderButton';
+import { desktop } from '../../shared/ipc';
+import { isDrive, listPlaces } from '../places/places';
 import { projectActionAllowed, projectActionText, projectColorText, projectDraft, selectedProject, type ProjectAction, type ProjectCreation, type ProjectToolbarProps } from './project-actions';
 
 /** Confirms one project action: a form for creating, editing and duplicating, a plain confirmation for the rest. */
@@ -18,7 +20,21 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
   const selected = selectedProject(props);
   const enabled = projectActionAllowed(props, action);
   const [name, setName] = useState(action === 'create' ? '' : action === 'duplicate' ? t('{name} 복사본', '{name} copy', { name: selected?.name ?? '' }) : selected?.name ?? '');
-  const [rootPath, setRootPath] = useState(action === 'edit' ? selected?.rootPath ?? '' : '');
+  // A project rooted at "This PC" keeps a drive in its file (see home-root.ts); the path box does not show it.
+  const [homeRoot, setHomeRoot] = useState(action === 'edit' && selected?.homeRoot === true);
+  const [rootPath, setRootPath] = useState(action === 'edit' && !selected?.homeRoot ? selected?.rootPath ?? '' : '');
+  // The drive the file of a "This PC" project names: the one it has, or the first fixed drive.
+  const [homeDrive, setHomeDrive] = useState(action === 'edit' && selected?.homeRoot ? selected.rootPath : 'C:\\');
+  const rooted = action === 'create' || action === 'edit';
+  useEffect(() => {
+    if (!desktop || !rooted || (action === 'edit' && selected?.homeRoot)) return;
+    let live = true;
+    void listPlaces().then(places => {
+      const drive = places.find(place => place.kind === 'fixed' && isDrive(place));
+      if (live && drive) setHomeDrive(drive.path);
+    }, () => { /* C:\ stays the choice. */ });
+    return () => { live = false; };
+  }, []);
   // A new project's color is only held here until it is created; null follows the Windows accent color.
   const [color, setColor] = useState<ProjectColor | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
@@ -26,7 +42,7 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
   const composing = useRef(false);
   const settling = useRef(false);
   const named = action === 'create' || action === 'edit' || action === 'duplicate';
-  const valid = !named || (name.trim().length > 0 && ((action !== 'create' && action !== 'edit') || rootPath.trim().length > 0));
+  const valid = !named || (name.trim().length > 0 && (!rooted || homeRoot || rootPath.trim().length > 0));
   useEffect(() => { (input.current ?? cancel.current)?.focus(); }, []);
   const keyDown = (event: KeyboardEvent<HTMLElement>) => {
     event.stopPropagation();
@@ -40,7 +56,7 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
   };
   const submit = () => {
     if (!enabled || !valid || composing.current || settling.current) return;
-    const draft: ProjectCreation = projectDraft(action, name, rootPath, color);
+    const draft: ProjectCreation = projectDraft(action, name, homeRoot ? homeDrive : rootPath, color, homeRoot);
     switch (action) {
       case 'create': props.onCreate(draft); break;
       case 'edit': if (selected) props.onEdit(selected.id, draft); break;
@@ -71,10 +87,12 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
         {(action === 'create' || action === 'edit') && <div className="path-field">
           <label htmlFor={`${id}-root`}>{t("루트 경로", "Root path")}</label>
           <div className="path-field__row">
-            <input id={`${id}-root`} value={rootPath} required disabled={!enabled} autoComplete="off" spellCheck={false}
-              placeholder={t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
-            <BrowseFolderButton start={rootPath} choose={setRootPath} disabled={!enabled} />
+            <input id={`${id}-root`} value={homeRoot ? '' : rootPath} required={!homeRoot} disabled={!enabled || homeRoot} autoComplete="off" spellCheck={false}
+              placeholder={homeRoot ? t("내 PC (모든 드라이브)", "This PC (all drives)") : t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
+            <BrowseFolderButton start={rootPath} choose={setRootPath} disabled={!enabled || homeRoot} />
           </div>
+          <label className="path-field__home"><input type="checkbox" checked={homeRoot} disabled={!enabled} onChange={event => setHomeRoot(event.currentTarget.checked)} />
+            {t("내 PC를 루트로 사용 (모든 드라이브, 네트워크 위치, WSL)", "Use This PC as the root (all drives, network locations, WSL)")}</label>
         </div>}
       </div>}
       {action === 'create' && <ColorChoices name={`${id}-color`} shown={color} disabled={!enabled} pick={setColor}
