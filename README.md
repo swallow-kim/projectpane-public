@@ -27,6 +27,8 @@ The current version is **2.2.0**. New here? Start with [Getting started](docs/ge
 
 ![Comparing two panes: badges mark entries that differ](docs/images/compare.png)
 
+![This PC in a pane: drives, a network location and a WSL distribution, in a project rooted at This PC](docs/images/this-pc.png)
+
 ## Download and install
 
 Download the latest Windows x64 installer and its SHA256 checksum from [GitHub Releases](https://github.com/swallow-kim/projectpane-public/releases/latest). The installer installs for the current user only (no administrator rights) into `%LOCALAPPDATA%\ProjectPane`. Installed copies update from the **Check for updates** button (the down arrow in the top row).
@@ -105,7 +107,7 @@ This [public source repository](https://github.com/swallow-kim/projectpane-publi
 - [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)), [user and recovery guide](docs/user-guide.md) (Korean), [changelog](CHANGELOG.md)
 - [Update behavior](docs/updater.md), [installation and distribution](docs/distribution.md), [validation scope](docs/validation.md)
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
-- Release validation records: [2.2.0](docs/release-2.2.0-validation.md), [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) and earlier in `docs/`
+- Release validation records: [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) and earlier in `docs/`
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
 - [Dependency inventory](docs/dependency-licenses-2.2.0.md), [full third-party notices](docs/third-party-license-texts.md)
 
