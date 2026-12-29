@@ -99,6 +99,19 @@ test('the empty-space menu opens the folder and keeps paste, new folder and refr
   await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
 });
 
+test('right-clicking the bottom row opens the empty-space menu', async ({ page }) => {
+  const rows = list(page).getByRole('option');
+  await openEmptySpace(page);
+  const emptySpace = await labels(page);
+  await page.keyboard.press('Escape');
+  await rows.nth(1).click();
+  await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
+  await page.locator('[data-pane="0"] > footer').getByRole('status').first().click({ button: 'right' });
+  await expect(fileMenu(page)).toBeVisible();
+  expect(await labels(page)).toEqual(emptySpace);
+  await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
+});
+
 // Answers the folder commands, or fails them with `fault`, and records them.
 const folderCommands = (page: Page, fault?: string, powershell7 = false) => page.evaluate(({ fault, powershell7 }) => {
   const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };

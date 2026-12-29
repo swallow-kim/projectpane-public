@@ -101,6 +101,27 @@ test('refresh clamps a removed scroll anchor to the remaining viewport without r
   await expect(list.getByText('불러오는 중', { exact: true })).toHaveCount(0);
 });
 
+test('the list ends with two blank rows', async ({ page }) => {
+  const pane = await installListing(page);
+  const list = pane.getByRole('listbox');
+  const last = pane.locator('[data-entry-id="item-191"]');
+  // The space below the last row, inside the visible part of the list.
+  const below = () => last.evaluate(row => {
+    const viewport = row.closest('[role="listbox"]')!;
+    return Math.round(viewport.getBoundingClientRect().top + viewport.clientHeight - row.getBoundingClientRect().bottom);
+  });
+  // End brings the last row to the bottom edge, so a double-click on it does not move it.
+  await list.press('End');
+  await expect(last).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(below).toBe(0);
+  await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect.poll(below).toBe(52);
+  const row = (await last.boundingBox())!;
+  await page.mouse.click(row.x + 40, row.y + row.height + 26, { button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '탐색기에서 해당 폴더 열기', exact: true })).toBeVisible();
+  await expect(list.getByRole('option', { selected: true })).toHaveCount(0);
+});
+
 test('a refresh right after scrolling restores the scrolled place, not the stored one', async ({ page }) => {
   const pane = await installListing(page);
   const list = pane.getByRole('listbox');

@@ -2,7 +2,7 @@ import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
 import { desktop, listStaticVerbs, openFolderIn, powershell7Installed, runStaticVerb } from '../../shared/ipc';
 import { faultMessage, folderLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
-import { FileList, type MenuWait } from './FileList';
+import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { HOME, homeLabel } from '../places/places';
 import { PlacesList } from '../places/PlacesList';
@@ -175,6 +175,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const composition = useRef(false);
   const address = useRef<HTMLInputElement>(null);
   const nameFilter = useRef<NameFilterHandle>(null);
+  const folderMenu = useRef<OpenFolderMenu | null>(null);
   // The filter belongs to the shown tab; apply text still on its way before that tab is remembered as closed.
   const closeTab = (id: string) => { if (id === tab.id) nameFilter.current?.flushFilter(); nav.close(id); };
   const content = useRef<HTMLDivElement>(null);
@@ -505,7 +506,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       {atHome ? <PlacesList key={`${nav.generation}/${tab.id}/home`} pane={pane} visible={visible} position={location.position} onPosition={changePosition}
         open={path => nav.navigate(path)} onBack={() => nav.travel(-1)} onLeaveFocused={() => { listLeftFocused.current = true; }} onCount={setPlacesCount}
         refresh={placesRefresh} composing={() => composition.current} /> : <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
-        scrollHandle={nav.scroll}
+        scrollHandle={nav.scroll} folderMenuHandle={folderMenu}
         view={tab.view} sort={canNavigate ? key => nav.changeView(sortByColumn(tab.view, key)) : undefined}
         toggleFoldersFirst={canNavigate ? () => nav.changeView({ ...tab.view, foldersFirst: !tab.view.foldersFirst }) : undefined}
         typeFilter={key => nameFilter.current?.typeFilter(key) ?? false} eraseFilter={() => nameFilter.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
@@ -541,8 +542,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     </div>
     {historyMenu && <FileContextMenu x={historyMenu.x} y={historyMenu.y} label={t("탐색 기록", "History")} actions={historyActions} close={closeHistory} />}
     {compare && <CompareStrip pane={pane} compare={compare} selectDiffering={selectDiffering} />}
-    {/* The bottom row: what the list holds on the left, the file actions on the right. */}
-    <footer><div className="pane-status"><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : atHome ? homeLabel() : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : atHome ? placesCount : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
+    {/* The bottom row: what the list holds on the left, the file actions on the right.
+        It is always in view, so a right-click on it opens the folder's menu like the list's empty space. */}
+    <footer onContextMenu={event => {
+      if (!folderMenu.current) return;
+      event.preventDefault();
+      folderMenu.current({ x: event.clientX, y: event.clientY });
+    }}><div className="pane-status"><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : atHome ? homeLabel() : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : atHome ? placesCount : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
         : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined} title={selectionText}>{selectionText}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}
