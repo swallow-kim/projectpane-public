@@ -263,6 +263,63 @@ test('settings make a plain right-click open the Windows menu without a reload',
   expect(await exports(page)).toHaveLength(1);
 });
 
+// Answers installed_menu_programs with `programs`, or fails it while `window.programsFail` is set.
+async function installPrograms(page: Page, programs: readonly { id: string; name: string; items: boolean; space: boolean }[]) {
+  await page.addInitScript(programs => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+    const previous = bridge.invoke;
+    Reflect.set(window, 'programReads', 0);
+    bridge.invoke = async (command, args) => {
+      if (command !== 'installed_menu_programs') return previous(command, args);
+      Reflect.set(window, 'programReads', (Reflect.get(window, 'programReads') as number) + 1);
+      if (Reflect.get(window, 'programsFail')) throw { code: 'io_error' };
+      return programs;
+    };
+  }, programs);
+  await page.reload();
+  await ready(page);
+}
+const PROGRAMS = [
+  { id: 'powershell7', name: 'PowerShell 7', items: false, space: true },
+  { id: 'powershell', name: 'Windows PowerShell', items: false, space: true },
+  { id: 'vscode', name: 'VS Code', items: true, space: true },
+  { id: 'verb:git_shell', name: 'Open Git Bash here', items: true, space: true },
+  { id: 'verb-type', name: 'Commands for one file type', items: true, space: false },
+];
+
+test('settings list the installed programs and keep a choice', async ({ page }) => {
+  await installPrograms(page, PROGRAMS);
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  const table = dialog.getByRole('table', { name: '우클릭 메뉴에 표시할 프로그램', exact: true });
+  const box = (name: string) => table.getByRole('checkbox', { name, exact: true });
+  await openMore(page, 'settings');
+  await expect(table.getByRole('rowheader')).toHaveText(['PowerShell 7', 'Windows PowerShell', 'VS Code', 'Open Git Bash here', '파일 형식별 명령']);
+  await expect(table.getByRole('checkbox')).toHaveCount(7);
+  for (const name of ['PowerShell 7, 빈 공간', 'VS Code, 빈 공간', 'VS Code, 파일·폴더']) await expect(box(name)).toBeChecked();
+  for (const name of ['Windows PowerShell, 빈 공간', 'Open Git Bash here, 빈 공간', 'Open Git Bash here, 파일·폴더', '파일 형식별 명령, 파일·폴더']) await expect(box(name)).not.toBeChecked();
+  await box('VS Code, 파일·폴더').uncheck();
+  await box('Open Git Bash here, 빈 공간').check();
+  await page.reload();
+  await ready(page);
+  await openMore(page, 'settings');
+  await expect(box('VS Code, 파일·폴더')).not.toBeChecked();
+  await expect(box('VS Code, 빈 공간')).toBeChecked();
+  await expect(box('Open Git Bash here, 빈 공간')).toBeChecked();
+  await expect(box('Open Git Bash here, 파일·폴더')).not.toBeChecked();
+});
+
+test('settings say when the installed programs could not be read and try again', async ({ page }) => {
+  await installPrograms(page, PROGRAMS);
+  await page.evaluate(() => Reflect.set(window, 'programsFail', true));
+  await openMore(page, 'settings');
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  await expect(dialog.getByRole('alert')).toHaveText('설치된 프로그램을 읽지 못했습니다.');
+  await page.evaluate(() => Reflect.set(window, 'programsFail', false));
+  await dialog.getByRole('button', { name: '다시 시도', exact: true }).click();
+  await expect(dialog.getByRole('checkbox', { name: 'VS Code, 빈 공간', exact: true })).toBeChecked();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
 test('settings turn the diagnostics readout on without a reload', async ({ page }) => {
   const readout = page.locator('[data-pane="0"] .listing-first-batch');
   await expect(readout).not.toHaveClass(/shown/);

@@ -1,0 +1,66 @@
+import { useSyncExternalStore } from 'react';
+import type { MenuProgram } from '../../shared/contracts';
+import { installedMenuPrograms } from '../../shared/ipc';
+import { MAX_MENU_PROGRAM_CHOICES, type MenuPlace, type MenuProgramChoices } from '../../shared/preferences';
+
+/** What a program does until the user chooses: the terminal, the editors and Everything are shown. */
+function shownByDefault(program: MenuProgram, installed: readonly MenuProgram[]): boolean {
+  switch (program.id) {
+    case 'powershell7':
+    case 'vscode':
+    case 'visual_studio': return true;
+    // Windows PowerShell stands in only where PowerShell 7 is missing.
+    case 'powershell': return !installed.some(other => other.id === 'powershell7');
+    // Registered only when the user turned on Everything's own folder menu.
+    default: return program.id.startsWith('verb:search everything');
+  }
+}
+
+/** Whether the menu of `place` shows `program`. */
+export function programEnabled(program: MenuProgram, place: MenuPlace, choices: MenuProgramChoices, installed: readonly MenuProgram[]): boolean {
+  return program[place] && (choices[program.id]?.[place] ?? shownByDefault(program, installed));
+}
+
+/** `choices` with `place` of the program `id` turned on or off. */
+export function chooseProgram(choices: MenuProgramChoices, id: string, place: MenuPlace, on: boolean): MenuProgramChoices {
+  const others = Object.entries(choices).filter(([other]) => other !== id);
+  return Object.fromEntries([...others, [id, { ...choices[id], [place]: on }] as const].slice(-MAX_MENU_PROGRAM_CHOICES));
+}
+
+type MenuProgramList = { readonly programs: readonly MenuProgram[] | null; readonly failed: boolean };
+const EMPTY: MenuProgramList = { programs: null, failed: false };
+// Read when the first menu or the settings open, and shared by every pane.
+let current = EMPTY;
+let pending: Promise<readonly MenuProgram[]> | null = null;
+const listeners = new Set<() => void>();
+const update = (next: MenuProgramList) => {
+  current = next;
+  for (const listener of [...listeners]) listener();
+};
+
+export const menuProgramList = (): MenuProgramList => current;
+/** The installed programs, or null until they were read. */
+export const cachedMenuPrograms = () => current.programs;
+/** Makes the next menu read the installed programs again. */
+export const forgetMenuPrograms = () => update(EMPTY);
+
+export function subscribeMenuPrograms(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** Reads the installed programs again; requests made meanwhile share the answer. */
+export function refreshMenuPrograms(): Promise<readonly MenuProgram[]> {
+  pending ??= installedMenuPrograms().then(programs => {
+    update({ programs, failed: false });
+    return programs;
+  }, (error: unknown) => {
+    update({ ...current, failed: true });
+    throw error;
+  }).finally(() => { pending = null; });
+  return pending;
+}
+
+export function useMenuPrograms(): MenuProgramList {
+  return useSyncExternalStore(subscribeMenuPrograms, menuProgramList, menuProgramList);
+}
