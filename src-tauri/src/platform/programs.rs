@@ -173,7 +173,7 @@ fn powershell() -> Result<PathBuf, Fault> {
     Ok(system_folder()?.join(r"WindowsPowerShell\v1.0\powershell.exe"))
 }
 
-fn system_folder() -> Result<PathBuf, Fault> {
+pub(crate) fn system_folder() -> Result<PathBuf, Fault> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buffer = [0u16; 260];

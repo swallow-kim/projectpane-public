@@ -309,7 +309,12 @@ impl Key {
         (status == ERROR_SUCCESS).then_some(Self(key))
     }
 
-    fn has_value(&self, name: &str) -> bool {
+    /// The handle, for opening keys below this one.
+    pub(crate) fn handle(&self) -> HKEY {
+        self.0
+    }
+
+    pub(crate) fn has_value(&self, name: &str) -> bool {
         let name = wide(OsStr::new(name));
         // SAFETY: the key is open and the name is NUL-terminated; no type or
         // data buffers are passed, so the call only reports whether the value exists.
@@ -328,6 +333,15 @@ impl Key {
 
     /// A string value; `None` reads the key's default value.
     pub(crate) fn string(&self, name: Option<&str>) -> Option<String> {
+        self.text(name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND)
+    }
+
+    /// The same, with the environment variables in it replaced.
+    pub(crate) fn expanded_string(&self, name: Option<&str>) -> Option<String> {
+        self.text(name, RRF_RT_REG_SZ)
+    }
+
+    fn text(&self, name: Option<&str>, kinds: u32) -> Option<String> {
         let name = name.map(|name| wide(OsStr::new(name)));
         let name = name.as_ref().map_or(ptr::null(), |name| name.as_ptr());
         let mut buffer = vec![0u16; 256];
@@ -340,7 +354,7 @@ impl Key {
                     self.0,
                     ptr::null(),
                     name,
-                    RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                    kinds,
                     ptr::null_mut(),
                     buffer.as_mut_ptr().cast(),
                     &mut bytes,
@@ -363,7 +377,7 @@ impl Key {
     }
 
     /// The names of the first `MAX_ENUMERATED` subkeys.
-    fn subkeys(&self) -> Vec<String> {
+    pub(crate) fn subkeys(&self) -> Vec<String> {
         let mut names = Vec::new();
         for index in 0..MAX_ENUMERATED {
             // A key name has at most 255 characters.
@@ -403,7 +417,7 @@ impl Drop for Key {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::domain::{FaultCode, StaticVerb};
     use std::{
@@ -527,13 +541,14 @@ mod tests {
     }
 
     /// The throwaway tree under `HKCU\Software\ProjectPaneTest-<n>`, removed on drop.
-    struct TestRoot {
-        key: HKEY,
+    /// A registry tree that stands in for `HKEY_CLASSES_ROOT`, removed on drop.
+    pub(crate) struct TestRoot {
+        pub(crate) key: HKEY,
         path: String,
     }
 
     impl TestRoot {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let path = format!(r"Software\{}", unique("ProjectPaneTest"));
             let root = Self {
                 key: create(HKEY_CURRENT_USER, &path),
@@ -544,7 +559,7 @@ mod tests {
         }
 
         /// Sets a value of `subkey`, creating the key.
-        fn set(&self, subkey: &str, name: &str, value: &str) {
+        pub(crate) fn set(&self, subkey: &str, name: &str, value: &str) {
             let key = create(self.key, subkey);
             set(key, name, value);
             close(key);

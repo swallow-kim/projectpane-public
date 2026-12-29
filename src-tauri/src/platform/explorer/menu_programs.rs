@@ -1,7 +1,10 @@
 //! The installed programs the right-click menu can offer. The settings list
 //! them, and the menu shows the items of those turned on.
 
-use super::static_verbs::{self, VERB_TYPE, VerbScope};
+use super::{
+    extensions::{Extension, installed_extensions},
+    static_verbs::{self, VERB_TYPE, VerbScope},
+};
 use crate::{
     domain::{MenuProgram, StaticVerb},
     platform::programs,
@@ -19,7 +22,8 @@ pub fn installed() -> Vec<MenuProgram> {
     );
     let mut items = static_verbs::registered(VerbScope::File { extension: "" });
     items.extend(static_verbs::registered(VerbScope::Folder));
-    collect(own, items, static_verbs::registered(VerbScope::Background))
+    let space = static_verbs::registered(VerbScope::Background);
+    collect(own, items, space, installed_extensions())
 }
 
 /// The programs the app starts itself, without those that were not found.
@@ -42,38 +46,45 @@ fn own(powershell7: bool, vscode: bool, visual_studio: bool) -> Vec<MenuProgram>
     .collect()
 }
 
-/// `own`, then one program for each command registered for files and folders
-/// (`items`) or a folder's empty space (`space`), by name, then the row for
-/// commands registered for one file type, which are not looked up one by one.
+/// `own`, then by name one program for each command registered for files and
+/// folders (`items`) or a folder's empty space (`space`) and for each product
+/// with `extensions`, then the row for commands registered for one file type,
+/// which are not looked up one by one.
 fn collect(
     own: Vec<MenuProgram>,
     items: Vec<StaticVerb>,
     space: Vec<StaticVerb>,
+    extensions: Vec<Extension>,
 ) -> Vec<MenuProgram> {
-    let mut commands: Vec<MenuProgram> = Vec::new();
-    let places = items
+    let command = |verb: StaticVerb, items: bool| MenuProgram {
+        id: verb.program,
+        name: verb.label,
+        items,
+        space: !items,
+    };
+    let found = items
         .into_iter()
-        .map(|verb| (verb, true))
-        .chain(space.into_iter().map(|verb| (verb, false)));
-    for (verb, for_items) in places {
-        let index = commands
-            .iter()
-            .position(|program| program.id == verb.program)
-            .unwrap_or_else(|| {
-                commands.push(MenuProgram {
-                    id: verb.program,
-                    name: verb.label,
-                    items: false,
-                    space: false,
-                });
-                commands.len() - 1
-            });
-        commands[index].items |= for_items;
-        commands[index].space |= !for_items;
+        .map(|verb| command(verb, true))
+        .chain(space.into_iter().map(|verb| command(verb, false)))
+        .chain(extensions.into_iter().map(|extension| MenuProgram {
+            id: extension.program,
+            name: extension.name,
+            items: extension.file || extension.folder,
+            space: extension.space,
+        }));
+    let mut registered: Vec<MenuProgram> = Vec::new();
+    for program in found {
+        match registered.iter_mut().find(|known| known.id == program.id) {
+            Some(known) => {
+                known.items |= program.items;
+                known.space |= program.space;
+            }
+            None => registered.push(program),
+        }
     }
-    commands.sort_by_key(|program| program.name.to_lowercase());
+    registered.sort_by_key(|program| program.name.to_lowercase());
     let mut programs = own;
-    programs.extend(commands);
+    programs.extend(registered);
     programs.truncate(MAX_MENU_PROGRAMS - 1);
     programs.push(MenuProgram {
         id: VERB_TYPE.into(),
@@ -121,6 +132,7 @@ mod tests {
                 verb("background", "git_shell", "Open Git Bash here"),
                 verb("background", "git_gui", "Open Git GUI here"),
             ],
+            Vec::new(),
         );
         assert_eq!(
             programs,
@@ -139,9 +151,39 @@ mod tests {
         let many = (0..200)
             .map(|index| verb("folder", &format!("v{index}"), &format!("V {index:03}")))
             .collect();
-        let programs = collect(Vec::new(), many, Vec::new());
+        let programs = collect(Vec::new(), many, Vec::new(), Vec::new());
         assert_eq!(programs.len(), MAX_MENU_PROGRAMS);
         assert_eq!(programs.last(), Some(&one_type()));
+    }
+
+    #[test]
+    fn the_extensions_of_a_product_are_one_program_among_the_commands() {
+        let extension = |class: &str, file, folder, space| Extension {
+            program: "ext:alzip".into(),
+            name: "ALZip".into(),
+            class: class.into(),
+            file,
+            folder,
+            space,
+        };
+        let programs = collect(
+            Vec::new(),
+            vec![verb("file", "tailscale", "Send with Tailscale")],
+            vec![verb("background", "adb", "ADB here")],
+            vec![
+                extension("{1}", true, false, false),
+                extension("{2}", false, false, true),
+            ],
+        );
+        assert_eq!(
+            programs,
+            [
+                row("verb:adb", "ADB here", false, true),
+                row("ext:alzip", "ALZip", true, true),
+                row("verb:tailscale", "Send with Tailscale", true, false),
+                one_type(),
+            ]
+        );
     }
 
     #[test]
