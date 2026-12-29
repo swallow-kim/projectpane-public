@@ -127,7 +127,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   // Settles when the latest request for registered commands does.
   const verbFetch = useRef<Promise<void>>(Promise.resolve());
   // What the extensions of other programs offer for the open menu, and the end of that request.
-  const [extensionItems, setExtensionItems] = useState<readonly ProgramItems[]>(NO_EXTENSION_ITEMS);
+  const [extensionItems, setExtensionItems] = useState<{ readonly target: string; readonly items: readonly ProgramItems[] } | null>(null);
   const extensionFetch = useRef<Promise<void>>(Promise.resolve());
   const prebuildShellMenu = usePreference('shellMenuPrebuild');
   const [verbError, setVerbError] = useState<FaultCode | null>(null);
@@ -434,14 +434,17 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       setVerbsArrived(value => value + 1);
     });
   }, [menuOpen, verbKey, filesReady]);
+  // What the open menu, or an item chosen from it, is about: the folder and its
+  // selection. A refresh can drop an entry from the selection while the menu is
+  // open, and what an extension offered for it must not run on the folder.
+  const menuTarget = (menuOpen || menuWait) && location.position.selected.size <= MAX_ITEMS_AT_ONCE ? JSON.stringify([location.path, ...[...location.position.selected].sort()]) : null;
   // Ask the extensions that are turned on what they offer here; their items join
   // the open menu together. Nobody asks them while all are off. The request
   // follows the one above, because the pane's helper process answers one at a
   // time, and gives up when the menu closes.
   useEffect(() => {
-    if (!menuOpen || !desktop || !filesReady) return;
+    if (!menuOpen || !desktop || !filesReady || menuTarget === null) return;
     const entryIds = [...location.position.selected];
-    if (entryIds.length > MAX_ITEMS_AT_ONCE) return;
     let identity: Identity;
     try { identity = listing.operationIdentity(tab.id, location.path); }
     catch { return; }
@@ -454,7 +457,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       for (let attempt = 1; wanted && programs.length; attempt++) {
         try {
           const found = await listExtensionItems(identity, entryIds, programs);
-          if (wanted) setExtensionItems(found);
+          if (wanted) setExtensionItems({ target: menuTarget, items: found });
           return;
         } catch (error) {
           const code = toFaultCode(error);
@@ -467,9 +470,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     };
     extensionFetch.current = ask();
     return () => { wanted = false; };
-  }, [menuOpen, filesReady]);
+  }, [menuOpen, filesReady, menuTarget]);
   // The items end with their menu, or once an item chosen during a refresh has run.
-  useEffect(() => { if (!menuOpen && !menuWait) setExtensionItems(NO_EXTENSION_ITEMS); }, [menuOpen, menuWait]);
+  useEffect(() => { if (!menuOpen && !menuWait) setExtensionItems(null); }, [menuOpen, menuWait]);
   // With the setting on, opening this menu builds the Windows menu for the
   // selection ahead, so its "Windows menu" item shows it without the wait.
   // Only a speed-up: nothing waits for it and its failure is not shown. It
@@ -482,7 +485,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     let identity: Identity;
     try { identity = listing.operationIdentity(tab.id, location.path); }
     catch { return; }
-    void extensionFetch.current.then(() => prepareShellMenu({ identity, entryIds })).catch(() => {});
+    let wanted = true;
+    void extensionFetch.current.then(() => wanted ? prepareShellMenu({ identity, entryIds }) : undefined).catch(() => {});
+    return () => { wanted = false; };
   }, [menuOpen, filesReady, prebuildShellMenu]);
   const installed = programsAwaited.current ? null : cachedMenuPrograms();
   const menuPlace = location.position.selected.size ? 'items' : 'space';
@@ -595,7 +600,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
           selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           staticVerbs: verbKey === null ? undefined : cachedStaticVerbs(verbKey),
-          extensionItems,
+          extensionItems: extensionItems !== null && extensionItems.target === menuTarget ? extensionItems.items : NO_EXTENSION_ITEMS,
           programs: shownPrograms,
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },

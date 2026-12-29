@@ -229,6 +229,57 @@ async fn listing_does_not_disturb_an_open_windows_menu() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_windows_menu_asked_for_while_an_extension_hangs_is_shown_by_a_new_host() {
+    let mut fake = Fake::new();
+    let list = fake.list(&[ZIP]);
+    let mut host = fake.host().await;
+    let id = host.listing(&[ZIP]).await;
+    host.reading(id, ZIP).await;
+    let (show, phases) = fake.show();
+    let menu = show_id(&mut host).await;
+    pass(READ_TIMEOUT + Duration::from_millis(1)).await;
+    assert_eq!(list.await.unwrap(), Ok(vec![]));
+    let mut host = fake.host().await;
+    assert_eq!(show_id(&mut host).await, menu);
+    host.phase(menu, MenuPhase::Tracking).await;
+    seen(&phases, 1).await;
+    host.done(menu, Ok(true)).await;
+    assert_eq!(show.await.unwrap(), Ok(true));
+    // The new host may take the foreground too.
+    let allow = format!("allow({PID})");
+    assert_eq!(
+        *fake.log.lock().unwrap(),
+        [
+            "queue(list_extensions)",
+            &allow,
+            "queue(show)",
+            &allow,
+            "queue(show)"
+        ]
+    );
+    assert_eq!(fake.crashes(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_windows_menu_cancelled_while_an_extension_hangs_is_not_shown() {
+    let mut fake = Fake::new();
+    let list = fake.list(&[ZIP]);
+    let mut host = fake.host().await;
+    let id = host.listing(&[ZIP]).await;
+    host.reading(id, ZIP).await;
+    let (show, phases) = fake.show();
+    show_id(&mut host).await;
+    fake.client.cancel();
+    pass(READ_TIMEOUT + Duration::from_millis(1)).await;
+    assert_eq!(list.await.unwrap(), Ok(vec![]));
+    if let Ok(mut host) = fake.hosts.try_recv() {
+        host.send(&ShellEvent::Ready { pid: PID }).await;
+    }
+    assert_eq!(show.await.unwrap(), Ok(false));
+    assert!(phases.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn another_listing_survives_an_extension_that_crashes() {
     let mut fake = Fake::new();
     let first = fake.list(&[ZIP]);

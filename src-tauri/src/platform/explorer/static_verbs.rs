@@ -555,8 +555,8 @@ pub(super) mod tests {
         status == 0
     }
 
-    /// The throwaway tree under `HKCU\Software\ProjectPaneTest-<n>`, removed on drop.
-    /// A registry tree that stands in for `HKEY_CLASSES_ROOT`, removed on drop.
+    /// The throwaway tree under `HKCU\Software\ProjectPaneTest-<n>` that stands in
+    /// for `HKEY_CLASSES_ROOT`, removed on drop.
     pub(crate) struct TestRoot {
         pub(crate) key: HKEY,
         path: String,

@@ -442,22 +442,33 @@ test('a Windows command chosen during refresh runs after the swap', async ({ pag
   expect((await runs())[0]).toMatchObject({ entryId: 'entry-1', verbId: 'file|code' });
 });
 
-test('an item of an extension\'s submenu chosen during refresh runs after the swap', async ({ page }) => {
-  const { pane, list } = await holdRefreshes(page);
-  await page.evaluate(() => {
-    localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify({ 'ext:alzip': { items: true } }));
+// ALZip, turned on for both menus, with one submenu for anything that is asked about. An entry
+// that is gone fails, and the empty space offers nothing.
+const installExtension = (page: Page) => page.evaluate(() => {
+    localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify({ 'ext:alzip': { items: true, space: true } }));
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
     const previous = bridge.invoke;
     const runs: unknown[] = [];
-    Reflect.set(window, 'extensionRuns', runs);
-    bridge.invoke = async (command: string, args: unknown) => {
-      if (command === 'installed_menu_programs') return [{ id: 'ext:alzip', name: 'ALZip', items: true, space: false }];
+    const asked: string[][] = [];
+    Object.assign(window, { extensionRuns: runs, extensionAsked: asked });
+    bridge.invoke = async (command: string, args: { entryIds: string[] }) => {
+      if (command === 'installed_menu_programs') return [{ id: 'ext:alzip', name: 'ALZip', items: true, space: true }];
       if (command === 'list_static_verbs') return [];
-      if (command === 'list_extension_items') return [{ program: 'ext:alzip', class: '{4EB37360-49E8-11D3-95B5-004033382980}', items: [{ label: '다른 형식', command: null, disabled: false, children: [{ label: '7z로 압축', command: 2, disabled: false, children: [] }] }] }];
+      if (command === 'list_extension_items') {
+        asked.push(args.entryIds);
+        const entries = Reflect.get(window, 'listingEntries') as { id: string }[] | undefined;
+        if (entries && args.entryIds.some(id => !entries.some(entry => entry.id === id))) throw { code: 'not_found' };
+        if (!args.entryIds.length) return [];
+        return [{ program: 'ext:alzip', class: '{4EB37360-49E8-11D3-95B5-004033382980}', items: [{ label: '다른 형식', command: null, disabled: false, children: [{ label: '7z로 압축', command: 2, disabled: false, children: [] }] }] }];
+      }
       if (command === 'run_extension_item') { runs.push(structuredClone(args)); return true; }
       return previous(command, args);
     };
-  });
+});
+
+test('an item of an extension\'s submenu chosen during refresh runs after the swap', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await installExtension(page);
   const runs = () => page.evaluate(() => Reflect.get(window, 'extensionRuns') as unknown[]);
   await list.getByRole('option').nth(1).click({ button: 'right' });
   const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
@@ -475,4 +486,23 @@ test('an item of an extension\'s submenu chosen during refresh runs after the sw
   await release(page);
   await expect.poll(runs).toHaveLength(1);
   expect((await runs())[0]).toMatchObject({ entryIds: ['entry-1'], command: 2, label: '7z로 압축' });
+});
+
+test('extension items leave an open menu when their entry disappears', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await installExtension(page);
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
+  await formats.waitFor();
+  // The entry is deleted on the disk while its menu is open.
+  await page.evaluate(() => Reflect.set(window, 'holdRefresh', true));
+  await pane.getByRole('button', { name: '새로 고침', exact: true }).evaluate(button => (button as HTMLButtonElement).click());
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await releaseWith(page, [['entry-0', '한글.txt'], ['entry-2', '셋.txt']]);
+  await expect(list.getByRole('option')).toHaveCount(2);
+  // The menu is now the one of the empty space: what was offered for the entry
+  // must not run on the folder.
+  await expect(page.getByRole('menuitem', { name: '탐색기에서 해당 폴더 열기', exact: true })).toBeVisible();
+  await expect(formats).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (Reflect.get(window, 'extensionAsked') as string[][]).at(-1))).toEqual([]);
 });

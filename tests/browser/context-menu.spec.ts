@@ -621,6 +621,21 @@ test('the Windows menu is prepared after the extension items were read', async (
   await expect.poll(prepared).toBe(1);
 });
 
+test('the Windows menu is not prepared for a menu that closed while its extensions were read', async ({ page }) => {
+  await installExtension(page, { 'entry-0': [command('알집으로 압축', 1)] });
+  const prepared = () => page.evaluate(() => (Reflect.get(window, 'p4Calls') as { command: string }[]).filter(call => call.command === 'prepare_shell_menu').length);
+  await page.evaluate(() => Reflect.set(window, 'holdExtensions', true));
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await expect.poll(() => verbCalls(page, 'list_extension_items')).toHaveLength(1);
+  await page.keyboard.press('Escape');
+  await expect(fileMenu(page)).toHaveCount(0);
+  // The pane hears that its menu closed right after the menu is gone.
+  await page.waitForTimeout(100);
+  await page.evaluate(() => (Reflect.get(window, 'heldExtensions') as (() => void)[])[0]!());
+  await page.waitForTimeout(300);
+  expect(await prepared()).toBe(0);
+});
+
 test('settings say what turning on a program that builds its own menu means', async ({ page }) => {
   await installExtension(page, {}, false);
   await openMore(page, 'settings');

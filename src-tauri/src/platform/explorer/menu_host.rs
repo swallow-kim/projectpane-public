@@ -4,7 +4,7 @@
 use super::{
     OleApartment,
     context_menu::{self, MenuLease, MenuPhase, MenuSource, Parked},
-    extension_menu,
+    extension_menu::{self, Asked},
     shell_protocol::ExtensionTarget,
 };
 use crate::domain::{ExtensionItem, Fault, FaultCode};
@@ -159,7 +159,7 @@ impl ShellMenuHost {
 
     /// The items the extension `class` offers for `target`. `reading` is called
     /// on the host thread right before the extension is loaded, so earlier jobs
-    /// are over by then. `Busy` while a menu is requested or showing.
+    /// are over and the paths are looked up by then. `Busy` while a menu is requested or showing.
     pub fn read_extension(
         &self,
         target: ExtensionTarget,
@@ -178,8 +178,9 @@ impl ShellMenuHost {
                 return Err(fault);
             }
             discard_prepared();
+            let asked = Asked::new(&target)?;
             reading();
-            extension_menu::read(&target, &class)
+            extension_menu::read(&asked, &class)
         })
     }
 
@@ -199,8 +200,9 @@ impl ShellMenuHost {
                 return Ok(false);
             }
             discard_prepared();
+            let asked = Asked::new(&item.target)?;
             reading();
-            extension_menu::run(&item, parent, &phase)
+            extension_menu::run(&item, &asked, parent, &phase)
         })
     }
 
@@ -510,10 +512,20 @@ impl ShellMenuHost {
 mod tests {
     use super::*;
     use context_menu::MenuSession;
+    use std::sync::MutexGuard;
 
-    fn fixture() -> (tempfile::TempDir, String) {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("한글 warm fixture.txt");
+    /// A test's folder, and its turn to build menus. Kept until its host is gone.
+    struct Root {
+        dir: tempfile::TempDir,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    fn fixture() -> (Root, String) {
+        let root = Root {
+            _alone: context_menu::one_menu_at_a_time(),
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let path = root.dir.path().join("한글 warm fixture.txt");
         std::fs::write(&path, b"owned fixture").unwrap();
         let path = path.to_str().unwrap().to_owned();
         (root, path)
@@ -563,8 +575,8 @@ mod tests {
     const OTHER_KEY: u64 = 8;
 
     /// A second owned file next to the fixture.
-    fn sibling(root: &tempfile::TempDir) -> String {
-        let path = root.path().join("second fixture.txt");
+    fn sibling(root: &Root) -> String {
+        let path = root.dir.path().join("second fixture.txt");
         std::fs::write(&path, b"owned fixture").unwrap();
         path.to_str().unwrap().to_owned()
     }
@@ -664,7 +676,7 @@ mod tests {
         let host = ShellMenuHost::new();
         host.prepare(KEY, vec![path]).unwrap();
         let session = Arc::new(MenuSession::default());
-        let folder = root.path().to_str().unwrap().to_owned();
+        let folder = root.dir.path().to_str().unwrap().to_owned();
         let shown = host.show_background(session.begin().unwrap(), 0, folder, |_| {});
         assert_eq!(shown.unwrap_err().code, FaultCode::InvalidState);
         assert!(!holds_prepared(&host));
@@ -745,6 +757,36 @@ mod tests {
         let thread = host.run(|| Ok(thread::current().id())).unwrap();
         // On the host thread, with the kept menu let go.
         assert_eq!(reading.try_recv(), Ok((thread, false)));
+    }
+
+    #[test]
+    fn finding_the_items_is_not_charged_to_an_extension() {
+        let (_root, path) = fixture();
+        let host = ShellMenuHost::new();
+        // Windows answers for a missing path only after it looked for it, which
+        // can take long on a network drive.
+        let missing = || ExtensionTarget::Items {
+            paths: vec![format!("{path}.missing")],
+        };
+        let failed = host.read_extension(missing(), NO_CLASS.into(), || {
+            panic!("no extension may be named before the items are found")
+        });
+        assert_ne!(failed.unwrap_err().code, FaultCode::WorkerUnavailable);
+        let session = Arc::new(MenuSession::default());
+        let item = ChosenItem {
+            target: missing(),
+            class: NO_CLASS.into(),
+            command: 1,
+            label: "Zip".into(),
+        };
+        let failed = host.run_extension(
+            session.begin().unwrap(),
+            0,
+            item,
+            || panic!("no extension may be named before the items are found"),
+            |_| {},
+        );
+        assert_ne!(failed.unwrap_err().code, FaultCode::WorkerUnavailable);
     }
 
     #[test]

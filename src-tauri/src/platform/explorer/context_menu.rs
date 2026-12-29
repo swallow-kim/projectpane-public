@@ -344,6 +344,17 @@ fn populated(menu: IContextMenu) -> Result<Built, Fault> {
     })
 }
 
+/// Held by a test while it builds real menus. They load the extensions installed
+/// on this computer, and some cannot be loaded by two threads at once: Beyond
+/// Compare 5.2.8 then hangs or ends the process. The app has one such thread.
+#[cfg(test)]
+pub(super) fn one_menu_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static MENUS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    MENUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 thread_local! { static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
@@ -658,6 +669,7 @@ mod tests {
     }
     #[test]
     fn folder_background_menu_builds_without_display_or_invocation() {
+        let _alone = one_menu_at_a_time();
         std::thread::spawn(|| {
             let _ole = OleApartment::new().unwrap();
             let root = tempfile::tempdir().unwrap();
@@ -677,6 +689,7 @@ mod tests {
     }
     #[test]
     fn native_shell_menu_builds_for_unicode_multi_selection_without_display_or_invocation() {
+        let _alone = one_menu_at_a_time();
         std::thread::spawn(|| {
             let _ole = OleApartment::new().unwrap();
             let root = tempfile::tempdir().unwrap();

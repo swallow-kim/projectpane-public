@@ -100,9 +100,8 @@ impl Host {
     }
 
     /// The extension the host is at, or was at when it ended.
-    fn reading(&self) -> Option<String> {
-        let state = lock(&self.state);
-        state.reading.as_ref().map(|(_, class)| class.clone())
+    fn reading(&self) -> Option<(u64, String)> {
+        lock(&self.state).reading.clone()
     }
 
     /// A receiver for the events of `id`, or `None` when the host is gone.
@@ -147,7 +146,7 @@ struct ShowSlot {
     id: u64,
     /// The host's stdin, once the `Show` line is queued.
     lines: Option<UnboundedSender<Vec<u8>>>,
-    /// `cancel` came before the `Show` line was queued.
+    /// `cancel` came: a menu that is not shown yet must not be.
     cancelled: bool,
 }
 
@@ -326,7 +325,7 @@ impl ShellHostClient {
                 biased;
                 event = events.recv() => event,
                 () = sleep_until(deadline) => {
-                    if self.leave_out(&host) {
+                    if self.leave_out(&host).is_some() {
                         return Ok(false);
                     }
                     // An open Windows menu holds the host for as long as it likes.
@@ -355,7 +354,7 @@ impl ShellHostClient {
                 }
                 Some(ShellEvent::Done { result, .. }) => return result.map(|_| true),
                 Some(ShellEvent::Ready { .. } | ShellEvent::Phase { .. }) => {}
-                None if self.leave_out(&host) => return Ok(false),
+                None if self.leave_out(&host).is_some() => return Ok(false),
                 None => return Err(self.exited()),
             }
         }
@@ -363,15 +362,14 @@ impl ShellHostClient {
 
     /// Ends `host` if an extension keeps it or ended it, without counting that
     /// against the Windows menu, and leaves the extension out from now on.
-    fn leave_out(&self, host: &Host) -> bool {
-        let Some(class) = host.reading() else {
-            return false;
-        };
+    /// Returns the id of the request the extension was loaded for.
+    fn leave_out(&self, host: &Host) -> Option<u64> {
+        let (id, class) = host.reading()?;
         host.end(false);
         if lock(&self.left_out).insert(class.clone()) {
             eprintln!("shell_extension_left_out class={class}");
         }
-        true
+        Some(id)
     }
 
     /// Runs the item `command` of the extension `class` for `target` if it is
@@ -406,6 +404,23 @@ impl ShellHostClient {
         validate(&request)?;
         let line = encode(&request)?;
         let _claim = self.claim_show(id)?;
+        // An extension that another request reads can end the host first. Each
+        // time one more is left out, so this ends.
+        loop {
+            if let Some(shown) = self.show_once(id, &line, &phase).await? {
+                return Ok(shown);
+            }
+        }
+    }
+
+    /// Sends the `show` in flight to the host once. `None` when an extension
+    /// read for another request ended the host before anything was shown.
+    async fn show_once(
+        &self,
+        id: u64,
+        line: &[u8],
+        phase: &(impl Fn(MenuPhase) + Send + Sync),
+    ) -> Result<Option<bool>, Fault> {
         let host = self.host().await?;
         let Some(mut events) = host.register(id) else {
             return Err(self.exited());
@@ -418,12 +433,12 @@ impl ShellHostClient {
                 return Err(Fault::new(FaultCode::InvalidState));
             };
             if slot.cancelled {
-                return Ok(false);
+                return Ok(Some(false));
             }
             // Right before the line goes out, so the host's menu may take the
             // foreground; under the slot lock, so a `Cancel` queues after it.
             (self.allow_foreground)(host.pid);
-            if !self.queue(&host, line) {
+            if !self.queue(&host, line.to_vec()) {
                 return Err(self.exited());
             }
             slot.lines = Some(host.lines.clone());
@@ -438,10 +453,11 @@ impl ShellHostClient {
                     biased;
                     event = events.recv() => event,
                     () = sleep_until(deadline) => {
-                        if self.leave_out(&host) {
-                            return Err(Fault::new(FaultCode::ShellHostUnresponsive));
+                        match self.leave_out(&host) {
+                            Some(at) if at != id => return Ok(None),
+                            Some(_) => return Err(Fault::new(FaultCode::ShellHostUnresponsive)),
+                            None => host.end(true),
                         }
-                        host.end(true);
                         return Err(self.failed(FaultCode::ShellHostUnresponsive));
                     }
                 },
@@ -466,7 +482,7 @@ impl ShellHostClient {
                     if let Some(slot) = lock(&self.showing).as_mut() {
                         slot.lines = None;
                     }
-                    return result;
+                    return result.map(Some);
                 }
                 Some(ShellEvent::Reading { .. }) => {
                     deadline = Some(Instant::now() + READ_TIMEOUT);
@@ -476,10 +492,13 @@ impl ShellHostClient {
                 None if last == Some(MenuPhase::Invoking) => {
                     return Err(Fault::new(FaultCode::ShellCommandInterrupted));
                 }
-                None if self.leave_out(&host) => {
-                    return Err(Fault::new(FaultCode::ShellHostExited));
+                None => {
+                    return match self.leave_out(&host) {
+                        Some(at) if at != id => Ok(None),
+                        Some(_) => Err(Fault::new(FaultCode::ShellHostExited)),
+                        None => Err(self.exited()),
+                    };
                 }
-                None => return Err(self.exited()),
             }
         }
     }
@@ -521,13 +540,11 @@ impl ShellHostClient {
         let Some(slot) = showing.as_mut() else {
             return;
         };
-        match &slot.lines {
-            Some(lines) => {
-                if let Ok(line) = encode(&ShellRequest::Cancel { id: slot.id }) {
-                    let _ = lines.send(line);
-                }
-            }
-            None => slot.cancelled = true,
+        slot.cancelled = true;
+        if let Some(lines) = &slot.lines
+            && let Ok(line) = encode(&ShellRequest::Cancel { id: slot.id })
+        {
+            let _ = lines.send(line);
         }
     }
 

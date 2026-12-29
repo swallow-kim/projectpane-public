@@ -1,7 +1,7 @@
 //! `projectpane-read-worker --shell-menu`: hosts the Shell context menu in its
 //! own process, so a Shell extension that crashes or hangs takes down only this
-//! host. Requests arrive as one `ShellRequest` per stdin line; `Ready`, `Phase`
-//! and `Done` leave as one `ShellEvent` per stdout line. stdout carries only
+//! host. Requests arrive as one `ShellRequest` per stdin line; `Ready`, `Phase`,
+//! `Reading`, `Items` and `Done` leave as one `ShellEvent` per stdout line. stdout carries only
 //! protocol lines; short diagnostics, never paths, go to stderr.
 use super::{
     context_menu::{MenuLease, MenuPhase, MenuSession},

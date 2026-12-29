@@ -36,15 +36,38 @@ const MAX_ITEMS: usize = 64;
 /// The most UTF-16 units read of a label.
 const MAX_LABEL_UNITS: usize = 512;
 
-/// The items the extension `class` offers for `target`. No command is run.
-pub(super) fn read(target: &ExtensionTarget, class: &str) -> Result<Vec<ExtensionItem>, Fault> {
-    read_menu(&load(target, class)?)
+/// What an extension is told it is asked about. Windows looks each path up,
+/// which can take long on a network drive, so this is made before an extension
+/// is named as the one the host waits for.
+pub(super) enum Asked {
+    Items(ShellSelection, IDataObject),
+    Space(Pidl),
 }
 
-/// Runs `item` over the app's window `parent`. The extension is loaded anew, so
-/// the item is refused when its command is no longer called the same.
+impl Asked {
+    pub(super) fn new(target: &ExtensionTarget) -> Result<Self, Fault> {
+        match target {
+            ExtensionTarget::Items { paths } => {
+                let selection = ShellSelection::new(paths)?;
+                let data = selection.data_object()?;
+                Ok(Self::Items(selection, data))
+            }
+            ExtensionTarget::Space { path } => Pidl::parse(path).map(Self::Space),
+        }
+    }
+}
+
+/// The items the extension `class` offers for `asked`. No command is run.
+pub(super) fn read(asked: &Asked, class: &str) -> Result<Vec<ExtensionItem>, Fault> {
+    read_menu(&load(asked, class)?)
+}
+
+/// Runs `item`, whose target is `asked`, over the app's window `parent`. The
+/// extension is loaded anew, so the item is refused when its command is no
+/// longer called the same.
 pub(super) fn run(
     item: &ChosenItem,
+    asked: &Asked,
     parent: usize,
     phase: &impl Fn(MenuPhase),
 ) -> Result<bool, Fault> {
@@ -53,7 +76,7 @@ pub(super) fn run(
     if !unsafe { IsWindow(Some(parent)) }.as_bool() {
         return Err(Fault::new(FaultCode::InvalidState));
     }
-    let menu = load(&item.target, &item.class)?;
+    let menu = load(asked, &item.class)?;
     // Explorer starts a background command in the open folder.
     let directory = match &item.target {
         ExtensionTarget::Items { .. } => None,
@@ -67,25 +90,22 @@ pub(super) fn run(
 }
 
 /// The extension `class`, told what it is asked about.
-fn load(target: &ExtensionTarget, class: &str) -> Result<IContextMenu, Fault> {
+fn load(asked: &Asked, class: &str) -> Result<IContextMenu, Fault> {
     let class = class_id(class).ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
     // SAFETY: the class id is a NUL-terminated string that outlives the call.
     let class = unsafe { CLSIDFromString(&HSTRING::from(class)) }.map_err(native_error)?;
     // SAFETY: this thread owns an OLE apartment, and the class id outlives the call.
     let extension: IShellExtInit =
         unsafe { CoCreateInstance(&class, None, CLSCTX_INPROC_SERVER) }.map_err(native_error)?;
-    match target {
-        ExtensionTarget::Items { paths } => {
-            let selection = ShellSelection::new(paths)?;
-            let data = selection.data_object()?;
-            // SAFETY: the folder's PIDL and the data object outlive the call.
-            unsafe { extension.Initialize(Some(selection.parent.0), &data, None) }
-        }
-        ExtensionTarget::Space { path } => {
-            let folder = Pidl::parse(path)?;
-            // SAFETY: the folder's PIDL outlives the call; there are no items.
-            unsafe { extension.Initialize(Some(folder.0), None::<&IDataObject>, None) }
-        }
+    match asked {
+        // SAFETY: the folder's PIDL and the data object outlive the call.
+        Asked::Items(selection, data) => unsafe {
+            extension.Initialize(Some(selection.parent.0), data, None)
+        },
+        // SAFETY: the folder's PIDL outlives the call; there are no items.
+        Asked::Space(folder) => unsafe {
+            extension.Initialize(Some(folder.0), None::<&IDataObject>, None)
+        },
     }
     .map_err(native_error)?;
     extension.cast().map_err(native_error)
@@ -502,7 +522,11 @@ mod tests {
             let target = ExtensionTarget::Items {
                 paths: vec![file.to_str().unwrap().to_owned()],
             };
-            let items = read(&target, "{09799AFB-AD67-11D1-ABCD-00C04FC30936}").unwrap();
+            let items = read(
+                &Asked::new(&target).unwrap(),
+                "{09799AFB-AD67-11D1-ABCD-00C04FC30936}",
+            )
+            .unwrap();
             println!("{items:#?}");
             assert_eq!(items.len(), 1);
             assert!(!items[0].children.is_empty());
@@ -546,7 +570,7 @@ mod tests {
             for (about, target, offered) in cases {
                 for extension in installed_extensions().into_iter().filter(offered) {
                     let started = std::time::Instant::now();
-                    let read = read(&target, &extension.class);
+                    let read = read(&Asked::new(&target).unwrap(), &extension.class);
                     let took = started.elapsed().as_millis();
                     println!("{about}, {}, {took} ms: {read:?}", extension.name);
                 }
@@ -565,7 +589,10 @@ mod tests {
                 path: root.path().to_str().unwrap().to_owned(),
             };
             for class in ["{AAAAAAAA-0000-0000-0000-000000000009}", "txtfile", ""] {
-                assert!(read(&target, class).is_err(), "{class}");
+                assert!(
+                    read(&Asked::new(&target).unwrap(), class).is_err(),
+                    "{class}"
+                );
             }
         })
         .join()
