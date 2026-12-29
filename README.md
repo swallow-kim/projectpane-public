@@ -23,7 +23,7 @@ The current version is **2.2.0**. New here? Start with [Getting started](docs/ge
 
 ![Dark theme](docs/images/main-dark.png)
 
-![Right-click menu of a pane's empty space, with Windows PowerShell and PowerShell 7](docs/images/empty-space-menu.png)
+![Right-click menu of a pane's empty space, with PowerShell 7, VS Code and Visual Studio](docs/images/empty-space-menu.png)
 
 ![Comparing two panes: badges mark entries that differ](docs/images/compare.png)
 

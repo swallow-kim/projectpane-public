@@ -23,7 +23,7 @@
 
 ![어두운 테마](docs/images/main-dark.png)
 
-![패널 빈 곳의 우클릭 메뉴: Windows PowerShell과 PowerShell 7](docs/images/empty-space-menu.png)
+![패널 빈 곳의 우클릭 메뉴: PowerShell 7, VS Code, Visual Studio](docs/images/empty-space-menu.png)
 
 ![두 패널 비교: 다른 항목에 표시가 붙습니다](docs/images/compare.png)
 
