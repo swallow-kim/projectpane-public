@@ -4,6 +4,7 @@ pub mod context_menu;
 pub mod folder_picker;
 pub mod icons;
 pub mod menu_host;
+pub mod menu_programs;
 pub mod path_text;
 pub mod shell_client;
 pub mod shell_host_main;
@@ -13,9 +14,7 @@ pub mod static_verbs;
 // entry point can enable external moves until recovery integration is complete.
 #[cfg(test)]
 pub(crate) mod external_move;
-pub use super::programs::{
-    FolderProgram, ItemProgram, open_folder_in, open_items_in, powershell7_installed,
-};
+pub use super::programs::{FolderProgram, ItemProgram, open_folder_in, open_items_in};
 use crate::domain::{AbsolutePath, ActivationKind, ActivationTarget, Fault, FaultCode};
 use std::{collections::HashSet, path::Path, ptr};
 use windows::{

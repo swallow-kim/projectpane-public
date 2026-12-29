@@ -141,11 +141,7 @@ fn visual_studio_arguments(items: &[ActivationTarget]) -> Result<Vec<u16>, Fault
         ] => &[],
         [only] if ["sln", "slnx"].contains(&extension(&only.path).to_lowercase().as_str()) => &[],
         [] => return Err(Fault::new(FaultCode::InvalidRequest)),
-        files
-            if files
-                .iter()
-                .any(|item| item.kind == ActivationKind::Folder) =>
-        {
+        files if files.iter().any(|item| item.kind == ActivationKind::Folder) => {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
         _ => &["/Edit"],
@@ -189,11 +185,6 @@ fn system_folder() -> Result<PathBuf, Fault> {
     Ok(PathBuf::from(std::ffi::OsString::from_wide(
         &buffer[..length],
     )))
-}
-
-/// Whether the pane menu can open a folder in PowerShell 7.
-pub fn powershell7_installed() -> bool {
-    powershell7().is_some()
 }
 
 /// PowerShell 7 where its installer or the Microsoft Store registered it, then
@@ -395,10 +386,7 @@ mod tests {
     fn visual_studio_opens_one_folder_or_files() {
         use ActivationKind::{File, Folder};
         let line = |items: &[ActivationTarget]| visual_studio_arguments(items).map(text);
-        assert_eq!(
-            line(&[item(Folder, r"C:\src")]).unwrap(),
-            r#""C:\src""#
-        );
+        assert_eq!(line(&[item(Folder, r"C:\src")]).unwrap(), r#""C:\src""#);
         for solution in [r"C:\a\App.sln", r"C:\a\App.SLNX"] {
             assert_eq!(
                 line(&[item(File, solution)]).unwrap(),

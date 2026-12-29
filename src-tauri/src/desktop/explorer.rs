@@ -1,7 +1,7 @@
 use super::operation_runtime::{DesktopOperations, main_window};
 use projectpane_core::{
     domain::{
-        ActivationKind, Fault, FaultCode, Identity, MAX_ACTIVATION_BATCH, StaticVerb,
+        ActivationKind, Fault, FaultCode, Identity, MAX_ACTIVATION_BATCH, MenuProgram, StaticVerb,
         operations::{OperationSelection, OperationStatus, TransferPreview},
     },
     platform::explorer::{
@@ -250,11 +250,11 @@ pub async fn show_folder_menu(
     .await
 }
 
-/// Whether the menu of a folder's empty space offers PowerShell 7.
+/// The installed programs the right-click menu can offer.
 #[tauri::command]
-pub async fn powershell7_installed(window: WebviewWindow) -> Result<bool, Fault> {
+pub async fn installed_menu_programs(window: WebviewWindow) -> Result<Vec<MenuProgram>, Fault> {
     main_window(&window)?;
-    tokio::task::spawn_blocking(explorer::powershell7_installed)
+    tokio::task::spawn_blocking(explorer::menu_programs::installed)
         .await
         .map_err(|_| Fault::new(FaultCode::IoError))
 }

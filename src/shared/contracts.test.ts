@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../../tests/fixtures/ipc-contract.json';
-import { MAX_ENTRIES, MAX_FRAME, MAX_SNAPSHOT_BYTES, parseIdentity, parseOffset, parsePath, parseReply, startupSchema, syncReplySchema } from './contracts';
+import { MAX_ENTRIES, MAX_FRAME, MAX_MENU_PROGRAMS, MAX_SNAPSHOT_BYTES, MAX_STATIC_VERBS, parseIdentity, parseMenuPrograms, parseOffset, parsePath, parseReply, parseStaticVerbs, startupSchema, syncReplySchema } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 
 const identity = parseIdentity(fixture.validReply.identity);
@@ -80,5 +80,23 @@ describe('sync reply', () => {
     expect(() => syncReplySchema.parse({ ...ok, applied: 1501 })).toThrow();
     expect(() => syncReplySchema.parse({ ...ok, applied: 1, fullReason: 'overflow' })).toThrow();
     expect(() => syncReplySchema.parse({ ...ok, fullReason: undefined })).toThrow();
+  });
+});
+
+describe('programs in the right-click menu', () => {
+  const gitBash = { id: 'verb:git_shell', name: 'Open Git Bash here', items: true, space: true };
+  it('accepts the installed programs and refuses a repeated or malformed one', () => {
+    expect(parseMenuPrograms([{ id: 'vscode', name: 'VS Code', items: true, space: true }, gitBash])).toHaveLength(2);
+    expect(parseMenuPrograms([])).toEqual([]);
+    for (const refused of [[gitBash, gitBash], [{ ...gitBash, id: '' }], [{ ...gitBash, name: '' }], [{ ...gitBash, items: 1 }], [{ ...gitBash, path: 'C:\\x.exe' }], null,
+      Array.from({ length: MAX_MENU_PROGRAMS + 1 }, (_, index) => ({ ...gitBash, id: `verb:${index}` }))]) {
+      expect(() => parseMenuPrograms(refused)).toThrow(new IpcFault('protocol_error'));
+    }
+  });
+  it('accepts a registered command only with the program it belongs to', () => {
+    const verb = { id: 'folder|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' };
+    expect(parseStaticVerbs([verb, { id: 'file|3D Edit', label: '3D Edit', program: 'verb-type' }])).toHaveLength(2);
+    expect(parseStaticVerbs(Array.from({ length: MAX_STATIC_VERBS }, (_, index) => ({ ...verb, id: `folder|${index}` })))).toHaveLength(64);
+    for (const program of [undefined, '', 'git_shell', 'vscode']) expect(() => parseStaticVerbs([{ ...verb, program }])).toThrow(new IpcFault('protocol_error'));
   });
 });

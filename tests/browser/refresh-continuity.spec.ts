@@ -418,7 +418,7 @@ test('a Windows command chosen during refresh runs after the swap', async ({ pag
     const runs: unknown[] = [];
     Reflect.set(window, 'verbRuns', runs);
     bridge.invoke = async (command: string, args: unknown) => {
-      if (command === 'list_static_verbs') return [{ id: 'file|code', label: 'Code로 열기' }];
+      if (command === 'list_static_verbs') return [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }];
       if (command === 'run_static_verb') { runs.push(structuredClone(args)); return null; }
       return previous(command, args);
     };

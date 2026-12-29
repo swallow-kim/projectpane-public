@@ -95,7 +95,7 @@ describe('pane menu', () => {
   });
 
   it('registered commands are listed in the menu itself, in a group of their own', () => {
-    const menu = context({ staticVerbs: [{ id: 'file|code', label: 'Code로 열기' }, { id: 'file|scan', label: 'Scan' }] });
+    const menu = context({ staticVerbs: [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }, { id: 'file|scan', label: 'Scan', program: 'verb:scan' }] });
     const actions = buildPaneMenu(menu);
     expect(actions.filter(action => action.group === 'commands').map(action => action.label)).toEqual(['Code로 열기', 'Scan']);
     const groups = actions.map(action => action.group);
@@ -108,7 +108,7 @@ describe('pane menu', () => {
   });
 
   it('the empty-space menu lists the folder background commands between the folder items and paste', () => {
-    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|git_shell', label: 'Open Git Bash here' }] }));
+    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }] }));
     expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
     expect(actions.map(action => action.group)).toEqual(['open', 'open', 'open', 'commands', 'clipboard', 'create', 'create', 'info']);
   });
@@ -132,7 +132,7 @@ describe('pane menu', () => {
   });
 
   it('every action has a unique id', () => {
-    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, staticVerbs: [{ id: 'file|code', label: 'Code' }, { id: 'file|copy', label: 'Copy' }] }));
+    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, staticVerbs: [{ id: 'file|code', label: 'Code', program: 'verb:code' }, { id: 'file|copy', label: 'Copy', program: 'verb:copy' }] }));
     const ids = actions.map(action => action.id);
     expect(new Set(ids).size).toBe(ids.length);
   });

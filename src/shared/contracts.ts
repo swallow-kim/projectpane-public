@@ -120,13 +120,36 @@ export type ItemProgram = 'vscode' | 'visual_studio';
 /** Programs and Windows take at most this many entries at once. */
 export const MAX_ITEMS_AT_ONCE = 128;
 
-export const MAX_STATIC_VERBS = 16;
+/**
+ * A program the right-click menu can offer: one the app knows (`vscode`), a
+ * command registered in Windows (`verb:<key name>`), or every command
+ * registered for one file type only (`verb-type`).
+ */
+const menuProgramSchema = z.strictObject({
+  id: z.string().min(1).max(300),
+  name: z.string().min(1).max(512),
+  /** Offered for files and folders. */
+  items: z.boolean(),
+  /** Offered for a folder's empty space. */
+  space: z.boolean(),
+}).readonly();
+export type MenuProgram = z.infer<typeof menuProgramSchema>;
+export const MAX_MENU_PROGRAMS = 128;
+export function parseMenuPrograms(value: unknown): readonly MenuProgram[] {
+  const parsed = z.array(menuProgramSchema).max(MAX_MENU_PROGRAMS).readonly().safeParse(value);
+  if (!parsed.success || new Set(parsed.data.map(program => program.id)).size !== parsed.data.length) throw new IpcFault('protocol_error');
+  return parsed.data;
+}
+
+export const MAX_STATIC_VERBS = 64;
 /** `<file|folder|background>|<registry verb name>`; a key name has no backslash. */
 const verbIdSchema = z.string().max(300).regex(/^(?:file|folder|background)\|[^\\]+$/);
 /** A command Windows registers for a file type, folders or the folder background. */
 const staticVerbSchema = z.strictObject({
   id: verbIdSchema,
   label: z.string().min(1).max(512),
+  /** The `MenuProgram` whose setting shows or hides the command. */
+  program: z.string().max(300).regex(/^(?:verb:[^\\]+|verb-type)$/),
 }).readonly();
 export type StaticVerb = z.infer<typeof staticVerbSchema>;
 export function parseStaticVerbs(value: unknown): readonly StaticVerb[] {

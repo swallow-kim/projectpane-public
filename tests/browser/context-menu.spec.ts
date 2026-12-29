@@ -25,7 +25,7 @@ async function registerStaticVerbs(page: Page, verbs: Record<string, readonly { 
       if (command !== 'list_static_verbs' && command !== 'run_static_verb') return previous(command, args);
       calls.push({ command, args: structuredClone(args) });
       if (command === 'run_static_verb') return null;
-      return verbs[(args as { entryId: string | null }).entryId ?? 'background'] ?? [];
+      return (verbs[(args as { entryId: string | null }).entryId ?? 'background'] ?? []).map(verb => ({ ...verb, program: `verb:${verb.id.split('|')[1]!.toLowerCase()}` }));
     };
   }, verbs);
   await page.reload();
@@ -119,7 +119,7 @@ const folderCommands = (page: Page, fault?: string, powershell7 = false) => page
   const calls: { command: string; args: unknown }[] = [];
   Reflect.set(window, 'verbCalls', calls);
   bridge.invoke = async (command, args) => {
-    if (command === 'powershell7_installed') return powershell7;
+    if (command === 'installed_menu_programs') return powershell7 ? [{ id: 'powershell7', name: 'PowerShell 7', items: false, space: true }] : [];
     if (powershell7 && command === 'list_static_verbs') return [];
     if (command !== 'open_folder_in' && command !== 'show_folder_menu') return previous(command, args);
     calls.push({ command, args: structuredClone(args) });

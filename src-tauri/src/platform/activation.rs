@@ -25,8 +25,15 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
             // A file with no program offers the "Open with" dialog instead.
             Err(ERROR_NO_ASSOCIATION) if verb == LaunchVerb::Default => {
                 let open_with = wide(std::ffi::OsStr::new("openas"));
-                shell_execute(Some(&open_with), &file, None, directory.as_deref(), None, owner)
-                    .map_err(|error| Fault::new(open_with_fault(error)))
+                shell_execute(
+                    Some(&open_with),
+                    &file,
+                    None,
+                    directory.as_deref(),
+                    None,
+                    owner,
+                )
+                .map_err(|error| Fault::new(open_with_fault(error)))
             }
             Err(error) => Err(Fault::new(launch_fault(error))),
         }

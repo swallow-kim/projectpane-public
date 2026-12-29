@@ -80,7 +80,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             explorer::show_folder_menu,
             explorer::open_folder_in,
             explorer::open_items_in,
-            explorer::powershell7_installed,
+            explorer::installed_menu_programs,
             explorer::pick_folder,
             explorer::warm_shell_menu,
             explorer::prepare_shell_menu,

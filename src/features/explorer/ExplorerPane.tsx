@@ -1,6 +1,6 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
-import { desktop, listStaticVerbs, openFolderIn, powershell7Installed, runStaticVerb } from '../../shared/ipc';
+import { desktop, listStaticVerbs, openFolderIn, installedMenuPrograms, runStaticVerb } from '../../shared/ipc';
 import { faultMessage, folderLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
@@ -395,7 +395,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     const key = verbKey;
     verbRequests.current.add(key);
     // Both answers join the open menu at once, so its items move one time only.
-    const powershell7 = key === 'background' ? powershell7Installed().catch(() => false) : null;
+    const powershell7 = key === 'background' ? installedMenuPrograms().then(programs => programs.some(program => program.id === 'powershell7'), () => false) : null;
     verbFetch.current = listStaticVerbs(target.identity, target.entryId)
       .then(async verbs => {
         if (powershell7) rememberPowershell7(await powershell7);
