@@ -1,5 +1,5 @@
 import { t } from '../../shared/i18n';
-import type { Entry, FolderProgram, LaunchVerb, StaticVerb } from '../../shared/contracts';
+import { MAX_ITEMS_AT_ONCE, type Entry, type FolderProgram, type ItemProgram, type LaunchVerb, type StaticVerb } from '../../shared/contracts';
 import type { FileMenuAction } from './FileContextMenu';
 
 /** What the menu knows about the focused row. */
@@ -17,8 +17,8 @@ export type PaneMenuContext = {
   readonly recycleEligible: boolean;
   /** The commands Windows lists for this menu, once they have arrived. */
   readonly staticVerbs?: readonly StaticVerb[];
-  /** PowerShell 7 is installed; Windows PowerShell always is. */
-  readonly powershell7?: boolean;
+  /** The ids of the programs turned on for this menu; registered commands of any other program are left out. */
+  readonly programs?: ReadonlySet<string>;
   readonly run: {
     readonly open: (verb?: Exclude<LaunchVerb, 'default'>) => void;
     readonly native: (action: NativeMenuAction) => void;
@@ -28,19 +28,19 @@ export type PaneMenuContext = {
     readonly file: (kind: 'compress' | 'extract' | 'rename' | 'recycle' | 'delete' | 'new_folder' | 'new_file' | 'copy' | 'move') => void;
     /** Opens the current folder itself, whatever is selected. */
     readonly openFolderIn: (program: FolderProgram) => void;
+    /** Opens the selection together. */
+    readonly openItemsIn: (program: ItemProgram) => void;
     readonly staticVerb: (id: string) => void;
     readonly refresh: () => void;
   };
 };
 
 // What the menu of the folder's empty space keeps, besides the registered commands.
-const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell', 'folder-powershell7', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
+const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell7', 'folder-powershell', 'vscode', 'visual-studio', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
 // The id prefix of a command Windows registers.
 const COMMAND = 'command/';
 const ARCHIVE = /\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i;
 const ELEVATABLE = /\.(exe|bat|cmd|msi)$/i;
-// Shell actions and path copies take at most this many items at once.
-const MAX_NATIVE_ITEMS = 128;
 const MAX_FILE_ACTION_ITEMS = 1024;
 
 /** The pane's file menu, grouped and ordered as the menu draws it. */
@@ -48,9 +48,14 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
   const { selected, focused, steady, transfer, run } = context;
   const empty = selected === 0;
   const one = selected === 1;
-  const nativeLimit = !selected || selected > MAX_NATIVE_ITEMS;
+  // Shell actions, programs and path copies take a limited number of items at once.
+  const nativeLimit = !selected || selected > MAX_ITEMS_AT_ONCE;
   const oneFile = one && focused?.kind === 'file' && focused.selected;
-  const verbs = context.staticVerbs ?? [];
+  const shown = (program: string) => context.programs?.has(program) ?? false;
+  const verbs = (context.staticVerbs ?? []).filter(verb => shown(verb.program));
+  // The current folder from its empty space, the selection otherwise.
+  const editor = (id: string, program: ItemProgram, label: string): FileMenuAction => ({ id, group: 'open', label,
+    disabled: !steady || (!empty && nativeLimit), run: () => empty ? run.openFolderIn(program) : run.openItemsIn(program) });
   // Top to bottom as drawn; a separator falls between neighbouring groups.
   const items: FileMenuAction[] = [
     { id: 'open', group: 'open', label: t("열기", "Open"), opens: true, disabled: !steady || !one, run: () => run.open() },
@@ -58,9 +63,11 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     ...(oneFile && ELEVATABLE.test(focused.name) ? [{ id: 'run-as', group: 'open' as const, label: t("관리자 권한으로 실행", "Run as administrator"), opens: true, disabled: !steady, run: () => run.open('run_as') }] : []),
     ...(empty ? [
       { id: 'folder-explorer', group: 'open' as const, label: t("탐색기에서 해당 폴더 열기", "Open this folder in Explorer"), disabled: !steady, run: () => run.openFolderIn('explorer') },
-      { id: 'folder-powershell', group: 'open' as const, label: t("Windows PowerShell 열기", "Open Windows PowerShell"), description: t("현재 폴더에서 Windows에 포함된 PowerShell 5.1을 엽니다.", "Opens PowerShell 5.1, which comes with Windows, in the current folder."), disabled: !steady, run: () => run.openFolderIn('powershell') },
-      ...(context.powershell7 ? [{ id: 'folder-powershell7', group: 'open' as const, label: t("PowerShell 7 열기", "Open PowerShell 7"), description: t("현재 폴더에서 따로 설치한 PowerShell 7(pwsh)을 엽니다.", "Opens the separately installed PowerShell 7 (pwsh) in the current folder."), disabled: !steady, run: () => run.openFolderIn('powershell7') }] : []),
+      ...(shown('powershell7') ? [{ id: 'folder-powershell7', group: 'open' as const, label: t("PowerShell 7 열기", "Open PowerShell 7"), description: t("현재 폴더에서 따로 설치한 PowerShell 7(pwsh)을 엽니다.", "Opens the separately installed PowerShell 7 (pwsh) in the current folder."), disabled: !steady, run: () => run.openFolderIn('powershell7') }] : []),
+      ...(shown('powershell') ? [{ id: 'folder-powershell', group: 'open' as const, label: t("Windows PowerShell 열기", "Open Windows PowerShell"), description: t("현재 폴더에서 Windows에 포함된 PowerShell 5.1을 엽니다.", "Opens PowerShell 5.1, which comes with Windows, in the current folder."), disabled: !steady, run: () => run.openFolderIn('powershell') }] : []),
     ] : []),
+    ...(shown('vscode') ? [editor('vscode', 'vscode', t("VS Code로 열기", "Open in VS Code"))] : []),
+    ...(shown('visual_studio') ? [editor('visual-studio', 'visual_studio', t("Visual Studio로 열기", "Open in Visual Studio"))] : []),
     { id: 'reveal', group: 'open', label: t("탐색기에서 선택 항목 보기", "Show selected items in Explorer"), disabled: !steady || nativeLimit, run: () => run.native('reveal') },
     { id: 'windows-menu', group: 'open', label: t("Windows 메뉴 보기", "Show Windows menu"),
       description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + (empty ? '' : t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly.")),
@@ -112,8 +119,5 @@ export function staticVerbKey(selected: number, focused: PaneMenuEntry | undefin
 const staticVerbCache = new Map<string, readonly StaticVerb[]>();
 export const cachedStaticVerbs = (key: string) => staticVerbCache.get(key);
 export const rememberStaticVerbs = (key: string, verbs: readonly StaticVerb[]) => { staticVerbCache.set(key, verbs); };
-// Asked once with the folder background's commands; a later install shows after a restart.
-let powershell7 = false;
-export const cachedPowershell7 = () => powershell7;
-export const rememberPowershell7 = (installed: boolean) => { powershell7 = installed; };
-export const forgetStaticVerbs = (key: string) => { staticVerbCache.delete(key); };
+/** Asks Windows again for the commands of `key`, or for all of them without one. */
+export const forgetStaticVerbs = (key?: string) => { if (key === undefined) staticVerbCache.clear(); else staticVerbCache.delete(key); };

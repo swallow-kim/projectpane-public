@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-installed-menu-programs"
+description = "Enables the installed_menu_programs command without any pre-configured scope."
+commands.allow = ["installed_menu_programs"]
+
+[[permission]]
+identifier = "deny-installed-menu-programs"
+description = "Denies the installed_menu_programs command without any pre-configured scope."
+commands.deny = ["installed_menu_programs"]

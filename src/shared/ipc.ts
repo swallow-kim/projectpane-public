@@ -1,6 +1,6 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { invoke } from './client-log';
-import { launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseOffset, parsePath, parseReply, parseStaticVerbs, parseSyncReply, parseVerbId, type FolderProgram, type Identity, type StaticVerb, type Transport } from './contracts';
+import { MAX_ITEMS_AT_ONCE, launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseMenuPrograms, parseOffset, parsePath, parseReply, parseStaticVerbs, parseSyncReply, parseVerbId, type FolderProgram, type Identity, type ItemProgram, type MenuProgram, type StaticVerb, type Transport } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 import { beginIpcObservation, type IpcCommand } from './ipc-observation';
 import { DEFAULT_VIEW, parseEntryId, parseView } from './listing-view';
@@ -59,7 +59,7 @@ export const transport: Transport = {
   },
 };
 
-async function verbRequest(command: 'list_static_verbs' | 'run_static_verb' | 'open_folder_in' | 'powershell7_installed', args: Readonly<Record<string, unknown>>): Promise<unknown> {
+async function verbRequest(command: 'list_static_verbs' | 'run_static_verb' | 'open_folder_in' | 'open_items_in' | 'installed_menu_programs', args: Readonly<Record<string, unknown>>): Promise<unknown> {
   try {
     return await invoke<unknown>(command, args);
   } catch (error) {
@@ -78,15 +78,20 @@ export async function runStaticVerb(identity: Identity, entryId: string | null, 
   if (result !== null && result !== undefined) throw new IpcFault('protocol_error');
 }
 
-/** Whether PowerShell 7 is installed for the empty-space menu to offer. */
-export async function powershell7Installed(): Promise<boolean> {
-  const result = await verbRequest('powershell7_installed', {});
-  if (typeof result !== 'boolean') throw new IpcFault('protocol_error');
-  return result;
+/** The installed programs the right-click menu can offer. */
+export async function installedMenuPrograms(): Promise<readonly MenuProgram[]> {
+  return parseMenuPrograms(await verbRequest('installed_menu_programs', {}));
 }
 
-/** Opens the folder the listing of `identity` shows in File Explorer, Windows PowerShell or PowerShell 7. */
+/** Opens the folder the listing of `identity` shows in `program`. */
 export async function openFolderIn(identity: Identity, program: FolderProgram): Promise<void> {
   const result = await verbRequest('open_folder_in', { identity: parseIdentity(identity), program });
+  if (result !== null && result !== undefined) throw new IpcFault('protocol_error');
+}
+
+/** Opens entries of the listing of `identity` in `program`, all in one go. */
+export async function openItemsIn(identity: Identity, entryIds: readonly string[], program: ItemProgram): Promise<void> {
+  if (!entryIds.length || entryIds.length > MAX_ITEMS_AT_ONCE) throw new IpcFault('invalid_request');
+  const result = await verbRequest('open_items_in', { identity: parseIdentity(identity), entryIds: entryIds.map(parseEntryId), program });
   if (result !== null && result !== undefined) throw new IpcFault('protocol_error');
 }

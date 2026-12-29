@@ -181,6 +181,21 @@ impl LaunchVerb {
 pub struct StaticVerb {
     pub id: String,
     pub label: String,
+    /// The `MenuProgram` whose setting shows or hides the command.
+    pub program: String,
+}
+
+/// A program the right-click menu can offer: one the app knows by itself, or
+/// one that registered a command in Windows.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuProgram {
+    pub id: String,
+    pub name: String,
+    /// Offered for files and folders.
+    pub items: bool,
+    /// Offered for a folder's empty space.
+    pub space: bool,
 }
 
 #[cfg(test)]
@@ -205,10 +220,11 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&StaticVerb {
                 id: "file|code".into(),
-                label: "Code".into()
+                label: "Code".into(),
+                program: "verb:code".into()
             })
             .unwrap(),
-            r#"{"id":"file|code","label":"Code"}"#
+            r#"{"id":"file|code","label":"Code","program":"verb:code"}"#
         );
     }
 }

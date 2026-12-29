@@ -1,5 +1,5 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { Entry } from '../../shared/contracts';
 import { SETTLE_WAIT_MS, type ListingController } from './listing';
 import type { ListPosition, PositionUpdate, TabView } from './navigation';
@@ -10,7 +10,7 @@ import { useSelection } from './use-selection';
 import { useListPosition, type ScrollHandle } from './use-list-position';
 import { EntryIcon, useFileIcons } from './EntryIcon';
 import { iconKey } from './icon-cache';
-import { ROW_HEIGHT } from './fixed-list';
+import { LIST_END_SPACE, ROW_HEIGHT } from './fixed-list';
 import { INTERNAL_TRANSFER } from '../operations/use-file-transfer';
 import type { TransferMode } from '../../shared/operations';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
@@ -37,9 +37,12 @@ function EntryName({ kind, name }: { readonly kind: Entry['kind']; readonly name
 /** A menu item chosen during a refresh and waiting for the swap. `name` is set for "Open". */
 export type MenuWait = { readonly label: string; readonly name?: string };
 
+/** Opens the menu of the folder itself, with nothing selected. */
+export type OpenFolderMenu = (at: { readonly x: number; readonly y: number }) => void;
+
 const NO_MODIFIERS = { ctrlKey: false, shiftKey: false, metaKey: false } as const;
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, onLeaveFocused, view, sort, toggleFoldersFirst, compareMarks }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, folderMenuHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, onLeaveFocused, view, sort, toggleFoldersFirst, compareMarks }: {
   /** With "compare two panes" on: this folder's entries that differ from the other pane's, by entry id. */
   readonly compareMarks?: CompareMarks;
   // The folder and tab shown here. Until the pane's listing is for both, it is
@@ -81,6 +84,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly onPosition: (update: PositionUpdate) => void;
   /** Receives this list's scroll position that is not stored yet, for the pane to store before it leaves. */
   readonly scrollHandle?: RefObject<ScrollHandle | null>;
+  /** Receives what a right-click on this list's empty space does, for the pane's bottom row. */
+  readonly folderMenuHandle?: RefObject<OpenFolderMenu | null>;
   readonly onActivate: (entryId: string, options?: ActivateOptions) => void;
 }) {
   useLanguage();
@@ -178,7 +183,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const seeded = !synthetic && current && listing.state.seeded === true;
   // Remembered rows standing in for a listing still being read keep the list's length.
   const count = synthetic ? 100_000 : current ? listing.rowCount : 0;
-  const virtual = useFixedList(count, scroller);
+  const virtual = useFixedList(count, scroller, LIST_END_SPACE);
   const first = virtual.rows[0]?.index ?? 0;
   const last = virtual.rows.at(-1)?.index ?? 0;
   // Until the row at the saved scroll position can be drawn, the list stays
@@ -234,6 +239,12 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     // first row flashed on every project switch before the saved position applied.
     onPosition(current => ({ ...current, focusedId: firstEntry.id, anchorId: firstEntry.id }));
   }, [firstEntry, count, onPosition, position]);
+  const openFolderMenu: OpenFolderMenu = at => {
+    if (!menuActions || !menuReady || selection.pending) return;
+    onPosition(current => ({ ...current, selected: new Set(), focusedId: null, anchorId: null }));
+    setMenu(at);
+  };
+  useImperativeHandle(folderMenuHandle, () => openFolderMenu);
   const focusedRowPoint = () => {
     const element = scroller.current?.querySelector('[data-focused="true"]') ?? scroller.current;
     const bounds = element?.getBoundingClientRect();
@@ -271,9 +282,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
       onContextMenu={event => {
         if (!menuActions) return;
         event.preventDefault();
-        if (!menuReady || selection.pending) return;
-        onPosition(current => ({ ...current, selected: new Set(), focusedId: null, anchorId: null }));
-        setMenu({ x: event.clientX, y: event.clientY });
+        openFolderMenu({ x: event.clientX, y: event.clientY });
       }}
       aria-multiselectable="true"
       aria-busy={!synthetic && (listing.state.status === 'loading' || listing.state.viewPending === true || listing.state.refreshing === true)}

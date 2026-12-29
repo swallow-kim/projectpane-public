@@ -29,6 +29,17 @@ describe('preferences', () => {
     expect(readPreference('typing')).toBe('filter');
     expect(readPreference('shellMenuUsed')).toBe(false);
   });
+  it('reads the same menu program choices as the same object, and a broken value as none', () => {
+    writePreference('menuPrograms', { vscode: { items: false }, 'verb:git_shell': { space: true } });
+    expect(readPreference('menuPrograms')).toEqual({ vscode: { items: false }, 'verb:git_shell': { space: true } });
+    expect(readPreference('menuPrograms')).toBe(readPreference('menuPrograms'));
+    const many = Object.fromEntries(Array.from({ length: 257 }, (_, index) => [`verb:${index}`, { items: true }]));
+    for (const broken of ['[]', '"vscode"', 'null', '{"vscode":true}', '{"vscode":[]}', '{"vscode":{"items":"no"}}', '{"vscode":{"other":true}}', '{', JSON.stringify(many)]) {
+      store.set('projectpane.pref.menuPrograms', broken);
+      expect(readPreference('menuPrograms')).toBe(DEFAULT_PREFERENCES.menuPrograms);
+    }
+    expect(DEFAULT_PREFERENCES.menuPrograms).toEqual({});
+  });
   it('reports false when storage throws', () => {
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('unavailable'); }, setItem: () => { throw new Error('unavailable'); } });
     expect(writePreference('diagnostics', true)).toBe(false);

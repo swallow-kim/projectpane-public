@@ -2,6 +2,8 @@
 // with the viewport, including while the backend grows a 100k-entry snapshot.
 export const ROW_HEIGHT = 26;
 export const OVERSCAN = 6;
+/** Two blank rows after a file list's last row, so its empty space can be right-clicked however many files there are. */
+export const LIST_END_SPACE = 2 * ROW_HEIGHT;
 export function visibleRange(count: number, scrollTop: number, height: number) {
   if (count === 0 || height <= 0) return { first: 0, end: 0 };
   const top = Math.max(0, Math.min(scrollTop, Math.max(0, count * ROW_HEIGHT - height)));

@@ -16,6 +16,7 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
         match shell_execute(
             shell_verb.as_deref(),
             &file,
+            None,
             directory.as_deref(),
             None,
             owner,
@@ -24,8 +25,15 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
             // A file with no program offers the "Open with" dialog instead.
             Err(ERROR_NO_ASSOCIATION) if verb == LaunchVerb::Default => {
                 let open_with = wide(std::ffi::OsStr::new("openas"));
-                shell_execute(Some(&open_with), &file, directory.as_deref(), None, owner)
-                    .map_err(|error| Fault::new(open_with_fault(error)))
+                shell_execute(
+                    Some(&open_with),
+                    &file,
+                    None,
+                    directory.as_deref(),
+                    None,
+                    owner,
+                )
+                .map_err(|error| Fault::new(open_with_fault(error)))
             }
             Err(error) => Err(Fault::new(launch_fault(error))),
         }
@@ -35,114 +43,6 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
         let _ = (path, verb, owner);
         Err(Fault::new(FaultCode::InvalidState))
     }
-}
-
-/// A Windows program the pane menu opens the current folder in.
-#[cfg(windows)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FolderProgram {
-    Explorer,
-    /// Windows PowerShell 5.1, a part of Windows.
-    Powershell,
-    /// PowerShell 7 or later, where it is installed.
-    Powershell7,
-}
-
-/// Opens the folder at `path` in `program`.
-#[cfg(windows)]
-pub fn open_folder_in(
-    path: &str,
-    program: FolderProgram,
-    owner: Option<isize>,
-) -> Result<(), Fault> {
-    use std::ffi::OsStr;
-    let path = AbsolutePath::new(path.to_owned())?;
-    let folder = path.as_path().as_os_str();
-    let _apartment = StaApartment::initialize()?;
-    match program {
-        FolderProgram::Explorer => {
-            // The trailing separator keeps a program of the same name next to
-            // the folder, such as `tool.exe` for `tool`, from being run.
-            let mut target = folder.to_owned();
-            if !target.to_string_lossy().ends_with(['\\', '/']) {
-                target.push("\\");
-            }
-            let verb = wide(OsStr::new("explore"));
-            shell_execute(Some(&verb), &wide(&target), None, None, owner)
-        }
-        // The folder is only the working directory, never part of a command line.
-        FolderProgram::Powershell => shell_execute(
-            None,
-            &wide(powershell()?.as_os_str()),
-            Some(&wide(folder)),
-            None,
-            owner,
-        ),
-        FolderProgram::Powershell7 => shell_execute(
-            None,
-            &wide(
-                powershell7()
-                    .ok_or_else(|| Fault::new(FaultCode::NotFound))?
-                    .as_os_str(),
-            ),
-            Some(&wide(folder)),
-            None,
-            owner,
-        ),
-    }
-    .map_err(|error| Fault::new(launch_fault(error)))
-}
-
-/// Windows PowerShell under the system folder, never looked up through PATH.
-#[cfg(windows)]
-fn powershell() -> Result<std::path::PathBuf, Fault> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut buffer = [0u16; 260];
-    // SAFETY: the buffer holds the 260 UTF-16 units passed as its size.
-    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    if length == 0 || length >= buffer.len() {
-        return Err(Fault::new(FaultCode::NotFound));
-    }
-    Ok(
-        std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]))
-            .join(r"WindowsPowerShell\v1.0\powershell.exe"),
-    )
-}
-
-/// Whether the pane menu can open a folder in PowerShell 7.
-#[cfg(windows)]
-pub fn powershell7_installed() -> bool {
-    powershell7().is_some()
-}
-
-/// PowerShell 7 where its installer or the Microsoft Store registered it, then
-/// in its default folder. Never looked up through PATH.
-#[cfg(windows)]
-fn powershell7() -> Option<std::path::PathBuf> {
-    use super::explorer::static_verbs::Key;
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    const APP_PATH: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe";
-    let registered = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
-        .into_iter()
-        .filter_map(|root| Key::open(root, APP_PATH)?.string(None));
-    let default = std::env::var("ProgramFiles")
-        .ok()
-        .map(|folder| format!(r"{folder}\PowerShell\7\pwsh.exe"));
-    registered
-        .chain(default)
-        .find_map(|path| installed_pwsh(&path))
-}
-
-/// `path` as a program to run: an existing `pwsh.exe` with a full path.
-#[cfg(windows)]
-fn installed_pwsh(path: &str) -> Option<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(path.trim().trim_matches('"'));
-    let named = path
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("pwsh.exe"));
-    (named && path.is_absolute() && path.is_file()).then_some(path)
 }
 
 /// A NUL-terminated UTF-16 copy of `value`.
@@ -180,10 +80,12 @@ fn open_with_fault(win32: u32) -> FaultCode {
 
 /// Runs one `ShellExecuteExW` call. No verb selects the file's default verb;
 /// a class key makes Windows look the verb up under that open registry key.
+/// `parameters` is a program's command line; a document has none.
 #[cfg(windows)]
 pub(crate) fn shell_execute(
     verb: Option<&[u16]>,
     file: &[u16],
+    parameters: Option<&[u16]>,
     directory: Option<&[u16]>,
     class_key: Option<windows_sys::Win32::System::Registry::HKEY>,
     owner: Option<isize>,
@@ -204,13 +106,14 @@ pub(crate) fn shell_execute(
         hwnd: owner.map_or(std::ptr::null_mut(), |handle| handle as _),
         lpVerb: verb.map_or(std::ptr::null(), <[u16]>::as_ptr),
         lpFile: file.as_ptr(),
+        lpParameters: parameters.map_or(std::ptr::null(), <[u16]>::as_ptr),
         lpDirectory: directory.map_or(std::ptr::null(), <[u16]>::as_ptr),
         nShow: SW_SHOWNORMAL,
         hkeyClass: class_key.unwrap_or(std::ptr::null_mut()),
         ..Default::default()
     };
-    // SAFETY: `info` is sized and initialized for this call; the verb, file and
-    // directory buffers are null or NUL-terminated and outlive the call, and
+    // SAFETY: `info` is sized and initialized for this call; the verb, file,
+    // parameter and directory buffers are null or NUL-terminated and outlive the call, and
     // SEE_MASK_CLASSKEY is set only with a class key the caller keeps open for
     // the call. The owner handle is only passed through.
     if unsafe { ShellExecuteExW(&mut info) } != 0 {
@@ -273,49 +176,6 @@ fn launch_fault_maps_win32_codes() {
     assert_eq!(launch_fault(1223), FaultCode::LaunchCancelled);
     assert_eq!(launch_fault(1155), FaultCode::NoAssociation);
     assert_eq!(launch_fault(1260), FaultCode::LaunchFailed);
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn powershell_is_the_one_in_the_system_folder() {
-    let path = powershell().unwrap();
-    assert!(path.is_absolute());
-    assert!(path.is_file(), "{path:?}");
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn powershell_7_is_only_an_existing_pwsh_with_a_full_path() {
-    let root = tempfile::tempdir().unwrap();
-    let pwsh = root.path().join("pwsh.exe");
-    let other = root.path().join("other.exe");
-    assert_eq!(installed_pwsh(pwsh.to_str().unwrap()), None);
-    std::fs::write(&pwsh, "").unwrap();
-    std::fs::write(&other, "").unwrap();
-    assert_eq!(installed_pwsh(pwsh.to_str().unwrap()), Some(pwsh.clone()));
-    let quoted = format!("\"{}\"", pwsh.display());
-    assert_eq!(installed_pwsh(&quoted), Some(pwsh));
-    for refused in [
-        other.to_str().unwrap(),
-        "pwsh.exe",
-        "",
-        r"%ProgramFiles%\pwsh.exe",
-    ] {
-        assert_eq!(installed_pwsh(refused), None, "{refused}");
-    }
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn open_folder_in_refuses_a_relative_path() {
-    for program in [
-        FolderProgram::Explorer,
-        FolderProgram::Powershell,
-        FolderProgram::Powershell7,
-    ] {
-        let refused = open_folder_in("relative", program, None);
-        assert_eq!(refused.unwrap_err().code, FaultCode::InvalidPath);
-    }
 }
 
 #[cfg(all(test, windows))]

@@ -1,9 +1,17 @@
 import { useSyncExternalStore } from 'react';
 
+/** Where a program joins the right-click menu: for files and folders, or a folder's empty space. */
+export type MenuPlace = 'items' | 'space';
+/** What the user turned on or off, by program id; a place left out keeps its default. */
+export type MenuProgramChoices = Readonly<Record<string, Readonly<Partial<Record<MenuPlace, boolean>>>>>;
+/** More programs than this are taken for a broken value. */
+export const MAX_MENU_PROGRAM_CHOICES = 256;
+
 export type Preferences = {
   /** Light or dark, or whichever Windows uses. */
   theme: 'system' | 'light' | 'dark';
   contextMenu: 'app' | 'windows';
+  menuPrograms: MenuProgramChoices;
   typing: 'filter' | 'jump';
   shellMenuPrebuild: boolean;
   incrementalWatch: boolean;
@@ -12,11 +20,15 @@ export type Preferences = {
   legacyPasteNoticeShown: boolean;
 };
 
-export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', typing: 'filter', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
+export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', menuPrograms: {}, typing: 'filter', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isMenuProgramChoice = (value: unknown) => isRecord(value) && Object.entries(value).every(([place, on]) => (place === 'items' || place === 'space') && typeof on === 'boolean');
 
 const accepts: { [K in keyof Preferences]: (value: unknown) => value is Preferences[K] } = {
   theme: (value): value is Preferences['theme'] => value === 'system' || value === 'light' || value === 'dark',
   contextMenu: (value): value is Preferences['contextMenu'] => value === 'app' || value === 'windows',
+  menuPrograms: (value): value is MenuProgramChoices => isRecord(value) && Object.keys(value).length <= MAX_MENU_PROGRAM_CHOICES && Object.values(value).every(isMenuProgramChoice),
   typing: (value): value is Preferences['typing'] => value === 'filter' || value === 'jump',
   shellMenuPrebuild: (value): value is boolean => typeof value === 'boolean',
   incrementalWatch: (value): value is boolean => typeof value === 'boolean',
@@ -34,11 +46,17 @@ export function subscribePreferences(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+// The last stored text of each key and what it stands for: the same text gives
+// the same object, so a component that reads an object does not render forever.
+const lastRead = new Map<keyof Preferences, { readonly raw: string; readonly value: unknown }>();
+
 export function readPreference<K extends keyof Preferences>(key: K): Preferences[K] {
   try {
     const raw = globalThis.localStorage?.getItem(storageKey(key));
     if (raw === null || raw === undefined) return DEFAULT_PREFERENCES[key];
-    const value: unknown = JSON.parse(raw);
+    const last = lastRead.get(key);
+    const value: unknown = last?.raw === raw ? last.value : JSON.parse(raw);
+    if (last?.raw !== raw) lastRead.set(key, { raw, value });
     return accepts[key](value) ? value : DEFAULT_PREFERENCES[key];
   } catch { return DEFAULT_PREFERENCES[key]; }
 }

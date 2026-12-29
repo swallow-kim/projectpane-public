@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom';
 import { usePreference, writePreference, type Preferences } from '../shared/preferences';
 import { LanguageControl } from '../shared/LanguageControl';
 import { logLocation, openLogFolder } from '../shared/client-log';
+import { desktop } from '../shared/ipc';
+import { MenuProgramSettings } from './MenuProgramSettings';
 
 /** App settings that take effect at once, without a reload. */
 export function PreferencesDialog({ close, version }: { readonly close: () => void; /** The running version and its release date, as the status bar shows them. */ readonly version?: string | null }) {
@@ -49,6 +51,7 @@ export function PreferencesDialog({ close, version }: { readonly close: () => vo
       <label><input type="radio" name={`${id}-context-menu`} checked={contextMenu === 'windows'} onChange={() => save('contextMenu', 'windows')} />Windows</label>
       <p>{t("Windows를 고르면 항목을 우클릭할 때 Windows 메뉴가 열리고, Shift+우클릭으로 ProjectPane 메뉴가 열립니다.", "With Windows, right-clicking an item opens the Windows menu and Shift+right-click opens the ProjectPane menu.")}</p>
     </fieldset>
+    {desktop && <MenuProgramSettings save={choices => save('menuPrograms', choices)} />}
     <fieldset className="preferences-group">
       <legend>{t("목록에서 글자를 치면", "When you type in the list")}</legend>
       <label><input type="radio" name={`${id}-typing`} checked={typing === 'filter'} onChange={() => save('typing', 'filter')} />{t("필터 시작", "Start a filter")}</label>

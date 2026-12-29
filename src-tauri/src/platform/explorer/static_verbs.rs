@@ -7,7 +7,10 @@
 
 use crate::{
     domain::{AbsolutePath, ActivationKind, Fault, FaultCode, StaticVerb},
-    platform::activation::{StaApartment, launch_fault, shell_execute, wide},
+    platform::{
+        activation::{StaApartment, launch_fault, shell_execute, wide},
+        programs,
+    },
 };
 use std::{collections::HashSet, ffi::OsStr, ptr};
 use windows_sys::Win32::{
@@ -20,7 +23,9 @@ use windows_sys::Win32::{
 };
 
 /// The most verbs one menu lists.
-pub(crate) const MAX_STATIC_VERBS: usize = 16;
+pub(crate) const MAX_STATIC_VERBS: usize = 64;
+/// The `program` of a verb registered for one file type only.
+pub(crate) const VERB_TYPE: &str = "verb-type";
 /// Verb keys read under one `shell` key.
 const MAX_ENUMERATED: u32 = 256;
 /// The longest registry string read, in UTF-16 units.
@@ -35,6 +40,12 @@ const BUILTIN: [&str; 8] = [
 ];
 /// The same, for the folder background only.
 const BUILTIN_BACKGROUND: [&str; 1] = ["powershell"];
+/// Visual Studio's "Open in Visual Studio" and VS Code's own verb, which the
+/// pane menu's items for the two programs stand in for.
+const VISUAL_STUDIO_VERB: &str = "anycode";
+const VSCODE_VERB: &str = "vscode";
+/// The verbs of every file: `HKCR\*\shell`.
+const ANY_FILE_SHELL: &str = r"*\shell";
 /// Values that mark a verb run by a COM handler, hidden or turned off.
 const SKIPPED_VALUES: [&str; 4] = [
     "ExplorerCommandHandler",
@@ -89,10 +100,10 @@ impl<'a> VerbScope<'a> {
                     }
                     keys.push(format!(r"SystemFileAssociations\.{extension}\shell"));
                 }
-                keys.push(r"*\shell".to_owned());
+                keys.push(ANY_FILE_SHELL.to_owned());
                 keys
             }
-            Self::Folder => vec![r"Directory\shell".to_owned()],
+            Self::Folder => vec![r"Directory\shell".to_owned(), r"Folder\shell".to_owned()],
             Self::Background => vec![r"Directory\Background\shell".to_owned()],
         }
     }
@@ -106,8 +117,17 @@ pub(crate) fn extension(path: &str) -> &str {
 
 /// The static verbs of `scope` registered under `root`, which stands for
 /// `HKEY_CLASSES_ROOT`. A verb name is listed once, from the first key that has it.
-pub(crate) fn list(root: HKEY, scope: VerbScope<'_>) -> Vec<StaticVerb> {
+/// With `vscode`, the app opens VS Code itself and leaves out VS Code's own verb.
+pub(crate) fn list(root: HKEY, scope: VerbScope<'_>, vscode: bool) -> Vec<StaticVerb> {
     let mut verbs = Vec::new();
+    let any_file = Key::open(root, ANY_FILE_SHELL);
+    // A file's verb belongs to a program of its own only if every file has it.
+    let for_one_type = |name: &str| {
+        matches!(scope, VerbScope::File { .. })
+            && any_file
+                .as_ref()
+                .is_none_or(|shell| static_label(shell, name).is_none())
+    };
     // Windows runs a verb name from the first key that registers it, so a
     // later key never stands in for a skipped earlier one.
     let mut seen = HashSet::new();
@@ -122,14 +142,21 @@ pub(crate) fn list(root: HKEY, scope: VerbScope<'_>) -> Vec<StaticVerb> {
             let folded = name.to_lowercase();
             let offered = BUILTIN.contains(&folded.as_str())
                 || (scope == VerbScope::Background
-                    && BUILTIN_BACKGROUND.contains(&folded.as_str()));
-            if offered || !seen.insert(folded) {
+                    && BUILTIN_BACKGROUND.contains(&folded.as_str()))
+                || folded == VISUAL_STUDIO_VERB
+                || (vscode && folded == VSCODE_VERB);
+            if offered || !seen.insert(folded.clone()) {
                 continue;
             }
             if let Some(label) = static_label(&shell, &name) {
                 verbs.push(StaticVerb {
                     id: format!("{}|{name}", scope.name()),
                     label,
+                    program: if for_one_type(&name) {
+                        VERB_TYPE.to_owned()
+                    } else {
+                        format!("verb:{folded}")
+                    },
                 });
             }
         }
@@ -139,7 +166,7 @@ pub(crate) fn list(root: HKEY, scope: VerbScope<'_>) -> Vec<StaticVerb> {
 
 /// The static verbs of `scope` registered on this computer.
 pub fn registered(scope: VerbScope<'_>) -> Vec<StaticVerb> {
-    list(HKEY_CLASSES_ROOT, scope)
+    list(HKEY_CLASSES_ROOT, scope, programs::vscode().is_some())
 }
 
 /// Runs the registered verb `verb_id` on the item at `path`. Only a verb that
@@ -182,6 +209,7 @@ pub fn run(
     shell_execute(
         Some(&verb),
         &file,
+        None,
         directory.as_deref(),
         class.as_ref().map(|key| key.0),
         owner,
@@ -396,10 +424,10 @@ mod tests {
     const PROG_ID_SHELL: &str = r"ProjectPaneTest.File\shell";
     /// Stands for `HKCR\SystemFileAssociations\.txt\shell`.
     const SYSTEM_SHELL: &str = r"SystemFileAssociations\.txt\shell";
-    /// Stands for `HKCR\*\shell`.
-    const ANY_FILE_SHELL: &str = r"*\shell";
     /// Stands for `HKCR\Directory\shell`.
     const FOLDER_SHELL: &str = r"Directory\shell";
+    /// Stands for `HKCR\Folder\shell`.
+    const FOLDER_CLASS_SHELL: &str = r"Folder\shell";
     /// Stands for `HKCR\Directory\Background\shell`.
     const BACKGROUND_SHELL: &str = r"Directory\Background\shell";
     const TXT: VerbScope<'static> = VerbScope::File { extension: "txt" };
@@ -569,16 +597,17 @@ mod tests {
     fn static_commands_are_listed_with_labels() {
         let root = TestRoot::new();
         root.verb(
-            PROG_ID_SHELL,
-            "code",
+            ANY_FILE_SHELL,
+            "Code",
             Some(r#"x.exe "%1""#),
             &[("MUIVerb", "Code로 열기")],
         );
         assert_eq!(
-            list(root.key, TXT),
+            list(root.key, TXT, false),
             [StaticVerb {
-                id: "file|code".into(),
-                label: "Code로 열기".into()
+                id: "file|Code".into(),
+                label: "Code로 열기".into(),
+                program: "verb:code".into()
             }]
         );
     }
@@ -614,7 +643,7 @@ mod tests {
         root.verb(ANY_FILE_SHELL, "without-command", None, &[]);
         root.verb(ANY_FILE_SHELL, "empty-command", Some(""), &[]);
         root.verb(ANY_FILE_SHELL, "kept", Some("x.exe"), &[]);
-        assert_eq!(ids(list(root.key, TXT)), ["file|kept"]);
+        assert_eq!(ids(list(root.key, TXT, false)), ["file|kept"]);
     }
 
     #[test]
@@ -627,7 +656,7 @@ mod tests {
         }
         root.verb(SYSTEM_SHELL, "RunAs", Some("x.exe"), &[]);
         root.verb(PROG_ID_SHELL, "PrintTo", Some("x.exe /pt"), &[]);
-        assert_eq!(list(root.key, TXT), []);
+        assert_eq!(list(root.key, TXT, false), []);
     }
 
     #[test]
@@ -636,9 +665,9 @@ mod tests {
         for shell in [BACKGROUND_SHELL, FOLDER_SHELL] {
             root.verb(shell, "Powershell", Some("x.exe"), &[]);
         }
-        assert_eq!(list(root.key, VerbScope::Background), []);
+        assert_eq!(list(root.key, VerbScope::Background, false), []);
         assert_eq!(
-            ids(list(root.key, VerbScope::Folder)),
+            ids(list(root.key, VerbScope::Folder, false)),
             ["folder|Powershell"]
         );
     }
@@ -658,13 +687,16 @@ mod tests {
             Some("x.exe"),
             &[("MUIVerb", "Save && &Run")],
         );
-        assert_eq!(labels(list(root.key, TXT)), ["Edit with X", "Save & Run"]);
+        assert_eq!(
+            labels(list(root.key, TXT, false)),
+            ["Edit with X", "Save & Run"]
+        );
     }
 
     #[test]
-    fn at_most_sixteen_are_returned() {
+    fn at_most_64_are_returned() {
         let root = TestRoot::new();
-        for index in 0..20 {
+        for index in 0..70 {
             root.verb(
                 ANY_FILE_SHELL,
                 &format!("verb-{index:02}"),
@@ -672,7 +704,71 @@ mod tests {
                 &[],
             );
         }
-        assert_eq!(list(root.key, TXT).len(), MAX_STATIC_VERBS);
+        assert_eq!(list(root.key, TXT, false).len(), 64);
+    }
+
+    #[test]
+    fn folder_verbs_include_the_folder_class() {
+        let root = TestRoot::new();
+        root.verb(
+            FOLDER_CLASS_SHELL,
+            "Search Everything...",
+            Some("x.exe"),
+            &[],
+        );
+        root.verb(FOLDER_CLASS_SHELL, "scan", Some("x.exe"), &[("", "Folder")]);
+        root.verb(FOLDER_SHELL, "scan", Some("x.exe"), &[("", "Directory")]);
+        let verb = |name: &str, label: &str| StaticVerb {
+            id: format!("folder|{name}"),
+            label: label.into(),
+            program: format!("verb:{}", name.to_lowercase()),
+        };
+        assert_eq!(
+            list(root.key, VerbScope::Folder, false),
+            [
+                verb("scan", "Directory"),
+                verb("Search Everything...", "Search Everything..."),
+            ]
+        );
+        assert_eq!(list(root.key, VerbScope::Background, false), []);
+    }
+
+    #[test]
+    fn editor_verbs_give_way_to_the_apps_own_items() {
+        let root = TestRoot::new();
+        for shell in [ANY_FILE_SHELL, FOLDER_SHELL, BACKGROUND_SHELL] {
+            root.verb(shell, "AnyCode", Some("x.exe"), &[]);
+            root.verb(shell, "VSCode", Some("x.exe"), &[]);
+        }
+        for scope in [TXT, VerbScope::Folder, VerbScope::Background] {
+            assert_eq!(list(root.key, scope, true), []);
+            assert_eq!(
+                ids(list(root.key, scope, false)),
+                [format!("{}|VSCode", scope.name())]
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_for_one_type_is_marked_verb_type() {
+        let root = TestRoot::new();
+        root.verb(PROG_ID_SHELL, "3D Edit", Some("x.exe"), &[]);
+        root.verb(SYSTEM_SHELL, "convert", Some("x.exe"), &[]);
+        // Not a command the menu could show for every file.
+        root.verb(ANY_FILE_SHELL, "convert", None, &[]);
+        root.verb(ANY_FILE_SHELL, "tailscale", Some("x.exe"), &[]);
+        let programs: Vec<_> = list(root.key, TXT, false)
+            .into_iter()
+            .map(|verb| (verb.id, verb.program))
+            .collect();
+        assert_eq!(
+            programs,
+            [
+                ("file|3D Edit".into(), VERB_TYPE.into()),
+                ("file|convert".into(), VERB_TYPE.into()),
+                ("file|tailscale".into(), "verb:tailscale".to_owned()),
+            ]
+        );
     }
 
     #[test]
@@ -698,15 +794,18 @@ mod tests {
         );
         root.verb(SYSTEM_SHELL, "scan", Some("x.exe"), &[]);
         assert_eq!(
-            list(root.key, TXT),
+            list(root.key, TXT, false),
             [
                 StaticVerb {
                     id: "file|code".into(),
-                    label: "From the ProgID".into()
+                    label: "From the ProgID".into(),
+                    // Registered for every file as well.
+                    program: "verb:code".into()
                 },
                 StaticVerb {
                     id: "file|scan".into(),
-                    label: "scan".into()
+                    label: "scan".into(),
+                    program: VERB_TYPE.into()
                 },
             ]
         );
@@ -720,21 +819,21 @@ mod tests {
         root.verb(ANY_FILE_SHELL, "file-verb", Some("x.exe"), &[]);
         root.verb(PROG_ID_SHELL, "text-verb", Some("x.exe"), &[]);
         assert_eq!(
-            ids(list(root.key, VerbScope::Folder)),
+            ids(list(root.key, VerbScope::Folder, false)),
             ["folder|folder-verb"]
         );
         assert_eq!(
-            ids(list(root.key, VerbScope::Background)),
+            ids(list(root.key, VerbScope::Background, false)),
             ["background|background-verb"]
         );
         assert_eq!(
-            ids(list(root.key, TXT)),
+            ids(list(root.key, TXT, false)),
             ["file|file-verb", "file|text-verb"]
         );
         // Other extensions, and names without one, get only the verbs for every file.
         for extension in ["md", ""] {
             assert_eq!(
-                ids(list(root.key, VerbScope::File { extension })),
+                ids(list(root.key, VerbScope::File { extension }, false)),
                 ["file|file-verb"]
             );
         }
@@ -752,7 +851,7 @@ mod tests {
             &[("MUIVerb", "@projectpane-missing.dll,-1")],
         );
         assert_eq!(
-            labels(list(root.key, TXT)),
+            labels(list(root.key, TXT, false)),
             ["blank", "plain", "unresolved"]
         );
     }

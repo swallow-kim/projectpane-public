@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { revealRow, ROW_HEIGHT, visibleRange } from './fixed-list';
 
-export function useFixedList(count: number, scroller: RefObject<HTMLDivElement | null>) {
+/** `endSpace` is the blank height kept below the last row. */
+export function useFixedList(count: number, scroller: RefObject<HTMLDivElement | null>, endSpace = 0) {
   const [viewport, setViewport] = useState({ top: 0, height: 0 });
   const measured = useRef({ top: 0, height: 0, scrollHeight: 0 });
   useLayoutEffect(() => {
@@ -20,12 +21,14 @@ export function useFixedList(count: number, scroller: RefObject<HTMLDivElement |
     const observer = new ResizeObserver(() => {
       const previous = measured.current;
       // Late toolbar/status layout can shrink the viewport after End has
-      // revealed the last row. Preserve that bottom position, but never
-      // override a subsequent user scroll or a changed listing length.
-      if (previous.height > element.clientHeight && previous.scrollHeight === element.scrollHeight
+      // revealed the last row. Preserve that bottom position, or the one in
+      // the space below it, but never override a subsequent user scroll or a
+      // changed listing length. A list at its top stays there, also when only
+      // the space at its end does not fit.
+      if (previous.top > 0 && previous.height > element.clientHeight && previous.scrollHeight === element.scrollHeight
         && Math.abs(element.scrollTop - previous.top) <= 1
-        && previous.top + previous.height >= previous.scrollHeight - 1) {
-        element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
+        && previous.top + previous.height >= previous.scrollHeight - endSpace - 1) {
+        element.scrollTop = Math.max(0, element.scrollHeight - endSpace - element.clientHeight, previous.top + previous.height - element.clientHeight);
       }
       measure(true);
     });
@@ -33,7 +36,7 @@ export function useFixedList(count: number, scroller: RefObject<HTMLDivElement |
     element.addEventListener('scroll', schedule, { passive: true });
     measure(true);
     return () => { observer.disconnect(); element.removeEventListener('scroll', schedule); cancelAnimationFrame(frame); };
-  }, [scroller]);
+  }, [scroller, endSpace]);
   const range = visibleRange(count, viewport.top, viewport.height);
   const rows = Array.from({ length: range.end - range.first }, (_, offset) => {
     const index = range.first + offset;
@@ -47,7 +50,7 @@ export function useFixedList(count: number, scroller: RefObject<HTMLDivElement |
     setViewport({ top: element.scrollTop, height: element.clientHeight });
   };
   return {
-    rows, totalSize: count * ROW_HEIGHT, sync,
+    rows, totalSize: count * ROW_HEIGHT + endSpace, sync,
     scrollToIndex(index: number) {
       const element = scroller.current;
       if (!element || !count) return;

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import fixture from '../../tests/fixtures/ipc-contract.json';
 import { parseIdentity } from './contracts';
 import { IpcFault } from './fault';
-import { transport } from './ipc';
+import { openItemsIn, transport } from './ipc';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: () => true }));
 beforeEach(() => vi.resetAllMocks());
@@ -26,4 +26,16 @@ it('never sends invalid requests and checks cancellation acknowledgement', async
   await expect(transport.cancel(identity)).resolves.toBeUndefined();
   vi.mocked(invoke).mockResolvedValueOnce(true);
   await expect(transport.cancel(identity)).rejects.toEqual(new IpcFault('protocol_error'));
+});
+
+it('opens entries in a program by their ids only, and never an empty or oversized selection', async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(null);
+  await openItemsIn(identity, ['entry-0', 'entry-1'], 'vscode');
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('open_items_in', { identity, entryIds: ['entry-0', 'entry-1'], program: 'vscode' });
+  vi.mocked(invoke).mockRejectedValueOnce({ code: 'not_found' });
+  await expect(openItemsIn(identity, ['entry-0'], 'visual_studio')).rejects.toEqual(new IpcFault('not_found'));
+  vi.mocked(invoke).mockClear();
+  await expect(openItemsIn(identity, [], 'vscode')).rejects.toEqual(new IpcFault('invalid_request'));
+  await expect(openItemsIn(identity, Array.from({ length: 129 }, (_, index) => `entry-${index}`), 'vscode')).rejects.toEqual(new IpcFault('invalid_request'));
+  expect(invoke).not.toHaveBeenCalled();
 });

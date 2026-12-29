@@ -1,5 +1,25 @@
 # 변경 내역
 
+## 2.3.0 — Unreleased
+
+**After this update some items may be missing from your right-click menu.** Commands that other programs registered in Windows, such as Open Git Bash here, Open Git GUI here and Send with Tailscale, are now shown only when you turn them on, and Windows PowerShell is shown by itself only where PowerShell 7 is not installed. To bring one back, open **더 보기 → 설정** (More → Settings) and tick it under **우클릭 메뉴에 표시할 프로그램** (Programs in the right-click menu).
+
+### New
+
+- **VS Code로 열기** (Open in VS Code) and **Visual Studio로 열기** (Open in Visual Studio) in the right-click menu, for the folder from its empty space and for the selected files and folders, up to 128 at once. ProjectPane looks for the installed programs itself, so the items are there even if the program did not add itself to the Windows right-click menu. Visual Studio opens a folder or a solution as such and other files in its editor; it opens one folder at a time, and says so when more are selected.
+- **우클릭 메뉴에 표시할 프로그램** (Programs in the right-click menu) in the settings lists the programs installed on this computer, with one box for the empty space of a pane and one for files and folders. PowerShell 7, VS Code, Visual Studio and the folder search of Everything are on by default. Commands registered for one file type only share one row.
+- Commands registered for all folders in Windows' `Folder` class, such as Everything's folder search, can be shown in the right-click menu of a folder.
+
+### Changed
+
+- The menu of the empty space is easier to reach: right-clicking the bottom row of a pane opens it too, and a list always ends with two empty rows, so there is room below the last file in a long folder.
+- A right-click menu lists up to 64 registered commands instead of 16. Visual Studio's own "Open in Visual Studio" command, and VS Code's where ProjectPane found VS Code, are replaced by the new items.
+- The installed programs are read when the first menu opens after the app starts and again whenever the settings open, so a newly installed program no longer needs a restart.
+
+### Upgrade notes
+
+- Project files are unchanged. The chosen programs are kept in the app's own settings, which older versions ignore.
+
 ## 2.2.0 — 2026-12-21
 
 ### New
