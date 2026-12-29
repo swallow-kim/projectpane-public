@@ -413,11 +413,13 @@ test('an empty-space item chosen during refresh runs though the fresh rows take 
 test('a Windows command chosen during refresh runs after the swap', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
   await page.evaluate(() => {
+    localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify({ 'verb:code': { items: true } }));
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
     const previous = bridge.invoke;
     const runs: unknown[] = [];
     Reflect.set(window, 'verbRuns', runs);
     bridge.invoke = async (command: string, args: unknown) => {
+      if (command === 'installed_menu_programs') return [{ id: 'verb:code', name: 'Code로 열기', items: true, space: false }];
       if (command === 'list_static_verbs') return [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }];
       if (command === 'run_static_verb') { runs.push(structuredClone(args)); return null; }
       return previous(command, args);

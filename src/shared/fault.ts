@@ -1,5 +1,6 @@
 import { t } from './i18n';
 import { z } from 'zod';
+import type { ItemProgram } from './contracts';
 
 export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted'] as const;
 export const nativeFaultSchema = z.strictObject({ code: z.enum(nativeFaultCodes) });
@@ -51,7 +52,7 @@ export function launchFaultMessage(code: FaultCode): string {
     default: return faultMessage(code);
   }
 }
-/** Why the current folder did not open in File Explorer, Windows PowerShell or PowerShell 7. */
+/** Why the current folder did not open in the chosen program. */
 export function folderLaunchFaultMessage(code: FaultCode): string {
   switch (code) {
     case 'busy':
@@ -59,6 +60,19 @@ export function folderLaunchFaultMessage(code: FaultCode): string {
     case 'not_found': return t("폴더나 실행할 프로그램을 찾을 수 없습니다. 목록을 새로 고쳐 폴더가 있는지 확인하세요.", "The folder or the program was not found. Refresh the list to check that the folder still exists.");
     case 'access_denied': return t("이 폴더를 열 권한이 없거나 프로그램 실행이 차단되었습니다.", "You do not have permission to open this folder, or the program is blocked.");
     default: return t("이 폴더를 열지 못했습니다.", "This folder could not be opened.");
+  }
+}
+/** Why the selected items did not open in `program`. */
+export function itemsLaunchFaultMessage(code: FaultCode, program: ItemProgram): string {
+  if (code === 'invalid_request' && program === 'visual_studio') return t("Visual Studio는 폴더를 하나씩만 열 수 있습니다.", "Visual Studio can open only one folder at a time.");
+  switch (code) {
+    case 'busy':
+    case 'timeout': return launchFaultMessage(code);
+    case 'not_found': return t("항목이나 실행할 프로그램을 찾을 수 없습니다. 목록을 새로 고쳐 항목이 있는지 확인하세요.", "The item or the program was not found. Refresh the list to check that the item still exists.");
+    case 'access_denied': return t("선택한 항목을 열 권한이 없거나 프로그램 실행이 차단되었습니다.", "You do not have permission to open the selected items, or the program is blocked.");
+    case 'payload_limit':
+    case 'resource_limit': return t("선택한 항목이 많아 한 번에 열 수 없습니다. 선택을 줄여 다시 시도하세요.", "Too many items are selected to open at once. Select fewer items and try again.");
+    default: return t("선택한 항목을 열지 못했습니다.", "The selected items could not be opened.");
   }
 }
 export function isRetryable(code: FaultCode): boolean {

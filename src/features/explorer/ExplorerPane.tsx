@@ -1,7 +1,7 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
-import { desktop, listStaticVerbs, openFolderIn, installedMenuPrograms, runStaticVerb } from '../../shared/ipc';
-import { faultMessage, folderLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
+import { desktop, listStaticVerbs, openFolderIn, openItemsIn, runStaticVerb } from '../../shared/ipc';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { HOME, homeLabel } from '../places/places';
@@ -22,8 +22,9 @@ import { navigationTiming } from './navigation-timing';
 import { usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchPane, type WatchTarget } from './watch-refresh';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
-import { buildPaneMenu, cachedPowershell7, cachedStaticVerbs, forgetStaticVerbs, rememberPowershell7, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
-import type { FolderProgram, Identity } from '../../shared/contracts';
+import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
+import { cachedMenuPrograms, forgetMenuPrograms, programEnabled, refreshMenuPrograms } from './menu-programs';
+import type { FolderProgram, Identity, ItemProgram } from '../../shared/contracts';
 import { sortByColumn } from './column-sort';
 import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
 import type { CompareSource } from '../compare/compare-runner';
@@ -113,20 +114,24 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const [tabNotice, setTabNotice] = useState<readonly [string, string] | null>(null);
   const [menuWait, setMenuWait] = useState<MenuWait | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Counts arrivals of registered Windows commands, so an open menu redraws with them.
+  // Counts arrivals of registered Windows commands and installed programs, so an open menu redraws with them.
   const [, setVerbsArrived] = useState(0);
   const verbRequests = useRef(new Set<string>());
+  // This pane's menu asked for the installed programs and has not drawn them yet.
+  const programsAwaited = useRef(false);
+  const menuPrograms = usePreference('menuPrograms');
   // Settles when the latest request for registered commands does.
   const verbFetch = useRef<Promise<void>>(Promise.resolve());
   const prebuildShellMenu = usePreference('shellMenuPrebuild');
   const [verbError, setVerbError] = useState<FaultCode | null>(null);
   const [folderError, setFolderError] = useState<FaultCode | null>(null);
+  const [itemsError, setItemsError] = useState<{ readonly code: FaultCode; readonly program: ItemProgram } | null>(null);
   // The back and forward buttons' history menu, and the button that opened it.
   const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
   const historyOpener = useRef<HTMLButtonElement | null>(null);
   const closeHistory = useCallback(() => { setHistoryMenu(null); historyOpener.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => { setTabNotice(null); setHistoryMenu(null); }, [tab.id, nav.generation]);
-  useEffect(() => { setVerbError(null); setFolderError(null); }, [tab.id, nav.generation, location.path]);
+  useEffect(() => { setVerbError(null); setFolderError(null); setItemsError(null); }, [tab.id, nav.generation, location.path]);
   useEffect(() => {
     if (!tabNotice) return;
     const timer = setTimeout(() => setTabNotice(null), STATUS_NOTICE_MS);
@@ -362,10 +367,22 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const openFolder = (program: FolderProgram) => {
     const identity = folderIdentity();
     if (!identity) return;
-    setFolderError(null);
+    setFolderError(null); setItemsError(null);
     void openFolderIn(identity, program).catch((error: unknown) => {
       const code = toFaultCode(error);
+      // The program may have been removed: read the installed ones again for the next menu.
+      if (code === 'not_found') forgetMenuPrograms();
       if (code !== 'cancelled' && code !== 'stale_request') setFolderError(code);
+    });
+  };
+  const openItems = (program: ItemProgram) => {
+    const selection = captureSelection();
+    if (!selection) return;
+    setItemsError(null); setFolderError(null);
+    void openItemsIn(selection.identity, selection.entryIds, program).catch((error: unknown) => {
+      const code = toFaultCode(error);
+      if (code === 'not_found') forgetMenuPrograms();
+      if (code !== 'cancelled' && code !== 'stale_request') setItemsError({ code, program });
     });
   };
   const openHistory = (event: MouseEvent<HTMLButtonElement>) => {
@@ -386,22 +403,29 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     try { return { identity: listing.operationIdentity(tab.id, location.path), entryId }; }
     catch { return null; }
   };
-  // Ask Windows for its registered commands when the menu opens; they join the
-  // open menu when they arrive. A failed answer is not kept, so the next menu asks again.
+  // Ask Windows for its registered commands, and once for the installed programs,
+  // when the menu opens; they join the open menu when they arrive. A failed
+  // answer is not kept, so the next menu asks again.
   useEffect(() => {
-    if (!menuOpen || !desktop || verbKey === null || !filesReady || cachedStaticVerbs(verbKey) !== undefined || verbRequests.current.has(verbKey)) return;
-    const target = verbTarget(verbKey);
-    if (!target) return;
-    const key = verbKey;
-    verbRequests.current.add(key);
+    if (!menuOpen || !desktop || !filesReady) return;
+    const key = verbKey !== null && cachedStaticVerbs(verbKey) === undefined && !verbRequests.current.has(verbKey) ? verbKey : null;
+    const target = key === null ? null : verbTarget(key);
+    const programs = cachedMenuPrograms() === null && !programsAwaited.current;
+    if (!target && !programs) return;
+    if (target && key !== null) verbRequests.current.add(key);
+    if (programs) programsAwaited.current = true;
     // Both answers join the open menu at once, so its items move one time only.
-    const powershell7 = key === 'background' ? installedMenuPrograms().then(programs => programs.some(program => program.id === 'powershell7'), () => false) : null;
-    verbFetch.current = listStaticVerbs(target.identity, target.entryId)
-      .then(async verbs => {
-        if (powershell7) rememberPowershell7(await powershell7);
-        rememberStaticVerbs(key, verbs); setVerbsArrived(value => value + 1);
-      }, () => {})
-      .finally(() => verbRequests.current.delete(key));
+    verbFetch.current = Promise.all([
+      target && listStaticVerbs(target.identity, target.entryId).catch(() => null),
+      programs && refreshMenuPrograms().catch(() => null),
+    ]).then(([verbs]) => {
+      if (key !== null && target) {
+        verbRequests.current.delete(key);
+        if (verbs) rememberStaticVerbs(key, verbs);
+      }
+      if (programs) programsAwaited.current = false;
+      setVerbsArrived(value => value + 1);
+    });
   }, [menuOpen, verbKey, filesReady]);
   // With the setting on, opening this menu builds the Windows menu for the
   // selection ahead, so its "Windows menu" item shows it without the wait.
@@ -417,6 +441,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     catch { return; }
     void verbFetch.current.then(() => prepareShellMenu({ identity, entryIds })).catch(() => {});
   }, [menuOpen, filesReady, prebuildShellMenu]);
+  const installed = programsAwaited.current ? null : cachedMenuPrograms();
+  const menuPlace = location.position.selected.size ? 'items' : 'space';
+  const shownPrograms = new Set(installed?.filter(program => programEnabled(program, menuPlace, menuPrograms, installed)).map(program => program.id));
   const runRegisteredVerb = (verbId: string) => {
     if (!filesReady || composition.current || verbKey === null) return;
     const key = verbKey;
@@ -440,6 +467,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       ? t("이 명령은 더 이상 Windows에 등록되어 있지 않습니다. 메뉴를 다시 여세요.", "This command is no longer registered in Windows. Open the menu again.")
       : launchFaultMessage(verbError), () => setVerbError(null)),
     folderError && alertNotice(folderLaunchFaultMessage(folderError), () => setFolderError(null)),
+    itemsError && alertNotice(itemsLaunchFaultMessage(itemsError.code, itemsError.program), () => setItemsError(null)),
     nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
       ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
       : t("새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the requested action was not run. Try again shortly."), () => nav.dropKept(null)),
@@ -514,12 +542,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
           selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           staticVerbs: verbKey === null ? undefined : cachedStaticVerbs(verbKey),
-          powershell7: cachedPowershell7(),
+          programs: shownPrograms,
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },
             native: (action: NativeMenuAction) => nativeAction(action),
             windowsMenu: at => { if (location.position.selected.size) openNativeMenu(at ?? focusedRowPoint()); else openFolderMenu(at ?? focusedRowPoint()); },
             openFolderIn: openFolder,
+            openItemsIn: openItems,
             transfer: transferAction,
             file: requestFileAction,
             staticVerb: runRegisteredVerb,

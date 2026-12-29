@@ -5,7 +5,7 @@ import type { FileMenuAction } from './FileContextMenu';
 const context = (overrides: Partial<PaneMenuContext> = {}): PaneMenuContext => ({
   selected: 1, focused: { name: 'a.txt', kind: 'file', selected: true }, steady: true,
   transfer: { available: true, busy: false }, path: 'C:\\Work', recycleEligible: true,
-  run: { open: vi.fn(), native: vi.fn(), windowsMenu: vi.fn(), transfer: vi.fn(), file: vi.fn(), openFolderIn: vi.fn(), staticVerb: vi.fn(), refresh: vi.fn() },
+  run: { open: vi.fn(), native: vi.fn(), windowsMenu: vi.fn(), transfer: vi.fn(), file: vi.fn(), openFolderIn: vi.fn(), openItemsIn: vi.fn(), staticVerb: vi.fn(), refresh: vi.fn() },
   ...overrides,
 });
 const labels = (actions: readonly FileMenuAction[]) => actions.map(action => action.label);
@@ -33,29 +33,48 @@ describe('pane menu', () => {
   });
 
   it('the empty-space menu is short', () => {
-    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).toEqual(['탐색기에서 해당 폴더 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   });
 
   it('the empty-space menu opens the folder itself and its Windows menu', () => {
     const menu = context({ selected: 0, focused: undefined });
     const actions = buildPaneMenu(menu);
-    item(actions, '탐색기에서 해당 폴더 열기')?.run(); item(actions, 'Windows PowerShell 열기')?.run(); item(actions, 'Windows 메뉴 보기')?.run({ x: 1, y: 2 });
-    expect(vi.mocked(menu.run.openFolderIn).mock.calls).toEqual([['explorer'], ['powershell']]);
+    item(actions, '탐색기에서 해당 폴더 열기')?.run(); item(actions, 'Windows 메뉴 보기')?.run({ x: 1, y: 2 });
+    expect(vi.mocked(menu.run.openFolderIn).mock.calls).toEqual([['explorer']]);
     expect(menu.run.windowsMenu).toHaveBeenCalledWith({ x: 1, y: 2 });
     expect(item(actions, 'Windows 메뉴 보기')?.disabled).toBe(false);
     expect(item(actions, 'Windows 메뉴 보기')?.description).not.toContain('Shift');
     // A selection keeps its own "show in Explorer" instead.
-    expect(labels(buildPaneMenu(context()))).not.toContain('Windows PowerShell 열기');
+    expect(labels(buildPaneMenu(context()))).not.toContain('탐색기에서 해당 폴더 열기');
   });
 
-  it('PowerShell 7 follows Windows PowerShell only where it is installed', () => {
-    const menu = context({ selected: 0, focused: undefined, powershell7: true });
+  it('the empty-space menu opens the folder in the programs that are turned on', () => {
+    const menu = context({ selected: 0, focused: undefined, programs: new Set(['visual_studio', 'vscode', 'powershell', 'powershell7']) });
     const actions = buildPaneMenu(menu);
-    expect(labels(actions).slice(0, 4)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'PowerShell 7 열기', 'Windows 메뉴 보기']);
-    item(actions, 'PowerShell 7 열기')?.run();
-    expect(vi.mocked(menu.run.openFolderIn).mock.calls).toEqual([['powershell7']]);
-    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined })))).not.toContain('PowerShell 7 열기');
-    expect(labels(buildPaneMenu(context({ powershell7: true })))).not.toContain('PowerShell 7 열기');
+    expect(labels(actions).slice(0, 6)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 7 열기', 'Windows PowerShell 열기', 'VS Code로 열기', 'Visual Studio로 열기', 'Windows 메뉴 보기']);
+    for (const action of actions.slice(1, 5)) action.run();
+    expect(vi.mocked(menu.run.openFolderIn).mock.calls).toEqual([['powershell7'], ['powershell'], ['vscode'], ['visual_studio']]);
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined, programs: new Set(['vscode']) }))).slice(0, 3)).toEqual(['탐색기에서 해당 폴더 열기', 'VS Code로 열기', 'Windows 메뉴 보기']);
+  });
+
+  it('the file menu opens the selection in the editors that are turned on', () => {
+    const programs = new Set(['vscode', 'visual_studio']);
+    const menu = context({ programs });
+    const actions = buildPaneMenu(menu);
+    expect(labels(actions).slice(0, 5)).toEqual(['열기', '연결 프로그램…', 'VS Code로 열기', 'Visual Studio로 열기', '탐색기에서 선택 항목 보기']);
+    item(actions, 'VS Code로 열기')?.run(); item(actions, 'Visual Studio로 열기')?.run();
+    expect(vi.mocked(menu.run.openItemsIn).mock.calls).toEqual([['vscode'], ['visual_studio']]);
+    expect(menu.run.openFolderIn).not.toHaveBeenCalled();
+    const disabled = (selected: number) => ['VS Code로 열기', 'Visual Studio로 열기'].map(label => item(buildPaneMenu(context({ selected, programs })), label)?.disabled);
+    expect(disabled(128)).toEqual([false, false]);
+    expect(disabled(129)).toEqual([true, true]);
+    expect(labels(buildPaneMenu(context()))).not.toContain('VS Code로 열기');
+  });
+
+  it('a registered command shows only while its program is turned on', () => {
+    const staticVerbs = [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }];
+    const shown = (programs?: ReadonlySet<string>) => labels(buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs, programs }))).includes('Open Git Bash here');
+    expect([shown(), shown(new Set(['vscode'])), shown(new Set(['verb:git_shell']))]).toEqual([false, false, true]);
   });
 
   it('shortcuts keep their actions', () => {
@@ -95,7 +114,7 @@ describe('pane menu', () => {
   });
 
   it('registered commands are listed in the menu itself, in a group of their own', () => {
-    const menu = context({ staticVerbs: [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }, { id: 'file|scan', label: 'Scan', program: 'verb:scan' }] });
+    const menu = context({ staticVerbs: [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }, { id: 'file|scan', label: 'Scan', program: 'verb:scan' }], programs: new Set(['verb:code', 'verb:scan']) });
     const actions = buildPaneMenu(menu);
     expect(actions.filter(action => action.group === 'commands').map(action => action.label)).toEqual(['Code로 열기', 'Scan']);
     const groups = actions.map(action => action.group);
@@ -108,8 +127,8 @@ describe('pane menu', () => {
   });
 
   it('the empty-space menu lists the folder background commands between the folder items and paste', () => {
-    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }] }));
-    expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }], programs: new Set(['powershell7', 'verb:git_shell']) }));
+    expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 7 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
     expect(actions.map(action => action.group)).toEqual(['open', 'open', 'open', 'commands', 'clipboard', 'create', 'create', 'info']);
   });
 
@@ -119,7 +138,7 @@ describe('pane menu', () => {
   });
 
   it('empty space keeps paste and drops the Windows paste item', () => {
-    expect(buildPaneMenu(context({ selected: 0 })).map(item => item.id)).toEqual(['folder-explorer', 'folder-powershell', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
+    expect(buildPaneMenu(context({ selected: 0 })).map(item => item.id)).toEqual(['folder-explorer', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
   });
 
   it('paste stays enabled without an app record', () => {
@@ -132,7 +151,7 @@ describe('pane menu', () => {
   });
 
   it('every action has a unique id', () => {
-    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, staticVerbs: [{ id: 'file|code', label: 'Code', program: 'verb:code' }, { id: 'file|copy', label: 'Copy', program: 'verb:copy' }] }));
+    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, staticVerbs: [{ id: 'file|code', label: 'Code', program: 'verb:code' }, { id: 'file|copy', label: 'Copy', program: 'verb:copy' }], programs: new Set(['vscode', 'visual_studio', 'verb:code', 'verb:copy']) }));
     const ids = actions.map(action => action.id);
     expect(new Set(ids).size).toBe(ids.length);
   });

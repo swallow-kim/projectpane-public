@@ -14,14 +14,17 @@ const calls = (page: Page, command: string) => page.evaluate(command => (Reflect
 const exports = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p4Calls') as { command: string; args: unknown }[]).filter(call => call.command === 'export_to_explorer').map(call => call.args));
 
 // Answers list_static_verbs with the verbs registered for each entry id (or
-// `background`) and records both static verb commands.
+// `background`), all turned on in the settings, and records both static verb commands.
 async function registerStaticVerbs(page: Page, verbs: Record<string, readonly { id: string; label: string }[]>) {
   await page.addInitScript(verbs => {
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
     const previous = bridge.invoke;
     const calls: { command: string; args: unknown }[] = [];
     Reflect.set(window, 'verbCalls', calls);
+    const programs = [...new Set(Object.values(verbs).flat().map(verb => `verb:${verb.id.split('|')[1]!.toLowerCase()}`))].map(id => ({ id, name: id, items: true, space: true }));
+    localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify(Object.fromEntries(programs.map(program => [program.id, { items: true, space: true }]))));
     bridge.invoke = async (command, args) => {
+      if (command === 'installed_menu_programs') return programs;
       if (command !== 'list_static_verbs' && command !== 'run_static_verb') return previous(command, args);
       calls.push({ command, args: structuredClone(args) });
       if (command === 'run_static_verb') return null;
@@ -94,7 +97,7 @@ const openEmptySpace = async (page: Page) => { await list(page).dispatchEvent('c
 test('the empty-space menu opens the folder and keeps paste, new folder and refresh', async ({ page }) => {
   await list(page).getByRole('option').first().click();
   await openEmptySpace(page);
-  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   await expect(fileMenu(page).getByRole('separator')).toHaveCount(3);
   await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
 });
@@ -119,8 +122,8 @@ const folderCommands = (page: Page, fault?: string, powershell7 = false) => page
   const calls: { command: string; args: unknown }[] = [];
   Reflect.set(window, 'verbCalls', calls);
   bridge.invoke = async (command, args) => {
-    if (command === 'installed_menu_programs') return powershell7 ? [{ id: 'powershell7', name: 'PowerShell 7', items: false, space: true }] : [];
-    if (powershell7 && command === 'list_static_verbs') return [];
+    if (command === 'installed_menu_programs') return [...(powershell7 ? [{ id: 'powershell7', name: 'PowerShell 7', items: false, space: true }] : []), { id: 'powershell', name: 'Windows PowerShell', items: false, space: true }];
+    if (command === 'list_static_verbs') return [];
     if (command !== 'open_folder_in' && command !== 'show_folder_menu') return previous(command, args);
     calls.push({ command, args: structuredClone(args) });
     if (fault) throw { code: fault };
@@ -143,12 +146,12 @@ test('the empty-space menu opens the current folder in Explorer and PowerShell',
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('the empty-space menu offers PowerShell 7 where it is installed', async ({ page }) => {
+test('the empty-space menu offers PowerShell 7 instead of Windows PowerShell where it is installed', async ({ page }) => {
   await folderCommands(page, undefined, true);
   await openEmptySpace(page);
   const pwsh = fileMenu(page).getByRole('menuitem', { name: 'PowerShell 7 열기', exact: true });
   await expect(pwsh).toBeVisible();
-  expect((await labels(page)).slice(0, 4)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'PowerShell 7 열기', 'Windows 메뉴 보기']);
+  expect((await labels(page)).slice(0, 3)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 7 열기', 'Windows 메뉴 보기']);
   await page.waitForTimeout(500);
   await pwsh.click();
   await expect.poll(() => verbCalls(page, 'open_folder_in')).toEqual([{ identity: expect.objectContaining({ pane: 0 }), program: 'powershell7' }]);
@@ -200,7 +203,7 @@ test('the empty-space menu lists the folder background commands', async ({ page 
   await openEmptySpace(page);
   const terminal = fileMenu(page).getByRole('menuitem', { name: '터미널에서 열기', exact: true });
   await expect(terminal).toBeVisible();
-  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows PowerShell 열기', 'Windows 메뉴 보기', '터미널에서 열기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'Windows 메뉴 보기', '터미널에서 열기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
   await terminal.click();
   await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
   expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: null, verbId: 'background|terminal' });
@@ -238,7 +241,7 @@ test('commands that arrive after the menu opened at the bottom stay inside the w
   const size = page.viewportSize();
   if (!size) throw new Error('no viewport');
   await list(page).dispatchEvent('contextmenu', { clientX: size.width - 20, clientY: size.height - 20 });
-  await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(23);
+  await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(22);
   const bounds = await fileMenu(page).boundingBox();
   if (!bounds) throw new Error('menu has no bounds');
   expect(bounds.y).toBeGreaterThanOrEqual(0);
@@ -263,13 +266,22 @@ test('settings make a plain right-click open the Windows menu without a reload',
   expect(await exports(page)).toHaveLength(1);
 });
 
-// Answers installed_menu_programs with `programs`, or fails it while `window.programsFail` is set.
+// Answers installed_menu_programs with `programs`, or fails it while `window.programsFail` is set,
+// registers Git Bash for the empty space, and records the commands that open a program; they fail with `window.openFault`.
 async function installPrograms(page: Page, programs: readonly { id: string; name: string; items: boolean; space: boolean }[]) {
   await page.addInitScript(programs => {
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
     const previous = bridge.invoke;
     Reflect.set(window, 'programReads', 0);
+    const calls: { command: string; args: unknown }[] = [];
+    Reflect.set(window, 'verbCalls', calls);
     bridge.invoke = async (command, args) => {
+      if (command === 'list_static_verbs') return (args as { entryId: string | null }).entryId === null ? [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }] : [];
+      if (command === 'open_folder_in' || command === 'open_items_in') {
+        calls.push({ command, args: structuredClone(args) });
+        if (Reflect.get(window, 'openFault')) throw { code: Reflect.get(window, 'openFault') };
+        return null;
+      }
       if (command !== 'installed_menu_programs') return previous(command, args);
       Reflect.set(window, 'programReads', (Reflect.get(window, 'programReads') as number) + 1);
       if (Reflect.get(window, 'programsFail')) throw { code: 'io_error' };
@@ -283,6 +295,7 @@ const PROGRAMS = [
   { id: 'powershell7', name: 'PowerShell 7', items: false, space: true },
   { id: 'powershell', name: 'Windows PowerShell', items: false, space: true },
   { id: 'vscode', name: 'VS Code', items: true, space: true },
+  { id: 'visual_studio', name: 'Visual Studio', items: true, space: true },
   { id: 'verb:git_shell', name: 'Open Git Bash here', items: true, space: true },
   { id: 'verb-type', name: 'Commands for one file type', items: true, space: false },
 ];
@@ -293,9 +306,9 @@ test('settings list the installed programs and keep a choice', async ({ page }) 
   const table = dialog.getByRole('table', { name: '우클릭 메뉴에 표시할 프로그램', exact: true });
   const box = (name: string) => table.getByRole('checkbox', { name, exact: true });
   await openMore(page, 'settings');
-  await expect(table.getByRole('rowheader')).toHaveText(['PowerShell 7', 'Windows PowerShell', 'VS Code', 'Open Git Bash here', '파일 형식별 명령']);
-  await expect(table.getByRole('checkbox')).toHaveCount(7);
-  for (const name of ['PowerShell 7, 빈 공간', 'VS Code, 빈 공간', 'VS Code, 파일·폴더']) await expect(box(name)).toBeChecked();
+  await expect(table.getByRole('rowheader')).toHaveText(['PowerShell 7', 'Windows PowerShell', 'VS Code', 'Visual Studio', 'Open Git Bash here', '파일 형식별 명령']);
+  await expect(table.getByRole('checkbox')).toHaveCount(9);
+  for (const name of ['PowerShell 7, 빈 공간', 'VS Code, 빈 공간', 'VS Code, 파일·폴더', 'Visual Studio, 빈 공간', 'Visual Studio, 파일·폴더']) await expect(box(name)).toBeChecked();
   for (const name of ['Windows PowerShell, 빈 공간', 'Open Git Bash here, 빈 공간', 'Open Git Bash here, 파일·폴더', '파일 형식별 명령, 파일·폴더']) await expect(box(name)).not.toBeChecked();
   await box('VS Code, 파일·폴더').uncheck();
   await box('Open Git Bash here, 빈 공간').check();
@@ -306,6 +319,88 @@ test('settings list the installed programs and keep a choice', async ({ page }) 
   await expect(box('VS Code, 빈 공간')).toBeChecked();
   await expect(box('Open Git Bash here, 빈 공간')).toBeChecked();
   await expect(box('Open Git Bash here, 파일·폴더')).not.toBeChecked();
+});
+
+test('the menus open the folder and the selection in the installed programs', async ({ page }) => {
+  await installPrograms(page, PROGRAMS);
+  await openEmptySpace(page);
+  const vscode = fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true });
+  await vscode.waitFor();
+  expect(await labels(page)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 7 열기', 'VS Code로 열기', 'Visual Studio로 열기', 'Windows 메뉴 보기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
+  await page.waitForTimeout(500);
+  await vscode.click();
+  await expect.poll(() => verbCalls(page, 'open_folder_in')).toEqual([{ identity: expect.objectContaining({ pane: 0 }), program: 'vscode' }]);
+  const rows = list(page).getByRole('option');
+  await rows.first().click();
+  await rows.nth(1).click({ modifiers: ['Control'] });
+  await rows.first().click({ button: 'right' });
+  await vscode.click();
+  await expect.poll(() => verbCalls(page, 'open_items_in')).toEqual([{ identity: expect.objectContaining({ pane: 0 }), entryIds: ['entry-0', 'entry-1'], program: 'vscode' }]);
+  expect(await page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(1);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a registered command joins the menu once it is turned on in the settings', async ({ page }) => {
+  await installPrograms(page, PROGRAMS);
+  const gitBash = fileMenu(page).getByRole('menuitem', { name: 'Open Git Bash here', exact: true });
+  await openEmptySpace(page);
+  await fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true }).waitFor();
+  await expect(gitBash).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await openMore(page, 'settings');
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  await dialog.getByRole('checkbox', { name: 'Open Git Bash here, 빈 공간', exact: true }).check();
+  await dialog.getByRole('checkbox', { name: 'VS Code, 빈 공간', exact: true }).uncheck();
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await openEmptySpace(page);
+  await expect(gitBash).toBeVisible();
+  await expect(fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true })).toHaveCount(0);
+});
+
+test('the programs and the registered commands join the open menu together', async ({ page }) => {
+  await installPrograms(page, PROGRAMS);
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+    const previous = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command === 'list_static_verbs') await new Promise(resolve => Reflect.set(window, 'answerVerbs', resolve));
+      return previous(command, args);
+    };
+  });
+  await openEmptySpace(page);
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(1);
+  await page.waitForTimeout(300);
+  await expect(fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true })).toHaveCount(0);
+  await page.evaluate(() => Reflect.get(window, 'answerVerbs')());
+  await expect(fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true })).toBeVisible();
+});
+
+test('Visual Studio refusing several folders says why', async ({ page }) => {
+  await installPrograms(page, PROGRAMS);
+  await page.evaluate(() => Reflect.set(window, 'openFault', 'invalid_request'));
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await fileMenu(page).getByRole('menuitem', { name: 'Visual Studio로 열기', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Visual Studio는 폴더를 하나씩만 열 수 있습니다.');
+});
+
+test('a program that is gone says so and the next menu reads the programs again', async ({ page }) => {
+  await installPrograms(page, PROGRAMS);
+  await page.evaluate(() => Reflect.set(window, 'openFault', 'not_found'));
+  const vscode = fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true });
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await vscode.click();
+  await expect(page.getByRole('alert')).toContainText('항목이나 실행할 프로그램을 찾을 수 없습니다.');
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await expect(vscode).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(2);
+  await page.waitForTimeout(500);
+  await page.keyboard.press('Escape');
+  await openEmptySpace(page);
+  await vscode.click();
+  await expect(page.getByRole('alert')).toContainText('폴더나 실행할 프로그램을 찾을 수 없습니다.');
+  await openEmptySpace(page);
+  await expect(vscode).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(3);
 });
 
 test('settings say when the installed programs could not be read and try again', async ({ page }) => {
