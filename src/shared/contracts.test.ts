@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../../tests/fixtures/ipc-contract.json';
-import { MAX_ENTRIES, MAX_FRAME, MAX_MENU_PROGRAMS, MAX_SNAPSHOT_BYTES, MAX_STATIC_VERBS, parseIdentity, parseMenuPrograms, parseOffset, parsePath, parseReply, parseStaticVerbs, startupSchema, syncReplySchema } from './contracts';
+import { MAX_ENTRIES, MAX_FRAME, MAX_MENU_PROGRAMS, MAX_SNAPSHOT_BYTES, MAX_STATIC_VERBS, parseIdentity, parseMenuPrograms, parseProgramItems, parseOffset, parsePath, parseReply, parseStaticVerbs, startupSchema, syncReplySchema } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 
 const identity = parseIdentity(fixture.validReply.identity);
@@ -91,6 +91,18 @@ describe('programs in the right-click menu', () => {
     for (const refused of [[gitBash, gitBash], [{ ...gitBash, id: '' }], [{ ...gitBash, name: '' }], [{ ...gitBash, items: 1 }], [{ ...gitBash, path: 'C:\\x.exe' }], null,
       Array.from({ length: MAX_MENU_PROGRAMS + 1 }, (_, index) => ({ ...gitBash, id: `verb:${index}` }))]) {
       expect(() => parseMenuPrograms(refused)).toThrow(new IpcFault('protocol_error'));
+    }
+  });
+  it('accepts the items of extensions and refuses a malformed menu', () => {
+    const zip = { label: '알집으로 압축하기', command: 1, disabled: false, children: [] };
+    const menu = { label: 'Zip', command: null, disabled: false, children: [zip] };
+    const found = { program: 'ext:alzip', class: '{4EB37360-49E8-11D3-95B5-004033382980}', items: [zip, menu] };
+    expect(parseProgramItems([found, { ...found, class: '{4EB37360-49E8-11D3-95B5-004033382981}' }])).toHaveLength(2);
+    expect(parseProgramItems([])).toEqual([]);
+    for (const refused of [[found, found], [{ ...found, program: 'vscode' }], [{ ...found, class: 'txtfile' }], [{ ...found, items: [] }],
+      [{ ...found, items: [{ ...zip, label: '' }] }], [{ ...found, items: [{ ...zip, command: 0 }] }], [{ ...found, items: [{ ...zip, command: null }] }],
+      [{ ...found, items: [{ ...menu, command: 1 }] }], [{ ...found, items: [{ ...menu, children: [{ ...menu, children: [{ ...menu, children: [menu] }] }] }] }], null]) {
+      expect(() => parseProgramItems(refused)).toThrow(new IpcFault('protocol_error'));
     }
   });
   it('accepts a registered command only with the program it belongs to', () => {

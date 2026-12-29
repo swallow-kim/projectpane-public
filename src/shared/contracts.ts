@@ -157,6 +157,36 @@ export function parseStaticVerbs(value: unknown): readonly StaticVerb[] {
   if (!parsed.success || new Set(parsed.data.map(verb => verb.id)).size !== parsed.data.length) throw new IpcFault('protocol_error');
   return parsed.data;
 }
+/** A command an extension of another program adds to the menu, or a submenu with `children`. */
+export type ExtensionItem = {
+  readonly label: string;
+  /** The number to run it by; null for a submenu. */
+  readonly command: number | null;
+  readonly disabled: boolean;
+  readonly children: readonly ExtensionItem[];
+};
+/** The app reads three levels of a menu, the menu itself included. */
+const extensionItemSchema = (levels: number): z.ZodType<ExtensionItem> => z.strictObject({
+  label: z.string().min(1).max(512),
+  command: z.number().int().min(1).max(0x7fff).nullable(),
+  disabled: z.boolean(),
+  children: levels > 1 ? z.array(extensionItemSchema(levels - 1)).max(64).readonly() : z.array(z.never()).max(0).readonly(),
+}).readonly().refine(item => (item.command === null) === item.children.length > 0);
+const programItemsSchema = z.strictObject({
+  /** The `MenuProgram` whose setting shows or hides the items. */
+  program: z.string().max(300).regex(/^ext:[^]+$/),
+  class: z.string().regex(/^\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$/),
+  items: z.array(extensionItemSchema(3)).min(1).max(64).readonly(),
+}).readonly();
+/** The items one extension of a program offers. */
+export type ProgramItems = z.infer<typeof programItemsSchema>;
+/** One of those items, as chosen in the menu. */
+export type ChosenExtensionItem = { readonly program: string; readonly class: string; readonly command: number; readonly label: string };
+export function parseProgramItems(value: unknown): readonly ProgramItems[] {
+  const parsed = z.array(programItemsSchema).max(MAX_MENU_PROGRAMS).readonly().safeParse(value);
+  if (!parsed.success || new Set(parsed.data.map(found => found.class)).size !== parsed.data.length) throw new IpcFault('protocol_error');
+  return parsed.data;
+}
 export function parseVerbId(value: unknown): string {
   const parsed = verbIdSchema.safeParse(value);
   if (!parsed.success) throw new IpcFault('invalid_request');

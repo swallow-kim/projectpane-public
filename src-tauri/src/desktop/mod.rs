@@ -81,6 +81,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             explorer::open_folder_in,
             explorer::open_items_in,
             explorer::installed_menu_programs,
+            explorer::list_extension_items,
+            explorer::run_extension_item,
             explorer::pick_folder,
             explorer::warm_shell_menu,
             explorer::prepare_shell_menu,

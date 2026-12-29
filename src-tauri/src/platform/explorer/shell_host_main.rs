@@ -1,11 +1,11 @@
 //! `projectpane-read-worker --shell-menu`: hosts the Shell context menu in its
 //! own process, so a Shell extension that crashes or hangs takes down only this
-//! host. Requests arrive as one `ShellRequest` per stdin line; `Ready`, `Phase`
-//! and `Done` leave as one `ShellEvent` per stdout line. stdout carries only
+//! host. Requests arrive as one `ShellRequest` per stdin line; `Ready`, `Phase`,
+//! `Reading`, `Items` and `Done` leave as one `ShellEvent` per stdout line. stdout carries only
 //! protocol lines; short diagnostics, never paths, go to stderr.
 use super::{
     context_menu::{MenuLease, MenuPhase, MenuSession},
-    menu_host::ShellMenuHost,
+    menu_host::{ChosenItem, ShellMenuHost},
     shell_protocol::{ShellEvent, ShellRequest, validate},
 };
 use crate::domain::{Fault, FaultCode, MAX_FRAME};
@@ -113,6 +113,8 @@ fn request_id(request: &ShellRequest) -> u64 {
         | ShellRequest::Prepare { id, .. }
         | ShellRequest::Show { id, .. }
         | ShellRequest::ShowBackground { id, .. }
+        | ShellRequest::ListExtensions { id, .. }
+        | ShellRequest::RunExtension { id, .. }
         | ShellRequest::Cancel { id } => *id,
     }
 }
@@ -138,6 +140,13 @@ impl Output {
     }
 }
 
+/// Reports that the extension `class` is about to be loaded for request `id`.
+fn reading(output: &Output, id: u64, class: &str) -> impl FnOnce() + Send + 'static {
+    let output = output.clone();
+    let class = class.to_owned();
+    move || output.emit(&ShellEvent::Reading { id, class })
+}
+
 /// Where a menu reports its phases.
 type PhaseSink = Box<dyn Fn(MenuPhase) + Send>;
 
@@ -145,7 +154,7 @@ type PhaseSink = Box<dyn Fn(MenuPhase) + Send>;
 struct Host {
     menus: Arc<ShellMenuHost>,
     session: Arc<MenuSession>,
-    /// The id of the `Show` holding the session lease, if any. Set on the
+    /// The id of the `Show` or `RunExtension` holding the session lease, if any. Set on the
     /// stdin thread, cleared by its request thread once the menu is over.
     showing: Arc<Mutex<Option<u64>>>,
     output: Output,
@@ -174,6 +183,47 @@ impl Host {
             ShellRequest::ShowBackground { id, parent, path } => {
                 self.show(id, parent, move |menus, lease, parent, phase| {
                     menus.show_background(lease, parent, path, phase)
+                });
+            }
+            ShellRequest::ListExtensions {
+                id,
+                target,
+                classes,
+            } => {
+                let menus = Arc::clone(&self.menus);
+                let output = self.output.clone();
+                self.spawn(id, move || {
+                    for class in classes {
+                        let reading = reading(&output, id, &class);
+                        let items =
+                            match menus.read_extension(target.clone(), class.clone(), reading) {
+                                Ok(items) => items,
+                                Err(fault) if fault.code == FaultCode::Busy => return Err(fault),
+                                // One that fails offers nothing; the others still do.
+                                Err(_) => Vec::new(),
+                            };
+                        output.emit(&ShellEvent::Items { id, class, items });
+                    }
+                    Ok(false)
+                });
+            }
+            ShellRequest::RunExtension {
+                id,
+                parent,
+                target,
+                class,
+                command,
+                label,
+            } => {
+                let reading = reading(&self.output, id, &class);
+                let item = ChosenItem {
+                    target,
+                    class,
+                    command,
+                    label,
+                };
+                self.show(id, parent, move |menus, lease, parent, phase| {
+                    menus.run_extension(lease, parent, item, reading, phase)
                 });
             }
             ShellRequest::Cancel { id } => {

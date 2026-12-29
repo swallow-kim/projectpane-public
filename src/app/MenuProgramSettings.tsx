@@ -32,6 +32,7 @@ export function MenuProgramSettings({ save }: { readonly save: (choices: MenuPro
           : <span aria-hidden="true">–</span>}</td>)}
       </tr>)}</tbody>
     </table>}
+    {programs?.some(program => program.id.startsWith('ext:')) && <p>{t("알집처럼 메뉴를 직접 만드는 프로그램을 켜면 우클릭할 때마다 그 프로그램의 코드가 실행됩니다.", "Turning on a program that builds its own menu, such as ALZip, runs that program's code at every right-click.")}</p>}
     <p>{t("이 컴퓨터에 설치된 프로그램만 나옵니다. 여기에 없는 프로그램은 ‘Windows 메뉴 보기’에서 쓸 수 있습니다.", "Only programs installed on this computer are listed. Use “Show Windows menu” for any other program.")}</p>
   </fieldset>;
 }

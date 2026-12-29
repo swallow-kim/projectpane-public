@@ -60,6 +60,8 @@ fn main() {
             "open_folder_in",
             "open_items_in",
             "installed_menu_programs",
+            "list_extension_items",
+            "run_extension_item",
             "pick_folder",
             "warm_shell_menu",
             "prepare_shell_menu",

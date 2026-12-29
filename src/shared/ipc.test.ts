@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import fixture from '../../tests/fixtures/ipc-contract.json';
 import { parseIdentity } from './contracts';
 import { IpcFault } from './fault';
-import { openItemsIn, transport } from './ipc';
+import { listExtensionItems, openItemsIn, runExtensionItem, transport } from './ipc';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: () => true }));
 beforeEach(() => vi.resetAllMocks());
@@ -37,5 +37,23 @@ it('opens entries in a program by their ids only, and never an empty or oversize
   vi.mocked(invoke).mockClear();
   await expect(openItemsIn(identity, [], 'vscode')).rejects.toEqual(new IpcFault('invalid_request'));
   await expect(openItemsIn(identity, Array.from({ length: 129 }, (_, index) => `entry-${index}`), 'vscode')).rejects.toEqual(new IpcFault('invalid_request'));
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it('asks for the items of extensions and runs one by entry and program ids only', async () => {
+  const zip = { label: 'Zip', command: 1, disabled: false, children: [] };
+  const found = [{ program: 'ext:alzip', class: '{4EB37360-49E8-11D3-95B5-004033382980}', items: [zip] }];
+  vi.mocked(invoke).mockResolvedValueOnce(found);
+  expect(await listExtensionItems(identity, ['entry-1', 'entry-0'], ['ext:alzip'])).toEqual(found);
+  expect(invoke).toHaveBeenLastCalledWith('list_extension_items', { identity, entryIds: ['entry-1', 'entry-0'], programs: ['ext:alzip'] });
+  const item = { program: 'ext:alzip', class: '{4EB37360-49E8-11D3-95B5-004033382980}', command: 1, label: 'Zip' };
+  vi.mocked(invoke).mockResolvedValueOnce(true);
+  expect(await runExtensionItem(identity, [], item)).toBe(true);
+  expect(invoke).toHaveBeenLastCalledWith('run_extension_item', { identity, entryIds: [], ...item });
+  vi.mocked(invoke).mockClear();
+  const many = Array.from({ length: 129 }, (_, index) => `entry-${index}`);
+  await expect(listExtensionItems(identity, many, ['ext:alzip'])).rejects.toEqual(new IpcFault('invalid_request'));
+  await expect(listExtensionItems(identity, [], [])).rejects.toEqual(new IpcFault('invalid_request'));
+  await expect(runExtensionItem(identity, many, item)).rejects.toEqual(new IpcFault('invalid_request'));
   expect(invoke).not.toHaveBeenCalled();
 });

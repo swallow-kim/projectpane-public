@@ -8,6 +8,7 @@
 
 - **VS Code로 열기** (Open in VS Code) and **Visual Studio로 열기** (Open in Visual Studio) in the right-click menu, for the folder from its empty space and for the selected files and folders, up to 128 at once. ProjectPane looks for the installed programs itself, so the items are there even if the program did not add itself to the Windows right-click menu. Visual Studio opens a folder or a solution as such and other files in its editor; it opens one folder at a time, and says so when more are selected.
 - **우클릭 메뉴에 표시할 프로그램** (Programs in the right-click menu) in the settings lists the programs installed on this computer, with one box for the empty space of a pane and one for files and folders. PowerShell 7, VS Code, Visual Studio and the folder search of Everything are on by default. Commands registered for one file type only share one row.
+- Programs that build their own right-click menu, such as ALZip and Beyond Compare, can be turned on in the same list. Their items, submenus included, then appear in ProjectPane's own menu for one or several selected files and folders and for the empty space, and a submenu opens with a click or →. They are all off by default, because turning one on runs that program's code at every right-click. It runs in the helper process that also builds the Windows menu: one that does not answer within three seconds, or makes that process end, is left out until the app is restarted, and the others stay. Items a program draws only as a picture, programs registered for one file type and programs that use only the new Windows 11 menu are not listed; use **Windows 메뉴 보기** (Show Windows menu) for those.
 - Commands registered for all folders in Windows' `Folder` class, such as Everything's folder search, can be shown in the right-click menu of a folder.
 
 ### Changed
@@ -15,6 +16,10 @@
 - The menu of the empty space is easier to reach: right-clicking the bottom row of a pane opens it too, and a list always ends with two empty rows, so there is room below the last file in a long folder.
 - A right-click menu lists up to 64 registered commands instead of 16. Visual Studio's own "Open in Visual Studio" command, and VS Code's where ProjectPane found VS Code, are replaced by the new items.
 - The installed programs are read when the first menu opens after the app starts and again whenever the settings open, so a newly installed program no longer needs a restart.
+
+### Fixed
+
+- Esc and the arrow keys keep working in a right-click menu whose file was deleted while the menu was open.
 
 ### Upgrade notes
 

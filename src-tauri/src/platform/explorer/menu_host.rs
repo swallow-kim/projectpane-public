@@ -4,8 +4,10 @@
 use super::{
     OleApartment,
     context_menu::{self, MenuLease, MenuPhase, MenuSource, Parked},
+    extension_menu::{self, Asked},
+    shell_protocol::ExtensionTarget,
 };
-use crate::domain::{Fault, FaultCode};
+use crate::domain::{ExtensionItem, Fault, FaultCode};
 use std::{
     cell::RefCell,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -28,6 +30,15 @@ use windows_sys::Win32::{
 };
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// An item of an extension's menu that was chosen in the app's own menu.
+pub struct ChosenItem {
+    pub target: ExtensionTarget,
+    /// `{CLSID}`.
+    pub class: String,
+    pub command: u32,
+    pub label: String,
+}
 
 /// How long a menu built by `prepare` waits for its show.
 pub(crate) const PREPARED_TTL: Duration = Duration::from_secs(10);
@@ -143,6 +154,55 @@ impl ShellMenuHost {
             }
             discard_prepared();
             context_menu::warm(path)
+        })
+    }
+
+    /// The items the extension `class` offers for `target`. `reading` is called
+    /// on the host thread right before the extension is loaded, so earlier jobs
+    /// are over and the paths are looked up by then. `Busy` while a menu is requested or showing.
+    pub fn read_extension(
+        &self,
+        target: ExtensionTarget,
+        class: String,
+        reading: impl FnOnce() + Send + 'static,
+    ) -> Result<Vec<ExtensionItem>, Fault> {
+        let busy = |showing: &AtomicUsize| {
+            (showing.load(Ordering::Acquire) > 0).then(|| Fault::new(FaultCode::Busy))
+        };
+        if let Some(fault) = busy(&self.showing) {
+            return Err(fault);
+        }
+        let showing = Arc::clone(&self.showing);
+        self.run(move || {
+            if let Some(fault) = busy(&showing) {
+                return Err(fault);
+            }
+            discard_prepared();
+            let asked = Asked::new(&target)?;
+            reading();
+            extension_menu::read(&asked, &class)
+        })
+    }
+
+    /// Runs the item `command` of the extension `class` for `target`, if it is
+    /// still called `label`; `reading` as for `read_extension`.
+    pub fn run_extension(
+        &self,
+        lease: MenuLease,
+        parent: usize,
+        item: ChosenItem,
+        reading: impl FnOnce() + Send + 'static,
+        phase: impl Fn(MenuPhase) + Send + 'static,
+    ) -> Result<bool, Fault> {
+        let _showing = Showing::new(&self.showing);
+        self.run(move || {
+            if lease.cancelled() {
+                return Ok(false);
+            }
+            discard_prepared();
+            let asked = Asked::new(&item.target)?;
+            reading();
+            extension_menu::run(&item, &asked, parent, &phase)
         })
     }
 
@@ -452,10 +512,20 @@ impl ShellMenuHost {
 mod tests {
     use super::*;
     use context_menu::MenuSession;
+    use std::sync::MutexGuard;
 
-    fn fixture() -> (tempfile::TempDir, String) {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("한글 warm fixture.txt");
+    /// A test's folder, and its turn to build menus. Kept until its host is gone.
+    struct Root {
+        dir: tempfile::TempDir,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    fn fixture() -> (Root, String) {
+        let root = Root {
+            _alone: context_menu::one_menu_at_a_time(),
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let path = root.dir.path().join("한글 warm fixture.txt");
         std::fs::write(&path, b"owned fixture").unwrap();
         let path = path.to_str().unwrap().to_owned();
         (root, path)
@@ -505,8 +575,8 @@ mod tests {
     const OTHER_KEY: u64 = 8;
 
     /// A second owned file next to the fixture.
-    fn sibling(root: &tempfile::TempDir) -> String {
-        let path = root.path().join("second fixture.txt");
+    fn sibling(root: &Root) -> String {
+        let path = root.dir.path().join("second fixture.txt");
         std::fs::write(&path, b"owned fixture").unwrap();
         path.to_str().unwrap().to_owned()
     }
@@ -606,7 +676,7 @@ mod tests {
         let host = ShellMenuHost::new();
         host.prepare(KEY, vec![path]).unwrap();
         let session = Arc::new(MenuSession::default());
-        let folder = root.path().to_str().unwrap().to_owned();
+        let folder = root.dir.path().to_str().unwrap().to_owned();
         let shown = host.show_background(session.begin().unwrap(), 0, folder, |_| {});
         assert_eq!(shown.unwrap_err().code, FaultCode::InvalidState);
         assert!(!holds_prepared(&host));
@@ -652,6 +722,95 @@ mod tests {
         host.prepare(KEY, vec![second.clone()]).unwrap();
         assert_eq!(builds(&host), 5);
         assert!(take(&host, KEY, &[second]));
+    }
+
+    /// A class no program registered.
+    const NO_CLASS: &str = "{AAAAAAAA-0000-0000-0000-000000000009}";
+
+    #[test]
+    fn an_extension_is_read_after_earlier_jobs_and_not_beside_a_menu() {
+        let (_root, path) = fixture();
+        let paths = vec![path];
+        let host = ShellMenuHost::new();
+        host.prepare(KEY, paths.clone()).unwrap();
+        let read = |reading: Box<dyn FnOnce() + Send>| {
+            let target = ExtensionTarget::Items {
+                paths: paths.clone(),
+            };
+            host.read_extension(target, NO_CLASS.into(), reading)
+        };
+        let showing = Showing::new(&host.showing);
+        let busy = read(Box::new(|| panic!("nothing may be loaded")));
+        assert_eq!(busy.unwrap_err().code, FaultCode::Busy);
+        assert!(holds_prepared(&host));
+        drop(showing);
+
+        let (told, reading) = mpsc::channel();
+        let failed = read(Box::new(move || {
+            told.send((
+                thread::current().id(),
+                PREPARED.with(|slot| slot.borrow().is_some()),
+            ))
+            .unwrap();
+        }));
+        assert_eq!(failed.unwrap_err().code, FaultCode::IoError);
+        let thread = host.run(|| Ok(thread::current().id())).unwrap();
+        // On the host thread, with the kept menu let go.
+        assert_eq!(reading.try_recv(), Ok((thread, false)));
+    }
+
+    #[test]
+    fn finding_the_items_is_not_charged_to_an_extension() {
+        let (_root, path) = fixture();
+        let host = ShellMenuHost::new();
+        // Windows answers for a missing path only after it looked for it, which
+        // can take long on a network drive.
+        let missing = || ExtensionTarget::Items {
+            paths: vec![format!("{path}.missing")],
+        };
+        let failed = host.read_extension(missing(), NO_CLASS.into(), || {
+            panic!("no extension may be named before the items are found")
+        });
+        assert_ne!(failed.unwrap_err().code, FaultCode::WorkerUnavailable);
+        let session = Arc::new(MenuSession::default());
+        let item = ChosenItem {
+            target: missing(),
+            class: NO_CLASS.into(),
+            command: 1,
+            label: "Zip".into(),
+        };
+        let failed = host.run_extension(
+            session.begin().unwrap(),
+            0,
+            item,
+            || panic!("no extension may be named before the items are found"),
+            |_| {},
+        );
+        assert_ne!(failed.unwrap_err().code, FaultCode::WorkerUnavailable);
+    }
+
+    #[test]
+    fn a_cancelled_item_is_not_run() {
+        let (_root, path) = fixture();
+        let host = ShellMenuHost::new();
+        let session = Arc::new(MenuSession::default());
+        let run = |cancelled: bool| {
+            let lease = session.begin().unwrap();
+            if cancelled {
+                session.cancel();
+            }
+            let item = ChosenItem {
+                target: ExtensionTarget::Items {
+                    paths: vec![path.clone()],
+                },
+                class: NO_CLASS.into(),
+                command: 1,
+                label: "Zip".into(),
+            };
+            host.run_extension(lease, 0, item, || {}, |_| {})
+        };
+        assert_eq!(run(true), Ok(false));
+        assert_eq!(run(false).unwrap_err().code, FaultCode::InvalidState);
     }
 
     #[test]

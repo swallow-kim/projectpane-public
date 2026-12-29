@@ -85,6 +85,8 @@ impl Fake {
                 ShellRequest::Prepare { .. } => "prepare",
                 ShellRequest::Show { .. } => "show",
                 ShellRequest::ShowBackground { .. } => "show_background",
+                ShellRequest::ListExtensions { .. } => "list_extensions",
+                ShellRequest::RunExtension { .. } => "run_extension",
                 ShellRequest::Cancel { .. } => "cancel",
             };
             queued.lock().unwrap().push(format!("queue({kind})"));
@@ -595,3 +597,6 @@ async fn end_host_returns_the_show_without_counting_a_crash() {
     host.done(id, Ok(false)).await;
     assert_eq!(show.await.unwrap(), Ok(false));
 }
+
+#[path = "shell_client_extension_tests.rs"]
+mod extensions;

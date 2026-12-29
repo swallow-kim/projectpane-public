@@ -4,14 +4,15 @@
 //! menu with it; the next `show` starts a new host.
 use super::{
     context_menu::MenuPhase,
-    shell_protocol::{ShellEvent, ShellRequest, validate},
+    extensions::ProgramClass,
+    shell_protocol::{ExtensionTarget, ShellEvent, ShellRequest, validate},
 };
 use crate::{
-    domain::{Fault, FaultCode, MAX_FRAME},
+    domain::{Fault, FaultCode, MAX_FRAME, ProgramItems},
     platform::worker_job::WorkerJob,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -34,6 +35,8 @@ use tokio::{
 
 /// How long a menu may stay in `Preparing` before the host is ended.
 pub const BUILD_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one extension may take to give its items.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// Abnormal host exits after which `warm` and `prepare` stop starting hosts.
 pub const MAX_HOST_CRASHES: u8 = 3;
 /// How long a new host has to say `Ready`.
@@ -63,6 +66,9 @@ struct HostState {
     pending: HashMap<u64, UnboundedSender<ShellEvent>>,
     /// Set once the host is gone or being ended; nothing registers after.
     dead: bool,
+    /// The extension the host is loading, reading or running. What happens to
+    /// the host meanwhile is that extension's doing, so it stays set at the end.
+    reading: Option<(u64, String)>,
 }
 
 /// Counts one abnormal host exit, without wrapping around.
@@ -91,6 +97,11 @@ struct Host {
 impl Host {
     fn is_dead(&self) -> bool {
         lock(&self.state).dead
+    }
+
+    /// The extension the host is at, or was at when it ended.
+    fn reading(&self) -> Option<(u64, String)> {
+        lock(&self.state).reading.clone()
     }
 
     /// A receiver for the events of `id`, or `None` when the host is gone.
@@ -135,7 +146,7 @@ struct ShowSlot {
     id: u64,
     /// The host's stdin, once the `Show` line is queued.
     lines: Option<UnboundedSender<Vec<u8>>>,
-    /// `cancel` came before the `Show` line was queued.
+    /// `cancel` came: a menu that is not shown yet must not be.
     cancelled: bool,
 }
 
@@ -146,6 +157,8 @@ pub struct ShellHostClient {
     host: AsyncMutex<Option<Arc<Host>>>,
     showing: Mutex<Option<ShowSlot>>,
     crashes: Arc<AtomicU8>,
+    /// Extensions that hung or ended a host, as `{CLSID}`; not read again.
+    left_out: Mutex<HashSet<String>>,
     next_id: AtomicU64,
     /// Set by `shutdown`: no host starts after it.
     closed: AtomicBool,
@@ -189,6 +202,7 @@ impl ShellHostClient {
             host: AsyncMutex::new(None),
             showing: Mutex::new(None),
             crashes: Arc::new(AtomicU8::new(0)),
+            left_out: Mutex::default(),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             #[cfg(test)]
@@ -256,6 +270,131 @@ impl ShellHostClient {
         self.show_request(id, request, phase).await
     }
 
+    /// The items the extensions `classes` offer for `target`, in that order. One
+    /// that hangs or ends the host is left out until the app starts again, and
+    /// the rest are read by a new host.
+    pub async fn list_extensions(
+        &self,
+        target: ExtensionTarget,
+        classes: Vec<ProgramClass>,
+    ) -> Result<Vec<ProgramItems>, Fault> {
+        let mut waiting = classes;
+        let mut found = Vec::new();
+        loop {
+            {
+                let left_out = lock(&self.left_out);
+                waiting.retain(|one| !left_out.contains(&one.class));
+            }
+            if waiting.is_empty() || self.read_waiting(&target, &mut waiting, &mut found).await? {
+                return Ok(found);
+            }
+        }
+    }
+
+    /// Reads the extensions in `waiting` with one request and moves what they
+    /// offer to `found`. `false` when an extension ended the host on the way.
+    async fn read_waiting(
+        &self,
+        target: &ExtensionTarget,
+        waiting: &mut Vec<ProgramClass>,
+        found: &mut Vec<ProgramItems>,
+    ) -> Result<bool, Fault> {
+        let id = self.id();
+        let request = ShellRequest::ListExtensions {
+            id,
+            target: target.clone(),
+            classes: waiting.iter().map(|one| one.class.clone()).collect(),
+        };
+        validate(&request)?;
+        let line = encode(&request)?;
+        if lock(&self.showing).is_some() {
+            return Err(Fault::new(FaultCode::Busy));
+        }
+        let host = self.host().await?;
+        let Some(mut events) = host.register(id) else {
+            return Err(self.exited());
+        };
+        let _registered = Registered { host: &host, id };
+        if !self.queue(&host, line) {
+            return Err(self.exited());
+        }
+        // Until the host gets to an extension it may still build a Windows menu.
+        let mut deadline = Instant::now() + BUILD_TIMEOUT;
+        loop {
+            let event = tokio::select! {
+                biased;
+                event = events.recv() => event,
+                () = sleep_until(deadline) => {
+                    if self.leave_out(&host).is_some() {
+                        return Ok(false);
+                    }
+                    // An open Windows menu holds the host for as long as it likes.
+                    if lock(&self.showing).is_some() {
+                        return Ok(true);
+                    }
+                    host.end(true);
+                    return Err(self.failed(FaultCode::ShellHostUnresponsive));
+                }
+            };
+            match event {
+                Some(ShellEvent::Reading { .. }) => deadline = Instant::now() + READ_TIMEOUT,
+                Some(ShellEvent::Items { class, items, .. }) => {
+                    deadline = Instant::now() + BUILD_TIMEOUT;
+                    let Some(index) = waiting.iter().position(|one| one.class == class) else {
+                        continue;
+                    };
+                    let ProgramClass { program, class } = waiting.remove(index);
+                    if !items.is_empty() {
+                        found.push(ProgramItems {
+                            program,
+                            class,
+                            items,
+                        });
+                    }
+                }
+                Some(ShellEvent::Done { result, .. }) => return result.map(|_| true),
+                Some(ShellEvent::Ready { .. } | ShellEvent::Phase { .. }) => {}
+                None if self.leave_out(&host).is_some() => return Ok(false),
+                None => return Err(self.exited()),
+            }
+        }
+    }
+
+    /// Ends `host` if an extension keeps it or ended it, without counting that
+    /// against the Windows menu, and leaves the extension out from now on.
+    /// Returns the id of the request the extension was loaded for.
+    fn leave_out(&self, host: &Host) -> Option<u64> {
+        let (id, class) = host.reading()?;
+        host.end(false);
+        if lock(&self.left_out).insert(class.clone()) {
+            eprintln!("shell_extension_left_out class={class}");
+        }
+        Some(id)
+    }
+
+    /// Runs the item `command` of the extension `class` for `target` if it is
+    /// still called `label`. Answered as `show`, whose place it takes.
+    pub async fn run_extension(
+        &self,
+        parent: usize,
+        target: ExtensionTarget,
+        class: String,
+        command: u32,
+        label: String,
+        phase: impl Fn(MenuPhase) + Send + Sync + 'static,
+    ) -> Result<bool, Fault> {
+        let id = self.id();
+        let request = ShellRequest::RunExtension {
+            id,
+            parent: parent as u64,
+            target,
+            class,
+            command,
+            label,
+        };
+        self.show_request(id, request, phase).await
+    }
+
     async fn show_request(
         &self,
         id: u64,
@@ -265,6 +404,23 @@ impl ShellHostClient {
         validate(&request)?;
         let line = encode(&request)?;
         let _claim = self.claim_show(id)?;
+        // An extension that another request reads can end the host first. Each
+        // time one more is left out, so this ends.
+        loop {
+            if let Some(shown) = self.show_once(id, &line, &phase).await? {
+                return Ok(shown);
+            }
+        }
+    }
+
+    /// Sends the `show` in flight to the host once. `None` when an extension
+    /// read for another request ended the host before anything was shown.
+    async fn show_once(
+        &self,
+        id: u64,
+        line: &[u8],
+        phase: &(impl Fn(MenuPhase) + Send + Sync),
+    ) -> Result<Option<bool>, Fault> {
         let host = self.host().await?;
         let Some(mut events) = host.register(id) else {
             return Err(self.exited());
@@ -277,12 +433,12 @@ impl ShellHostClient {
                 return Err(Fault::new(FaultCode::InvalidState));
             };
             if slot.cancelled {
-                return Ok(false);
+                return Ok(Some(false));
             }
             // Right before the line goes out, so the host's menu may take the
             // foreground; under the slot lock, so a `Cancel` queues after it.
             (self.allow_foreground)(host.pid);
-            if !self.queue(&host, line) {
+            if !self.queue(&host, line.to_vec()) {
                 return Err(self.exited());
             }
             slot.lines = Some(host.lines.clone());
@@ -297,7 +453,11 @@ impl ShellHostClient {
                     biased;
                     event = events.recv() => event,
                     () = sleep_until(deadline) => {
-                        host.end(true);
+                        match self.leave_out(&host) {
+                            Some(at) if at != id => return Ok(None),
+                            Some(_) => return Err(Fault::new(FaultCode::ShellHostUnresponsive)),
+                            None => host.end(true),
+                        }
                         return Err(self.failed(FaultCode::ShellHostUnresponsive));
                     }
                 },
@@ -322,14 +482,23 @@ impl ShellHostClient {
                     if let Some(slot) = lock(&self.showing).as_mut() {
                         slot.lines = None;
                     }
-                    return result;
+                    return result.map(Some);
                 }
-                Some(ShellEvent::Ready { .. }) => {}
+                Some(ShellEvent::Reading { .. }) => {
+                    deadline = Some(Instant::now() + READ_TIMEOUT);
+                }
+                Some(ShellEvent::Ready { .. } | ShellEvent::Items { .. }) => {}
                 // Kept even past the crash limit: the command may have run.
                 None if last == Some(MenuPhase::Invoking) => {
                     return Err(Fault::new(FaultCode::ShellCommandInterrupted));
                 }
-                None => return Err(self.exited()),
+                None => {
+                    return match self.leave_out(&host) {
+                        Some(at) if at != id => Ok(None),
+                        Some(_) => Err(Fault::new(FaultCode::ShellHostExited)),
+                        None => Err(self.exited()),
+                    };
+                }
             }
         }
     }
@@ -371,13 +540,11 @@ impl ShellHostClient {
         let Some(slot) = showing.as_mut() else {
             return;
         };
-        match &slot.lines {
-            Some(lines) => {
-                if let Ok(line) = encode(&ShellRequest::Cancel { id: slot.id }) {
-                    let _ = lines.send(line);
-                }
-            }
-            None => slot.cancelled = true,
+        slot.cancelled = true;
+        if let Some(lines) = &slot.lines
+            && let Ok(line) = encode(&ShellRequest::Cancel { id: slot.id })
+        {
+            let _ = lines.send(line);
         }
     }
 
@@ -523,6 +690,7 @@ impl ShellHostClient {
         let state = Arc::new(Mutex::new(HostState {
             pending: HashMap::new(),
             dead: false,
+            reading: None,
         }));
         let (lines, queued) = unbounded_channel();
         let tasks = [
@@ -640,7 +808,8 @@ async fn write_lines(mut input: Input, mut queued: UnboundedReceiver<Vec<u8>>) {
 }
 
 /// Hands each event to the request with its id until the host's stdout
-/// ends. That end counts as an abnormal exit unless the client ended it.
+/// ends. That end counts as an abnormal exit unless the client ended it or an
+/// extension was being read or run.
 /// Malformed lines and events for no request in flight are skipped.
 async fn read_events(
     mut output: BufReader<Output>,
@@ -653,17 +822,34 @@ async fn read_events(
             continue;
         }
         let (id, event) = match serde_json::from_slice(&line) {
-            Ok(event @ (ShellEvent::Phase { id, .. } | ShellEvent::Done { id, .. })) => (id, event),
+            Ok(
+                event @ (ShellEvent::Phase { id, .. }
+                | ShellEvent::Reading { id, .. }
+                | ShellEvent::Items { id, .. }
+                | ShellEvent::Done { id, .. }),
+            ) => (id, event),
             Ok(ShellEvent::Ready { .. }) | Err(_) => continue,
         };
-        if let Some(sender) = lock(&state).pending.get(&id) {
+        let mut state = lock(&state);
+        match &event {
+            ShellEvent::Reading { class, .. } => state.reading = Some((id, class.clone())),
+            ShellEvent::Items { .. } | ShellEvent::Done { .. }
+                if state.reading.as_ref().is_some_and(|(at, _)| *at == id) =>
+            {
+                state.reading = None;
+            }
+            _ => {}
+        }
+        if let Some(sender) = state.pending.get(&id) {
             let _ = sender.send(event);
         }
     }
     let mut state = lock(&state);
     if !state.dead {
         state.dead = true;
-        count_crash(&crashes);
+        if state.reading.is_none() {
+            count_crash(&crashes);
+        }
     }
     state.pending.clear();
 }

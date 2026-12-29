@@ -1,6 +1,8 @@
 //! Narrow Shell integration for physical filesystem items. External transfers are copy-only.
 pub mod clipboard;
 pub mod context_menu;
+mod extension_menu;
+pub mod extensions;
 pub mod folder_picker;
 pub mod icons;
 pub mod menu_host;
@@ -193,14 +195,16 @@ impl ShellSelection {
             .map(|item| unsafe { ILFindLastID(item.0) as *const ITEMIDLIST })
             .collect()
     }
+    fn data_object(&self) -> Result<IDataObject, Fault> {
+        let children = self.children();
+        // SAFETY: parent and child PIDLs stay alive until the Shell copies them.
+        unsafe { SHCreateDataObject(Some(self.parent.0), Some(&children), None) }
+            .map_err(native_error)
+    }
 }
 
 fn shell_object(paths: &[String]) -> Result<IDataObject, Fault> {
-    let selection = ShellSelection::new(paths)?;
-    let children = selection.children();
-    // SAFETY: parent and child PIDLs stay alive until the Shell copies them.
-    unsafe { SHCreateDataObject(Some(selection.parent.0), Some(&children), None) }
-        .map_err(native_error)
+    ShellSelection::new(paths)?.data_object()
 }
 
 pub fn reveal(paths: Vec<String>) -> Result<(), Fault> {
