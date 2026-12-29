@@ -17,6 +17,10 @@
 - A right-click menu lists up to 64 registered commands instead of 16. Visual Studio's own "Open in Visual Studio" command, and VS Code's where ProjectPane found VS Code, are replaced by the new items.
 - The installed programs are read when the first menu opens after the app starts and again whenever the settings open, so a newly installed program no longer needs a restart.
 
+### Fixed
+
+- Esc and the arrow keys keep working in a right-click menu whose file was deleted while the menu was open.
+
 ### Upgrade notes
 
 - Project files are unchanged. The chosen programs are kept in the app's own settings, which older versions ignore.

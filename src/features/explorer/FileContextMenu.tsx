@@ -85,6 +85,11 @@ export function FileContextMenu({ x, y, actions, close, run, label, flipX, back,
     window.addEventListener('blur', blur);
     return () => { document.removeEventListener('pointerdown', outside, true); window.removeEventListener('blur', blur); };
   }, [x, y, close, nested]);
+  // The focused item can leave the open menu, as when its file is deleted. The
+  // keyboard then stays with the menu, or Escape would no longer close it.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) menu.current?.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)')?.focus();
+  }, [actions]);
   const open = (action: FileMenuAction, opener: HTMLButtonElement) => {
     const bounds = opener.getBoundingClientRect();
     setSubmenu({ id: action.id, x: bounds.right, y: bounds.top, flipX: bounds.left, opener });

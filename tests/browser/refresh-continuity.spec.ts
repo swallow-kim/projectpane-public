@@ -506,3 +506,17 @@ test('extension items leave an open menu when their entry disappears', async ({ 
   await expect(formats).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (Reflect.get(window, 'extensionAsked') as string[][]).at(-1))).toEqual([]);
 });
+
+test('Escape still closes a menu whose focused item disappeared', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '열기', exact: true })).toBeFocused();
+  await page.evaluate(() => Reflect.set(window, 'holdRefresh', true));
+  await pane.getByRole('button', { name: '새로 고침', exact: true }).evaluate(button => (button as HTMLButtonElement).click());
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await releaseWith(page, [['entry-0', '한글.txt'], ['entry-2', '셋.txt']]);
+  // The entry is gone, so its menu became the one of the empty space.
+  await expect(page.getByRole('menuitem', { name: '탐색기에서 해당 폴더 열기', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+});
