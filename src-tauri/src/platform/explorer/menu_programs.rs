@@ -146,13 +146,13 @@ mod tests {
 
     #[test]
     fn windows_powershell_is_always_installed() {
-        let powershell = row("powershell", "Windows PowerShell", false, true);
-        assert_eq!(own(false, false, false), [powershell.clone()]);
+        let powershell = || row("powershell", "Windows PowerShell", false, true);
+        assert_eq!(own(false, false, false), [powershell()]);
         assert_eq!(
             own(true, true, true),
             [
                 row("powershell7", "PowerShell 7", false, true),
-                powershell,
+                powershell(),
                 row("vscode", "VS Code", true, true),
                 row("visual_studio", "Visual Studio", true, true),
             ]
