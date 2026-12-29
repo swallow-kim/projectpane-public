@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from './i18n';
-import { faultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, type FaultCode } from './fault';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, type FaultCode } from './fault';
 
 const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
@@ -30,6 +30,11 @@ describe('launch fault messages', () => {
     expect(itemsLaunchFaultMessage('resource_limit', 'vscode')).toContain('선택을 줄여');
     setLanguage('en');
     expect(itemsLaunchFaultMessage('invalid_request', 'visual_studio')).toBe('Visual Studio can open only one folder at a time.');
+  });
+
+  it('says that the user declined to run the program', () => {
+    expect(folderLaunchFaultMessage('launch_cancelled')).toBe('실행을 취소했습니다.');
+    expect(itemsLaunchFaultMessage('launch_cancelled', 'vscode')).toBe('실행을 취소했습니다.');
   });
 
   it('falls back to the general message for codes without a launch message', () => {

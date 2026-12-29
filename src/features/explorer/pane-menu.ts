@@ -119,4 +119,5 @@ export function staticVerbKey(selected: number, focused: PaneMenuEntry | undefin
 const staticVerbCache = new Map<string, readonly StaticVerb[]>();
 export const cachedStaticVerbs = (key: string) => staticVerbCache.get(key);
 export const rememberStaticVerbs = (key: string, verbs: readonly StaticVerb[]) => { staticVerbCache.set(key, verbs); };
-export const forgetStaticVerbs = (key: string) => { staticVerbCache.delete(key); };
+/** Asks Windows again for the commands of `key`, or for all of them without one. */
+export const forgetStaticVerbs = (key?: string) => { if (key === undefined) staticVerbCache.clear(); else staticVerbCache.delete(key); };

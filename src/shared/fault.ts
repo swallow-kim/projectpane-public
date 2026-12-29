@@ -55,6 +55,7 @@ export function launchFaultMessage(code: FaultCode): string {
 /** Why the current folder did not open in the chosen program. */
 export function folderLaunchFaultMessage(code: FaultCode): string {
   switch (code) {
+    case 'launch_cancelled':
     case 'busy':
     case 'timeout': return launchFaultMessage(code);
     case 'not_found': return t("폴더나 실행할 프로그램을 찾을 수 없습니다. 목록을 새로 고쳐 폴더가 있는지 확인하세요.", "The folder or the program was not found. Refresh the list to check that the folder still exists.");
@@ -66,6 +67,7 @@ export function folderLaunchFaultMessage(code: FaultCode): string {
 export function itemsLaunchFaultMessage(code: FaultCode, program: ItemProgram): string {
   if (code === 'invalid_request' && program === 'visual_studio') return t("Visual Studio는 폴더를 하나씩만 열 수 있습니다.", "Visual Studio can open only one folder at a time.");
   switch (code) {
+    case 'launch_cancelled':
     case 'busy':
     case 'timeout': return launchFaultMessage(code);
     case 'not_found': return t("항목이나 실행할 프로그램을 찾을 수 없습니다. 목록을 새로 고쳐 항목이 있는지 확인하세요.", "The item or the program was not found. Refresh the list to check that the item still exists.");

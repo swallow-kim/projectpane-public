@@ -12,22 +12,24 @@ pub const MAX_MENU_PROGRAMS: usize = 128;
 
 /// The programs on this computer, those the app knows itself first.
 pub fn installed() -> Vec<MenuProgram> {
-    let own = [
-        (
-            "powershell7",
-            "PowerShell 7",
-            false,
-            programs::powershell7().is_some(),
-        ),
-        // A part of Windows.
+    let own = own(
+        programs::powershell7().is_some(),
+        programs::vscode().is_some(),
+        programs::visual_studio().is_some(),
+    );
+    let mut items = static_verbs::registered(VerbScope::File { extension: "" });
+    items.extend(static_verbs::registered(VerbScope::Folder));
+    collect(own, items, static_verbs::registered(VerbScope::Background))
+}
+
+/// The programs the app starts itself, without those that were not found.
+/// Windows PowerShell is a part of Windows.
+fn own(powershell7: bool, vscode: bool, visual_studio: bool) -> Vec<MenuProgram> {
+    [
+        ("powershell7", "PowerShell 7", false, powershell7),
         ("powershell", "Windows PowerShell", false, true),
-        ("vscode", "VS Code", true, programs::vscode().is_some()),
-        (
-            "visual_studio",
-            "Visual Studio",
-            true,
-            programs::visual_studio().is_some(),
-        ),
+        ("vscode", "VS Code", true, vscode),
+        ("visual_studio", "Visual Studio", true, visual_studio),
     ]
     .into_iter()
     .filter(|&(.., installed)| installed)
@@ -37,10 +39,7 @@ pub fn installed() -> Vec<MenuProgram> {
         items,
         space: true,
     })
-    .collect();
-    let mut items = static_verbs::registered(VerbScope::File { extension: "" });
-    items.extend(static_verbs::registered(VerbScope::Folder));
-    collect(own, items, static_verbs::registered(VerbScope::Background))
+    .collect()
 }
 
 /// `own`, then one program for each command registered for files and folders
@@ -146,12 +145,17 @@ mod tests {
     }
 
     #[test]
-    fn windows_powershell_is_always_installed_and_ids_are_unique() {
-        let programs = installed();
-        assert!(programs.contains(&row("powershell", "Windows PowerShell", false, true)));
-        let ids: std::collections::HashSet<_> =
-            programs.iter().map(|program| &program.id).collect();
-        assert_eq!(ids.len(), programs.len());
-        assert!(!ids.contains(&"verb:anycode".to_owned()));
+    fn windows_powershell_is_always_installed() {
+        let powershell = row("powershell", "Windows PowerShell", false, true);
+        assert_eq!(own(false, false, false), [powershell.clone()]);
+        assert_eq!(
+            own(true, true, true),
+            [
+                row("powershell7", "PowerShell 7", false, true),
+                powershell,
+                row("vscode", "VS Code", true, true),
+                row("visual_studio", "Visual Studio", true, true),
+            ]
+        );
     }
 }

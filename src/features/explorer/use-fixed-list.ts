@@ -23,8 +23,9 @@ export function useFixedList(count: number, scroller: RefObject<HTMLDivElement |
       // Late toolbar/status layout can shrink the viewport after End has
       // revealed the last row. Preserve that bottom position, or the one in
       // the space below it, but never override a subsequent user scroll or a
-      // changed listing length.
-      if (previous.height > element.clientHeight && previous.scrollHeight === element.scrollHeight
+      // changed listing length. A list at its top stays there, also when only
+      // the space at its end does not fit.
+      if (previous.top > 0 && previous.height > element.clientHeight && previous.scrollHeight === element.scrollHeight
         && Math.abs(element.scrollTop - previous.top) <= 1
         && previous.top + previous.height >= previous.scrollHeight - endSpace - 1) {
         element.scrollTop = Math.max(0, element.scrollHeight - endSpace - element.clientHeight, previous.top + previous.height - element.clientHeight);

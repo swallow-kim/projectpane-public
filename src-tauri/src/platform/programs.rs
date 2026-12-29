@@ -213,9 +213,20 @@ pub(crate) fn visual_studio() -> Option<PathBuf> {
     if !locator.is_file() {
         return None;
     }
-    let mut command = Command::new(locator);
-    command.args(["-latest", "-utf8", "-property", "productPath"]);
-    located_devenv(&output_within(&mut command, LOCATE_TIMEOUT)?)
+    newest_devenv(|options| {
+        let mut command = Command::new(&locator);
+        command
+            .args(["-latest", "-utf8", "-property", "productPath"])
+            .args(options);
+        output_within(&mut command, LOCATE_TIMEOUT)
+    })
+}
+
+/// The IDE that `ask`, the locator with these further options, reports. It
+/// leaves out previews unless told otherwise, so they are asked for only where
+/// no release has an IDE.
+fn newest_devenv(ask: impl Fn(&[&str]) -> Option<String>) -> Option<PathBuf> {
+    located_devenv(&ask(&[])?).or_else(|| located_devenv(&ask(&["-prerelease"])?))
 }
 
 /// The IDE in the locator's answer, which is one path or nothing.
@@ -380,6 +391,32 @@ mod tests {
             Some(devenv)
         );
         assert_eq!(located_devenv(""), None);
+    }
+
+    #[test]
+    fn a_preview_of_visual_studio_is_used_only_without_a_release() {
+        let root = tempfile::tempdir().unwrap();
+        let install = |edition: &str| {
+            let folder = root.path().join(edition);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("devenv.exe"), "").unwrap();
+            folder.join("devenv.exe")
+        };
+        let (release, preview) = (install("Community"), install("Preview"));
+        let line = |path: &PathBuf| Some(format!("{}\r\n", path.display()));
+        let answer = |released: Option<String>| {
+            newest_devenv(|options| {
+                if options.contains(&"-prerelease") {
+                    line(&preview)
+                } else {
+                    released.clone()
+                }
+            })
+        };
+        assert_eq!(answer(line(&release)), Some(release.clone()));
+        assert_eq!(answer(Some(String::new())), Some(preview.clone()));
+        // A locator that did not answer in time is not asked again.
+        assert_eq!(answer(None), None);
     }
 
     #[test]

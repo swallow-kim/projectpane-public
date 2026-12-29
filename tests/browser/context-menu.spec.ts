@@ -115,6 +115,30 @@ test('right-clicking the bottom row opens the empty-space menu', async ({ page }
   await expect(list(page).getByRole('option', { selected: true })).toHaveCount(0);
 });
 
+test('a disabled button of the bottom row opens the empty-space menu too', async ({ page }) => {
+  await openEmptySpace(page);
+  await page.keyboard.press('Escape');
+  const rename = page.getByRole('button', { name: '패널 1 이름 변경', exact: true });
+  await expect(rename).toBeDisabled();
+  const box = (await rename.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+  await expect(fileMenu(page)).toBeVisible();
+});
+
+test('a list that was not scrolled stays at the top when its pane gets shorter', async ({ page }) => {
+  await installOperations(page, 20);
+  await page.goto('/');
+  await ready(page);
+  await expect(list(page).getByRole('option').first()).toHaveAttribute('aria-setsize', '20');
+  // Both heights hold the 20 rows of 26 px, but not the two empty rows below them.
+  for (const height of [560, 530]) {
+    await list(page).evaluate((element, height) => { element.style.flex = `0 0 ${height}px`; }, height);
+    await expect(list(page)).toHaveJSProperty('clientHeight', height);
+    await page.waitForTimeout(100);
+    await expect(list(page)).toHaveJSProperty('scrollTop', 0);
+  }
+});
+
 // Answers the folder commands, or fails them with `fault`, and records them.
 const folderCommands = (page: Page, fault?: string, powershell7 = false) => page.evaluate(({ fault, powershell7 }) => {
   const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
@@ -355,6 +379,29 @@ test('a registered command joins the menu once it is turned on in the settings',
   await openEmptySpace(page);
   await expect(gitBash).toBeVisible();
   await expect(fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true })).toHaveCount(0);
+});
+
+test('a command registered while the app runs joins the menu after the settings were opened', async ({ page }) => {
+  await installPrograms(page, PROGRAMS.filter(program => program.id !== 'verb:git_shell'));
+  await page.evaluate(git => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+    const previous = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      const answer = await previous(command, args);
+      if (command === 'list_static_verbs' && !Reflect.get(window, 'gitInstalled')) return [];
+      return command === 'installed_menu_programs' && Reflect.get(window, 'gitInstalled') ? [...answer as unknown[], git] : answer;
+    };
+  }, PROGRAMS.find(program => program.id === 'verb:git_shell')!);
+  await openEmptySpace(page);
+  await fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => Reflect.set(window, 'gitInstalled', true));
+  await openMore(page, 'settings');
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  await dialog.getByRole('checkbox', { name: 'Open Git Bash here, 빈 공간', exact: true }).check();
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await openEmptySpace(page);
+  await expect(fileMenu(page).getByRole('menuitem', { name: 'Open Git Bash here', exact: true })).toBeVisible();
 });
 
 test('the programs and the registered commands join the open menu together', async ({ page }) => {

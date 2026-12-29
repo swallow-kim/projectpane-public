@@ -2,6 +2,7 @@ import { useEffect, useId } from 'react';
 import { t } from '../shared/i18n';
 import type { MenuProgram } from '../shared/contracts';
 import { usePreference, type MenuPlace, type MenuProgramChoices } from '../shared/preferences';
+import { forgetStaticVerbs } from '../features/explorer/pane-menu';
 import { chooseProgram, programEnabled, refreshMenuPrograms, useMenuPrograms } from '../features/explorer/menu-programs';
 
 const PLACES: readonly MenuPlace[] = ['space', 'items'];
@@ -11,8 +12,9 @@ export function MenuProgramSettings({ save }: { readonly save: (choices: MenuPro
   const id = useId();
   const choices = usePreference('menuPrograms');
   const { programs, failed } = useMenuPrograms();
-  // Read again each time the settings open: a program may have come or gone.
-  const read = () => { void refreshMenuPrograms().catch(() => { /* Shown through `failed`. */ }); };
+  // Read again each time the settings open: a program may have come or gone,
+  // and the menus ask for its commands again too.
+  const read = () => { forgetStaticVerbs(); void refreshMenuPrograms().catch(() => { /* Shown through `failed`. */ }); };
   useEffect(read, []);
   const placeName = (place: MenuPlace) => place === 'space' ? t("빈 공간", "Empty space") : t("파일·폴더", "Files and folders");
   const programName = (program: MenuProgram) => program.id === 'verb-type' ? t("파일 형식별 명령", "Commands for one file type") : program.name;
