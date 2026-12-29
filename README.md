@@ -6,7 +6,7 @@ A lightweight multi-pane, multi-tab file explorer for Windows, organised by proj
 
 ![ProjectPane 2.1 with the folder tree and three panes of a violet project](docs/images/main-light.png)
 
-The current version is **2.2.0**. New here? Start with [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)): install, first project, known limitations and how to report a problem. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
+The current version is **2.3.0**. New here? Start with [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)): install, first project, known limitations and how to report a problem. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
 
 ## Why ProjectPane
 
@@ -37,7 +37,7 @@ The installer is not Authenticode-signed, so Windows SmartScreen may warn on fir
 
 **Upgrading from 1.x:** 2.0.0 saves projects in a new format that 1.x cannot read, so you cannot go back to 1.x afterwards. Copy `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` before upgrading if you want a way back. Details are in the [2.0.0 upgrade notes](CHANGELOG.md#200--2026-12-11).
 
-**Going back to 2.1.x or 2.0.x:** projects saved by 2.2.0 and 2.1.1 can be read by 2.1.x and 2.0.x. A project rooted at This PC opens there rooted at the drive its file names, usually `C:\`. Only 2.1.0 wrote a working state and an operation log that 2.0.x cannot read, once the folder tree or **New file** had been used; 2.1.1 puts the log right when it starts and a project when you open it. Details are in the [2.1.1 upgrade notes](CHANGELOG.md#211--2026-12-16).
+**Going back to 2.1.x or 2.0.x:** projects saved by 2.3.0, 2.2.0 and 2.1.1 can be read by 2.1.x and 2.0.x. A project rooted at This PC opens there rooted at the drive its file names, usually `C:\`. Only 2.1.0 wrote a working state and an operation log that 2.0.x cannot read, once the folder tree or **New file** had been used; 2.1.1 puts the log right when it starts and a project when you open it. Details are in the [2.1.1 upgrade notes](CHANGELOG.md#211--2026-12-16).
 
 Version 1.2.1 and earlier have no updater: install a newer version manually once. See [update behavior and failure recovery](docs/updater.md) and [installation and distribution](docs/distribution.md).
 
@@ -109,6 +109,6 @@ This [public source repository](https://github.com/swallow-kim/projectpane-publi
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - Release validation records: [2.2.0](docs/release-2.2.0-validation.md), [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) and earlier in `docs/`
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-2.2.0.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-2.3.0.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons (Fluent UI System Icons, MIT), SDKs and installer tools retain their respective licenses.

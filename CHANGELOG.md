@@ -1,6 +1,6 @@
 # 변경 내역
 
-## 2.3.0 — Unreleased
+## 2.3.0 — 2026-12-29
 
 **After this update some items may be missing from your right-click menu.** Commands that other programs registered in Windows, such as Open Git Bash here, Open Git GUI here and Send with Tailscale, are now shown only when you turn them on, and Windows PowerShell is shown by itself only where PowerShell 7 is not installed. To bring one back, open **더 보기 → 설정** (More → Settings) and tick it under **우클릭 메뉴에 표시할 프로그램** (Programs in the right-click menu).
 
