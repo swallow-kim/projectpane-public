@@ -1,6 +1,6 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { invoke } from './client-log';
-import { MAX_ITEMS_AT_ONCE, launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseMenuPrograms, parseOffset, parsePath, parseReply, parseStaticVerbs, parseSyncReply, parseVerbId, type FolderProgram, type Identity, type ItemProgram, type MenuProgram, type StaticVerb, type Transport } from './contracts';
+import { MAX_ITEMS_AT_ONCE, MAX_MENU_PROGRAMS, launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseMenuPrograms, parseOffset, parsePath, parseProgramItems, parseReply, parseStaticVerbs, parseSyncReply, parseVerbId, type ChosenExtensionItem, type FolderProgram, type Identity, type ItemProgram, type MenuProgram, type ProgramItems, type StaticVerb, type Transport } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 import { beginIpcObservation, type IpcCommand } from './ipc-observation';
 import { DEFAULT_VIEW, parseEntryId, parseView } from './listing-view';
@@ -59,7 +59,8 @@ export const transport: Transport = {
   },
 };
 
-async function verbRequest(command: 'list_static_verbs' | 'run_static_verb' | 'open_folder_in' | 'open_items_in' | 'installed_menu_programs', args: Readonly<Record<string, unknown>>): Promise<unknown> {
+type MenuCommand = 'list_static_verbs' | 'run_static_verb' | 'open_folder_in' | 'open_items_in' | 'installed_menu_programs' | 'list_extension_items' | 'run_extension_item';
+async function verbRequest(command: MenuCommand, args: Readonly<Record<string, unknown>>): Promise<unknown> {
   try {
     return await invoke<unknown>(command, args);
   } catch (error) {
@@ -94,4 +95,19 @@ export async function openItemsIn(identity: Identity, entryIds: readonly string[
   if (!entryIds.length || entryIds.length > MAX_ITEMS_AT_ONCE) throw new IpcFault('invalid_request');
   const result = await verbRequest('open_items_in', { identity: parseIdentity(identity), entryIds: entryIds.map(parseEntryId), program });
   if (result !== null && result !== undefined) throw new IpcFault('protocol_error');
+}
+
+/** What the extensions of `programs` offer for entries of the listing, or for the folder's empty space without any. */
+export async function listExtensionItems(identity: Identity, entryIds: readonly string[], programs: readonly string[]): Promise<readonly ProgramItems[]> {
+  if (entryIds.length > MAX_ITEMS_AT_ONCE || !programs.length || programs.length > MAX_MENU_PROGRAMS) throw new IpcFault('invalid_request');
+  return parseProgramItems(await verbRequest('list_extension_items', { identity: parseIdentity(identity), entryIds: entryIds.map(parseEntryId), programs }));
+}
+
+/** Runs an item `listExtensionItems` returned for the same entries; false when nothing ran. */
+export async function runExtensionItem(identity: Identity, entryIds: readonly string[], item: ChosenExtensionItem): Promise<boolean> {
+  if (entryIds.length > MAX_ITEMS_AT_ONCE) throw new IpcFault('invalid_request');
+  const { program, class: extension, command, label } = item;
+  const ran = await verbRequest('run_extension_item', { identity: parseIdentity(identity), entryIds: entryIds.map(parseEntryId), program, class: extension, command, label });
+  if (typeof ran !== 'boolean') throw new IpcFault('protocol_error');
+  return ran;
 }

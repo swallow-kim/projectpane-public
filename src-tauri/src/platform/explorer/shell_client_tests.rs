@@ -597,3 +597,6 @@ async fn end_host_returns_the_show_without_counting_a_crash() {
     host.done(id, Ok(false)).await;
     assert_eq!(show.await.unwrap(), Ok(false));
 }
+
+#[path = "shell_client_extension_tests.rs"]
+mod extensions;

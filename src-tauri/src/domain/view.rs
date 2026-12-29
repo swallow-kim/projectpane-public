@@ -209,6 +209,16 @@ pub struct ExtensionItem {
     pub children: Vec<ExtensionItem>,
 }
 
+/// The items one extension of a program offers.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ProgramItems {
+    /// The `MenuProgram` whose setting shows or hides them.
+    pub program: String,
+    /// The extension, as `{CLSID}`.
+    pub class: String,
+    pub items: Vec<ExtensionItem>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

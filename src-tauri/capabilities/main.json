@@ -49,6 +49,8 @@
     "allow-open-folder-in",
     "allow-open-items-in",
     "allow-installed-menu-programs",
+    "allow-list-extension-items",
+    "allow-run-extension-item",
     "allow-pick-folder",
     "allow-warm-shell-menu",
     "allow-prepare-shell-menu",

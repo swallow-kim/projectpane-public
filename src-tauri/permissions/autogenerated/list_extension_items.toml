@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-extension-items"
+description = "Enables the list_extension_items command without any pre-configured scope."
+commands.allow = ["list_extension_items"]
+
+[[permission]]
+identifier = "deny-list-extension-items"
+description = "Denies the list_extension_items command without any pre-configured scope."
+commands.deny = ["list_extension_items"]

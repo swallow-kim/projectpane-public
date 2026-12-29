@@ -1,15 +1,18 @@
 use super::operation_runtime::{DesktopOperations, main_window};
 use projectpane_core::{
     domain::{
-        ActivationKind, Fault, FaultCode, Identity, MAX_ACTIVATION_BATCH, MenuProgram, StaticVerb,
+        ActivationKind, ActivationTarget, Fault, FaultCode, Identity, MAX_ACTIVATION_BATCH,
+        MenuProgram, ProgramItems, StaticVerb,
         operations::{OperationSelection, OperationStatus, TransferPreview},
     },
     platform::explorer::{
         self, FolderProgram, ItemProgram,
         clipboard::{self, ClipboardState},
         context_menu::MenuPhase,
+        extensions::{self, ItemKind, ProgramClass},
         icons::{self, FileIcon},
         shell_client::ShellHostClient,
+        shell_protocol::{ExtensionTarget, MAX_EXTENSIONS},
         static_verbs::{self, VerbScope},
     },
     services::{Broker, operations::OperationCloseState},
@@ -539,9 +542,143 @@ pub async fn run_static_verb(
         .await
 }
 
+/// What the extensions are asked about: `items` of the listing, or without any
+/// the empty space of the folder at `path`. The first item says whether the
+/// extensions for files or for folders are asked, as in Windows.
+fn extension_target(path: String, items: Vec<ActivationTarget>) -> (ExtensionTarget, ItemKind) {
+    let Some(first) = items.first() else {
+        return (ExtensionTarget::Space { path }, ItemKind::Space);
+    };
+    let kind = match first.kind {
+        ActivationKind::File => ItemKind::File,
+        ActivationKind::Folder => ItemKind::Folder,
+    };
+    let paths = items.into_iter().map(|item| item.path).collect();
+    (ExtensionTarget::Items { paths }, kind)
+}
+
+/// The installed extensions of `programs` for `kind`; a program that has none
+/// is refused.
+async fn extension_classes(
+    programs: Vec<String>,
+    kind: ItemKind,
+) -> Result<Vec<ProgramClass>, Fault> {
+    tokio::task::spawn_blocking(move || {
+        extensions::classes(&extensions::installed_extensions(), &programs, kind)
+    })
+    .await
+    .map_err(|_| Fault::new(FaultCode::IoError))?
+}
+
+/// Lists what the extensions of `programs` offer for entries of the listing, or
+/// for the current folder's empty space without any. They are read in the shell
+/// menu host, so one that hangs or crashes is only left out.
+#[tauri::command]
+pub async fn list_extension_items(
+    window: WebviewWindow,
+    broker: tauri::State<'_, Broker>,
+    state: tauri::State<'_, DesktopOperations>,
+    identity: Identity,
+    entry_ids: Vec<String>,
+    programs: Vec<String>,
+) -> Result<Vec<ProgramItems>, Fault> {
+    main_window(&window)?;
+    if entry_ids.len() > MAX_ACTIVATION_BATCH || programs.len() > MAX_EXTENSIONS {
+        return Err(Fault::new(FaultCode::ResourceLimit));
+    }
+    if state.closing.load(Ordering::Acquire) || state.shell_menu.active() {
+        return Err(Fault::new(FaultCode::Busy));
+    }
+    let path = broker.listing_path(&identity)?;
+    let items = if entry_ids.is_empty() {
+        Vec::new()
+    } else {
+        broker.resolve_ahead(&identity, entry_ids).await?
+    };
+    let (target, kind) = extension_target(path, items);
+    let classes = extension_classes(programs, kind).await?;
+    state.shell_host.list_extensions(target, classes).await
+}
+
+/// Runs an item `list_extension_items` returned for the same entries; false when
+/// nothing ran.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn run_extension_item(
+    window: WebviewWindow,
+    broker: tauri::State<'_, Broker>,
+    state: tauri::State<'_, DesktopOperations>,
+    identity: Identity,
+    entry_ids: Vec<String>,
+    program: String,
+    class: String,
+    command: u32,
+    label: String,
+) -> Result<bool, Fault> {
+    main_window(&window)?;
+    let permit = state
+        .admission
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Fault::new(FaultCode::Busy))?;
+    if entry_ids.len() > MAX_ACTIVATION_BATCH {
+        return Err(Fault::new(FaultCode::ResourceLimit));
+    }
+    if state.closing.load(Ordering::Acquire) {
+        return Err(Fault::new(FaultCode::Busy));
+    }
+    let path = broker.listing_path(&identity)?;
+    let items = if entry_ids.is_empty() {
+        Vec::new()
+    } else {
+        broker.resolve_selection(&identity, entry_ids).await?
+    };
+    let (target, kind) = extension_target(path, items);
+    // The page may only name an extension that is listed for this item.
+    let listed = extension_classes(vec![program], kind).await?;
+    if !listed.iter().any(|one| one.class == class) {
+        return Err(Fault::new(FaultCode::InvalidRequest));
+    }
+    show_windows_menu(&window, &state, permit, |host, owner, phase| async move {
+        host.run_extension(owner, target, class, command, label, phase)
+            .await
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_item_chooses_which_extensions_are_asked() {
+        let item = |kind, path: &str| ActivationTarget {
+            kind,
+            path: path.into(),
+        };
+        let (target, kind) = extension_target("C:\\Work".into(), Vec::new());
+        assert_eq!(kind, ItemKind::Space);
+        assert_eq!(
+            target,
+            ExtensionTarget::Space {
+                path: "C:\\Work".into()
+            }
+        );
+        let both = [
+            item(ActivationKind::Folder, "C:\\Work\\b"),
+            item(ActivationKind::File, "C:\\Work\\a.txt"),
+        ];
+        let (target, kind) = extension_target("C:\\Work".into(), both.to_vec());
+        assert_eq!(kind, ItemKind::Folder);
+        assert_eq!(
+            target,
+            ExtensionTarget::Items {
+                paths: vec!["C:\\Work\\b".into(), "C:\\Work\\a.txt".into()]
+            }
+        );
+        let (_, kind) = extension_target("C:\\Work".into(), both[1..].to_vec());
+        assert_eq!(kind, ItemKind::File);
+    }
 
     #[test]
     fn warm_up_logs_the_fault_code_and_not_a_menu_still_showing() {
