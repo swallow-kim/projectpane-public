@@ -1,6 +1,6 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
-import { desktop, listStaticVerbs, openFolderIn, openItemsIn, runStaticVerb } from '../../shared/ipc';
+import { desktop, listExtensionItems, listStaticVerbs, openFolderIn, openItemsIn, runStaticVerb } from '../../shared/ipc';
 import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
@@ -19,12 +19,12 @@ import { createsEntry, type FileActionDraft, type FileActionKind } from '../../s
 import type { FileTransfer } from '../operations/use-file-transfer';
 import { prepareShellMenu } from '../operations/operation-client';
 import { navigationTiming } from './navigation-timing';
-import { usePreference } from '../../shared/preferences';
+import { readPreference, usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchPane, type WatchTarget } from './watch-refresh';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
 import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
 import { cachedMenuPrograms, forgetMenuPrograms, programEnabled, refreshMenuPrograms } from './menu-programs';
-import type { FolderProgram, Identity, ItemProgram } from '../../shared/contracts';
+import { MAX_ITEMS_AT_ONCE, type ChosenExtensionItem, type FolderProgram, type Identity, type ItemProgram, type ProgramItems } from '../../shared/contracts';
 import { sortByColumn } from './column-sort';
 import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
 import type { CompareSource } from '../compare/compare-runner';
@@ -33,6 +33,10 @@ import type { TreeTarget } from '../tree/tree-targets';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
+const NO_EXTENSION_ITEMS: readonly ProgramItems[] = [];
+// A request for extension items the pane's helper process was too busy for is made again.
+const EXTENSION_ATTEMPTS = 4;
+const EXTENSION_RETRY_MS = 100;
 
 export type PaneHandle = {
   readonly initializeRoot?: (root: string) => void;
@@ -122,6 +126,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const menuPrograms = usePreference('menuPrograms');
   // Settles when the latest request for registered commands does.
   const verbFetch = useRef<Promise<void>>(Promise.resolve());
+  // What the extensions of other programs offer for the open menu, and the end of that request.
+  const [extensionItems, setExtensionItems] = useState<readonly ProgramItems[]>(NO_EXTENSION_ITEMS);
+  const extensionFetch = useRef<Promise<void>>(Promise.resolve());
   const prebuildShellMenu = usePreference('shellMenuPrebuild');
   const [verbError, setVerbError] = useState<FaultCode | null>(null);
   const [folderError, setFolderError] = useState<FaultCode | null>(null);
@@ -427,11 +434,47 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       setVerbsArrived(value => value + 1);
     });
   }, [menuOpen, verbKey, filesReady]);
+  // Ask the extensions that are turned on what they offer here; their items join
+  // the open menu together. Nobody asks them while all are off. The request
+  // follows the one above, because the pane's helper process answers one at a
+  // time, and gives up when the menu closes.
+  useEffect(() => {
+    if (!menuOpen || !desktop || !filesReady) return;
+    const entryIds = [...location.position.selected];
+    if (entryIds.length > MAX_ITEMS_AT_ONCE) return;
+    let identity: Identity;
+    try { identity = listing.operationIdentity(tab.id, location.path); }
+    catch { return; }
+    let wanted = true;
+    const ask = async () => {
+      await verbFetch.current;
+      const installed = cachedMenuPrograms() ?? [];
+      const choices = readPreference('menuPrograms');
+      const programs = installed.filter(program => program.id.startsWith('ext:') && programEnabled(program, entryIds.length ? 'items' : 'space', choices, installed)).map(program => program.id);
+      for (let attempt = 1; wanted && programs.length; attempt++) {
+        try {
+          const found = await listExtensionItems(identity, entryIds, programs);
+          if (wanted) setExtensionItems(found);
+          return;
+        } catch (error) {
+          const code = toFaultCode(error);
+          // A program is gone: read the installed ones again for the next menu.
+          if (code === 'invalid_request') void refreshMenuPrograms().catch(() => {});
+          if (code !== 'busy' || attempt === EXTENSION_ATTEMPTS) return;
+          await new Promise(resolve => setTimeout(resolve, EXTENSION_RETRY_MS));
+        }
+      }
+    };
+    extensionFetch.current = ask();
+    return () => { wanted = false; };
+  }, [menuOpen, filesReady]);
+  // The items end with their menu, or once an item chosen during a refresh has run.
+  useEffect(() => { if (!menuOpen && !menuWait) setExtensionItems(NO_EXTENSION_ITEMS); }, [menuOpen, menuWait]);
   // With the setting on, opening this menu builds the Windows menu for the
   // selection ahead, so its "Windows menu" item shows it without the wait.
   // Only a speed-up: nothing waits for it and its failure is not shown. It
-  // starts after this menu's request for registered commands, because the
-  // pane's helper process answers one request at a time.
+  // starts after this menu's other requests, because the pane's helper process
+  // and the shell menu host each answer one request at a time.
   useEffect(() => {
     if (!menuOpen || !desktop || !prebuildShellMenu || !filesReady || composition.current || transfer?.busy) return;
     const entryIds = [...location.position.selected];
@@ -439,7 +482,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     let identity: Identity;
     try { identity = listing.operationIdentity(tab.id, location.path); }
     catch { return; }
-    void verbFetch.current.then(() => prepareShellMenu({ identity, entryIds })).catch(() => {});
+    void extensionFetch.current.then(() => prepareShellMenu({ identity, entryIds })).catch(() => {});
   }, [menuOpen, filesReady, prebuildShellMenu]);
   const installed = programsAwaited.current ? null : cachedMenuPrograms();
   const menuPlace = location.position.selected.size ? 'items' : 'space';
@@ -456,6 +499,16 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       if (code === 'invalid_request') forgetStaticVerbs(key);
       if (code !== 'cancelled' && code !== 'stale_request') setVerbError(code);
     });
+  };
+  const runExtension = (item: ChosenExtensionItem) => {
+    if (transfer?.busy) return;
+    if (!location.position.selected.size) {
+      const identity = folderIdentity();
+      if (identity) transfer?.extensionItem(identity, [], item);
+      return;
+    }
+    const selection = captureSelection();
+    if (selection) transfer?.extensionItem(selection.identity, selection.entryIds, item);
   };
   // An alert stays until it is closed or replaced; a status goes away by itself.
   const alertNotice = (text: string, close: () => void) => <div className="listing-feedback" role="alert"><span>{text}</span>
@@ -542,6 +595,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
           selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           staticVerbs: verbKey === null ? undefined : cachedStaticVerbs(verbKey),
+          extensionItems,
           programs: shownPrograms,
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },
@@ -552,6 +606,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
             transfer: transferAction,
             file: requestFileAction,
             staticVerb: runRegisteredVerb,
+            extensionItem: runExtension,
             refresh: reload,
           },
         }) : undefined}

@@ -8,6 +8,7 @@
 /* An item with something new carries the dot after its text. */
 .file-context-menu-label > .attention-dot { position: static; display: inline-block; margin-left: var(--space-3); box-shadow: none; }
 .file-context-menu-check { display: inline-grid; flex: none; place-items: center; width: 16px; color: var(--accent-ink); }
+.file-context-menu-arrow { display: inline-grid; flex: none; color: var(--text-2); }
 .file-context-menu kbd { margin-left: var(--space-6); font-size: var(--fs-2); color: var(--text-2); }
 .file-context-menu-separator { flex: none; height: 1px; margin: var(--space-2) var(--space-3); background: var(--line-2); }
 
@@ -16,5 +17,5 @@
 }
 @media (forced-colors: active) {
   .file-context-menu button:focus { forced-color-adjust: none; background: Highlight; color: HighlightText; }
-  .file-context-menu button:focus :is(kbd, .file-context-menu-check) { color: HighlightText; }
+  .file-context-menu button:focus :is(kbd, .file-context-menu-check, .file-context-menu-arrow) { color: HighlightText; }
 }

@@ -441,3 +441,38 @@ test('a Windows command chosen during refresh runs after the swap', async ({ pag
   await expect.poll(runs).toHaveLength(1);
   expect((await runs())[0]).toMatchObject({ entryId: 'entry-1', verbId: 'file|code' });
 });
+
+test('an item of an extension\'s submenu chosen during refresh runs after the swap', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await page.evaluate(() => {
+    localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify({ 'ext:alzip': { items: true } }));
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
+    const previous = bridge.invoke;
+    const runs: unknown[] = [];
+    Reflect.set(window, 'extensionRuns', runs);
+    bridge.invoke = async (command: string, args: unknown) => {
+      if (command === 'installed_menu_programs') return [{ id: 'ext:alzip', name: 'ALZip', items: true, space: false }];
+      if (command === 'list_static_verbs') return [];
+      if (command === 'list_extension_items') return [{ program: 'ext:alzip', class: '{4EB37360-49E8-11D3-95B5-004033382980}', items: [{ label: '다른 형식', command: null, disabled: false, children: [{ label: '7z로 압축', command: 2, disabled: false, children: [] }] }] }];
+      if (command === 'run_extension_item') { runs.push(structuredClone(args)); return true; }
+      return previous(command, args);
+    };
+  });
+  const runs = () => page.evaluate(() => Reflect.get(window, 'extensionRuns') as unknown[]);
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
+  await formats.waitFor();
+  await page.waitForTimeout(450);
+  // The refresh starts while the menu is open, as after a change on the disk.
+  await page.evaluate(() => Reflect.set(window, 'holdRefresh', true));
+  await pane.getByRole('button', { name: '새로 고침', exact: true }).evaluate(button => (button as HTMLButtonElement).click());
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await formats.click();
+  await page.getByRole('menuitem', { name: '7z로 압축', exact: true }).click();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(pane.locator('footer').getByText('실행 대기 중: 7z로 압축', { exact: true })).toBeVisible();
+  expect(await runs()).toEqual([]);
+  await release(page);
+  await expect.poll(runs).toHaveLength(1);
+  expect((await runs())[0]).toMatchObject({ entryIds: ['entry-1'], command: 2, label: '7z로 압축' });
+});

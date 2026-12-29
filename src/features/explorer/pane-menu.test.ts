@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildPaneMenu, staticVerbKey, type PaneMenuContext } from './pane-menu';
-import type { FileMenuAction } from './FileContextMenu';
+import { findMenuAction, type FileMenuAction } from './FileContextMenu';
 
 const context = (overrides: Partial<PaneMenuContext> = {}): PaneMenuContext => ({
   selected: 1, focused: { name: 'a.txt', kind: 'file', selected: true }, steady: true,
   transfer: { available: true, busy: false }, path: 'C:\\Work', recycleEligible: true,
-  run: { open: vi.fn(), native: vi.fn(), windowsMenu: vi.fn(), transfer: vi.fn(), file: vi.fn(), openFolderIn: vi.fn(), openItemsIn: vi.fn(), staticVerb: vi.fn(), refresh: vi.fn() },
+  run: { open: vi.fn(), native: vi.fn(), windowsMenu: vi.fn(), transfer: vi.fn(), file: vi.fn(), openFolderIn: vi.fn(), openItemsIn: vi.fn(), staticVerb: vi.fn(), extensionItem: vi.fn(), refresh: vi.fn() },
   ...overrides,
 });
 const labels = (actions: readonly FileMenuAction[]) => actions.map(action => action.label);
@@ -75,6 +75,29 @@ describe('pane menu', () => {
     const staticVerbs = [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }];
     const shown = (programs?: ReadonlySet<string>) => labels(buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs, programs }))).includes('Open Git Bash here');
     expect([shown(), shown(new Set(['vscode'])), shown(new Set(['verb:git_shell']))]).toEqual([false, false, true]);
+  });
+
+  it('extension items follow the registered commands and keep their submenus', () => {
+    const extension = { program: 'ext:alzip', class: '{4EB37360-49E8-11D3-95B5-004033382980}' };
+    const leaf = (label: string, command: number, disabled = false) => ({ label, command, disabled, children: [] });
+    const extensionItems = [{ ...extension, items: [leaf('Zip', 1), { label: 'Compare Using', command: null, disabled: false, children: [leaf('Text', 2), leaf('Hex', 3, true)] }] }];
+    const staticVerbs = [{ id: 'file|scan', label: 'Scan', program: 'verb-type' }];
+    const programs = new Set(['ext:alzip', 'verb-type']);
+    const menu = context({ staticVerbs, extensionItems, programs });
+    const actions = buildPaneMenu(menu);
+    expect(labels(actions.filter(action => action.group === 'commands'))).toEqual(['Scan', 'Zip', 'Compare Using']);
+    const submenu = item(actions, 'Compare Using');
+    expect(submenu?.children?.map(child => [child.label, child.disabled])).toEqual([['Text', false], ['Hex', true]]);
+    expect(findMenuAction(actions, `ext/${extension.class}/2`)?.label).toBe('Text');
+    expect(findMenuAction(actions, 'ext/none/2')).toBeUndefined();
+    findMenuAction(actions, `ext/${extension.class}/2`)?.run();
+    expect(vi.mocked(menu.run.extensionItem).mock.calls).toEqual([[{ ...extension, command: 2, label: 'Text' }]]);
+    // The empty space shows them too, a program that is turned off does not.
+    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined, extensionItems, programs })))).toContain('Zip');
+    expect(labels(buildPaneMenu(context({ extensionItems, programs: new Set() })))).not.toContain('Zip');
+    // Like the Windows menu, they wait for a running file operation.
+    const busy = buildPaneMenu(context({ extensionItems, programs, transfer: { available: true, busy: true } }));
+    expect([item(busy, 'Zip')?.disabled, item(busy, 'Compare Using')?.children?.[0]?.disabled]).toEqual([true, true]);
   });
 
   it('shortcuts keep their actions', () => {

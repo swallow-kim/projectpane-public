@@ -3,7 +3,8 @@ import { t, locale, useLanguage } from '../../shared/i18n';
 import { beginCopyJob, captureCopyClipboard, discardCopyCapture, exportCopyCapture, stageCopy } from './copy-job-client';
 import { useEffect, useRef, useState } from 'react';
 import type { FileActionDraft, OperationSelection, TransferMode, TransferPreview } from '../../shared/operations';
-import type { Identity } from '../../shared/contracts';
+import type { ChosenExtensionItem, Identity } from '../../shared/contracts';
+import { runExtensionItem } from '../../shared/ipc';
 import { captureTransfer, exportToExplorer, operationError, showFolderMenu, type ExplorerExportAction } from './operation-client';
 import { clipboardSequence, markCutClipboard, newClipboardMarker, publishCopyCapture, readClipboardState } from './clipboard-client';
 import { choosePasteSource, type ClipboardRecord } from './clipboard-record';
@@ -27,11 +28,24 @@ function shellMenuFailure(error: unknown, folder = false): string {
   return t('Windows 메뉴를 처리하지 못했습니다. 명령이 실행됐는지 확인한 뒤, 기본 메뉴 또는 ‘탐색기에서 선택 항목 보기’를 사용하세요. {error}', 'The Windows menu could not be processed. Check whether the command ran, then use the standard menu or Show selected items in File Explorer. {error}', { error: detail });
 }
 
+const extensionNotice = (ran: boolean) => ran
+  ? t("프로그램에 명령을 전달했습니다 · 앱 작업 기록에 남지 않습니다", "Command sent to the program · Not recorded in the app log")
+  : t("프로그램의 명령을 실행하지 않았습니다", "The program's command was not run");
+
+function extensionFailure(error: unknown): string {
+  const code = toFaultCode(error);
+  if (code === 'invalid_request') return t("프로그램의 메뉴가 바뀌어 아무것도 실행하지 않았습니다. 메뉴를 다시 여세요.", "The program's menu has changed, so nothing was run. Open the menu again.");
+  if (hostFailureCodes.includes(code)) return t("프로그램의 메뉴 확장이 오류를 내 명령을 실행하지 못했습니다. 다시 시도하세요.", "The program's menu extension failed before the command ran. Try again.");
+  if (code === 'shell_command_interrupted') return t("명령을 처리하는 중 프로그램의 메뉴 확장이 종료되었습니다. 명령이 실행됐는지 확인하세요.", "The program's menu extension ended while it handled the command. Check whether the command ran.");
+  return t('프로그램의 명령을 실행하지 못했습니다. {error}', "The program's command could not be run. {error}", { error: operationError(error) });
+}
+
 function stageLabel(stage: string | null): string {
   switch (stage) {
     case '복사 작업 시작': return t('복사 작업 시작', 'Starting copy job');
     case '선택 항목 수집': return t('선택 항목 수집', 'Collecting selected items');
     case 'Windows로 선택 항목 전달': return t('Windows로 선택 항목 전달', 'Sending selected items to Windows');
+    case '프로그램에 명령 전달': return t('프로그램에 명령 전달', 'Sending the command to the program');
     case 'Windows 메뉴 열기': return t('Windows 메뉴 열기', 'Opening the Windows menu');
     case 'Windows 클립보드 읽기': return t('Windows 클립보드 읽기', 'Reading Windows clipboard');
     case '끌어온 항목 수집': return t('끌어온 항목 수집', 'Collecting dropped items');
@@ -300,6 +314,17 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     } catch (error) { if (epoch === generation.current) setError(() => shellMenuFailure(error, true)); }
     finally { finish(); }
   };
+  // An item another program added to the app menu, for entries or the folder's empty space.
+  const extensionItem = async (identity: Identity, entryIds: readonly string[], item: ChosenExtensionItem) => {
+    if (!begin()) return;
+    const epoch = generation.current;
+    try {
+      setStage('프로그램에 명령 전달');
+      const ran = await runExtensionItem(identity, entryIds, item);
+      if (epoch === generation.current) setNotice(() => extensionNotice(ran));
+    } catch (error) { if (epoch === generation.current) setError(() => extensionFailure(error)); }
+    finally { finish(); }
+  };
   // Copies a capture to `root`; keeps it only while a name-conflict dialog needs it.
   const copyCaptured = async (id: string, count: number, root: string, epoch: number) => {
     let retained = false;
@@ -384,6 +409,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     },
     exportNative: (selection: OperationSelection, action: Exclude<ExplorerExportAction, 'drag'>, basePath: string | null = null) => { void exportNative(selection, action, basePath); },
     folderMenu: (identity: Identity) => { void folderMenu(identity); },
+    extensionItem: (identity: Identity, entryIds: readonly string[], item: ChosenExtensionItem) => { void extensionItem(identity, entryIds, item); },
     /** Copies items dropped from outside the app; the clipboard is never read. */
     importNative: (root: string, paths: readonly string[]) => { void importNative(root, paths); },
     beginPointerDrag: (selection: OperationSelection, event: PointerEvent, started: () => void) => {
