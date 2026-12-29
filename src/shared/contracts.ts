@@ -114,7 +114,11 @@ export function parseActivation(value: unknown, expected: Identity): Activation 
 export const launchVerbSchema = z.enum(['default', 'open_with', 'run_as']);
 export type LaunchVerb = z.infer<typeof launchVerbSchema>;
 /** What the empty-space menu opens the current folder in. */
-export type FolderProgram = 'explorer' | 'powershell' | 'powershell7';
+export type FolderProgram = 'explorer' | 'powershell' | 'powershell7' | ItemProgram;
+/** The programs the menu opens the selected files and folders in. */
+export type ItemProgram = 'vscode' | 'visual_studio';
+/** Programs and Windows take at most this many entries at once. */
+export const MAX_ITEMS_AT_ONCE = 128;
 
 export const MAX_STATIC_VERBS = 16;
 /** `<file|folder|background>|<registry verb name>`; a key name has no backslash. */

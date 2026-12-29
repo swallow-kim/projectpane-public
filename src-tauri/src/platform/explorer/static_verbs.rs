@@ -182,6 +182,7 @@ pub fn run(
     shell_execute(
         Some(&verb),
         &file,
+        None,
         directory.as_deref(),
         class.as_ref().map(|key| key.0),
         owner,

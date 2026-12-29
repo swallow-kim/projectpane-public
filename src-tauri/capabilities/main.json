@@ -47,6 +47,7 @@
     "allow-run-static-verb",
     "allow-show-folder-menu",
     "allow-open-folder-in",
+    "allow-open-items-in",
     "allow-powershell7-installed",
     "allow-pick-folder",
     "allow-warm-shell-menu",

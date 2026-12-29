@@ -58,6 +58,7 @@ fn main() {
             "run_static_verb",
             "show_folder_menu",
             "open_folder_in",
+            "open_items_in",
             "powershell7_installed",
             "pick_folder",
             "warm_shell_menu",

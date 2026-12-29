@@ -8,6 +8,8 @@ pub mod explorer;
 pub mod file_operations;
 #[cfg(windows)]
 pub mod places;
+#[cfg(windows)]
+pub(crate) mod programs;
 pub mod project_roots;
 #[cfg(windows)]
 pub mod recovery_observation;

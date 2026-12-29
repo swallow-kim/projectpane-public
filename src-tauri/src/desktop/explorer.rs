@@ -5,7 +5,7 @@ use projectpane_core::{
         operations::{OperationSelection, OperationStatus, TransferPreview},
     },
     platform::explorer::{
-        self, FolderProgram,
+        self, FolderProgram, ItemProgram,
         clipboard::{self, ClipboardState},
         context_menu::MenuPhase,
         icons::{self, FileIcon},
@@ -313,7 +313,7 @@ pub async fn pick_folder(
     .await
 }
 
-/// Opens the folder the listing opened in File Explorer, Windows PowerShell or PowerShell 7.
+/// Opens the folder the listing opened in `program`.
 #[tauri::command]
 pub async fn open_folder_in(
     window: WebviewWindow,
@@ -328,6 +328,29 @@ pub async fn open_folder_in(
     broker
         .launch(identity, move || {
             explorer::open_folder_in(&path, program, owner)
+        })
+        .await
+}
+
+/// Opens entries of the listing together in `program`.
+#[tauri::command]
+pub async fn open_items_in(
+    window: WebviewWindow,
+    broker: tauri::State<'_, Broker>,
+    identity: Identity,
+    entry_ids: Vec<String>,
+    program: ItemProgram,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    if entry_ids.len() > MAX_ACTIVATION_BATCH {
+        return Err(Fault::new(FaultCode::ResourceLimit));
+    }
+    let items = broker.resolve_selection(&identity, entry_ids).await?;
+    // The window owns any prompt Windows shows while starting the program.
+    let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
+    broker
+        .launch(identity, move || {
+            explorer::open_items_in(&items, program, owner)
         })
         .await
 }
