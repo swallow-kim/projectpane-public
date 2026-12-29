@@ -269,9 +269,11 @@ fn dll_names(path: &Path) -> Option<DllNames> {
         let bytes = information.get(start..)?;
         (found != 0 && length > 0).then(|| {
             bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .take(length as usize)
-                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .map(|unit| u16::from_le_bytes(*unit))
                 .collect()
         })
     };

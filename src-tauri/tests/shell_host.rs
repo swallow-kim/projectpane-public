@@ -6,7 +6,7 @@ use projectpane_core::{
     domain::{Fault, FaultCode},
     platform::explorer::{
         context_menu::MenuPhase,
-        shell_protocol::{ShellEvent, ShellRequest},
+        shell_protocol::{ExtensionTarget, ShellEvent, ShellRequest},
     },
 };
 use std::{
@@ -423,4 +423,62 @@ fn shell_host_memory_after_warm() {
         second_time < first_time,
         "{second_time:?} !< {first_time:?}"
     );
+}
+
+#[test]
+fn every_extension_is_answered_even_when_it_cannot_be_loaded() {
+    const FIRST: &str = "{AAAAAAAA-0000-0000-0000-000000000008}";
+    const SECOND: &str = "{AAAAAAAA-0000-0000-0000-000000000009}";
+    let root = tempfile::tempdir().unwrap();
+    let target = ExtensionTarget::Space {
+        path: root.path().to_str().unwrap().to_owned(),
+    };
+    let mut host = Host::spawn();
+    host.ready();
+    host.send(&ShellRequest::ListExtensions {
+        id: 5,
+        target: target.clone(),
+        classes: vec![FIRST.into(), SECOND.into()],
+    });
+    let reading = |class: &str| ShellEvent::Reading {
+        id: 5,
+        class: class.into(),
+    };
+    let nothing = |class: &str| ShellEvent::Items {
+        id: 5,
+        class: class.into(),
+        items: Vec::new(),
+    };
+    let expected = [
+        reading(FIRST),
+        nothing(FIRST),
+        reading(SECOND),
+        nothing(SECOND),
+        ShellEvent::Done {
+            id: 5,
+            result: Ok(false),
+        },
+    ];
+    for event in expected {
+        assert_eq!(host.next(DONE_TIMEOUT), Some(event));
+    }
+    // No window to run a command over.
+    host.send(&ShellRequest::RunExtension {
+        id: 6,
+        parent: 0,
+        target,
+        class: FIRST.into(),
+        command: 1,
+        label: "Zip".into(),
+    });
+    assert_eq!(
+        host.next(DONE_TIMEOUT),
+        Some(ShellEvent::Reading {
+            id: 6,
+            class: FIRST.into()
+        })
+    );
+    let (phases, result) = host.finish(6, DONE_TIMEOUT);
+    assert!(phases.is_empty());
+    assert_eq!(result, Err(Fault::new(FaultCode::InvalidState)));
 }

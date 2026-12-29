@@ -324,7 +324,11 @@ impl ShellHostClient {
                     }
                     return result;
                 }
-                Some(ShellEvent::Ready { .. }) => {}
+                Some(
+                    ShellEvent::Ready { .. }
+                    | ShellEvent::Reading { .. }
+                    | ShellEvent::Items { .. },
+                ) => {}
                 // Kept even past the crash limit: the command may have run.
                 None if last == Some(MenuPhase::Invoking) => {
                     return Err(Fault::new(FaultCode::ShellCommandInterrupted));
@@ -653,7 +657,12 @@ async fn read_events(
             continue;
         }
         let (id, event) = match serde_json::from_slice(&line) {
-            Ok(event @ (ShellEvent::Phase { id, .. } | ShellEvent::Done { id, .. })) => (id, event),
+            Ok(
+                event @ (ShellEvent::Phase { id, .. }
+                | ShellEvent::Reading { id, .. }
+                | ShellEvent::Items { id, .. }
+                | ShellEvent::Done { id, .. }),
+            ) => (id, event),
             Ok(ShellEvent::Ready { .. }) | Err(_) => continue,
         };
         if let Some(sender) = lock(&state).pending.get(&id) {

@@ -28,8 +28,8 @@ use windows::{
     core::{Interface, PCSTR, PCWSTR},
 };
 
-const FIRST_COMMAND: u32 = 1;
-const LAST_COMMAND: u32 = 0x7fff;
+pub(super) const FIRST_COMMAND: u32 = 1;
+pub(super) const LAST_COMMAND: u32 = 0x7fff;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,26 +81,52 @@ impl MenuSession {
     }
 }
 pub struct MenuLease(Arc<MenuSession>);
+impl MenuLease {
+    pub(super) fn cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+}
 impl Drop for MenuLease {
     fn drop(&mut self) {
         self.0.active.store(false, Ordering::Release);
     }
 }
 
+/// Hands menu messages to the extension that made the menu.
 #[derive(Clone)]
-struct Forwarder {
+pub(super) struct Forwarder {
     menu2: Option<IContextMenu2>,
     menu3: Option<IContextMenu3>,
+}
+impl Forwarder {
+    pub(super) fn new(menu: &IContextMenu) -> Self {
+        Self {
+            menu2: menu.cast().ok(),
+            menu3: menu.cast().ok(),
+        }
+    }
+    /// The extension's answer; none when it does not handle the message.
+    pub(super) fn send(&self, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        if let Some(menu) = &self.menu3 {
+            let mut result = LRESULT(0);
+            // SAFETY: the menu is alive and `result` outlives the call.
+            if unsafe { menu.HandleMenuMsg2(message, w, l, Some(&mut result)) }.is_ok() {
+                return Some(result);
+            }
+        }
+        let menu = self.menu2.as_ref().filter(|_| message != WM_MENUCHAR)?;
+        // SAFETY: the menu is alive for the call.
+        unsafe { menu.HandleMenuMsg(message, w, l) }
+            .is_ok()
+            .then_some(LRESULT(0))
+    }
 }
 thread_local! { static FORWARDER: RefCell<Option<Forwarder>> = const { RefCell::new(None) }; }
 struct ForwardGuard;
 impl ForwardGuard {
     fn new(menu: &IContextMenu) -> Self {
         FORWARDER.with(|slot| {
-            *slot.borrow_mut() = Some(Forwarder {
-                menu2: menu.cast().ok(),
-                menu3: menu.cast().ok(),
-            })
+            *slot.borrow_mut() = Some(Forwarder::new(menu));
         });
         Self
     }
@@ -125,19 +151,8 @@ unsafe extern "system" fn menu_window(hwnd: HWND, message: u32, w: WPARAM, l: LP
         // Clone before calling COM: an extension can dispatch nested messages.
         let interfaces =
             FORWARDER.with(|slot| slot.try_borrow().ok().and_then(|value| value.clone()));
-        if let Some(interfaces) = interfaces {
-            if let Some(menu) = interfaces.menu3 {
-                let mut result = LRESULT(0);
-                if unsafe { menu.HandleMenuMsg2(message, w, l, Some(&mut result)) }.is_ok() {
-                    return result;
-                }
-            }
-            if message != WM_MENUCHAR
-                && let Some(menu) = interfaces.menu2
-                && unsafe { menu.HandleMenuMsg(message, w, l) }.is_ok()
-            {
-                return LRESULT(0);
-            }
+        if let Some(result) = interfaces.and_then(|menu| menu.send(message, w, l)) {
+            return result;
         }
     }
     unsafe { DefWindowProcW(hwnd, message, w, l) }
@@ -199,7 +214,7 @@ impl Drop for OwnerWindow {
         let _ = unsafe { UnregisterClassW(PCWSTR(self.class.as_ptr()), Some(self.instance)) };
     }
 }
-struct Popup(HMENU);
+pub(super) struct Popup(pub(super) HMENU);
 impl Drop for Popup {
     fn drop(&mut self) {
         let _ = unsafe { DestroyMenu(self.0) };
@@ -268,7 +283,12 @@ fn command_offset(command: u32, count: u32) -> Result<Option<u16>, Fault> {
 }
 /// `directory` is null or a NUL-terminated folder the command starts in; it
 /// must outlive the returned value.
-fn invocation(owner: HWND, point: POINT, offset: u16, directory: PCWSTR) -> CMINVOKECOMMANDINFOEX {
+pub(super) fn invocation(
+    owner: HWND,
+    point: POINT,
+    offset: u16,
+    directory: PCWSTR,
+) -> CMINVOKECOMMANDINFOEX {
     CMINVOKECOMMANDINFOEX {
         cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
         fMask: SEE_MASK_UNICODE | SEE_MASK_NOASYNC | CMIC_MASK_PTINVOKE,
@@ -432,7 +452,7 @@ pub(super) fn show(
     )
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub(super) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
@@ -508,7 +528,7 @@ fn display(
 
 /// Reports `Invoking` before `invoke` runs so a host that dies mid-command is
 /// distinguishable from one that never got that far.
-fn invoke_chosen(
+pub(super) fn invoke_chosen(
     phase: &impl Fn(MenuPhase),
     invoke: impl FnOnce() -> Result<(), Fault>,
 ) -> Result<bool, Fault> {

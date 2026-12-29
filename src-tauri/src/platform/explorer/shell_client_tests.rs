@@ -85,6 +85,8 @@ impl Fake {
                 ShellRequest::Prepare { .. } => "prepare",
                 ShellRequest::Show { .. } => "show",
                 ShellRequest::ShowBackground { .. } => "show_background",
+                ShellRequest::ListExtensions { .. } => "list_extensions",
+                ShellRequest::RunExtension { .. } => "run_extension",
                 ShellRequest::Cancel { .. } => "cancel",
             };
             queued.lock().unwrap().push(format!("queue({kind})"));

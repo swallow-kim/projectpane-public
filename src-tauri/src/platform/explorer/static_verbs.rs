@@ -250,7 +250,13 @@ fn display_text(text: &str) -> Option<String> {
     } else {
         text.to_owned()
     };
-    let label: String = without_accelerators(&text)
+    tidy_label(&text)
+}
+
+/// `text` on one line without access keys and blanks around it; `None` when
+/// nothing is left.
+pub(crate) fn tidy_label(text: &str) -> Option<String> {
+    let label: String = without_access_keys(text)
         .chars()
         .map(|character| {
             if character.is_control() {
@@ -264,16 +270,25 @@ fn display_text(text: &str) -> Option<String> {
     (!label.is_empty()).then(|| label.chars().take(MAX_LABEL_CHARS).collect())
 }
 
-/// Removes the `&` that marks an access key; `&&` stands for one `&`.
-fn without_accelerators(text: &str) -> String {
+/// Removes the `&` that marks an access key, and the whole `(&X)` that labels
+/// without Latin letters carry; `&&` stands for one `&`.
+fn without_access_keys(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
     let mut label = String::with_capacity(text.len());
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
-        if character != '&' {
-            label.push(character);
-        } else if characters.next_if_eq(&'&').is_some() {
-            label.push('&');
-        }
+    let mut rest = characters.as_slice();
+    while let [character, after @ ..] = rest {
+        rest = match rest {
+            ['(', '&', key, ')', after @ ..] if *key != '&' => after,
+            ['&', '&', after @ ..] => {
+                label.push('&');
+                after
+            }
+            ['&', after @ ..] => after,
+            _ => {
+                label.push(*character);
+                after
+            }
+        };
     }
     label
 }
@@ -625,6 +640,19 @@ pub(super) mod tests {
                 program: "verb:code".into()
             }]
         );
+    }
+
+    #[test]
+    fn a_label_loses_its_access_key() {
+        for (text, label) in [
+            ("&Open", "Open"),
+            ("명령 창 열기(&W)", "명령 창 열기"),
+            ("보내기(&S)...", "보내기..."),
+            ("R&&D (&&)", "R&D (&)"),
+            ("Paste (x)", "Paste (x)"),
+        ] {
+            assert_eq!(tidy_label(text).as_deref(), Some(label));
+        }
     }
 
     #[test]

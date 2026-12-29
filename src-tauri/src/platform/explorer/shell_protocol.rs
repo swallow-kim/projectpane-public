@@ -1,8 +1,18 @@
 //! Line protocol between the app and the shell menu host process: one JSON
 //! object per line, each line at most `MAX_FRAME` bytes.
-use super::context_menu::MenuPhase;
-use crate::domain::{Fault, FaultCode, MAX_ACTIVATION_BATCH};
+use super::{context_menu::MenuPhase, extensions::class_id};
+use crate::domain::{ExtensionItem, Fault, FaultCode, MAX_ACTIVATION_BATCH};
 use serde::{Deserialize, Serialize};
+
+/// What an extension's menu is for.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExtensionTarget {
+    /// The selected items, all in one folder.
+    Items { paths: Vec<String> },
+    /// The empty space of an open folder.
+    Space { path: String },
+}
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -28,7 +38,25 @@ pub enum ShellRequest {
         parent: u64,
         path: String,
     },
-    /// `id` is the id of the `Show` or `ShowBackground` to cancel.
+    /// The items of each extension in `classes`, read one after another:
+    /// `Reading` and `Items` for each, then `Done` with `Ok(false)`.
+    ListExtensions {
+        id: u64,
+        target: ExtensionTarget,
+        /// `{CLSID}`.
+        classes: Vec<String>,
+    },
+    /// Runs the item `command` of the extension `class` if it is still called
+    /// `label`. Answered with `Reading`, then as `Show`.
+    RunExtension {
+        id: u64,
+        parent: u64,
+        target: ExtensionTarget,
+        class: String,
+        command: u32,
+        label: String,
+    },
+    /// `id` is the id of the `Show`, `ShowBackground` or `RunExtension` to cancel.
     Cancel {
         id: u64,
     },
@@ -45,6 +73,18 @@ pub enum ShellEvent {
         id: u64,
         phase: MenuPhase,
     },
+    /// The host starts to load the extension `class`: what happens until the
+    /// next event is its doing.
+    Reading {
+        id: u64,
+        class: String,
+    },
+    /// The items of the extension `class`; none for one that failed.
+    Items {
+        id: u64,
+        class: String,
+        items: Vec<ExtensionItem>,
+    },
     /// `Show`: `Ok(true)` means the command was handed to `InvokeCommand`,
     /// `Ok(false)` means cancelled or inactive. `Warm`/`Prepare`: `Ok(false)`.
     Done {
@@ -52,6 +92,9 @@ pub enum ShellEvent {
         result: Result<bool, Fault>,
     },
 }
+
+/// The most extensions read for one menu.
+pub const MAX_EXTENSIONS: usize = 128;
 
 fn check_paths(paths: &[String]) -> Result<(), Fault> {
     if paths.is_empty() {
@@ -66,9 +109,38 @@ fn check_paths(paths: &[String]) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Accepts 1..=`MAX_ACTIVATION_BATCH` non-empty paths.
+fn check_target(target: &ExtensionTarget) -> Result<(), Fault> {
+    check_paths(match target {
+        ExtensionTarget::Items { paths } => paths,
+        ExtensionTarget::Space { path } => std::slice::from_ref(path),
+    })
+}
+
+fn check_class(class: &str) -> Result<(), Fault> {
+    class_id(class)
+        .map(drop)
+        .ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
+}
+
+/// Accepts 1..=`MAX_ACTIVATION_BATCH` non-empty paths and well-formed classes.
 pub fn validate(request: &ShellRequest) -> Result<(), Fault> {
     match request {
+        ShellRequest::ListExtensions {
+            target, classes, ..
+        } => {
+            if classes.is_empty() {
+                return Err(Fault::new(FaultCode::InvalidRequest));
+            }
+            if classes.len() > MAX_EXTENSIONS {
+                return Err(Fault::new(FaultCode::ResourceLimit));
+            }
+            classes.iter().try_for_each(|class| check_class(class))?;
+            check_target(target)
+        }
+        ShellRequest::RunExtension { target, class, .. } => {
+            check_class(class)?;
+            check_target(target)
+        }
         ShellRequest::Warm { path, .. } | ShellRequest::ShowBackground { path, .. } => {
             check_paths(std::slice::from_ref(path))
         }
@@ -117,6 +189,56 @@ mod tests {
         assert_eq!(
             validate(&request("")),
             Err(Fault::new(FaultCode::InvalidRequest))
+        );
+    }
+
+    #[test]
+    fn extension_requests_need_a_target_and_classes() {
+        const ZIP: &str = "{AAAAAAAA-0000-0000-0000-000000000001}";
+        let list = |path: &str, classes: &[&str]| ShellRequest::ListExtensions {
+            id: 7,
+            target: ExtensionTarget::Items {
+                paths: vec![path.into()],
+            },
+            classes: classes.iter().map(|&class| class.into()).collect(),
+        };
+        let line = serde_json::to_string(&list("C:\\t", &[ZIP])).unwrap();
+        assert!(line.contains("\"type\":\"list_extensions\""));
+        assert_eq!(
+            serde_json::from_str::<ShellRequest>(&line).unwrap(),
+            list("C:\\t", &[ZIP])
+        );
+        let refused = |code| Err(Fault::new(code));
+        assert_eq!(validate(&list("C:\\t", &[ZIP])), Ok(()));
+        assert_eq!(
+            validate(&list("", &[ZIP])),
+            refused(FaultCode::InvalidRequest)
+        );
+        assert_eq!(
+            validate(&list("C:\\t", &[])),
+            refused(FaultCode::InvalidRequest)
+        );
+        assert_eq!(
+            validate(&list("C:\\t", &[ZIP, "txtfile"])),
+            refused(FaultCode::InvalidRequest)
+        );
+        assert_eq!(
+            validate(&list("C:\\t", &[ZIP; MAX_EXTENSIONS + 1])),
+            refused(FaultCode::ResourceLimit)
+        );
+        let run = |path: &str, class: &str| ShellRequest::RunExtension {
+            id: 7,
+            parent: 0x1234,
+            target: ExtensionTarget::Space { path: path.into() },
+            class: class.into(),
+            command: 3,
+            label: "Zip".into(),
+        };
+        assert_eq!(validate(&run("C:\\t", ZIP)), Ok(()));
+        assert_eq!(validate(&run("", ZIP)), refused(FaultCode::InvalidRequest));
+        assert_eq!(
+            validate(&run("C:\\t", "")),
+            refused(FaultCode::InvalidRequest)
         );
     }
 

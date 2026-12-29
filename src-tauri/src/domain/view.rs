@@ -198,6 +198,17 @@ pub struct MenuProgram {
     pub space: bool,
 }
 
+/// One item of a Shell extension's menu, as read in the helper process.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ExtensionItem {
+    pub label: String,
+    /// The number the extension gave the command; none for a submenu.
+    pub command: Option<u32>,
+    pub disabled: bool,
+    /// The items of a submenu.
+    pub children: Vec<ExtensionItem>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
