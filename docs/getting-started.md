@@ -29,7 +29,7 @@ A project is only a way of looking at folders. Creating or removing one never ch
 - **Folder tree:** Ctrl+Shift+E (or **More → Show folder tree**) shows a tree beside the panes that follows the active pane. Click a folder to open it there; press the keys again to hide the tree. Each project remembers whether it is shown and how wide it is.
 - **File operations:** Ctrl+C, Ctrl+X and Ctrl+V share File Explorer's clipboard. When a name already exists, nothing is overwritten; you choose to skip or copy under another name. Delete asks before sending items to the Recycle Bin.
 - **New folder, New file:** use the buttons below each pane or the right-click menu. A new file is empty and can have any extension. Past and running jobs are under **More → Jobs**.
-- **Open in a terminal:** right-click the empty space of a pane to open the folder in File Explorer, Windows PowerShell or PowerShell 7 (listed only if it is installed).
+- **Open in a terminal or editor:** right-click the empty space of a pane, or its bottom row, to open the folder in File Explorer, PowerShell, VS Code or Visual Studio. Right-click selected files to open them in VS Code or Visual Studio. Only installed programs are listed; **More → Settings → Programs in the right-click menu** turns each one on or off.
 - **Finding things:** Ctrl+Shift+P finds projects, tabs, favorites and commands; Ctrl+Shift+F finds file names in the project. Typing in a list starts a name filter (Esc clears it).
 - **Comparing:** Ctrl+Shift+D compares the folders in two panes and marks what differs.
 - **Windows menu:** Shift+right-click an item for the Windows right-click menu. **More → Settings** can make it the default.
