@@ -13,24 +13,28 @@ const labels = (page: Page) => fileMenu(page).locator(':scope > [role="menuitem"
 const calls = (page: Page, command: string) => page.evaluate(command => (Reflect.get(window, 'p3Calls') as { command: string; args: unknown }[]).filter(call => call.command === command).map(call => call.args), command);
 const exports = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p4Calls') as { command: string; args: unknown }[]).filter(call => call.command === 'export_to_explorer').map(call => call.args));
 
-// Answers list_static_verbs with the verbs registered for each entry id (or
-// `background`), all turned on in the settings, and records both static verb commands.
-async function registerStaticVerbs(page: Page, verbs: Record<string, readonly { id: string; label: string }[]>) {
-  await page.addInitScript(verbs => {
+// Registers `verbs` for every file, for folders and for the empty space, all turned on in the
+// settings, and records the static verb commands. None is registered for one file type only.
+// With `hold` the reply waits for `window.answerPrograms`.
+async function registerStaticVerbs(page: Page, verbs: readonly { id: string; label: string }[], hold = false) {
+  await page.addInitScript(({ verbs, hold }) => {
+    Reflect.set(window, 'holdPrograms', hold);
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
     const previous = bridge.invoke;
     const calls: { command: string; args: unknown }[] = [];
     Reflect.set(window, 'verbCalls', calls);
-    const programs = [...new Set(Object.values(verbs).flat().map(verb => `verb:${verb.id.split('|')[1]!.toLowerCase()}`))].map(id => ({ id, name: id, items: true, space: true }));
+    const programs = [...new Set(verbs.map(verb => `verb:${verb.id.split('|')[1]!.toLowerCase()}`))].map(id => ({ id, name: id, items: true, space: true }));
     localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify(Object.fromEntries(programs.map(program => [program.id, { items: true, space: true }]))));
     bridge.invoke = async (command, args) => {
-      if (command === 'installed_menu_programs') return programs;
+      if (command === 'installed_menu_programs') {
+        if (Reflect.get(window, 'holdPrograms')) await new Promise(resolve => Reflect.set(window, 'answerPrograms', resolve));
+        return { programs, commands: verbs.map(verb => ({ ...verb, program: `verb:${verb.id.split('|')[1]!.toLowerCase()}` })) };
+      }
       if (command !== 'list_static_verbs' && command !== 'run_static_verb') return previous(command, args);
       calls.push({ command, args: structuredClone(args) });
-      if (command === 'run_static_verb') return null;
-      return (verbs[(args as { entryId: string | null }).entryId ?? 'background'] ?? []).map(verb => ({ ...verb, program: `verb:${verb.id.split('|')[1]!.toLowerCase()}` }));
+      return command === 'run_static_verb' ? null : [];
     };
-  }, verbs);
+  }, { verbs, hold });
   await page.reload();
   await ready(page);
 }
@@ -42,7 +46,7 @@ test('right-click an unselected row selects it before rename', async ({ page }) 
   await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
   await expect(rows.first()).toHaveAttribute('aria-selected', 'false');
   await page.getByRole('menuitem', { name: '이름 변경', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '이름 변경', exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '새 이름', exact: true })).toHaveValue('파일-1.txt');
 });
 test('right-click a selected row preserves multi-selection for internal copy', async ({ page }) => {
   const rows = list(page).getByRole('option');
@@ -148,7 +152,7 @@ const folderCommands = (page: Page, fault?: string, powershell7 = false) => page
   const calls: { command: string; args: unknown }[] = [];
   Reflect.set(window, 'verbCalls', calls);
   bridge.invoke = async (command, args) => {
-    if (command === 'installed_menu_programs') return [...(powershell7 ? [{ id: 'powershell7', name: 'PowerShell 7', items: false, space: true }] : []), { id: 'powershell', name: 'Windows PowerShell', items: false, space: true }];
+    if (command === 'installed_menu_programs') return { programs: [...(powershell7 ? [{ id: 'powershell7', name: 'PowerShell 7', items: false, space: true }] : []), { id: 'powershell', name: 'Windows PowerShell', items: false, space: true }], commands: [] };
     if (command === 'list_static_verbs') return [];
     if (command !== 'open_folder_in' && command !== 'show_folder_menu') return previous(command, args);
     calls.push({ command, args: structuredClone(args) });
@@ -206,8 +210,8 @@ test('open with asks Windows for the open-with verb of the file', async ({ page 
   expect((await calls(page, 'activate_entry'))[0]).toMatchObject({ entryId: 'entry-1', verb: 'open_with' });
 });
 
-test('the menu lists the commands Windows registers for the file, without a submenu', async ({ page }) => {
-  await registerStaticVerbs(page, { 'entry-0': [{ id: 'file|code', label: 'Code로 열기' }, { id: 'file|scan', label: '검사' }] });
+test('the menu lists the commands Windows registers for every file, without a submenu', async ({ page }) => {
+  await registerStaticVerbs(page, [{ id: 'file|code', label: 'Code로 열기' }, { id: 'file|scan', label: '검사' }, { id: 'folder|scan', label: '폴더 검사' }]);
   await list(page).getByRole('option').first().click({ button: 'right' });
   const code = fileMenu(page).getByRole('menuitem', { name: 'Code로 열기', exact: true });
   await expect(code).toHaveAttribute('title', /Windows에 등록된 명령입니다\. 앱 작업 기록과 복구 기능은 적용되지 않습니다\./);
@@ -218,14 +222,12 @@ test('the menu lists the commands Windows registers for the file, without a subm
   await expect(page.getByRole('menu')).toHaveCount(0);
   await expect.poll(() => verbCalls(page, 'run_static_verb')).toHaveLength(1);
   expect((await verbCalls(page, 'run_static_verb'))[0]).toMatchObject({ entryId: 'entry-0', verbId: 'file|code' });
-  // The answer is kept per extension: another text file does not ask again.
-  await list(page).getByRole('option').nth(1).click({ button: 'right' });
-  await expect(code).toBeVisible();
-  expect(await verbCalls(page, 'list_static_verbs')).toHaveLength(1);
+  // They were read with the installed programs: a menu does not ask for them.
+  expect(await verbCalls(page, 'list_static_verbs')).toEqual([]);
 });
 
 test('the empty-space menu lists the folder background commands', async ({ page }) => {
-  await registerStaticVerbs(page, { background: [{ id: 'background|terminal', label: '터미널에서 열기' }] });
+  await registerStaticVerbs(page, [{ id: 'background|terminal', label: '터미널에서 열기' }]);
   await openEmptySpace(page);
   const terminal = fileMenu(page).getByRole('menuitem', { name: '터미널에서 열기', exact: true });
   await expect(terminal).toBeVisible();
@@ -236,15 +238,8 @@ test('the empty-space menu lists the folder background commands', async ({ page 
 });
 
 test('a click aimed before late commands moved the items runs nothing', async ({ page }) => {
-  await registerStaticVerbs(page, { background: [{ id: 'background|terminal', label: '터미널에서 열기' }] });
-  await page.evaluate(() => {
-    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
-    const previous = bridge.invoke;
-    bridge.invoke = async (command, args) => {
-      if (command === 'list_static_verbs') await new Promise(resolve => Reflect.set(window, 'answerVerbs', resolve));
-      return previous(command, args);
-    };
-  });
+  // Only a menu opened before the installed programs were read gets them late.
+  await registerStaticVerbs(page, [{ id: 'background|terminal', label: '터미널에서 열기' }], true);
   await openEmptySpace(page);
   const terminal = fileMenu(page).getByRole('menuitem', { name: '터미널에서 열기', exact: true });
   const paste = await fileMenu(page).getByRole('menuitem', { name: '붙여넣기', exact: true }).boundingBox();
@@ -252,7 +247,7 @@ test('a click aimed before late commands moved the items runs nothing', async ({
   await page.waitForTimeout(300);
   await expect(terminal).toHaveCount(0);
   await page.mouse.move(paste.x + paste.width / 2, paste.y + paste.height / 2);
-  await page.evaluate(() => Reflect.get(window, 'answerVerbs')());
+  await page.evaluate(() => Reflect.get(window, 'answerPrograms')());
   await terminal.waitFor();
   await page.mouse.click(paste.x + paste.width / 2, paste.y + paste.height / 2);
   await expect(fileMenu(page)).toBeVisible();
@@ -263,10 +258,12 @@ test('a click aimed before late commands moved the items runs nothing', async ({
 });
 
 test('commands that arrive after the menu opened at the bottom stay inside the window', async ({ page }) => {
-  await registerStaticVerbs(page, { background: Array.from({ length: 16 }, (_, index) => ({ id: `background|v${index}`, label: `${'긴 이름 '.repeat(index === 0 ? 40 : 1)}${index}` })) });
+  await registerStaticVerbs(page, Array.from({ length: 16 }, (_, index) => ({ id: `background|v${index}`, label: `${'긴 이름 '.repeat(index === 0 ? 40 : 1)}${index}` })), true);
   const size = page.viewportSize();
   if (!size) throw new Error('no viewport');
   await rightClickSpace(page, size.width - 20, size.height - 20);
+  await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(6);
+  await page.evaluate(() => Reflect.get(window, 'answerPrograms')());
   await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(22);
   const bounds = await fileMenu(page).boundingBox();
   if (!bounds) throw new Error('menu has no bounds');
@@ -302,7 +299,7 @@ async function installPrograms(page: Page, programs: readonly { id: string; name
     const calls: { command: string; args: unknown }[] = [];
     Reflect.set(window, 'verbCalls', calls);
     bridge.invoke = async (command, args) => {
-      if (command === 'list_static_verbs') return (args as { entryId: string | null }).entryId === null ? [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }] : [];
+      if (command === 'list_static_verbs') return [];
       if (command === 'open_folder_in' || command === 'open_items_in') {
         calls.push({ command, args: structuredClone(args) });
         if (Reflect.get(window, 'openFault')) throw { code: Reflect.get(window, 'openFault') };
@@ -311,7 +308,7 @@ async function installPrograms(page: Page, programs: readonly { id: string; name
       if (command !== 'installed_menu_programs') return previous(command, args);
       Reflect.set(window, 'programReads', (Reflect.get(window, 'programReads') as number) + 1);
       if (Reflect.get(window, 'programsFail')) throw { code: 'io_error' };
-      return programs;
+      return { programs, commands: [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }] };
     };
   }, programs);
   await page.reload();
@@ -390,8 +387,9 @@ test('a command registered while the app runs joins the menu after the settings 
     const previous = bridge.invoke;
     bridge.invoke = async (command, args) => {
       const answer = await previous(command, args);
-      if (command === 'list_static_verbs' && !Reflect.get(window, 'gitInstalled')) return [];
-      return command === 'installed_menu_programs' && Reflect.get(window, 'gitInstalled') ? [...answer as unknown[], git] : answer;
+      if (command !== 'installed_menu_programs' || !Reflect.get(window, 'gitInstalled')) return answer;
+      const { programs, commands } = answer as { programs: unknown[]; commands: unknown[] };
+      return { programs: [...programs, git], commands };
     };
   }, PROGRAMS.find(program => program.id === 'verb:git_shell')!);
   await openEmptySpace(page);
@@ -406,22 +404,17 @@ test('a command registered while the app runs joins the menu after the settings 
   await expect(fileMenu(page).getByRole('menuitem', { name: 'Open Git Bash here', exact: true })).toBeVisible();
 });
 
-test('the programs and the registered commands join the open menu together', async ({ page }) => {
+test('the first menu has its programs and commands from the start', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify({ 'verb:git_shell': { space: true } })));
   await installPrograms(page, PROGRAMS);
-  await page.evaluate(() => {
-    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
-    const previous = bridge.invoke;
-    bridge.invoke = async (command, args) => {
-      if (command === 'list_static_verbs') await new Promise(resolve => Reflect.set(window, 'answerVerbs', resolve));
-      return previous(command, args);
-    };
-  });
-  await openEmptySpace(page);
+  // Read once the app is up, before anyone opens a menu.
   await expect.poll(() => page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(1);
+  await openEmptySpace(page);
+  const first = await labels(page);
+  expect(first).toEqual(expect.arrayContaining(['PowerShell 7 열기', 'VS Code로 열기', 'Open Git Bash here']));
   await page.waitForTimeout(300);
-  await expect(fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true })).toHaveCount(0);
-  await page.evaluate(() => Reflect.get(window, 'answerVerbs')());
-  await expect(fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true })).toBeVisible();
+  expect(await labels(page)).toEqual(first);
+  expect(await page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(1);
 });
 
 test('Visual Studio refusing several folders says why', async ({ page }) => {
@@ -432,7 +425,7 @@ test('Visual Studio refusing several folders says why', async ({ page }) => {
   await expect(page.getByRole('alert')).toContainText('Visual Studio는 폴더를 하나씩만 열 수 있습니다.');
 });
 
-test('a program that is gone says so and the next menu reads the programs again', async ({ page }) => {
+test('a program that is gone says so and the programs are read again', async ({ page }) => {
   await installPrograms(page, PROGRAMS);
   await page.evaluate(() => Reflect.set(window, 'openFault', 'not_found'));
   const vscode = fileMenu(page).getByRole('menuitem', { name: 'VS Code로 열기', exact: true });
@@ -441,7 +434,7 @@ test('a program that is gone says so and the next menu reads the programs again'
   await expect(page.getByRole('alert')).toContainText('항목이나 실행할 프로그램을 찾을 수 없습니다.');
   await list(page).getByRole('option').first().click({ button: 'right' });
   await expect(vscode).toBeVisible();
-  expect(await page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(2);
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(2);
   await page.waitForTimeout(500);
   await page.keyboard.press('Escape');
   await openEmptySpace(page);
@@ -449,7 +442,7 @@ test('a program that is gone says so and the next menu reads the programs again'
   await expect(page.getByRole('alert')).toContainText('폴더나 실행할 프로그램을 찾을 수 없습니다.');
   await openEmptySpace(page);
   await expect(vscode).toBeVisible();
-  expect(await page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(3);
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'programReads'))).toBe(3);
 });
 
 type ExtensionItem = { readonly label: string; readonly command: number | null; readonly disabled: boolean; readonly children: readonly ExtensionItem[] };
@@ -485,11 +478,116 @@ async function installExtension(page: Page, items: Record<string, readonly Exten
 }
 const menuNamed = (page: Page, name: string) => page.getByRole('menu', { name, exact: true });
 const itemNamed = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true });
+const MORE = '프로그램 더 보기';
+const openMorePrograms = async (page: Page) => { await itemNamed(page, MORE).click(); await expect(menuNamed(page, MORE)).toBeVisible(); };
+
+test('the menu keeps its length while the programs answer', async ({ page }) => {
+  await installExtension(page, { 'entry-0': [command('알집으로 압축', 1), command('알집으로 풀기', 2)] });
+  await page.evaluate(() => Reflect.set(window, 'holdExtensions', true));
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await expect.poll(() => verbCalls(page, 'list_extension_items')).toHaveLength(1);
+  const [before, items] = [await fileMenu(page).boundingBox(), await labels(page)];
+  expect(items.filter(label => label === MORE)).toHaveLength(1);
+  // The submenu opens at once and has the keyboard while it waits.
+  await openMorePrograms(page);
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['불러오는 중…']);
+  await expect(menuNamed(page, MORE)).toBeFocused();
+  await page.evaluate(() => (Reflect.get(window, 'heldExtensions') as (() => void)[])[0]!());
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['알집으로 압축', '알집으로 풀기']);
+  await expect(itemNamed(page, '알집으로 압축')).toBeFocused();
+  expect([await fileMenu(page).boundingBox(), await labels(page)]).toEqual([before, items]);
+  await page.keyboard.press('ArrowLeft');
+  await expect(menuNamed(page, MORE)).toHaveCount(0);
+  await expect(itemNamed(page, MORE)).toBeFocused();
+});
+
+test('the submenu draws a line between two programs', async ({ page }) => {
+  await installExtension(page, { 'entry-0': [command('알집으로 압축', 1), command('알집으로 풀기', 2)] });
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+    const previous = bridge.invoke;
+    bridge.invoke = async (command, args) => command !== 'list_extension_items' ? previous(command, args)
+      : [{ program: 'ext:alpdf', class: '{4EB37360-49E8-11D3-95B5-004033382981}', items: [{ label: '알PDF로 편집', command: 1, disabled: false, children: [] }] }, ...await previous(command, args) as unknown[]];
+  });
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await openMorePrograms(page);
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['알PDF로 편집', '알집으로 압축', '알집으로 풀기']);
+  expect(await menuNamed(page, MORE).locator(':scope > *').evaluateAll(parts => parts.map(part => part.getAttribute('role')))).toEqual(['menuitem', 'separator', 'menuitem', 'menuitem']);
+});
+
+test('Escape closes a submenu that still waits', async ({ page }) => {
+  await installExtension(page, { 'entry-0': [command('알집으로 압축', 1)] });
+  await page.evaluate(() => Reflect.set(window, 'holdExtensions', true));
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await itemNamed(page, MORE).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(menuNamed(page, MORE)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menuNamed(page, MORE)).toHaveCount(0);
+  await expect(itemNamed(page, MORE)).toBeFocused();
+});
+
+test('a program without items for the selection, or that fails, says so in the submenu', async ({ page }) => {
+  await installExtension(page, { 'entry-1': [command('알집으로 압축', 1)] });
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await openMorePrograms(page);
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['표시할 항목이 없습니다']);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await page.evaluate(() => (Reflect.get(window, 'extensionFaults') as string[]).push('io_error'));
+  await list(page).getByRole('option').nth(1).click({ button: 'right' });
+  await openMorePrograms(page);
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['항목을 불러오지 못했습니다']);
+});
+
+test('a link has nothing in the submenu, which keeps the keyboard', async ({ page }) => {
+  await installExtension(page, { 'entry-0': [command('알집으로 압축', 1)] });
+  await page.evaluate(() => (Reflect.get(window, 'extensionFaults') as string[]).push('invalid_path'));
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await openMorePrograms(page);
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['표시할 항목이 없습니다']);
+  await expect(menuNamed(page, MORE)).toBeFocused();
+});
+
+test('the commands for one file type are in the submenu and asked for once per type', async ({ page }) => {
+  await installExtension(page, {}, false);
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+    const previous = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command === 'run_static_verb' || command === 'list_static_verbs') (Reflect.get(window, 'verbCalls') as unknown[]).push({ command, args: structuredClone(args) });
+      if (command === 'run_static_verb') return null;
+      return command === 'list_static_verbs' ? [{ id: 'file|convert', label: '변환', program: 'verb-type' }, { id: 'file|scan', label: '검사', program: 'verb:scan' }] : previous(command, args);
+    };
+  });
+  await openMore(page, 'settings');
+  const dialog = page.getByRole('dialog', { name: '설정', exact: true });
+  await dialog.getByRole('checkbox', { name: '파일 형식별 명령, 파일·폴더', exact: true }).check();
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await openMorePrograms(page);
+  // The command every file has belongs to a program of its own, which is off.
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['변환']);
+  await page.waitForTimeout(450);
+  await itemNamed(page, '변환').click();
+  await expect.poll(() => verbCalls(page, 'run_static_verb')).toEqual([{ identity: expect.objectContaining({ pane: 0 }), entryId: 'entry-0', verbId: 'file|convert' }]);
+  await list(page).getByRole('option').nth(1).click({ button: 'right' });
+  await openMorePrograms(page);
+  await expect(itemNamed(page, '변환')).toBeVisible();
+  expect(await verbCalls(page, 'list_static_verbs')).toHaveLength(1);
+  // There is no such submenu where nothing in it is turned on.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await openEmptySpace(page);
+  await expect(itemNamed(page, MORE)).toHaveCount(0);
+});
 
 test("an extension's submenu opens inside the app menu", async ({ page }) => {
   await installExtension(page, { 'entry-0': [command('알집으로 압축', 1), submenu('다른 형식', [command('7z로 압축', 2), submenu('더 보기', [command('tar로 압축', 3)])])] });
   await list(page).getByRole('option').first().click({ button: 'right' });
   const formats = itemNamed(page, '다른 형식');
+  await openMorePrograms(page);
   await expect(formats).toHaveAttribute('aria-haspopup', 'menu');
   await expect(formats).toHaveAttribute('aria-expanded', 'false');
   await page.waitForTimeout(450);
@@ -519,17 +617,19 @@ test("an extension's submenu opens inside the app menu", async ({ page }) => {
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test("a submenu opens to the left at the window's right edge", async ({ page }) => {
+test("submenus open to the left at the window's right edge, one after the other", async ({ page }) => {
   await installExtension(page, { [SPACE]: [submenu('다른 형식', [command('7z로 압축', 2)])] });
   const size = page.viewportSize()!;
   await rightClickSpace(page, size.width - 10, 300);
   const formats = itemNamed(page, '다른 형식');
+  await openMorePrograms(page);
   await formats.waitFor();
   await page.waitForTimeout(450);
   await formats.click();
   await expect(itemNamed(page, '7z로 압축')).toBeFocused();
-  const [parent, child] = [await formats.boundingBox(), await menuNamed(page, '다른 형식').boundingBox()];
-  expect(child!.x + child!.width).toBeLessThanOrEqual(parent!.x + 1);
+  const boxes = [await itemNamed(page, MORE).boundingBox(), await menuNamed(page, MORE).boundingBox(), await formats.boundingBox(), await menuNamed(page, '다른 형식').boundingBox()];
+  expect(boxes[1]!.x + boxes[1]!.width).toBeLessThanOrEqual(boxes[0]!.x + 1);
+  expect(boxes[3]!.x + boxes[3]!.width).toBeLessThanOrEqual(boxes[2]!.x + 1);
   await itemNamed(page, '7z로 압축').click();
   await expect.poll(() => verbCalls(page, 'run_extension_item')).toEqual([{ identity: expect.objectContaining({ pane: 0 }), entryIds: [], ...ZIP, command: 2, label: '7z로 압축' }]);
 });
@@ -540,6 +640,7 @@ test('two selected files show the extension items', async ({ page }) => {
   await rows.nth(1).click();
   await rows.first().click({ modifiers: ['Control'] });
   await rows.first().click({ button: 'right' });
+  await openMorePrograms(page);
   await itemNamed(page, '두 파일 비교').waitFor();
   expect(await verbCalls(page, 'list_extension_items')).toEqual([{ identity: expect.objectContaining({ pane: 0 }), entryIds: ['entry-1', 'entry-0'], programs: [ZIP.program] }]);
   await page.waitForTimeout(450);
@@ -567,15 +668,18 @@ test('items of a closed menu do not join the next one', async ({ page }) => {
   await page.keyboard.press('Escape');
   await rows.nth(1).click({ button: 'right' });
   await expect.poll(() => verbCalls(page, 'list_extension_items')).toHaveLength(2);
+  await openMorePrograms(page);
   await page.evaluate(() => (Reflect.get(window, 'heldExtensions') as (() => void)[])[0]!());
   await page.waitForTimeout(300);
   await expect(itemNamed(page, '첫 파일 압축')).toHaveCount(0);
   await page.evaluate(() => (Reflect.get(window, 'heldExtensions') as (() => void)[])[1]!());
   await expect(itemNamed(page, '둘째 파일 압축')).toBeVisible();
   await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
   // The next menu starts without the items of the one before.
   await rows.first().click({ button: 'right' });
   await expect.poll(() => verbCalls(page, 'list_extension_items')).toHaveLength(3);
+  await openMorePrograms(page);
   await expect(itemNamed(page, '둘째 파일 압축')).toHaveCount(0);
 });
 
@@ -583,6 +687,7 @@ test('extension items are asked for again while the pane is busy', async ({ page
   await installExtension(page, { 'entry-0': [command('알집으로 압축', 1)] });
   await page.evaluate(() => (Reflect.get(window, 'extensionFaults') as string[]).push('busy'));
   await list(page).getByRole('option').first().click({ button: 'right' });
+  await openMorePrograms(page);
   await expect(itemNamed(page, '알집으로 압축')).toBeVisible();
   expect(await verbCalls(page, 'list_extension_items')).toHaveLength(2);
 });
@@ -602,6 +707,7 @@ test('a program removed since the list was read is looked up again for the next 
 test('an extension item that changed meanwhile runs nothing and says so', async ({ page }) => {
   await installExtension(page, { 'entry-0': [command('알집으로 압축', 1)] });
   await list(page).getByRole('option').first().click({ button: 'right' });
+  await openMorePrograms(page);
   await itemNamed(page, '알집으로 압축').waitFor();
   await page.waitForTimeout(450);
   await page.evaluate(() => (Reflect.get(window, 'extensionFaults') as string[]).push('invalid_request'));

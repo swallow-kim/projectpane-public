@@ -169,8 +169,43 @@ pub fn registered(scope: VerbScope<'_>) -> Vec<StaticVerb> {
     list(HKEY_CLASSES_ROOT, scope, programs::vscode().is_some())
 }
 
+/// Where Windows is told to look a verb up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lookup {
+    /// Where the item's own type comes first.
+    Item,
+    /// Among the verbs of every file only.
+    EveryFile,
+}
+
+/// Where to look up the verb `verb_id` that a menu offered for an item of
+/// `scope`, or none if it is not registered. The menu takes the verbs of every
+/// file from one list for all types, so a file's type can have a verb of its own
+/// with the same name; the one whose label was shown is run.
+fn lookup(root: HKEY, scope: VerbScope<'_>, verb_id: &str, vscode: bool) -> Option<Lookup> {
+    let find = |scope| {
+        list(root, scope, vscode)
+            .into_iter()
+            .find(|verb| verb.id == verb_id)
+    };
+    let own = find(scope);
+    let shared = match scope {
+        VerbScope::File { extension } if !extension.is_empty() => {
+            find(VerbScope::File { extension: "" })
+        }
+        _ => None,
+    };
+    match (own, shared) {
+        (own, Some(shared)) if own.as_ref().is_none_or(|own| own.label != shared.label) => {
+            Some(Lookup::EveryFile)
+        }
+        (own, _) => own.map(|_| Lookup::Item),
+    }
+}
+
 /// Runs the registered verb `verb_id` on the item at `path`. Only a verb that
-/// `registered` lists for the same scope runs; any other id is refused.
+/// `registered` lists for the same scope, or for every file, runs; any other id
+/// is refused.
 pub fn run(
     path: &str,
     scope: VerbScope<'_>,
@@ -182,9 +217,8 @@ pub fn run(
     if scope_name != scope.name() || name.is_empty() {
         return Err(refused());
     }
-    if !registered(scope).iter().any(|verb| verb.id == verb_id) {
-        return Err(refused());
-    }
+    let vscode = programs::vscode().is_some();
+    let place = lookup(HKEY_CLASSES_ROOT, scope, verb_id, vscode).ok_or_else(refused)?;
     let path = AbsolutePath::new(path.to_owned())?;
     let _apartment = StaApartment::initialize()?;
     let file = wide(path.as_path().as_os_str());
@@ -203,7 +237,13 @@ pub fn run(
             path.as_path()
                 .parent()
                 .map(|parent| wide(parent.as_os_str())),
-            None,
+            match place {
+                Lookup::Item => None,
+                Lookup::EveryFile => Some(
+                    Key::open(HKEY_CLASSES_ROOT, "*")
+                        .ok_or_else(|| Fault::new(FaultCode::NoAssociation))?,
+                ),
+            },
         ),
     };
     shell_execute(
@@ -643,6 +683,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_command_for_every_file_runs_for_a_type_that_hides_or_replaces_its_name() {
+        let root = TestRoot::new();
+        for name in ["CODE", "hidden", "same", "relabeled"] {
+            root.verb(ANY_FILE_SHELL, name, Some("x.exe"), &[]);
+        }
+        root.verb(PROG_ID_SHELL, "code", Some("y.exe"), &[]);
+        root.verb(PROG_ID_SHELL, "hidden", Some("y.exe"), &[("Extended", "")]);
+        root.verb(PROG_ID_SHELL, "same", Some("y.exe"), &[]);
+        root.verb(PROG_ID_SHELL, "relabeled", Some("y.exe"), &[("", "Other")]);
+        root.verb(PROG_ID_SHELL, "typed", Some("y.exe"), &[]);
+        let found = |id| lookup(root.key, TXT, id, false);
+        assert_eq!(found("file|CODE"), Some(Lookup::EveryFile));
+        assert_eq!(found("file|hidden"), Some(Lookup::EveryFile));
+        assert_eq!(found("file|relabeled"), Some(Lookup::EveryFile));
+        // The same name and label: Windows runs what it finds first, as always.
+        assert_eq!(found("file|same"), Some(Lookup::Item));
+        assert_eq!(found("file|typed"), Some(Lookup::Item));
+        assert_eq!(found("file|missing"), None);
+        assert_eq!(
+            lookup(root.key, VerbScope::Folder, "file|CODE", false),
+            None
+        );
+    }
+
+    #[test]
     fn a_label_loses_its_access_key() {
         for (text, label) in [
             ("&Open", "Open"),
@@ -931,6 +996,58 @@ pub(super) mod tests {
         fn drop(&mut self) {
             delete_tree(&self.0);
         }
+    }
+
+    #[test]
+    #[ignore = "registers file verbs for the current user and runs one through the Windows shell"]
+    fn a_command_for_every_file_runs_although_the_type_hides_its_name() {
+        let name = unique("pp-test");
+        let any = RegisteredVerb(format!(r"Software\Classes\*\shell\{name}"));
+        let typed = RegisteredVerb(format!(
+            r"Software\Classes\SystemFileAssociations\.{name}\shell\{name}"
+        ));
+        let command = |verb: &RegisteredVerb, says: &str| {
+            let key = create(HKEY_CURRENT_USER, &format!(r"{}\command", verb.0));
+            set(key, "", &format!(r#"cmd /c echo {says}> "%1.ran""#));
+            close(key);
+        };
+        command(&any, "every file");
+        command(&typed, "one type");
+        let hidden = create(HKEY_CURRENT_USER, &typed.0);
+        set(hidden, "Extended", "");
+        close(hidden);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(format!("a b.{name}"));
+        std::fs::write(&path, "x").unwrap();
+        // See `background_verb_runs_in_the_folder` for the other thread.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (target, id, extension) = (
+            path.to_str().unwrap().to_owned(),
+            format!("file|{name}"),
+            name.clone(),
+        );
+        std::thread::spawn(move || {
+            let scope = VerbScope::File {
+                extension: &extension,
+            };
+            let _ = sender.send(run(&target, scope, &id, None));
+        });
+        let result = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "ShellExecuteExW did not return; Windows is showing an error box");
+        let marker = folder.path().join(format!("a b.{name}.ran"));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut written = None;
+        while written.is_none() && Instant::now() < deadline {
+            written = std::fs::read_to_string(&marker)
+                .ok()
+                .filter(|text| text.ends_with('\n'));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop((any, typed));
+        delete_tree(&format!(r"Software\Classes\SystemFileAssociations\.{name}"));
+        assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+        assert_eq!(written.as_deref().map(str::trim), Some("every file"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { toFaultCode } from '../../shared/fault';
-import { ROW_HEIGHT } from './fixed-list';
+import { revealRow, ROW_HEIGHT } from './fixed-list';
 import type { ListingController } from './listing';
 import type { ListPosition, PositionUpdate } from './navigation';
 import { syntheticRow } from './synthetic';
@@ -24,6 +24,8 @@ type PositionOptions = {
   readonly sync?: () => void;
   // Holds this list's scroll handle while it is mounted, so the pane can store a waiting scroll before it leaves.
   readonly handle?: RefObject<ScrollHandle | null>;
+  // An entry to scroll into view once, when the next listing finds it as the focused one.
+  readonly reveal?: RefObject<string | null>;
 };
 // A scroll offset, the entry at its top row, and the pane's position callback
 // and listing snapshot (request and revision) when it was read.
@@ -124,12 +126,18 @@ export function useListPosition(options: PositionOptions) {
         // A refresh can remove the anchor. Keep its prior offset and let the
         // browser clamp to the shorter list instead of jumping back to row zero.
         if (element) element.scrollTop = Math.max(0, scroll ?? position.scrollIndex) * ROW_HEIGHT + position.scrollTop % ROW_HEIGHT;
+        const { reveal } = latest.current;
+        const shown = reveal?.current != null && reveal.current === position.focusedId;
+        if (reveal && shown) {
+          reveal.current = null;
+          if (element && focus !== null) element.scrollTop = revealRow(focus, element.scrollTop, element.clientHeight);
+        }
         const top = element?.scrollTop ?? 0;
         const scrollIndex = Math.floor(top / ROW_HEIGHT);
         const selected = new Set(position.selected);
         if (focus === null && position.focusedId) selected.delete(position.focusedId);
         latest.current.onPosition(current => ({ ...current, selected, focusedId: focus === null ? null : position.focusedId,
-          focusedIndex: focus ?? 0, scrollIndex, scrollId: scroll === null ? listing.cache.row(scrollIndex)?.id ?? null : position.scrollId,
+          focusedIndex: focus ?? 0, scrollIndex, scrollId: scroll === null || shown ? listing.cache.row(scrollIndex)?.id ?? null : position.scrollId,
           scrollTop: top }));
       } catch (error) {
         const code = toFaultCode(error);

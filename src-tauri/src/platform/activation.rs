@@ -10,6 +10,10 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
         use windows_sys::Win32::Foundation::ERROR_NO_ASSOCIATION;
         let file = wide(path.as_path().as_os_str());
         let directory = working_directory(path.as_path()).map(|parent| wide(parent.as_os_str()));
+        if verb == LaunchVerb::OpenWith {
+            return show_open_with(&file, directory.as_deref(), owner)
+                .map_err(|error| Fault::new(launch_fault(error)));
+        }
         let shell_verb = verb
             .shell_verb()
             .map(|name| wide(std::ffi::OsStr::new(name)));
@@ -24,16 +28,8 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
             Ok(()) => Ok(()),
             // A file with no program offers the "Open with" dialog instead.
             Err(ERROR_NO_ASSOCIATION) if verb == LaunchVerb::Default => {
-                let open_with = wide(std::ffi::OsStr::new("openas"));
-                shell_execute(
-                    Some(&open_with),
-                    &file,
-                    None,
-                    directory.as_deref(),
-                    None,
-                    owner,
-                )
-                .map_err(|error| Fault::new(open_with_fault(error)))
+                show_open_with(&file, directory.as_deref(), owner)
+                    .map_err(|error| Fault::new(open_with_fault(error)))
             }
             Err(error) => Err(Fault::new(launch_fault(error))),
         }
@@ -43,6 +39,34 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
         let _ = (path, verb, owner);
         Err(Fault::new(FaultCode::InvalidState))
     }
+}
+
+/// Shows Windows' "Open with" dialog for `file` and returns without waiting for
+/// it to close. Windows registers the dialog's verb only for files no program
+/// is registered for (`HKEY_CLASSES_ROOT\Unknown`), so for any other file the
+/// verb by itself fails with `ERROR_NO_ASSOCIATION`; that class is named here.
+#[cfg(windows)]
+fn show_open_with(
+    file: &[u16],
+    directory: Option<&[u16]>,
+    owner: Option<isize>,
+) -> Result<(), u32> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_NO_ASSOCIATION, System::Registry::HKEY_CLASSES_ROOT,
+    };
+    let unknown = super::explorer::static_verbs::Key::open(HKEY_CLASSES_ROOT, "Unknown")
+        .ok_or(ERROR_NO_ASSOCIATION)?;
+    let verb = LaunchVerb::OpenWith
+        .shell_verb()
+        .map(|name| wide(std::ffi::OsStr::new(name)));
+    shell_execute(
+        verb.as_deref(),
+        file,
+        None,
+        directory,
+        Some(unknown.handle()),
+        owner,
+    )
 }
 
 /// A NUL-terminated UTF-16 copy of `value`.
@@ -233,4 +257,52 @@ fn cancelling_open_with_is_not_a_missing_association() {
     assert_eq!(open_with_fault(1260), FaultCode::NoAssociation);
     // An asked-for "Open with" or "Run as administrator" reports its own failure.
     assert_eq!(launch_fault(1223), FaultCode::LaunchCancelled);
+}
+
+/// The processes of Windows' "Open with" dialog that are running now.
+#[cfg(all(test, windows))]
+fn open_with_dialogs() -> std::collections::BTreeSet<String> {
+    let listed = std::process::Command::new("tasklist")
+        .args(["/fi", "imagename eq OpenWith.exe", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("\"OpenWith.exe\",\""))
+        .filter_map(|rest| rest.split('"').next().map(str::to_owned))
+        .collect()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "shows the Open with dialog of Windows and closes it again"]
+fn open_with_shows_the_dialog_with_and_without_a_program() {
+    let root = tempfile::tempdir().unwrap();
+    // Windows has a program for .txt, and nothing registers the second one.
+    for name in ["가 나.txt", "가 나.pp-no-program"] {
+        let file = root.path().join(name);
+        std::fs::write(&file, "x").unwrap();
+        let before = open_with_dialogs();
+        // A failed call shows Windows' own message and waits for its button.
+        let (done, answer) = std::sync::mpsc::channel();
+        let path = file.to_str().unwrap().to_owned();
+        std::thread::spawn(move || done.send(open_file(&path, LaunchVerb::OpenWith, None)));
+        let result = answer.recv_timeout(std::time::Duration::from_secs(10));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut shown = Vec::new();
+        while matches!(result, Ok(Ok(())))
+            && shown.is_empty()
+            && std::time::Instant::now() < deadline
+        {
+            shown = open_with_dialogs().difference(&before).cloned().collect();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        for process in &shown {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/f", "/pid", process])
+                .output();
+        }
+        assert!(matches!(result, Ok(Ok(()))), "{name}: {result:?}");
+        assert!(!shown.is_empty(), "{name}: no dialog");
+    }
 }

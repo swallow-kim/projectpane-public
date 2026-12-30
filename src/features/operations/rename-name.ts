@@ -1,3 +1,4 @@
+import type { Language } from '../../shared/i18n';
 import { normalizeRelativePath } from '../../shared/projects-path';
 
 // Preserve common compound archive extensions as one editable suffix. Unknown
@@ -12,6 +13,29 @@ export function splitRenameName(name: string, folder = false) {
 
 export function joinRenameName(stem: string, extension: string, folder = false) {
   return !folder && extension ? `${stem}.${extension}` : stem;
+}
+
+/** Whether a file gets another extension with its new name; letter case does not count. */
+export function changesExtension(from: string, to: string, folder: boolean): boolean {
+  return !folder && splitRenameName(to).extension.toLowerCase() !== splitRenameName(from).extension.toLowerCase();
+}
+/** The start of `text` that fits in `limit` UTF-16 units, cut between characters. */
+function cut(text: string, limit: number): string {
+  let end = 0;
+  for (const char of text) { if (end + char.length > limit) break; end += char.length; }
+  return text.slice(0, end);
+}
+/**
+ * The `number`th name, from 1, for a copy of `name`, as Explorer names one: `report - Copy.txt`, then
+ * `report - Copy (2).txt`. The service names copies the same way (src-tauri/src/services/copy_jobs/names.rs).
+ */
+export function copyName(name: string, folder: boolean, language: Language, number: number): string {
+  const suffix = ` - ${language === 'ko' ? '복사본' : 'Copy'}${number > 1 ? ` (${number})` : ''}`;
+  const room = 255 - suffix.length;
+  let { stem, extension } = splitRenameName(name, folder);
+  // An extension with no room beside the suffix is cut like the rest of the name.
+  if (extension.length + 1 >= room) { stem = name; extension = ''; }
+  return joinRenameName(cut(stem, room - (extension ? extension.length + 1 : 0)) + suffix, extension);
 }
 
 export function validRenameName(name: string): boolean {

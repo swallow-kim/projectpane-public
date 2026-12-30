@@ -15,6 +15,7 @@ export function PreferencesDialog({ close, version }: { readonly close: () => vo
   const theme = usePreference('theme');
   const contextMenu = usePreference('contextMenu');
   const typing = usePreference('typing');
+  const rename = usePreference('rename');
   const shellMenuPrebuild = usePreference('shellMenuPrebuild');
   const incrementalWatch = usePreference('incrementalWatch');
   const diagnostics = usePreference('diagnostics');
@@ -57,6 +58,12 @@ export function PreferencesDialog({ close, version }: { readonly close: () => vo
       <label><input type="radio" name={`${id}-typing`} checked={typing === 'filter'} onChange={() => save('typing', 'filter')} />{t("필터 시작", "Start a filter")}</label>
       <label><input type="radio" name={`${id}-typing`} checked={typing === 'jump'} onChange={() => save('typing', 'jump')} />{t("해당 항목으로 이동", "Go to the matching item")}</label>
       <p>{t("이동을 고르면 1초 안에 친 글자로 이름이 시작하는 항목으로 이동하고, 같은 글자를 거듭 치면 다음 항목으로 넘어갑니다.", "When set to go to the matching item, the list moves to the first name that starts with the characters typed within a second; typing the same letter again moves to the next one.")}</p>
+    </fieldset>
+    <fieldset className="preferences-group">
+      <legend>{t("이름 변경", "Rename")}</legend>
+      <label><input type="radio" name={`${id}-rename`} checked={rename === 'list'} onChange={() => save('rename', 'list')} />{t("목록에서 바로", "In the list")}</label>
+      <label><input type="radio" name={`${id}-rename`} checked={rename === 'dialog'} onChange={() => save('rename', 'dialog')} />{t("창에서", "In a dialog")}</label>
+      <p>{t("목록에서는 Enter를 누르거나 다른 곳을 클릭하면 적용되고 Esc를 누르면 취소됩니다. 확장자를 바꾸면 확인 창이 열립니다.", "In the list, Enter or a click elsewhere applies the name and Esc cancels. A changed extension opens a confirmation.")}</p>
     </fieldset>
     <label className="preferences-check"><input type="checkbox" checked={shellMenuPrebuild} onChange={event => save('shellMenuPrebuild', event.target.checked)} />{t('앱 메뉴를 열 때 Windows 메뉴를 미리 준비(우클릭마다 Windows 확장이 실행됩니다)', 'Prepare the Windows menu when the app menu opens (Windows extensions run on every right-click)')}</label>
     <label className="preferences-check"><input type="checkbox" checked={incrementalWatch} onChange={event => save('incrementalWatch', event.target.checked)} />{t('폴더 변경을 바뀐 항목만 반영 (실험 기능, 로컬 드라이브만)', 'Apply folder changes item by item (experimental, local drives only)')}</label>

@@ -74,6 +74,8 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
     type Hook = { insertAt?: number; name?: string; removeAt?: number; fullReason?: string };
     const rows = Array.from({ length: entryCount }, (_, index) => ({ id: `entry-${index}`, name: index === 0 ? '한글.txt' : `파일-${index}.txt`, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 }));
     let revision = 0;
+    // What a test changed in the folder: listed from the next read of it on.
+    Reflect.set(window, 'p3ChangeRows', (at: number, removed: number, added: typeof rows) => { rows.splice(at, removed, ...added); revision++; });
     const tracked = new Set<string>();
     let pendingChange: Change | null = null;
     const changeOf = (hook: Hook): Change | null => hook.removeAt !== undefined ? { removeAt: hook.removeAt } : hook.insertAt !== undefined ? { insertAt: hook.insertAt, name: hook.name ?? 'inserted' } : null;

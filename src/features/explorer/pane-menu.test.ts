@@ -71,33 +71,69 @@ describe('pane menu', () => {
     expect(labels(buildPaneMenu(context()))).not.toContain('VS Code로 열기');
   });
 
-  it('a registered command shows only while its program is turned on', () => {
-    const staticVerbs = [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }];
-    const shown = (programs?: ReadonlySet<string>) => labels(buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs, programs }))).includes('Open Git Bash here');
-    expect([shown(), shown(new Set(['vscode'])), shown(new Set(['verb:git_shell']))]).toEqual([false, false, true]);
+  it('a registered command shows only for its kind of item and while its program is turned on', () => {
+    const command = (scope: string, name: string) => ({ id: `${scope}|${name}`, label: `${name} ${scope}`, program: `verb:${name}` });
+    const commands = [command('file', 'scan'), command('folder', 'git'), command('background', 'git')];
+    const programs = new Set(['verb:git', 'verb:scan']);
+    const shown = (overrides: Partial<PaneMenuContext>) => labels(buildPaneMenu(context({ commands, programs, ...overrides })).filter(action => action.group === 'commands'));
+    expect(shown({ selected: 0, focused: undefined })).toEqual(['git background']);
+    expect(shown({ focused: { name: 'dir', kind: 'folder', selected: true } })).toEqual(['git folder']);
+    expect(shown({})).toEqual(['scan file']);
+    expect(shown({ selected: 2 })).toEqual([]);
+    expect(shown({ programs: new Set(['verb:git']) })).toEqual([]);
+    expect(shown({ programs: undefined })).toEqual([]);
   });
 
-  it('extension items follow the registered commands and keep their submenus', () => {
+  describe('more programs', () => {
+    const MORE = '프로그램 더 보기';
     const extension = { program: 'ext:alzip', class: '{4EB37360-49E8-11D3-95B5-004033382980}' };
     const leaf = (label: string, command: number, disabled = false) => ({ label, command, disabled, children: [] });
-    const extensionItems = [{ ...extension, items: [leaf('Zip', 1), { label: 'Compare Using', command: null, disabled: false, children: [leaf('Text', 2), leaf('Hex', 3, true)] }] }];
-    const staticVerbs = [{ id: 'file|scan', label: 'Scan', program: 'verb-type' }];
-    const programs = new Set(['ext:alzip', 'verb-type']);
-    const menu = context({ staticVerbs, extensionItems, programs });
-    const actions = buildPaneMenu(menu);
-    expect(labels(actions.filter(action => action.group === 'commands'))).toEqual(['Scan', 'Zip', 'Compare Using']);
-    const submenu = item(actions, 'Compare Using');
-    expect(submenu?.children?.map(child => [child.label, child.disabled])).toEqual([['Text', false], ['Hex', true]]);
-    expect(findMenuAction(actions, `ext/${extension.class}/2`)?.label).toBe('Text');
-    expect(findMenuAction(actions, 'ext/none/2')).toBeUndefined();
-    findMenuAction(actions, `ext/${extension.class}/2`)?.run();
-    expect(vi.mocked(menu.run.extensionItem).mock.calls).toEqual([[{ ...extension, command: 2, label: 'Text' }]]);
-    // The empty space shows them too, a program that is turned off does not.
-    expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined, extensionItems, programs })))).toContain('Zip');
-    expect(labels(buildPaneMenu(context({ extensionItems, programs: new Set() })))).not.toContain('Zip');
-    // Like the Windows menu, they wait for a running file operation.
-    const busy = buildPaneMenu(context({ extensionItems, programs, transfer: { available: true, busy: true } }));
-    expect([item(busy, 'Zip')?.disabled, item(busy, 'Compare Using')?.children?.[0]?.disabled]).toEqual([true, true]);
+    const items = [{ ...extension, items: [leaf('Zip', 1), { label: 'Compare Using', command: null, disabled: false, children: [leaf('Text', 2), leaf('Hex', 3, true)] }] }];
+    const verbs = [{ id: 'file|convert', label: 'Convert', program: 'verb-type' }];
+    const children = (overrides: Partial<PaneMenuContext>) => item(buildPaneMenu(context(overrides)), MORE)?.children;
+
+    it('is one item after the registered commands, whatever the programs have answered', () => {
+      const commands = [{ id: 'file|scan', label: 'Scan', program: 'verb:scan' }];
+      const programs = new Set(['verb:scan']);
+      for (const more of ['waiting', 'failed', { verbs: [], items: [] }, { verbs, items }] as const) {
+        expect(labels(buildPaneMenu(context({ commands, programs, more })).filter(action => action.group === 'commands'))).toEqual(['Scan', MORE]);
+        expect(labels(buildPaneMenu(context({ selected: 0, focused: undefined, more })))).toContain(MORE);
+      }
+      expect(labels(buildPaneMenu(context()))).not.toContain(MORE);
+    });
+    it('says that it waits, failed or has nothing', () => {
+      const note = (more: PaneMenuContext['more']) => children({ more })?.map(child => [child.label, child.disabled]);
+      expect(note('waiting')).toEqual([['불러오는 중…', true]]);
+      expect(note('failed')).toEqual([['항목을 불러오지 못했습니다', true]]);
+      expect(note({ verbs: [], items: [] })).toEqual([['표시할 항목이 없습니다', true]]);
+    });
+    it('lists the commands for the file type and the items of extensions with their submenus', () => {
+      const menu = context({ more: { verbs, items } });
+      const actions = buildPaneMenu(menu);
+      const found = item(actions, MORE)?.children ?? [];
+      expect(labels(found)).toEqual(['Convert', 'Zip', 'Compare Using']);
+      expect(item(found, 'Compare Using')?.children?.map(child => [child.label, child.disabled])).toEqual([['Text', false], ['Hex', true]]);
+      expect(findMenuAction(actions, `ext/${extension.class}/2`)?.label).toBe('Text');
+      expect(findMenuAction(actions, 'ext/none/2')).toBeUndefined();
+      findMenuAction(actions, `ext/${extension.class}/2`)?.run();
+      expect(vi.mocked(menu.run.extensionItem).mock.calls).toEqual([[{ ...extension, command: 2, label: 'Text' }]]);
+      item(found, 'Convert')?.run();
+      expect(menu.run.staticVerb).toHaveBeenCalledWith('file|convert');
+    });
+    it('starts each program with a separator, but not each extension of one program', () => {
+      const from = (program: string, digit: number, label: string) => ({ program, class: `{4EB37360-49E8-11D3-95B5-00403338298${digit}}`, items: [leaf(label, 1), leaf(`${label} 2`, 2)] });
+      const found = children({ more: { verbs, items: [from('ext:acrobat', 1, 'Edit'), from('ext:acrobat', 2, 'Share'), from('ext:alzip', 3, 'Zip')] } }) ?? [];
+      expect(found.filter(child => child.separated).map(child => child.label)).toEqual(['Edit', 'Zip']);
+      expect(children({ more: { verbs: [], items: [from('ext:alzip', 3, 'Zip')] } })?.some(child => child.separated)).toBe(false);
+    });
+    it('is disabled while the menu cannot act on the files', () => {
+      expect(item(buildPaneMenu(context({ more: 'waiting', steady: false })), MORE)?.disabled).toBe(true);
+      expect(item(buildPaneMenu(context({ more: 'waiting' })), MORE)?.disabled).toBe(false);
+    });
+    it('its items wait for a running file operation, like the Windows menu', () => {
+      const busy = children({ more: { verbs: [], items }, transfer: { available: true, busy: true } }) ?? [];
+      expect([item(busy, 'Zip')?.disabled, item(busy, 'Compare Using')?.children?.[0]?.disabled]).toEqual([true, true]);
+    });
   });
 
   it('shortcuts keep their actions', () => {
@@ -137,7 +173,7 @@ describe('pane menu', () => {
   });
 
   it('registered commands are listed in the menu itself, in a group of their own', () => {
-    const menu = context({ staticVerbs: [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }, { id: 'file|scan', label: 'Scan', program: 'verb:scan' }], programs: new Set(['verb:code', 'verb:scan']) });
+    const menu = context({ commands: [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }, { id: 'file|scan', label: 'Scan', program: 'verb:scan' }], programs: new Set(['verb:code', 'verb:scan']) });
     const actions = buildPaneMenu(menu);
     expect(actions.filter(action => action.group === 'commands').map(action => action.label)).toEqual(['Code로 열기', 'Scan']);
     const groups = actions.map(action => action.group);
@@ -146,11 +182,11 @@ describe('pane menu', () => {
     expect(code?.description).toContain('Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.');
     code?.run();
     expect(menu.run.staticVerb).toHaveBeenCalledWith('file|code');
-    expect(buildPaneMenu(context({ staticVerbs: [] })).some(action => action.group === 'commands')).toBe(false);
+    expect(buildPaneMenu(context({ commands: [] })).some(action => action.group === 'commands')).toBe(false);
   });
 
   it('the empty-space menu lists the folder background commands between the folder items and paste', () => {
-    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, staticVerbs: [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }], programs: new Set(['powershell7', 'verb:git_shell']) }));
+    const actions = buildPaneMenu(context({ selected: 0, focused: undefined, commands: [{ id: 'background|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }], programs: new Set(['powershell7', 'verb:git_shell']) }));
     expect(labels(actions)).toEqual(['탐색기에서 해당 폴더 열기', 'PowerShell 7 열기', 'Windows 메뉴 보기', 'Open Git Bash here', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
     expect(actions.map(action => action.group)).toEqual(['open', 'open', 'open', 'commands', 'clipboard', 'create', 'create', 'info']);
   });
@@ -174,7 +210,7 @@ describe('pane menu', () => {
   });
 
   it('every action has a unique id', () => {
-    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, staticVerbs: [{ id: 'file|code', label: 'Code', program: 'verb:code' }, { id: 'file|copy', label: 'Copy', program: 'verb:copy' }], programs: new Set(['vscode', 'visual_studio', 'verb:code', 'verb:copy']) }));
+    const actions = buildPaneMenu(context({ focused: { name: 'a.zip', kind: 'file', selected: true }, commands: [{ id: 'file|code', label: 'Code', program: 'verb:code' }, { id: 'file|copy', label: 'Copy', program: 'verb:copy' }], programs: new Set(['vscode', 'visual_studio', 'verb:code', 'verb:copy']) }));
     const ids = actions.map(action => action.id);
     expect(new Set(ids).size).toBe(ids.length);
   });

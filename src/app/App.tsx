@@ -2,7 +2,7 @@ import { locale, t, useLanguage } from '../shared/i18n';
 import { CopyJobTray, type JobsState } from '../features/operations/CopyJobTray';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Splitter, type LayoutCount } from './Splitter';
-import { ExplorerPane, type PaneHandle } from '../features/explorer/ExplorerPane';
+import { ExplorerPane, type PaneHandle, type SelectionMark } from '../features/explorer/ExplorerPane';
 import { paneShortcut, targetPane } from '../features/explorer/shortcuts';
 import { ImeShortcutGuard } from '../features/explorer/ime-shortcut-guard';
 import { desktop } from '../shared/ipc';
@@ -19,7 +19,7 @@ import { OperationCloseDialog } from '../features/operations/OperationCloseDialo
 import { FileActionDialog } from '../features/operations/FileActionDialog';
 import { DeleteDialog } from '../features/operations/DeleteDialog';
 import { OperationTray } from '../features/operations/OperationTray';
-import { useOperationState } from '../features/operations/use-operation-state';
+import { useOperationState, type EndedOperation } from '../features/operations/use-operation-state';
 import type { FileActionDraft } from '../shared/operations';
 import { useFileTransfer } from '../features/operations/use-file-transfer';
 import { clearDropFeedback, showDropFeedback } from '../features/operations/drop-feedback';
@@ -48,9 +48,12 @@ import { StatusBar, type StatusNotice } from './StatusBar';
 import { applyAccent } from '../shared/theme';
 import { ChevronDownIcon, MoreIcon, SearchIcon, UpdateIcon } from '../shared/icons';
 import type { FileMenuAction } from '../features/explorer/FileContextMenu';
+import { knownMenuPrograms } from '../features/explorer/menu-programs';
 import { version as packageVersion } from '../../package.json';
-import { warmShellMenu } from '../features/operations/operation-client';
-import { ownChanges } from '../features/operations/own-changes';
+import { renameNow, warmShellMenu } from '../features/operations/operation-client';
+import { folderKey, ownChanges } from '../features/operations/own-changes';
+import type { CopyJob, StartedCopy } from '../features/operations/copy-job-client';
+import { followCreatedEntries } from '../features/operations/created-entries';
 import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
 import { FolderTree } from '../features/tree/FolderTree';
@@ -160,14 +163,22 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     if (scope === 'all') panes.current.forEach((_, index) => read(index));
     else unwatchedPanes(panes.current, !watchFailedRef.current).forEach(read);
   }, []);
-  const operationDone = useCallback(() => { watchBinding.current?.expedite(); refreshFiles('unwatched'); }, [refreshFiles]);
+  // The latest copy or rename whose new entries a pane shows: they are selected when it is done, but not
+  // while a dialog or a transfer uses the list as it is, because selecting them reads the folder again.
+  const [created] = useState(() => followCreatedEntries<{ readonly pane: number; readonly mark: SelectionMark; readonly names: readonly string[]; readonly renamed: boolean }>(
+    ({ pane, mark, names, renamed }) => panes.current[pane]?.selectCreated?.(mark, names, renamed),
+    () => fileActionOpen.current || refreshBusy.current));
+  const operationDone = useCallback((ended: readonly EndedOperation[]) => { created.ended(ended); watchBinding.current?.expedite(); refreshFiles('unwatched'); }, [created, refreshFiles]);
+  const copyJobsDone = useCallback((ended: readonly CopyJob[]) => operationDone(ended.map(job => ({ id: job.id, succeeded: job.status === 'succeeded' }))), [operationDone]);
   const paneWatchRead = useCallback((pane: number, result: Parameters<NonNullable<typeof watchBinding.current>['track']>[1]) => { watchBinding.current?.track(pane, result); }, []);
   const paneReloaded = useCallback((pane: number) => { watchBinding.current?.reloaded(pane); }, []);
   const changeFileAction = useCallback((draft: FileActionDraft | null) => {
     fileActionOpen.current = draft !== null;
     setFileAction(draft);
-    if (!draft && pendingRefresh.current) refreshFiles(pendingRefresh.current);
-  }, [refreshFiles]);
+    if (draft) return;
+    created.release();
+    if (pendingRefresh.current) refreshFiles(pendingRefresh.current);
+  }, [created, refreshFiles]);
   const operations = useOperationState(operationDone, startup.push?.operations === true);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
@@ -197,7 +208,27 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     const pane = list?.closest<HTMLElement>('[data-pane]');
     return pane ? panes.current[Number(pane.dataset.pane)]?.transferTarget?.() ?? null : null;
   }, []);
-  const transfer = useFileTransfer(projects.toolbar.selectedId, changeFileAction, transferTarget, operations.refresh);
+  const shownNow = (pane = Math.min(active.current ?? 0, layout - 1)) => ({ pane, mark: panes.current[pane]?.selectionMark?.() });
+  const copyStarted = (job: StartedCopy, destination: string, { pane, mark } = shownNow()) => {
+    if (job.copyNames.length && mark && folderKey(mark.path) === folderKey(destination)) created.expect(job.id, { pane, mark, names: job.copyNames, renamed: false });
+    else created.forget();
+  };
+  const renameStarted = (draft: FileActionDraft, name: string, id: string, { pane, mark } = shownNow()) => {
+    const entryId = draft.selection?.entryIds[0];
+    // Something else may be selected already, when a click elsewhere applied the name.
+    if (mark && mark.path === draft.root && mark.selected.size === 1 && entryId !== undefined && mark.selected.has(entryId)) created.expect(id, { pane, mark, names: [name], renamed: true });
+    else created.forget();
+  };
+  const rename = async (pane: number, draft: FileActionDraft, name: string) => {
+    // A quick rename can be done, and its old name gone from the list, before its start is answered.
+    const shown = shownNow(pane);
+    const id = await renameNow(draft, name, projects.toolbar.selectedId);
+    if (id !== null) renameStarted(draft, name, id, shown);
+    operations.refresh();
+    return id !== null;
+  };
+  const transfer = useFileTransfer(projects.toolbar.selectedId, changeFileAction, transferTarget, operations.refresh,
+    () => { const shown = shownNow(); return (job, destination) => copyStarted(job, destination, shown); });
   useEffect(() => { if (desktop && projects.ready && projects.available) void favorites.reload(); }, [projects.ready, projects.available, favorites.reload]);
   const importNative = useRef(transfer.importNative);
   importNative.current = transfer.importNative;
@@ -312,6 +343,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     else pane?.shortcut(action.command);
   };
   refreshBusy.current = !projects.ready || projects.busy || transfer.busy || closing;
+  useEffect(() => { created.release(); }, [created, projects.ready, projects.busy, transfer.busy, closing]);
   const incrementalWatch = usePreference('incrementalWatch');
   const watchOn = projects.ready && !projects.busy && !closing;
   watchEnabled.current = watchOn;
@@ -348,6 +380,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const projectName = project?.name ?? null;
   const projectsReady = projects.ready;
   useEffect(() => { if (desktop && projectsReady) void setWindowProject(projectName); }, [projectName, projectsReady]);
+  // Read the installed programs as soon as the app is up, so that the first right-click menu has them.
+  useEffect(() => {
+    if (desktop && projectsReady) void knownMenuPrograms().catch(() => { /* The first menu asks again. */ });
+  }, [projectsReady]);
   useEffect(() => {
     if (!desktop) return;
     let current = true;
@@ -498,7 +534,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
           <MenuButton className="icon-button more-button" label={t("더 보기", "More")} title={jobsAttention ? t("더 보기 · 진행 중이거나 확인이 필요한 작업이 있습니다", "More · A job is running or needs review") : t("더 보기", "More")} describedBy="jobs-state" items={moreItems} align="end">
             <MoreIcon />{jobsAttention && <span className="attention-dot" aria-hidden="true" />}</MenuButton>
           <span id="jobs-state" className="sr-only">{jobsAttention ? t("진행 중이거나 확인이 필요한 작업이 있습니다.", "A job is running or needs review.") : ''}</span></>}>
-          {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={operationDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />}
+          {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={copyJobsDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />}
           {desktop && <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} onState={setOperationJobs} />}
         </JobsPanel>
       </div>
@@ -506,7 +542,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     </header>
     {fileAction && (fileAction.kind === 'recycle' || fileAction.kind === 'delete'
       ? <DeleteDialog draft={fileAction} mode={fileAction.kind === 'recycle' ? 'recycle' : 'permanent'} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => transfer.submitted(fileAction)} />
-      : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={draft => { transfer.submitted(draft); operations.refresh(); }} />)}
+      : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} renamed={renameStarted} submitted={(draft, copy) => { if (copy) copyStarted(copy.job, copy.destination); transfer.submitted(draft); operations.refresh(); }} />)}
     <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")} data-tree={treeShown || undefined}>
     {treeShown && <div className="tree-side" inert={projects.busy}>
       <PaneFolderTree key={windowTree.id} id={windowTree.id} width={windowTree.width} pane={shownActive} targets={treeTargets} projectRoot={uiRoot} projectName={project?.name}
@@ -516,7 +552,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     </div>}
     <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) var(--pane-gap) minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) var(--pane-gap) minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.homeRoot ? '' : projects.rootPath ?? startup.folders[pane]} projectRoot={uiRoot} homeRoot={projects.homeRoot} projectName={project?.name}
-        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} onFileAction={changeFileAction} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead} onTreeTarget={treeShown ? treeTargets.report : undefined}
+        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} onFileAction={changeFileAction} onRename={(draft, name) => rename(pane, draft, name)} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead} onTreeTarget={treeShown ? treeTargets.report : undefined}
         compare={compare && compare.panes.includes(pane) ? { other: compare.panes[compare.panes[0] === pane ? 1 : 0], status: compare.result.status, marks: compare.result.marks[compare.panes[0] === pane ? 0 : 1], changed: compareChanged, off: stopCompare } : undefined}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { if (active.current !== pane) setActive(pane); projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}

@@ -19,7 +19,7 @@ const OPENING_MIN_MS = 1500;
 export const MAX_SEEDS = 32;
 
 /** Why an action kept during a background refresh was not run. */
-export type KeptDropReason = 'changed' | 'unsettled';
+export type KeptDropReason = 'changed' | 'unsettled' | 'elsewhere';
 /** What the list knows about the entry it asks to open, and how Windows should open a file. */
 export type ActivateOptions = { readonly name?: string; readonly kind?: Entry['kind']; readonly verb?: LaunchVerb };
 

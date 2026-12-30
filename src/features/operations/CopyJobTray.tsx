@@ -46,7 +46,7 @@ function runningJob(jobs: readonly CopyJob[]): JobsState['running'] {
     : { text, value: job.rootsCompleted, max: Math.max(1, job.rootsTotal) };
 }
 
-export function CopyJobTray({ revision, refresh, push = false, onState }: { readonly revision: number; readonly refresh: () => void; readonly push?: boolean; readonly onState?: (state: JobsState) => void }) {
+export function CopyJobTray({ revision, refresh, push = false, onState }: { readonly revision: number; /** Called with the jobs that just ended. */ readonly refresh: (ended: readonly CopyJob[]) => void; readonly push?: boolean; readonly onState?: (state: JobsState) => void }) {
   useLanguage();
   const outcomeLabels = { changed: t("복사 완료", "Copied"), skipped: t("건너뜀", "Skipped"), failed: t("실패", "Failed"), unknown: t("확인 필요", "Needs review") };
   const changedLabels = { copy: outcomeLabels.changed, recycle: t("휴지통으로 이동함", "Moved to Recycle Bin"), delete: t("삭제함", "Deleted") };
@@ -63,7 +63,7 @@ export function CopyJobTray({ revision, refresh, push = false, onState }: { read
   const samples = useRef(new Map<string, RateSample[]>());
   const refreshRef = useRef(refresh); refreshRef.current = refresh;
   // `refresh` (the app reads the changed panes at once) runs once a job reaches a finished state.
-  const [finishes] = useState(() => jobFinishes(() => refreshRef.current()));
+  const [finishes] = useState(() => jobFinishes(ended => refreshRef.current(ended)));
   const read = useRef<(() => void) | null>(null);
   const readRevision = useRef(revision);
   useEffect(() => { if (expanded) dialog.current?.showModal(); else dialog.current?.close(); }, [expanded]);

@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { installProjects } from './p3-project-fixture';
-import { columnTitle } from './v2-ui-fixture';
+import { columnTitle, openMore } from './v2-ui-fixture';
 import { installPausedClock, runUntil } from './paused-clock';
 
 test('held refresh preserves rows, selection and geometry while stale actions are disabled', async ({ page }) => {
@@ -191,9 +191,57 @@ test('an open menu survives a background refresh and its item runs after the swa
   await expect(menu).toBeVisible();
   await menu.getByRole('menuitem', { name: '이름 변경', exact: false }).click();
   await expect(menu).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: '이름 변경', exact: true })).toHaveCount(0);
+  const field = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await expect(field).toHaveCount(0);
   await release(page);
-  await expect(page.getByRole('dialog', { name: '이름 변경', exact: true })).toBeVisible();
+  await expect(field).toHaveValue('파일-1.txt');
+  await expect(field).toBeFocused();
+});
+
+test('F2 pressed during a refresh edits the name after the swap', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await list.getByRole('option').nth(1).click();
+  await startHeldRefresh(page, pane, list);
+  await list.press('F2');
+  await expect(pane.locator('footer').getByText('실행 대기 중: 이름 변경', { exact: true })).toBeVisible();
+  const field = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await expect(field).toHaveCount(0);
+  await release(page);
+  await expect(field).toHaveValue('파일-1.txt');
+  await expect(field).toBeFocused();
+});
+
+test('a waiting F2 is dropped once another text is being typed or a dialog is open', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  const waiting = pane.locator('footer').getByText('실행 대기 중: 이름 변경', { exact: true });
+  const dropped = page.getByText('다른 곳을 사용하는 중이라 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.', { exact: true });
+  const field = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await list.getByRole('option').nth(1).click();
+  await startHeldRefresh(page, pane, list);
+  await list.press('F2');
+  await expect(waiting).toBeVisible();
+  await page.keyboard.press('Control+l');
+  const address = pane.getByRole('textbox', { name: '패널 1 주소', exact: true });
+  await expect(address).toBeFocused();
+  await page.keyboard.type('D:');
+  await release(page);
+  await expect(dropped).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await expect(address).toBeFocused();
+  await expect(address).toHaveValue('D:');
+  await page.keyboard.press('Escape');
+
+  await list.getByRole('option').nth(1).click();
+  await startHeldRefresh(page, pane, list);
+  await list.press('F2');
+  await expect(waiting).toBeVisible();
+  await openMore(page, 'settings');
+  const settings = page.getByRole('dialog', { name: '설정', exact: true });
+  await expect(settings).toBeVisible();
+  await release(page);
+  await expect(dropped).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await expect(settings).toBeVisible();
 });
 
 test('a menu opened during refresh reflects the row that was right-clicked', async ({ page }) => {
@@ -272,9 +320,11 @@ test('a menu item chosen during refresh acts on its entry after rows are inserte
   const waiting = pane.locator('footer').getByText('실행 대기 중: 이름 변경', { exact: true });
   await expect(waiting).toBeVisible();
   await releaseWith(page, [['entry-new', '새-파일.txt'], ['entry-0', '한글.txt'], ['entry-1', '파일-1.txt'], ['entry-2', '파일-2.txt']]);
-  const dialog = page.getByRole('dialog', { name: '이름 변경', exact: true });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('textbox', { name: '이름', exact: true })).toHaveValue('파일-1');
+  const field = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await expect(field).toHaveValue('파일-1.txt');
+  await expect(field).toBeFocused();
+  const [over, row] = [await field.boundingBox(), await list.getByRole('option').filter({ hasText: '파일-1.txt' }).boundingBox()];
+  expect(Math.abs(over!.y - row!.y)).toBeLessThan(4);
   await expect(waiting).toHaveCount(0);
 });
 
@@ -419,8 +469,7 @@ test('a Windows command chosen during refresh runs after the swap', async ({ pag
     const runs: unknown[] = [];
     Reflect.set(window, 'verbRuns', runs);
     bridge.invoke = async (command: string, args: unknown) => {
-      if (command === 'installed_menu_programs') return [{ id: 'verb:code', name: 'Code로 열기', items: true, space: false }];
-      if (command === 'list_static_verbs') return [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }];
+      if (command === 'installed_menu_programs') return { programs: [{ id: 'verb:code', name: 'Code로 열기', items: true, space: false }], commands: [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }] };
       if (command === 'run_static_verb') { runs.push(structuredClone(args)); return null; }
       return previous(command, args);
     };
@@ -452,7 +501,7 @@ const installExtension = (page: Page) => page.evaluate(() => {
     const asked: string[][] = [];
     Object.assign(window, { extensionRuns: runs, extensionAsked: asked });
     bridge.invoke = async (command: string, args: { entryIds: string[] }) => {
-      if (command === 'installed_menu_programs') return [{ id: 'ext:alzip', name: 'ALZip', items: true, space: true }];
+      if (command === 'installed_menu_programs') return { programs: [{ id: 'ext:alzip', name: 'ALZip', items: true, space: true }], commands: [] };
       if (command === 'list_static_verbs') return [];
       if (command === 'list_extension_items') {
         asked.push(args.entryIds);
@@ -471,6 +520,7 @@ test('an item of an extension\'s submenu chosen during refresh runs after the sw
   await installExtension(page);
   const runs = () => page.evaluate(() => Reflect.get(window, 'extensionRuns') as unknown[]);
   await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
   const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
   await formats.waitFor();
   await page.waitForTimeout(450);
@@ -492,6 +542,7 @@ test('extension items leave an open menu when their entry disappears', async ({ 
   const { pane, list } = await holdRefreshes(page);
   await installExtension(page);
   await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
   const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
   await formats.waitFor();
   // The entry is deleted on the disk while its menu is open.
@@ -505,6 +556,73 @@ test('extension items leave an open menu when their entry disappears', async ({ 
   await expect(page.getByRole('menuitem', { name: '탐색기에서 해당 폴더 열기', exact: true })).toBeVisible();
   await expect(formats).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (Reflect.get(window, 'extensionAsked') as string[][]).at(-1))).toEqual([]);
+});
+
+test('an open menu keeps its items while a refresh looks for the row that moved', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await page.evaluate(() => {
+    localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify({ 'verb:scan': { items: true }, 'verb-type': { items: true } }));
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
+    const previous = bridge.invoke;
+    // The pane's helper answers one request at a time: the first question for the type meets another.
+    let refused = false;
+    bridge.invoke = async (command: string, args: unknown) => {
+      if (command === 'installed_menu_programs') return { programs: [{ id: 'verb:scan', name: '검사', items: true, space: false }, { id: 'verb-type', name: 'type', items: true, space: false }], commands: [{ id: 'file|scan', label: '검사', program: 'verb:scan' }] };
+      if (command === 'list_static_verbs') {
+        if (!refused) { refused = true; throw { code: 'busy' }; }
+        return [{ id: 'file|convert', label: '변환', program: 'verb-type' }];
+      }
+      if (command === 'locate_entry' && Reflect.get(window, 'holdLocate')) await new Promise(resolve => Reflect.set(window, 'answerLocate', resolve));
+      return previous(command, args);
+    };
+  });
+  // Reads the programs again, now with the ones above.
+  await page.getByRole('button', { name: '더 보기' }).click();
+  await page.getByRole('menuitem', { name: '설정' }).click();
+  await page.getByRole('dialog', { name: '설정', exact: true }).getByRole('checkbox', { name: '검사, 파일·폴더', exact: true }).waitFor();
+  await page.getByRole('dialog', { name: '설정', exact: true }).getByRole('button', { name: '닫기', exact: true }).click();
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
+  const items = () => menu.locator(':scope > button').allInnerTexts();
+  const before = await items();
+  expect(before).toEqual(expect.arrayContaining(['연결 프로그램…', '검사', '프로그램 더 보기']));
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
+  const more = page.getByRole('menu', { name: '프로그램 더 보기', exact: true }).getByRole('menuitem');
+  await expect(more).toHaveText(['변환']);
+  await page.evaluate(() => { Reflect.set(window, 'holdRefresh', true); Reflect.set(window, 'holdLocate', true); });
+  await pane.getByRole('button', { name: '새로 고침', exact: true }).evaluate(button => (button as HTMLButtonElement).click());
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await releaseWith(page, [['entry-new', '새-파일.txt'], ['entry-0', '한글.txt'], ['entry-1', '파일-1.txt'], ['entry-2', '파일-2.txt']]);
+  await expect(list.getByRole('option')).toHaveCount(4);
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'answerLocate'))).toBe('function');
+  expect(await items()).toEqual(before);
+  await expect(more).toHaveText(['변환']);
+  await page.evaluate(() => { Reflect.set(window, 'holdLocate', false); Reflect.get(window, 'answerLocate')(); });
+  await expect(list.getByRole('option', { selected: true })).toContainText('파일-1.txt');
+  expect(await items()).toEqual(before);
+  await expect(more).toHaveText(['변환']);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true })).toBeFocused();
+});
+
+test('a submenu that loses its items during a refresh keeps the keyboard', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await installExtension(page);
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: '다른 형식', exact: true })).toBeFocused();
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
+    const previous = bridge.invoke;
+    bridge.invoke = (command: string, args: unknown) => command === 'list_extension_items' ? Promise.resolve([]) : previous(command, args);
+    Reflect.set(window, 'holdRefresh', true);
+  });
+  await pane.getByRole('button', { name: '새로 고침', exact: true }).evaluate(button => (button as HTMLButtonElement).click());
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await release(page);
+  const more = page.getByRole('menu', { name: '프로그램 더 보기', exact: true });
+  await expect(more.getByRole('menuitem')).toHaveText(['표시할 항목이 없습니다']);
+  await expect(more).toBeFocused();
 });
 
 test('Escape still closes a menu whose focused item disappeared', async ({ page }) => {

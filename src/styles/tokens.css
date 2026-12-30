@@ -11,17 +11,19 @@
 :root {
   color-scheme: light;
 
-  /* Type: one family, three sizes. */
+  /* Type: one family, three sizes, and the size of Windows' own menus. */
   --font: "Segoe UI", "Malgun Gothic", sans-serif;
   --font-mono: "Cascadia Mono", Consolas, monospace;
   --fs: 13px;
   --fs-2: 11.5px;
   --fs-title: 16px;
+  --fs-menu: 12px;
 
   /* Sizes and spacing. */
   --top-bar-h: 40px;
   --status-bar-h: 24px;
   --row-h: 26px;
+  --menu-row-h: 24px;
   --control-h: 28px;
   --pane-control-h: 26px;
   --pane-gap: 2px;

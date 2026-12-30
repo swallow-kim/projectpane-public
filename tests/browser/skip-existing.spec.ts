@@ -21,7 +21,7 @@ for (const width of [375, 768, 1280]) test(`explicit skip uses one submission an
   const dialog = await openCopy(page);
   await page.setViewportSize({ width, height: 900 });
   const skip = dialog.getByRole('checkbox', { name: policy, exact: true });
-  const named = dialog.getByRole('checkbox', { name: '다른 이름으로 복사 (파일 1개)', exact: true });
+  const named = dialog.getByRole('checkbox', { name: '다른 이름으로 복사 (항목 1개)', exact: true });
   await expect(skip).not.toBeChecked(); await named.check(); await skip.check(); await expect(named).not.toBeChecked();
   await named.check(); await expect(skip).not.toBeChecked(); await skip.check();
   await dialog.screenshot({ path: info.outputPath(`skip-input-${width}.png`) });

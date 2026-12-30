@@ -147,15 +147,25 @@ pub async fn capture_copy_clipboard(
     })
     .await
 }
+/// Starts a copy. With `new_names`, copies in its scope get a new name when
+/// theirs is taken in the destination.
 #[tauri::command]
 pub async fn begin_copy_job(
     window: WebviewWindow,
     state: tauri::State<'_, DesktopOperations>,
     request: BeginJob,
-) -> Result<Snapshot, Fault> {
+    new_names: Option<NewNames>,
+) -> Result<StartedCopy, Fault> {
     main_window(&window)?;
     let jobs = ready(&state).await?;
-    let result = blocking(move || jobs.begin(request)).await;
+    let result = blocking(move || {
+        let (job, names) = match new_names {
+            Some(new_names) => jobs.begin_new_names(request, new_names)?,
+            None => (jobs.begin(request)?, Vec::new()),
+        };
+        Ok(StartedCopy::new(job, names))
+    })
+    .await;
     state.copy_jobs_changed.notify_one();
     result
 }

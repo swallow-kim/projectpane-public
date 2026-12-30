@@ -1,8 +1,8 @@
 use super::operation_runtime::{DesktopOperations, main_window};
 use projectpane_core::{
     domain::{
-        ActivationKind, ActivationTarget, Fault, FaultCode, Identity, MAX_ACTIVATION_BATCH,
-        MenuProgram, ProgramItems, StaticVerb,
+        ActivationKind, ActivationTarget, Fault, FaultCode, Identity, InstalledPrograms,
+        MAX_ACTIVATION_BATCH, ProgramItems, StaticVerb,
         operations::{OperationSelection, OperationStatus, TransferPreview},
     },
     platform::explorer::{
@@ -255,7 +255,7 @@ pub async fn show_folder_menu(
 
 /// The installed programs the right-click menu can offer.
 #[tauri::command]
-pub async fn installed_menu_programs(window: WebviewWindow) -> Result<Vec<MenuProgram>, Fault> {
+pub async fn installed_menu_programs(window: WebviewWindow) -> Result<InstalledPrograms, Fault> {
     main_window(&window)?;
     tokio::task::spawn_blocking(explorer::menu_programs::installed)
         .await

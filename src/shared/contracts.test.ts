@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../../tests/fixtures/ipc-contract.json';
-import { MAX_ENTRIES, MAX_FRAME, MAX_MENU_PROGRAMS, MAX_SNAPSHOT_BYTES, MAX_STATIC_VERBS, parseIdentity, parseMenuPrograms, parseProgramItems, parseOffset, parsePath, parseReply, parseStaticVerbs, startupSchema, syncReplySchema } from './contracts';
+import { MAX_ENTRIES, MAX_FRAME, MAX_MENU_PROGRAMS, MAX_SNAPSHOT_BYTES, MAX_STATIC_VERBS, parseIdentity, parseInstalledPrograms, parseProgramItems, parseOffset, parsePath, parseReply, parseStaticVerbs, startupSchema, syncReplySchema } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 
 const identity = parseIdentity(fixture.validReply.identity);
@@ -86,12 +86,22 @@ describe('sync reply', () => {
 describe('programs in the right-click menu', () => {
   const gitBash = { id: 'verb:git_shell', name: 'Open Git Bash here', items: true, space: true };
   it('accepts the installed programs and refuses a repeated or malformed one', () => {
-    expect(parseMenuPrograms([{ id: 'vscode', name: 'VS Code', items: true, space: true }, gitBash])).toHaveLength(2);
-    expect(parseMenuPrograms([])).toEqual([]);
+    const reply = (programs: unknown, commands: unknown = []) => parseInstalledPrograms({ programs, commands });
+    expect(reply([{ id: 'vscode', name: 'VS Code', items: true, space: true }, gitBash]).programs).toHaveLength(2);
+    expect(reply([])).toEqual({ programs: [], commands: [] });
     for (const refused of [[gitBash, gitBash], [{ ...gitBash, id: '' }], [{ ...gitBash, name: '' }], [{ ...gitBash, items: 1 }], [{ ...gitBash, path: 'C:\\x.exe' }], null,
       Array.from({ length: MAX_MENU_PROGRAMS + 1 }, (_, index) => ({ ...gitBash, id: `verb:${index}` }))]) {
-      expect(() => parseMenuPrograms(refused)).toThrow(new IpcFault('protocol_error'));
+      expect(() => reply(refused)).toThrow(new IpcFault('protocol_error'));
     }
+  });
+  it('accepts the commands registered for files, folders and the empty space together', () => {
+    const command = (scope: string, index: number) => ({ id: `${scope}|v${index}`, label: 'Open', program: `verb:v${index}` });
+    const commands = ['file', 'folder', 'background'].flatMap(scope => Array.from({ length: MAX_STATIC_VERBS }, (_, index) => command(scope, index)));
+    expect(parseInstalledPrograms({ programs: [], commands }).commands).toHaveLength(3 * MAX_STATIC_VERBS);
+    for (const refused of [undefined, null, [...commands, command('file', 64)], [command('file', 1), command('file', 1)], [{ ...command('file', 1), label: '' }]]) {
+      expect(() => parseInstalledPrograms({ programs: [], commands: refused })).toThrow(new IpcFault('protocol_error'));
+    }
+    expect(() => parseInstalledPrograms([])).toThrow(new IpcFault('protocol_error'));
   });
   it('accepts the items of extensions and refuses a malformed menu', () => {
     const zip = { label: '알집으로 압축하기', command: 1, disabled: false, children: [] };

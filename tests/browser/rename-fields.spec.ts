@@ -4,6 +4,8 @@ import { installOperations } from './p4-operation-fixture';
 async function openRename(page: Page, name = '한글.txt', kind: 'file' | 'folder' = 'file') {
   await installOperations(page);
   await page.addInitScript(({ name, kind }) => {
+    // The dialog is a setting; inline-rename.spec.ts tests the default.
+    localStorage.setItem('projectpane.pref.rename', '"dialog"');
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
     const previous = bridge.invoke;
     bridge.invoke = async (command: string, args: { request?: { action?: { kind?: string } } }) => {

@@ -9,12 +9,13 @@ test.beforeEach(async ({ page }) => {
   await selectFirstRow(page); await expect(page.getByRole('button', { name: '패널 1 이름 변경', exact: true })).toBeEnabled();
 });
 
-test('F2, Delete and Shift+Delete open explicit confirmations and never submit a deletion', async ({ page }) => {
+test('F2 edits the name, Delete and Shift+Delete open explicit confirmations and never submit a deletion', async ({ page }) => {
   await list(page).press('F2');
-  const rename = page.getByRole('dialog', { name: '이름 변경', exact: true });
-  await expect(rename).toBeVisible();
+  const rename = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await expect(rename).toBeFocused();
   expect(await calls(page, 'execute_operation')).toHaveLength(0);
-  await rename.getByRole('button', { name: '취소', exact: true }).click();
+  await rename.press('Escape');
+  await expect(rename).toHaveCount(0);
   await list(page).press('Shift+Delete');
   const permanent = page.getByRole('dialog', { name: '영구 삭제', exact: true });
   await expect(permanent).toBeVisible();

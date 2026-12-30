@@ -198,6 +198,16 @@ pub struct MenuProgram {
     pub space: bool,
 }
 
+/// The programs the right-click menu can offer, and the commands registered for
+/// every file, for folders and for the empty space. Those for one file type only
+/// are not among them.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPrograms {
+    pub programs: Vec<MenuProgram>,
+    pub commands: Vec<StaticVerb>,
+}
+
 /// One item of a Shell extension's menu, as read in the helper process.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ExtensionItem {

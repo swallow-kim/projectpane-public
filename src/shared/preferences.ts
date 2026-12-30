@@ -13,6 +13,8 @@ export type Preferences = {
   contextMenu: 'app' | 'windows';
   menuPrograms: MenuProgramChoices;
   typing: 'filter' | 'jump';
+  /** Where a new name is typed: over the entry in the list, or in a dialog. */
+  rename: 'list' | 'dialog';
   shellMenuPrebuild: boolean;
   incrementalWatch: boolean;
   diagnostics: boolean;
@@ -20,7 +22,7 @@ export type Preferences = {
   legacyPasteNoticeShown: boolean;
 };
 
-export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', menuPrograms: {}, typing: 'filter', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
+export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', menuPrograms: {}, typing: 'filter', rename: 'list', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isMenuProgramChoice = (value: unknown) => isRecord(value) && Object.entries(value).every(([place, on]) => (place === 'items' || place === 'space') && typeof on === 'boolean');
@@ -30,6 +32,7 @@ const accepts: { [K in keyof Preferences]: (value: unknown) => value is Preferen
   contextMenu: (value): value is Preferences['contextMenu'] => value === 'app' || value === 'windows',
   menuPrograms: (value): value is MenuProgramChoices => isRecord(value) && Object.keys(value).length <= MAX_MENU_PROGRAM_CHOICES && Object.values(value).every(isMenuProgramChoice),
   typing: (value): value is Preferences['typing'] => value === 'filter' || value === 'jump',
+  rename: (value): value is Preferences['rename'] => value === 'list' || value === 'dialog',
   shellMenuPrebuild: (value): value is boolean => typeof value === 'boolean',
   incrementalWatch: (value): value is boolean => typeof value === 'boolean',
   diagnostics: (value): value is boolean => typeof value === 'boolean',

@@ -26,7 +26,7 @@ export async function installOperations(page: Page, entryCount = 1) {
     let cutPreview: string | null = null;
     let release: (() => void) | undefined;
     const counts = () => ({ changed: 0, skipped: 0, failed: 0, unknown: 0 });
-    Object.assign(window, { p4Calls: calls, p4Operations: operations, p4Reports: reports, p4Prepared: prepared, p4CopyJobs: copyJobs, p4CopyCaptures: captures, p4CopyDestinations: copyDestinations,
+    Object.assign(window, { p4Calls: calls, p4Operations: operations, p4Reports: reports, p4Prepared: prepared, p4CopyJobs: copyJobs, p4CopyCaptures: captures, p4CopyRoots: captureRoots, p4CopyDestinations: copyDestinations,
       p4Release: () => release?.(),
       p4Finish: () => { for (const item of operations.values()) {
         item.status = 'succeeded'; item.counts.changed = 1;
@@ -67,7 +67,7 @@ export async function installOperations(page: Page, entryCount = 1) {
         const capture = captures.get(request?.id ?? '');
         if (!capture?.sealed) throw { code: 'stale_request' };
         const roots = captureRoots.get(capture.id) ?? [];
-        return { count: capture.count, folders: 0, files: capture.count, sample: roots.slice(0, 16).map(id => `C:\\Native\\${id}-검증.txt`), fixedLocal: true };
+        return { count: capture.count, folders: 0, files: capture.count, sample: Reflect.get(window, 'p4SamplePaths') ?? roots.slice(0, 16).map(id => `C:\\Native\\${id}-검증.txt`), fixedLocal: true };
       }
       if (command === 'begin_delete_job') {
         const capture = captures.get(request?.captureId ?? '');
@@ -87,14 +87,18 @@ export async function installOperations(page: Page, entryCount = 1) {
         const capture = captures.get(request?.captureId ?? '');
         if (!capture?.sealed || !request?.destination || Reflect.get(window, 'p4StaleTransfer')) throw { code: 'stale_request' };
         if (Reflect.get(window, 'p4PrepareError')) throw { code: Reflect.get(window, 'p4PrepareError') };
-        if (!request.name && request.conflictPolicy !== 'skip' && Reflect.get(window, 'p4TransferError')) throw { code: Reflect.get(window, 'p4TransferError') };
-        if (request.name === 'collision') throw { code: 'destination_exists' };
+        const newNames = (args as { newNames?: { scope: 'own_folder' | 'all'; language: string } }).newNames;
+        if (!request.name && request.conflictPolicy !== 'skip' && newNames?.scope !== 'all' && Reflect.get(window, 'p4TransferError')) throw { code: Reflect.get(window, 'p4TransferError') };
+        // A spec sets window.p4TakenNames to the names the destination has.
+        if (request.name === 'collision' || (Reflect.get(window, 'p4TakenNames') ?? []).includes(request.name)) throw { code: 'destination_exists' };
         if (Reflect.get(window, 'p4HoldCopyStart')) await new Promise<void>(resolve => { release = resolve; });
         const job: CopyJob = { id: `copy-${++next}`, projectId: request.projectId, status: 'running', counts: counts(), rootsTotal: capture.count, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: false };
         copyJobs.set(job.id, job);
         copyDestinations.set(job.id, request.name ? `${request.destination}\\${request.name}` : request.destination);
         if (Reflect.get(window, 'p4LoseReply')) { Reflect.set(window, 'p4LoseReply', false); throw new Error('copy reply lost after acceptance'); }
-        return { ...job };
+        // The service tells the names of the copies only when it was asked for new ones.
+        const copyNames: string[] = newNames ? Reflect.get(window, 'p4CopyNames') ?? [] : [];
+        return { ...job, ...(copyNames.length ? { copyNames } : {}) };
       }
       if (command === 'cancel_copy_job') {
         const job = copyJobs.get(request?.id ?? ''); if (!job) throw { code: 'stale_request' };

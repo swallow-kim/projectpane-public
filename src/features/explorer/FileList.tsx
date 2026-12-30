@@ -19,6 +19,7 @@ import { useMarquee } from './use-marquee';
 import { filterTypingKey } from './filter-typing';
 import { EMPTY_JUMP, typeJump } from './jump-typing';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
+import { RenameField, type InlineRename } from './RenameField';
 import type { ActivateOptions, KeptDropReason } from './use-pane-navigation';
 import { navigationTiming } from './navigation-timing';
 import { CompareBadge, compareMarkText } from '../compare/CompareStrip';
@@ -42,7 +43,7 @@ export type OpenFolderMenu = (at: { readonly x: number; readonly y: number }) =>
 
 const NO_MODIFIERS = { ctrlKey: false, shiftKey: false, metaKey: false } as const;
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, folderMenuHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, onLeaveFocused, view, sort, toggleFoldersFirst, compareMarks }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, revealEntry, rename, folderMenuHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, onLeaveFocused, view, sort, toggleFoldersFirst, compareMarks }: {
   /** With "compare two panes" on: this folder's entries that differ from the other pane's, by entry id. */
   readonly compareMarks?: CompareMarks;
   // The folder and tab shown here. Until the pane's listing is for both, it is
@@ -84,6 +85,10 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly onPosition: (update: PositionUpdate) => void;
   /** Receives this list's scroll position that is not stored yet, for the pane to store before it leaves. */
   readonly scrollHandle?: RefObject<ScrollHandle | null>;
+  /** An entry the next listing scrolls into view, if it is the focused one. */
+  readonly revealEntry?: RefObject<string | null>;
+  /** The focused entry whose name is being edited in the list. */
+  readonly rename?: InlineRename;
   /** Receives what a right-click on this list's empty space does, for the pane's bottom row. */
   readonly folderMenuHandle?: RefObject<OpenFolderMenu | null>;
   readonly onActivate: (entryId: string, options?: ActivateOptions) => void;
@@ -100,9 +105,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const menuOpen = menu !== null && menuReady;
   useEffect(() => { onMenuOpenChange?.(menuOpen); }, [menuOpen]);
   useEffect(() => () => onMenuOpenChange?.(false), []);
-  // A layout cleanup runs while the list is still in the page, so it can still tell that it has the focus.
+  // A layout cleanup runs while the list is still in the page, so it can still tell that it, or the name field in it, has the focus.
   const leaveFocused = useRef(onLeaveFocused); leaveFocused.current = onLeaveFocused;
-  useLayoutEffect(() => () => { if (scroller.current && document.activeElement === scroller.current) leaveFocused.current?.(); }, []);
+  useLayoutEffect(() => () => { if (scroller.current?.contains(document.activeElement)) leaveFocused.current?.(); }, []);
   // With the Windows menu as the default, a plain right-click on a row asks
   // Windows first and Shift+right-click opens this app's menu.
   const contextMenu = usePreference('contextMenu');
@@ -173,6 +178,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     onMenuWait?.(null);
     const latest = findMenuAction(latestMenuActions.current, queuedMenu.id);
     if (!runnable || !latest || latest.disabled || listing.state.refreshing) { onMenuDropped?.('changed'); return; }
+    // The person went on elsewhere: an open dialog is not replaced, and the name field does not take what is typed into another field.
+    const typing = document.activeElement;
+    if (document.querySelector('dialog[open]') || (latest.id === 'rename' && typing instanceof HTMLInputElement && !scroller.current?.contains(typing))) { onMenuDropped?.('elsewhere'); return; }
     latest.run(queuedMenu.at);
   }, [queuedMenu]);
   // Leaving the folder or tab abandons a waiting item without a message.
@@ -198,7 +206,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   useLayoutEffect(() => { if (!placed && !awaiting && current && count > 0) setPlaced(true); }, [placed, awaiting, current, count]);
   const rows = awaiting ? [] : virtual.rows;
   const selection = useSelection({ synthetic, listing, position, onPosition, count, reveal: virtual.scrollToIndex, onPending: onSelectionPending });
-  const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller, path, tabId, count, sync: virtual.sync, handle: scrollHandle });
+  const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller, path, tabId, count, sync: virtual.sync, handle: scrollHandle, reveal: revealEntry });
   const marquee = useMarquee({ scroller, enabled: visible && !composing() && !selection.pending && !menu
     && (synthetic || (!listing.state.viewPending && !listing.state.refreshing && ['complete', 'capped'].includes(listing.state.status))),
     revision: synthetic ? 0 : listing.state.revision, count, selected: position.selected,
@@ -253,6 +261,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const activate = (id: string, entry?: Entry) => {
     if (!synthetic && !composing() && !selection.pending) onActivate(id, entry && { name: entry.name, kind: entry.kind });
   };
+  const renamingId = rename?.entry.id;
+  useLayoutEffect(() => { if (renamingId !== undefined) virtual.scrollToIndex(position.focusedIndex); }, [renamingId]);
   const focusedEntry = (id: string) => {
     const entry = current ? listing.cache.row(position.focusedIndex) : undefined;
     return entry?.id === id ? entry : undefined;
@@ -296,6 +306,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
       tabIndex={0} onScroll={() => { setMenu(null); scroll.changed(); marquee.scroll(); }} onWheel={scroll.interrupt}
       onPointerDown={event => { scroll.interrupt(); marquee.down(event); }} onKeyDown={event => {
         if (event.defaultPrevented || composing() || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        // Keys typed in the name field are for its text; the window's own shortcuts still work.
+        if (event.target instanceof HTMLInputElement) return;
         if (event.key === 'Escape' && marquee.cancel()) { event.preventDefault(); event.stopPropagation(); return; }
         if (marquee.active) { event.preventDefault(); event.stopPropagation(); return; }
         if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && visible
@@ -335,6 +347,11 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           if (event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
             event.preventDefault();
             if (!event.repeat && position.focusedId) activate(position.focusedId, focusedEntry(position.focusedId));
+          }
+          // So is a rename: a copy or a rename that just ended has selected its entry and reads the folder again.
+          if (event.key === 'F2' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && menuReady && !selection.pending) {
+            const action = menuActions?.find(action => action.shortcut === 'F2');
+            if (action && !action.disabled) { event.preventDefault(); if (!event.repeat) runMenuAction(action, focusedRowPoint() ?? { x: 0, y: 0 }); }
           }
           return;
         }
@@ -404,7 +421,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
               setMenu(at);
             }}
             aria-posinset={row.index + 1} aria-setsize={count} className="file-row" key={row.key}
-            data-entry-id={entry?.id} data-focused={entry?.id === position.focusedId}
+            data-entry-id={entry?.id} data-focused={entry?.id === position.focusedId} data-renaming={(entry && entry.id === renamingId) || undefined}
             draggable={!beginPointerDrag && !synthetic && Boolean(transfer) && !selection.pending && Boolean(entry && position.selected.has(entry.id))}
             onPointerDown={event => {
               if (event.button === 0 && !synthetic && transfer && !selection.pending && !composing() && entry) beginPointerDrag?.(event.nativeEvent, entry.id, () => {
@@ -443,6 +460,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
             <span className="modified" title={modified === '—' ? t("수정한 날짜를 확인할 수 없습니다", "Date modified is unavailable") : modified ? t('{date} (PC 현지 시간)', '{date} (PC local time)', { date: modified }) : undefined}>{modified}</span>
           </div>;
         })}
+        {rename && <RenameField key={rename.entry.id} {...rename} index={position.focusedIndex} returnFocus={() => scroller.current?.focus({ preventScroll: true })} />}
         {marquee.rectangle && <div className="file-marquee" aria-hidden="true" style={marquee.rectangle} />}
       </div>
     </div>

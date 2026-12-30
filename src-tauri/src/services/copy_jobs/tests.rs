@@ -5,7 +5,7 @@ use std::{
     os::windows::fs::OpenOptionsExt,
     time::{Duration, Instant},
 };
-fn fixture() -> (tempfile::TempDir, Arc<CopyJobs>, PathBuf, PathBuf) {
+pub(super) fn fixture() -> (tempfile::TempDir, Arc<CopyJobs>, PathBuf, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
     let target = temp.path().join("target");
@@ -14,7 +14,7 @@ fn fixture() -> (tempfile::TempDir, Arc<CopyJobs>, PathBuf, PathBuf) {
     let jobs = CopyJobs::open(&temp.path().join("data"), None).unwrap();
     (temp, jobs, source, target)
 }
-fn wait(jobs: &CopyJobs, id: &str) -> Snapshot {
+pub(super) fn wait(jobs: &CopyJobs, id: &str) -> Snapshot {
     let start = Instant::now();
     loop {
         let snapshot = jobs.snapshot(id).unwrap();
@@ -1701,7 +1701,7 @@ fn delete_header(id: &str, capture: &str, count: u64, mode: DeleteMode) -> Heade
     }
 }
 /// Captures `paths`, `CHUNK_ITEMS` at a time, and seals the capture.
-fn sealed_capture(jobs: &CopyJobs, paths: &[String]) -> Capture {
+pub(super) fn sealed_capture(jobs: &CopyJobs, paths: &[String]) -> Capture {
     let capture = jobs.begin_capture().unwrap();
     for chunk in paths.chunks(CHUNK_ITEMS) {
         jobs.append(&capture.id, chunk.to_vec()).unwrap();
@@ -1742,7 +1742,7 @@ fn delete_files(jobs: &Arc<CopyJobs>, folder: &Path, count: usize) -> Snapshot {
     wait(jobs, &started.id)
 }
 /// Every outcome of a finished job, read page by page.
-fn all_outcomes(jobs: &CopyJobs, id: &str, filter: OutcomeFilter) -> Vec<ItemOutcome> {
+pub(super) fn all_outcomes(jobs: &CopyJobs, id: &str, filter: OutcomeFilter) -> Vec<ItemOutcome> {
     let mut offset = 0;
     let mut items = Vec::new();
     loop {
@@ -1757,7 +1757,7 @@ fn all_outcomes(jobs: &CopyJobs, id: &str, filter: OutcomeFilter) -> Vec<ItemOut
         }
     }
 }
-fn leaf(path: &str) -> &str {
+pub(super) fn leaf(path: &str) -> &str {
     Path::new(path).file_name().unwrap().to_str().unwrap()
 }
 /// Journal and header files in the service's folder.
