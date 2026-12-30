@@ -46,7 +46,7 @@ test('right-click an unselected row selects it before rename', async ({ page }) 
   await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
   await expect(rows.first()).toHaveAttribute('aria-selected', 'false');
   await page.getByRole('menuitem', { name: '이름 변경', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '이름 변경', exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '새 이름', exact: true })).toHaveValue('파일-1.txt');
 });
 test('right-click a selected row preserves multi-selection for internal copy', async ({ page }) => {
   const rows = list(page).getByRole('option');

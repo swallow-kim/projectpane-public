@@ -191,9 +191,11 @@ test('an open menu survives a background refresh and its item runs after the swa
   await expect(menu).toBeVisible();
   await menu.getByRole('menuitem', { name: '이름 변경', exact: false }).click();
   await expect(menu).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: '이름 변경', exact: true })).toHaveCount(0);
+  const field = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await expect(field).toHaveCount(0);
   await release(page);
-  await expect(page.getByRole('dialog', { name: '이름 변경', exact: true })).toBeVisible();
+  await expect(field).toHaveValue('파일-1.txt');
+  await expect(field).toBeFocused();
 });
 
 test('a menu opened during refresh reflects the row that was right-clicked', async ({ page }) => {
@@ -272,9 +274,11 @@ test('a menu item chosen during refresh acts on its entry after rows are inserte
   const waiting = pane.locator('footer').getByText('실행 대기 중: 이름 변경', { exact: true });
   await expect(waiting).toBeVisible();
   await releaseWith(page, [['entry-new', '새-파일.txt'], ['entry-0', '한글.txt'], ['entry-1', '파일-1.txt'], ['entry-2', '파일-2.txt']]);
-  const dialog = page.getByRole('dialog', { name: '이름 변경', exact: true });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('textbox', { name: '이름', exact: true })).toHaveValue('파일-1');
+  const field = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await expect(field).toHaveValue('파일-1.txt');
+  await expect(field).toBeFocused();
+  const [over, row] = [await field.boundingBox(), await list.getByRole('option').filter({ hasText: '파일-1.txt' }).boundingBox()];
+  expect(Math.abs(over!.y - row!.y)).toBeLessThan(4);
   await expect(waiting).toHaveCount(0);
 });
 
