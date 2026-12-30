@@ -6,7 +6,7 @@
 
 ![폴더 트리와 패널 3개, 보라색 프로젝트가 열린 ProjectPane 2.1](docs/images/main-light.png)
 
-현재 버전은 **2.3.0**입니다. 처음이라면 설치, 첫 프로젝트, 알려진 제약, 문제 보고 방법을 담은 [시작하기](docs/getting-started.ko.md)([English](docs/getting-started.md))부터 보세요. 바뀐 점은 [변경 내역](CHANGELOG.md), 모든 화면 요소의 설명은 [사용·복구 안내](docs/user-guide.md)를 참고하세요.
+현재 버전은 **2.3.1**입니다. 처음이라면 설치, 첫 프로젝트, 알려진 제약, 문제 보고 방법을 담은 [시작하기](docs/getting-started.ko.md)([English](docs/getting-started.md))부터 보세요. 바뀐 점은 [변경 내역](CHANGELOG.md), 모든 화면 요소의 설명은 [사용·복구 안내](docs/user-guide.md)를 참고하세요.
 
 ## 주요 기능
 
@@ -37,7 +37,7 @@
 
 **1.x에서 올리는 경우:** 2.0.0은 프로젝트를 1.x가 읽을 수 없는 새 형식으로 저장하므로 이후 1.x로 되돌릴 수 없습니다. 되돌릴 여지를 남기려면 올리기 전에 `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` 폴더를 복사해 두세요. 자세한 내용은 [2.0.0 업그레이드 안내](CHANGELOG.md#200--2026-12-11)에 있습니다.
 
-**2.1.x·2.0.x로 되돌리는 경우:** 2.3.0, 2.2.0, 2.1.1이 저장한 프로젝트는 2.1.x와 2.0.x에서도 읽을 수 있습니다. 루트가 내 PC인 프로젝트는 거기서 프로젝트 파일에 적힌 드라이브(보통 `C:\`)가 루트인 프로젝트로 열립니다. 폴더 트리나 **새 파일**을 쓴 뒤 2.0.x가 읽지 못하는 작업 상태와 작업 기록을 남긴 버전은 2.1.0뿐이며, 2.1.1이 작업 기록은 시작할 때, 프로젝트는 처음 열 때 바로잡습니다. 자세한 내용은 [2.1.1 업그레이드 안내](CHANGELOG.md#211--2026-12-16)에 있습니다.
+**2.1.x·2.0.x로 되돌리는 경우:** 2.3.1, 2.3.0, 2.2.0, 2.1.1이 저장한 프로젝트는 2.1.x와 2.0.x에서도 읽을 수 있습니다. 루트가 내 PC인 프로젝트는 거기서 프로젝트 파일에 적힌 드라이브(보통 `C:\`)가 루트인 프로젝트로 열립니다. 폴더 트리나 **새 파일**을 쓴 뒤 2.0.x가 읽지 못하는 작업 상태와 작업 기록을 남긴 버전은 2.1.0뿐이며, 2.1.1이 작업 기록은 시작할 때, 프로젝트는 처음 열 때 바로잡습니다. 자세한 내용은 [2.1.1 업그레이드 안내](CHANGELOG.md#211--2026-12-16)에 있습니다.
 
 1.2.1 이하에는 updater가 없으므로 새 버전을 한 번 수동으로 설치해야 합니다. [업데이트 동작·실패 복구](docs/updater.md)와 [설치·배포](docs/distribution.md)를 참고하세요.
 
@@ -109,6 +109,6 @@ Windows 산출 경로는 `src-tauri/target/release/bundle/nsis/`입니다. 빌�
 - [아키텍처](docs/architecture.md), [UI 규칙](docs/design-system.md), [후속 단계](docs/post-v1-phases.md)
 - 배포 검증 기록: [2.3.0](docs/release-2.3.0-validation.md), [2.2.0](docs/release-2.2.0-validation.md), [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) 및 `docs/`의 이전 기록
 - [MIT 라이선스](LICENSE), [제3자 고지](THIRD_PARTY_NOTICES.md)
-- [의존성 목록](docs/dependency-licenses-2.3.0.md), [원문 고지 모음](docs/third-party-license-texts.md)
+- [의존성 목록](docs/dependency-licenses-2.3.1.md), [원문 고지 모음](docs/third-party-license-texts.md)
 
 ProjectPane 소유 코드·문서는 MIT입니다. 제3자 코드·아이콘(Fluent UI System Icons, MIT)·SDK·설치 도구에는 각각의 원래 조건이 적용됩니다.
