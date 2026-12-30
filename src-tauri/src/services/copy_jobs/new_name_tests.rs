@@ -225,3 +225,24 @@ fn new_names_go_with_neither_one_name_nor_skipping() {
     }
     assert_eq!(listed(&source).len(), 1);
 }
+/// The window selects the copies by these names; it takes answers below 256 KiB.
+#[test]
+fn a_started_copy_tells_its_names_unless_they_are_too_many() {
+    let (_temp, jobs, source, _) = fixture();
+    let file = source.join("a.txt");
+    fs::write(&file, b"a").unwrap();
+    let (job, given) = copied(&jobs, &[&file], &source, OWN_FOLDER);
+    let plain = serde_json::to_value(&job).unwrap();
+    let mut named = serde_json::to_value(StartedCopy::new(job.clone(), given)).unwrap();
+    assert_eq!(
+        named.as_object_mut().unwrap().remove("copyNames"),
+        Some(serde_json::json!(["a - 복사본.txt"]))
+    );
+    assert_eq!(named, plain);
+    let unnamed = StartedCopy::new(job.clone(), Vec::new());
+    assert_eq!(serde_json::to_value(unnamed).unwrap(), plain);
+    let many = |count: usize, name: String| StartedCopy::new(job.clone(), vec![name; count]);
+    assert_eq!(many(1000, "a".into()).copy_names.len(), 1000);
+    assert!(many(1001, "a".into()).copy_names.is_empty());
+    assert!(many(1000, "가".repeat(255)).copy_names.is_empty());
+}

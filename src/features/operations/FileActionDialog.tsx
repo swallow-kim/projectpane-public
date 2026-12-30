@@ -74,7 +74,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
         try {
           if (epoch !== generation.current) return;
           sending.current = true;
-          await beginCopyJob(captureId, value, projectId, copyWithName ? copyName : undefined, skipExisting);
+          await beginCopyJob(captureId, value, projectId, copyWithName ? { name: copyName } : { skipExisting });
           if (epoch === generation.current) { submitted(draft); close(); }
         } finally { if (capture) await discardCopyCapture(capture.id).catch(() => {}); }
         return;

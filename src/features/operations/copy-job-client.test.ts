@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { OperationSelection } from '../../shared/operations';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 afterEach(() => vi.resetAllMocks());
-import { beginDeleteJob, copyChunks, copyJobSchema, describeCapture, jobFinishes, stageCopy, readCopyOutcomes, type CopyJob } from './copy-job-client';
+import { beginCopyJob, beginDeleteJob, copyChunks, copyJobSchema, describeCapture, jobFinishes, stageCopy, readCopyOutcomes, type CopyJob } from './copy-job-client';
 import { nativeDrop } from './native-drop';
 describe('bounded large copy packets', () => {
   it.each([129, 1025, 10001])('retains all %i roots without imposing an operation cap', count => {
@@ -21,6 +21,27 @@ describe('bounded large copy packets', () => {
   it('accepts native drop lists above 1024 without falling back to the clipboard', () => {
     const paths = Array.from({ length: 1025 }, (_, i) => `C:\\source\\${i}`);
     expect(nativeDrop({ position: { x: 1, y: 2 }, paths }, 1, true)?.paths).toEqual(paths);
+  });
+});
+
+describe('new names of a copy job', () => {
+  const job = { id: 'copy-1', projectId: null, status: 'running', counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: false };
+  it('asks for new names beside the request and returns the names given', async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...job, copyNames: ['a - 복사본.txt'] });
+    const started = await beginCopyJob('capture', 'C:\\폴더', null, { newNames: 'own_folder' });
+    expect(started.copyNames).toEqual(['a - 복사본.txt']);
+    expect(invoke).toHaveBeenLastCalledWith('begin_copy_job', { request: { captureId: 'capture', destination: 'C:\\폴더', projectId: null, conflictPolicy: 'fail' }, newNames: { scope: 'own_folder', language: 'ko' } });
+  });
+  it('sends no new names unless asked, and none are returned', async () => {
+    vi.mocked(invoke).mockResolvedValue(job);
+    const started = await beginCopyJob('capture', 'C:\\폴더', null, { name: 'b.txt' });
+    expect(started.copyNames).toEqual([]);
+    expect(invoke).toHaveBeenLastCalledWith('begin_copy_job', { request: { captureId: 'capture', destination: 'C:\\폴더', projectId: null, conflictPolicy: 'fail', name: 'b.txt' } });
+  });
+  it.each([{ newNames: 'all', name: 'b.txt' }, { newNames: 'all', skipExisting: true }, { name: 'b.txt', skipExisting: true }] as const)('refuses %j', async options => {
+    vi.mocked(invoke).mockClear();
+    await expect(beginCopyJob('capture', 'C:\\폴더', null, options)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
   });
 });
 
@@ -77,6 +98,7 @@ describe('finished jobs', () => {
     expect(expedite).not.toHaveBeenCalled();
     read([job('copy', 'succeeded', 'copy', 100)]);
     expect(expedite).toHaveBeenCalledTimes(1);
+    expect(expedite).toHaveBeenLastCalledWith([job('copy', 'succeeded', 'copy', 100)]);
     read([job('copy', 'succeeded', 'copy', 100)]);
     expect(expedite).toHaveBeenCalledTimes(1);
   });

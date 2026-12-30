@@ -1,5 +1,6 @@
 import { invoke } from '../../shared/client-log';
 import { z } from 'zod';
+import { getLanguage } from '../../shared/i18n';
 import { identitySchema } from '../../shared/contracts';
 import { entryIdSchema } from '../../shared/listing-view';
 import { IpcFault } from '../../shared/fault';
@@ -16,6 +17,9 @@ export const copyJobSchema = z.strictObject({ id: token, projectId: token.nullab
   // The service omits both for a copy job, and `entriesRemoved` while it is zero.
   kind: z.enum(['copy', 'recycle', 'delete']).default('copy'), entriesRemoved: z.number().int().nonnegative().default(0) }).refine(v => v.rootsCompleted <= v.rootsTotal);
 export type CopyJob = z.infer<typeof copyJobSchema>;
+// The names of the copies are there only when new names were asked for, and not for a very long list.
+const startedCopySchema = copyJobSchema.safeExtend({ copyNames: z.array(z.string().min(1).max(255)).default([]) });
+export type StartedCopy = z.infer<typeof startedCopySchema>;
 export type DeleteMode = 'recycle' | 'permanent';
 export const captureSummarySchema = z.strictObject({ count: z.number().int().positive(), folders: z.number().int().nonnegative(), files: z.number().int().nonnegative(), sample: z.array(z.string().min(1)).max(16), fixedLocal: z.boolean() });
 export type CaptureSummary = z.infer<typeof captureSummarySchema>;
@@ -79,17 +83,26 @@ export async function describeCapture(captureId: string): Promise<CaptureSummary
   return summary;
 }
 export const exportCopyCapture = (id: string, action: 'drag') => call('export_copy_capture', { id, action }, z.boolean());
-export async function beginCopyJob(captureId: string, destination: string, projectId: string | null, name?: string, skipExisting = false) {
+/**
+ * What happens to an item whose name is taken in the destination; without any of these the copy does not start.
+ * `name` names the one item; `skipExisting` leaves such items out; `newNames` gives their copies a new name:
+ * only items copied into the folder they are in, or all.
+ */
+export type CopyOptions = { readonly name?: string; readonly skipExisting?: boolean; readonly newNames?: 'own_folder' | 'all' };
+export async function beginCopyJob(captureId: string, destination: string, projectId: string | null, { name, skipExisting = false, newNames }: CopyOptions = {}): Promise<StartedCopy> {
   try {
     normalizeAbsolutePath(destination);
+    if ([name !== undefined, skipExisting, newNames !== undefined].filter(Boolean).length > 1) throw new Error();
     if (name !== undefined) {
-      if (!name || name.length > 255 || /[/\\]/.test(name) || normalizeRelativePath(name) !== name || skipExisting) throw new Error();
+      if (!name || name.length > 255 || /[/\\]/.test(name) || normalizeRelativePath(name) !== name) throw new Error();
       normalizeRelativePath(name.split('.')[0]?.replace(/ +$/, '') ?? '');
       normalizeAbsolutePath(`${destination}\\${name}`);
     }
   } catch { throw new IpcFault('invalid_path'); }
   // The destination is the folder this job changes: its watch changes are the app's own.
-  return ownChanges.run('job', [destination], () => call('begin_copy_job', { captureId, destination, projectId, conflictPolicy: skipExisting ? 'skip' : 'fail', ...(name !== undefined ? { name } : {}) }, copyJobSchema), job => job.id);
+  const request = { captureId, destination, projectId, conflictPolicy: skipExisting ? 'skip' : 'fail', ...(name !== undefined ? { name } : {}) };
+  return ownChanges.run('job', [destination], async () => checked(await invoke('begin_copy_job', {
+    request, ...(newNames ? { newNames: { scope: newNames, language: getLanguage() } } : {}) }), startedCopySchema), job => job.id);
 }
 /** Starts a recycle or permanent delete of a sealed capture's items; `folders` are the folders that hold them. */
 export async function beginDeleteJob(captureId: string, mode: DeleteMode, projectId: string | null, folders: readonly string[] = []): Promise<CopyJob> {
@@ -113,15 +126,16 @@ export async function readCopyOutcomes(id: string, offset: number, filter: CopyO
 }
 export const copyJobActive = (job: CopyJob) => job.status === 'running' || job.status === 'cancel_requested';
 /**
- * Follows the job lists as they are read and calls `finished` once for a read in
+ * Follows the job lists as they are read and calls `finished` once, with those jobs, for a read in
  * which a copy, recycle or delete job reached a finished state. The first read is
  * the baseline: jobs already finished then, such as before the window loaded, are not reported.
  */
-export function jobFinishes(finished: () => void): (jobs: readonly CopyJob[]) => void {
+export function jobFinishes(finished: (jobs: readonly CopyJob[]) => void): (jobs: readonly CopyJob[]) => void {
   let previous: ReadonlyMap<string, CopyJob['status']> | null = null;
   return jobs => {
     const last = previous;
     previous = new Map(jobs.map(job => [job.id, job.status]));
-    if (last && jobs.some(job => !copyJobActive(job) && last.get(job.id) !== job.status)) finished();
+    const ended = last ? jobs.filter(job => !copyJobActive(job) && last.get(job.id) !== job.status) : [];
+    if (ended.length) finished(ended);
   };
 }

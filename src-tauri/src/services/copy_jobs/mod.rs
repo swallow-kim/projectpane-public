@@ -167,6 +167,30 @@ pub struct BeginJob {
     pub conflict_policy: ConflictPolicy,
     pub name: Option<String>,
 }
+/// The most names `StartedCopy` holds, and their most UTF-8 bytes together.
+const TOLD_NAMES: usize = 1000;
+const TOLD_NAME_BYTES: usize = 128 * 1024;
+/// A copy that has started, for the window that asked for it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartedCopy {
+    #[serde(flatten)]
+    pub job: Snapshot,
+    /// The names of the copies in capture order, when new names were asked
+    /// for. Empty when they are too many for one answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copy_names: Vec<String>,
+}
+impl StartedCopy {
+    pub fn new(job: Snapshot, names: Vec<String>) -> Self {
+        let told = names.len() <= TOLD_NAMES
+            && names.iter().map(String::len).sum::<usize>() <= TOLD_NAME_BYTES;
+        Self {
+            job,
+            copy_names: if told { names } else { Vec::new() },
+        }
+    }
+}
 /// A job's `.header` record. A copy job (schema 1 or 2) has `destination`
 /// and no `delete`; a delete job (schema 3) has `delete` and neither
 /// `destination` nor `name`, and its `conflict_policy` is `Fail`, unused.
