@@ -11,8 +11,9 @@ function shownByDefault(program: MenuProgram, installed: readonly MenuProgram[])
     case 'visual_studio': return true;
     // Windows PowerShell stands in only where PowerShell 7 is missing.
     case 'powershell': return !installed.some(other => other.id === 'powershell7');
-    // Registered only when the user turned on Everything's own folder menu.
-    default: return program.id.startsWith('verb:search everything');
+    // Registered only when the user turned on Everything's own folder menu, under
+    // the name its language gives it: every translation has "Everything" in it.
+    default: return program.id.startsWith('verb:') && program.id.includes('everything');
   }
 }
 

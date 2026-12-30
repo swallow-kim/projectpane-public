@@ -19,6 +19,11 @@ describe('programs in the right-click menu', () => {
   it('shows Windows PowerShell only without PowerShell 7', () => {
     expect(enabled([powershell, program('verb:git_shell')])).toEqual(['powershell space']);
   });
+  // Everything names its registry key in its own language.
+  it.each(['verb:everything 검색...', 'verb:suche mit everything...', 'verb:用 everything 搜尋...'])('shows Everything registered as %s', id => {
+    expect(enabled([program(id)])).toEqual([`${id} space`, `${id} items`]);
+    expect(enabled([program(id)], { [id]: { items: false } })).toEqual([`${id} space`]);
+  });
   it('keeps a choice for its own place only', () => {
     const off = chooseProgram({}, 'vscode', 'items', false);
     expect(off).toEqual({ vscode: { items: false } });
