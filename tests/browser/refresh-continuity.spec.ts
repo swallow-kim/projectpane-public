@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { installProjects } from './p3-project-fixture';
-import { columnTitle } from './v2-ui-fixture';
+import { columnTitle, openMore } from './v2-ui-fixture';
 import { installPausedClock, runUntil } from './paused-clock';
 
 test('held refresh preserves rows, selection and geometry while stale actions are disabled', async ({ page }) => {
@@ -209,6 +209,39 @@ test('F2 pressed during a refresh edits the name after the swap', async ({ page 
   await release(page);
   await expect(field).toHaveValue('파일-1.txt');
   await expect(field).toBeFocused();
+});
+
+test('a waiting F2 is dropped once another text is being typed or a dialog is open', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  const waiting = pane.locator('footer').getByText('실행 대기 중: 이름 변경', { exact: true });
+  const dropped = page.getByText('다른 곳을 사용하는 중이라 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.', { exact: true });
+  const field = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await list.getByRole('option').nth(1).click();
+  await startHeldRefresh(page, pane, list);
+  await list.press('F2');
+  await expect(waiting).toBeVisible();
+  await page.keyboard.press('Control+l');
+  const address = pane.getByRole('textbox', { name: '패널 1 주소', exact: true });
+  await expect(address).toBeFocused();
+  await page.keyboard.type('D:');
+  await release(page);
+  await expect(dropped).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await expect(address).toBeFocused();
+  await expect(address).toHaveValue('D:');
+  await page.keyboard.press('Escape');
+
+  await list.getByRole('option').nth(1).click();
+  await startHeldRefresh(page, pane, list);
+  await list.press('F2');
+  await expect(waiting).toBeVisible();
+  await openMore(page, 'settings');
+  const settings = page.getByRole('dialog', { name: '설정', exact: true });
+  await expect(settings).toBeVisible();
+  await release(page);
+  await expect(dropped).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await expect(settings).toBeVisible();
 });
 
 test('a menu opened during refresh reflects the row that was right-clicked', async ({ page }) => {

@@ -597,6 +597,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     itemsError && alertNotice(itemsLaunchFaultMessage(itemsError.code, itemsError.program), () => setItemsError(null)),
     nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
       ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
+      : nav.keptDropped === 'elsewhere' ? t("다른 곳을 사용하는 중이라 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "Something else was in use, so the requested action was not run. Try again.")
       : t("새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the requested action was not run. Try again shortly."), () => nav.dropKept(null)),
     tabNotice && <div className="listing-feedback" role="status">{t(...tabNotice)}</div>,
     nav.state.selectionLimited && alertNotice(t("선택 상태 한도에 도달했습니다. 기존 선택을 해제하거나 탭을 닫은 뒤 다시 시도하세요.", "The selection state limit has been reached. Clear an existing selection or close a tab, then try again."),

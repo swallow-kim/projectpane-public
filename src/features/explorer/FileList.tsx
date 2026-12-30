@@ -178,6 +178,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     onMenuWait?.(null);
     const latest = findMenuAction(latestMenuActions.current, queuedMenu.id);
     if (!runnable || !latest || latest.disabled || listing.state.refreshing) { onMenuDropped?.('changed'); return; }
+    // The person went on elsewhere: an open dialog is not replaced, and the name field does not take what is typed into another field.
+    const typing = document.activeElement;
+    if (document.querySelector('dialog[open]') || (latest.id === 'rename' && typing instanceof HTMLInputElement && !scroller.current?.contains(typing))) { onMenuDropped?.('elsewhere'); return; }
     latest.run(queuedMenu.at);
   }, [queuedMenu]);
   // Leaving the folder or tab abandons a waiting item without a message.
