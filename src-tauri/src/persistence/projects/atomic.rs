@@ -5,10 +5,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-pub(super) const MAX_BYTES: usize = 256 * 1024;
+pub(in crate::persistence) const MAX_BYTES: usize = 256 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(in crate::persistence) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     check(path)?;
     let file = match File::open(path) {
         Ok(file) => file,
@@ -27,14 +27,14 @@ pub(super) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-pub(super) fn check(path: &Path) -> io::Result<()> {
+pub(in crate::persistence) fn check(path: &Path) -> io::Result<()> {
     super::super::paths::check_ancestors(path)
         .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "unsafe_persistence_path"))
 }
 
 /// Caller holds the catalog lock and validates the exact document schema.
 /// Originals and backups that fail validation are never overwritten.
-pub(super) fn write_json(
+pub(in crate::persistence) fn write_json(
     path: &Path,
     bytes: &[u8],
     validate: impl Fn(&[u8]) -> io::Result<()>,

@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+import table from '../../src-tauri/tests/fixtures/remote-paths.json';
+import { IpcFault } from './fault';
+import { isRemotePath, joinRemote, parseRemotePath, remoteParent } from './remote-path';
+
+const code = (run: () => unknown) => { try { run(); } catch (error) { if (error instanceof IpcFault) return error.code; throw error; } return null; };
+const text = (parsed: ReturnType<typeof parseRemotePath>) => parsed && `sftp://${parsed.server}${parsed.path}`;
+
+describe('paths on a server', () => {
+  // The same table as `domain::remote` in Rust.
+  it.each(table)('reads $in as $out', ({ in: input, out }) => {
+    expect(isRemotePath(input)).toBe(out !== 'local');
+    expect(text(parseRemotePath(input))).toBe(out === 'local' ? null : out);
+  });
+
+  it('takes a server name of 64 characters and a path of 32768 bytes, and no more', () => {
+    expect(parseRemotePath(`sftp://${'a'.repeat(64)}/`)?.server).toHaveLength(64);
+    expect(parseRemotePath(`sftp://${'a'.repeat(65)}/`)).toBeNull();
+    expect(parseRemotePath(`sftp://web/${'한'.repeat(10_922)}`)?.path).toHaveLength(10_923);
+    expect(parseRemotePath(`sftp://web/${'한'.repeat(10_923)}`)).toBeNull();
+  });
+
+  it('joins one name and refuses what would leave the folder', () => {
+    expect(joinRemote('sftp://web', 'a')).toBe('sftp://web/a');
+    expect(joinRemote('sftp://web/var/', '-n 한글;$(x)')).toBe('sftp://web/var/-n 한글;$(x)');
+    expect(joinRemote('sftp://web/var', '...')).toBe('sftp://web/var/...');
+    for (const name of ['', '.', '..', 'a/b', '/', 'a\0b']) expect(code(() => joinRemote('sftp://web/var', name))).toBe('invalid_path');
+    expect(code(() => joinRemote('C:\\work', 'a'))).toBe('invalid_path');
+  });
+
+  it('goes up to the top folder of the server and stops there', () => {
+    expect(remoteParent('sftp://web/var/www')).toBe('sftp://web/var');
+    expect(remoteParent('sftp://web/var')).toBe('sftp://web/');
+    expect(remoteParent('sftp://web/')).toBeNull();
+    expect(remoteParent('sftp://web')).toBeNull();
+    expect(remoteParent('C:\\work')).toBeNull();
+  });
+});

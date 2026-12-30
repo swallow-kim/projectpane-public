@@ -21,3 +21,4 @@ pub mod projects;
 #[cfg(test)]
 mod readable_by_2_0;
 pub mod release;
+pub mod remote;

@@ -14,6 +14,8 @@ pub mod project_roots;
 #[cfg(windows)]
 pub mod recovery_observation;
 pub(crate) mod session;
+#[cfg(windows)]
+pub mod ssh;
 pub mod worker;
 #[cfg(windows)]
 pub(crate) mod worker_job;
