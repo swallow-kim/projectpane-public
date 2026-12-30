@@ -146,17 +146,16 @@ async function switchWhileWaiting(page: Page) {
   const tab = page.getByRole('tablist', { name: '프로젝트', exact: true }).getByRole('tab', { name: 'Beta', exact: true });
   await tab.click(); await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
-/** Drags the first item of panel 1 to panel 2, with Shift to move it. */
-async function dragToPanel2(page: Page, shift: boolean) {
+/** Drags the first item of panel 1 to panel 2, which copies it. */
+async function dragToPanel2(page: Page) {
   const source = await list(page).getByRole('option').first().boundingBox();
   const target = await page.getByRole('listbox', { name: '패널 2 파일 목록', exact: true }).boundingBox();
   if (!source || !target) throw new Error('Visible drag endpoints required');
   await page.mouse.move(source.x + 30, source.y + source.height / 2);
   await page.mouse.down();
   await page.mouse.move(source.x + 60, source.y + source.height / 2, { steps: 3 });
-  if (shift) await page.keyboard.down('Shift');
-  try { await page.mouse.move(target.x + 45, target.y + 45, { steps: 6 }); await page.mouse.up(); }
-  finally { if (shift) await page.keyboard.up('Shift'); }
+  await page.mouse.move(target.x + 45, target.y + 45, { steps: 6 });
+  await page.mouse.up();
 }
 async function showPanel2(page: Page) {
   await page.getByRole('button', { name: '2패널', exact: true }).click();
@@ -181,17 +180,21 @@ for (const code of ['stale_request', 'cancelled']) test(`a cut that fails with $
 test('a dragged copy that fails while the next project is still loading says so in that project', async ({ page }) => {
   await start(page); await showPanel2(page);
   await failWhileLoading(page, 'begin_copy_capture', 'cancelled');
-  await dragToPanel2(page, false);
+  await dragToPanel2(page);
   await switchWhileWaiting(page);
   await expect(page.getByRole('alert').filter({ hasText: '다시 선택하세요' })).toBeVisible();
 });
 
-test('a Shift drag that cannot move says why when the next project is already loading', async ({ page }) => {
-  await start(page); await showPanel2(page);
-  await failWhileLoading(page, 'prepare_operation', 'unsupported_provider');
-  await dragToPanel2(page, true);
+test('a pasted cut that cannot move says why when the next project is already loading', async ({ page }) => {
+  await start(page);
+  await list(page).press('Control+x');
+  await expect(status(page)).toContainText('잘라내기 1개');
+  await expect(page.getByRole('region', { name: '패널 1', exact: true }).getByRole('button', { name: '복사', exact: true })).toBeEnabled();
+  await failWhileLoading(page, 'prepare_transfer', 'unsupported_provider');
+  await list(page).press('Control+v');
   await switchWhileWaiting(page);
   // A question about the project before would be closed by the switch without a word.
   await expect(page.getByRole('alert').filter({ hasText: '이 저장소는 안전한 복사에 필요한' })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(status(page)).toContainText('잘라내기 1개');
 });

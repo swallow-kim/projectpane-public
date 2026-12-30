@@ -50,6 +50,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
   const [uncertain, setUncertain] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const run = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
   const settling = useRef(false);
   const generation = useRef(0);
@@ -62,7 +63,10 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
     if (newFile) input.current?.setSelectionRange(0, splitRenameName(value).stem.length);
     return () => { generation.current++; if (prepared.current && !sending.current) void discardFileAction(prepared.current).catch(() => {}); };
   }, []);
-  useEffect(() => { if (draft.renameTo !== undefined) void prepare(); }, []);
+  // Items dropped on a folder: only the check of sources and destination is left.
+  const dropped = initialDraft.kind === 'move' && Boolean(initialDraft.destination);
+  useEffect(() => { if (draft.renameTo !== undefined || dropped) void prepare(); }, []);
+  useEffect(() => { if (preview && dropped) run.current?.focus(); }, [preview]);
   const captured = copyCount === 1 && !copySource ? draft.transfer?.token : undefined;
   useEffect(() => {
     if (!captured) return;
@@ -157,7 +161,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
   };
   const named = archive || draft.kind === 'new_folder' || newFile || draft.kind === 'rename';
   return <dialog ref={dialog} className="operation-dialog" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); if (!sending.current) close(); }}
-    onKeyDown={event => { event.stopPropagation(); if ((event.key === 'Enter' || event.key === 'Escape') && (composing.current || settling.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}
+    onKeyDown={event => { event.stopPropagation(); /* A held Enter answers one question only. */ if (event.key === 'Enter' && event.repeat) event.preventDefault(); if ((event.key === 'Enter' || event.key === 'Escape') && (composing.current || settling.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}
     onKeyUp={() => { if (!composing.current) settling.current = false; }} onPointerDown={() => { if (!composing.current) settling.current = false; }}
     onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; settling.current = true; }}>
     <h2 id={`${id}-title`}>{fileActionText[draft.kind]}</h2>
@@ -178,7 +182,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
       <dl className="operation-paths"><dt>{t("원본 ", "Sources: ")}{preview.sources.length}{t("개", " items")}</dt><dd>{preview.sources.slice(previewPage * 16, (previewPage + 1) * 16).map(source => <div key={source}>{preview.kind === 'copy_skip_existing' && <strong>{preview.skippedSources?.includes(source) ? t("건너뜀 · ", "Skip · ") : t("복사 · ", "Copy · ")}</strong>}{source}</div>)}</dd>
         <dt>{t("대상", "Destination")}</dt><dd>{preview.destination}</dd></dl>
       {preview.sources.length > 16 && <div className="operation-dialog__actions"><button disabled={previewPage === 0 || busy} onClick={() => setPreviewPage(page => page - 1)}>{t("이전 원본", "Previous sources")}</button><span>{previewPage + 1} / {Math.ceil(preview.sources.length / 16)}</span><button disabled={(previewPage + 1) * 16 >= preview.sources.length || busy} onClick={() => setPreviewPage(page => page + 1)}>{t("다음 원본", "Next sources")}</button></div>}
-      <div className="operation-dialog__actions"><button disabled={busy} onClick={() => void execute()}>{preview.kind === 'copy_skip_existing' && preview.skippedSources?.length === preview.sources.length ? t("모두 건너뛰기", "Skip all") : t("실행", "Run")}</button><button disabled={busy} onClick={() => void revise()}>{t("조건 변경", "Change options")}</button><button disabled={busy} onClick={close}>{t("취소", "Cancel")}</button></div>
+      <div className="operation-dialog__actions"><button ref={run} disabled={busy} onClick={() => void execute()}>{preview.kind === 'copy_skip_existing' && preview.skippedSources?.length === preview.sources.length ? t("모두 건너뛰기", "Skip all") : t("실행", "Run")}</button><button disabled={busy} onClick={() => void revise()}>{t("조건 변경", "Change options")}</button><button disabled={busy} onClick={close}>{t("취소", "Cancel")}</button></div>
     </> : <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
       {!named && <FavoriteDestination disabled={busy} choose={setValue} />}
       {draft.root && <p className="operation-path">{t("현재 폴더: ", "Current folder: ")}{draft.root}</p>}

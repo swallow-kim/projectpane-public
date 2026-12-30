@@ -263,58 +263,46 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     finally { finish(); }
   };
   /**
-   * Moves `source` to `root` at once. Nothing is overwritten: a taken name or changed originals refuse
-   * the whole move before it starts. When a move is not possible there, it asks to copy `copyInstead`.
+   * Moves cut items to `root` at once. Nothing is overwritten: a taken name or changed originals refuse
+   * the whole move before it starts. When a move is not possible there, it asks to copy `copyFallback`.
    */
-  const startMove = async (source: Pick<FileActionDraft, 'selection' | 'transfer'>, count: number, root: string, copyInstead: () => Promise<TransferPreview | null>) => {
+  const startMove = async (transfer: TransferPreview, copyFallback: TransferPreview | undefined, root: string) => {
     const epoch = generation.current;
     setStage('이동 작업 시작');
     let id: string | null;
     try {
-      if (count > 1024) throw new IpcFault('payload_limit');
-      id = await fileActionNow({ kind: 'move', root, ...source }, root, projectId);
+      id = await fileActionNow({ kind: 'move', root, selection: null, transfer }, root, projectId);
     } catch (error) {
       // The switch under way would close the question unanswered, so then the reason is told instead.
-      const mayAsk = () => epoch === generation.current && !loading.current;
-      const copied = canFallbackToCopy(error) && mayAsk() ? await copyInstead() : null;
-      if (copied && mayAsk()) {
-        copyCount.current = copied.count;
-        open({ kind: 'copy', root, destination: root, selection: null, transfer: copied, copyFallbackCode: toFaultCode(error) });
+      if (copyFallback && canFallbackToCopy(error) && epoch === generation.current && !loading.current) {
+        copyCount.current = copyFallback.count;
+        open({ kind: 'copy', root, destination: root, selection: null, transfer: copyFallback, copyFallbackCode: toFaultCode(error) });
       } else tellError(() => operationError(error, 'move')); // Told after a project switch too: the move was asked for and did not happen.
       return;
     }
     const record = recordRef.current;
-    if (record && record.transfer.token === source.transfer?.token) {
+    if (record && record.transfer.token === transfer.token) {
       if (id !== null) movedMarker.current = record.marker;
       dropRecord();
     }
     if (id === null) tellError(() => t("작업 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
-    else tellNotice(() => t('이동 작업 {count}개 시작. 파일 작업에서 진행 상황과 결과를 확인하세요.', 'Started moving {count} items. Check File operations for progress and results.', { count: count.toLocaleString(locale()) }));
+    else tellNotice(() => t('이동 작업 {count}개 시작. 파일 작업에서 진행 상황과 결과를 확인하세요.', 'Started moving {count} items. Check File operations for progress and results.', { count: transfer.count.toLocaleString(locale()) }));
     setCopyRevision(value => value + 1);
     refresh();
   };
   // Panel drag and drop: never reads or changes the clipboard record or Windows.
   const dropTransfer = async (mode: TransferMode, selection: OperationSelection, destination: string) => {
     if (!begin()) return;
+    // A drop on the wrong folder is easy and a move cannot be undone, so it asks first. The dialog moves
+    // the selection itself, so an earlier cut stays as it is.
+    if (mode === 'move') { finish(); open({ kind: 'move', root: destination, destination, selection }); return; }
     const epoch = generation.current;
     try {
-      if (mode === 'copy') {
-        setStage('선택 항목 수집');
-        const result = await stageCopy(selection, () => epoch === generation.current);
-        if (epoch !== generation.current) { await discardCopyCapture(result.id); return; }
-        hold(result.id); copyCount.current = result.count;
-        await startCopy(result.id, destination);
-        return;
-      }
-      // Moves the selection itself, so an earlier cut stays as it is.
-      await startMove({ selection }, selection.entryIds.length, destination, async () => {
-        setStage('선택 항목 수집');
-        const copied = await stageCopy(selection, () => epoch === generation.current).catch(() => null);
-        if (!copied) return null;
-        if (epoch !== generation.current) { await discardCopyCapture(copied.id).catch(() => {}); return null; }
-        hold(copied.id);
-        return { token: copied.id, mode: 'copy', count: copied.count };
-      });
+      setStage('선택 항목 수집');
+      const result = await stageCopy(selection, () => epoch === generation.current);
+      if (epoch !== generation.current) { await discardCopyCapture(result.id); return; }
+      hold(result.id); copyCount.current = result.count;
+      await startCopy(result.id, destination);
     } catch (error) { if (epoch === generation.current) tellError(copyFailure(error)); }
     finally { finish(); }
   };
@@ -416,7 +404,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       // proves nothing about the clipboard, so the record is kept for the next try.
       if (record && source !== 'record' && source !== 'cut_expired' && source !== 'unavailable') dropRecord();
       if (source === 'record' && record) {
-        if (record.transfer.mode === 'move') await startMove({ selection: null, transfer: record.transfer }, record.transfer.count, root, async () => record.copyFallback ?? null);
+        if (record.transfer.mode === 'move') await startMove(record.transfer, record.copyFallback, root);
         // A cut that was switched to a copy is confirmed every time it is pasted.
         else if (record.fallbackCode) open({ kind: 'copy', root, destination: root, selection: null, transfer: record.transfer, copyFallbackCode: record.fallbackCode });
         else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root, pasted); }

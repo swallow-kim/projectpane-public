@@ -106,7 +106,7 @@ test('internal panel drag copies and an unrelated external payload is ignored', 
   await page.screenshot({ path: info.outputPath('internal-panel-drop.png') });
 });
 
-test('Shift drag moves at once and foreign file drop elsewhere cannot navigate or submit', async ({ page }) => {
+test('Shift drag asks before it moves and foreign file drop elsewhere cannot navigate or submit', async ({ page }) => {
   const pane = page.getByRole('region', { name: '패널 2', exact: true });
   await pane.locator('[role="tab"][data-source="real"]').click();
   const address = page.getByRole('textbox', { name: '패널 2 주소', exact: true });
@@ -130,9 +130,14 @@ test('Shift drag moves at once and foreign file drop elsewhere cannot navigate o
     await page.mouse.move(target.x + 45, target.y + 45);
     await page.mouse.up();
   } finally { await page.keyboard.up('Shift'); await page.mouse.up(); }
-  await expect.poll(async () => calls(page, 'execute_operation')).toHaveLength(1);
+  const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
+  // The folder was chosen by dropping, so the check of sources and destination comes at once.
+  await expect(dialog.getByRole('button', { name: '실행', exact: true })).toBeVisible();
+  await expect(dialog.locator('.operation-paths')).toContainText('C:\\MoveTarget');
   expect((await calls(page, 'prepare_operation'))[0].args).toMatchObject({ request: { action: { kind: 'move', destination: 'C:\\MoveTarget' } } });
+  expect(await calls(page, 'execute_operation')).toHaveLength(0);
+  await dialog.getByRole('button', { name: '실행', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.locator('.transfer-status')).toContainText('이동 작업 1개 시작');
-  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p4CopyCaptures').size)).toBe(0);
+  expect(await calls(page, 'execute_operation')).toHaveLength(1);
+  expect(await calls(page, 'prepare_operation')).toHaveLength(1);
 });
