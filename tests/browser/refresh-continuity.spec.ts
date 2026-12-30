@@ -198,6 +198,19 @@ test('an open menu survives a background refresh and its item runs after the swa
   await expect(field).toBeFocused();
 });
 
+test('F2 pressed during a refresh edits the name after the swap', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await list.getByRole('option').nth(1).click();
+  await startHeldRefresh(page, pane, list);
+  await list.press('F2');
+  await expect(pane.locator('footer').getByText('실행 대기 중: 이름 변경', { exact: true })).toBeVisible();
+  const field = page.getByRole('textbox', { name: '새 이름', exact: true });
+  await expect(field).toHaveCount(0);
+  await release(page);
+  await expect(field).toHaveValue('파일-1.txt');
+  await expect(field).toBeFocused();
+});
+
 test('a menu opened during refresh reflects the row that was right-clicked', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
   await list.getByRole('option').nth(0).click();

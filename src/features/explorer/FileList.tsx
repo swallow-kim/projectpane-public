@@ -345,6 +345,11 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
             event.preventDefault();
             if (!event.repeat && position.focusedId) activate(position.focusedId, focusedEntry(position.focusedId));
           }
+          // So is a rename: a copy or a rename that just ended has selected its entry and reads the folder again.
+          if (event.key === 'F2' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && menuReady && !selection.pending) {
+            const action = menuActions?.find(action => action.shortcut === 'F2');
+            if (action && !action.disabled) { event.preventDefault(); if (!event.repeat) runMenuAction(action, focusedRowPoint() ?? { x: 0, y: 0 }); }
+          }
           return;
         }
         // Shift reaches the menu only with Delete; other Shift chords keep their own meaning.
