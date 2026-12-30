@@ -163,6 +163,16 @@ test('mouse back while a name is edited goes back and renames nothing', async ({
   expect(asked).not.toContain('prepare_operation');
 });
 
+test('Alt+Left in the name field goes back with the keyboard in the list', async ({ page }) => {
+  await fixture(page);
+  await enter(page, 1, 'C:\\Alpha\\docs');
+  await list(page).getByRole('option').first().click();
+  await list(page).press('F2');
+  await page.getByRole('textbox', { name: '새 이름', exact: true }).press('Alt+ArrowLeft');
+  await expect(address(page)).not.toHaveValue('C:\\Alpha\\docs');
+  await expect(list(page)).toBeFocused();
+});
+
 test('mouse back is ignored while a project is loading', async ({ page }) => {
   await fixture(page);
   await enter(page, 1, 'C:\\Alpha\\docs');

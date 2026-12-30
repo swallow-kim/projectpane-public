@@ -32,7 +32,11 @@ export function RenameField({ entry, apply, close, refused, index, returnFocus }
   useLayoutEffect(() => {
     input.current?.focus({ preventScroll: true });
     input.current?.setSelectionRange(0, splitRenameName(entry.name, entry.kind === 'folder').stem.length);
-    return () => { ended.current = true; };
+    return () => {
+      ended.current = true;
+      // The entry is gone or the pane moved on: the keyboard does not stay with the field.
+      if (document.activeElement === input.current) returnFocus();
+    };
   }, []);
   useLayoutEffect(() => { if (refusal) reason.current?.scrollIntoView({ block: 'nearest' }); }, [refusal]);
   const finish = () => {
@@ -45,7 +49,7 @@ export function RenameField({ entry, apply, close, refused, index, returnFocus }
     if (name === entry.name) { finish(); return; }
     setSending(true);
     const answer = await apply(name);
-    if (ended.current) return;
+    if (ended.current) { if (answer) refused(answer); return; }
     setSending(false);
     if (answer && document.activeElement === input.current) { setRefusal(() => answer); return; }
     finish();
@@ -67,7 +71,8 @@ export function RenameField({ entry, apply, close, refused, index, returnFocus }
         // The Korean input method ends its composition on Enter and passes the key on; elsewhere the
         // app holds that second key back (ImeShortcutGuard), here it applies the name as in Explorer.
         if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat) void enter(); }
-        else if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); finish(); }
+        // Once the name was sent nothing can be cancelled, so the field stays until the answer.
+        else if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); if (!sending) finish(); }
       }} />
     {refusal && <p ref={reason} id={`${id}-reason`} className="rename-reason" role="alert">{refusal()}</p>}
   </div>;

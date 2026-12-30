@@ -53,10 +53,11 @@ function stageLabel(stage: string | null): string {
   }
 }
 export const INTERNAL_TRANSFER = 'application/x-projectpane-transfer';
+type Pasted = (job: StartedCopy, destination: string) => void;
 
 export function useFileTransfer(projectId: string | null, open: (draft: FileActionDraft) => void, target: (x: number, y: number) => string | null, refresh: () => void,
-  /** A paste started a copy; `job.copyNames` are the names its copies got when new ones were chosen. */
-  pasted: (job: StartedCopy, destination: string) => void) {
+  /** A paste was asked for. What it answers is told the copy it started; `job.copyNames` are the names its copies got when new ones were chosen. */
+  pasting: () => Pasted) {
   useLanguage();
   const [clipboard, setClipboard] = useState<ClipboardRecord | null>(null);
   const recordRef = useRef<ClipboardRecord | null>(null);
@@ -74,11 +75,11 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   const dispatchUncertain = useRef(false);
   // Only a paste copies an item into the folder it is in at once, under a new name. A drag that
   // ends where it began is more likely a slip of the hand, so it asks.
-  const startCopy = async (id: string, destination: string, paste = false) => {
+  const startCopy = async (id: string, destination: string, pasted?: Pasted) => {
     const epoch = generation.current;
     setStage('복사 작업 시작'); dispatchUncertain.current = false;
     let job;
-    try { job = await beginCopyJob(id, destination, projectId, paste ? { newNames: 'own_folder' } : {}); }
+    try { job = await beginCopyJob(id, destination, projectId, pasted ? { newNames: 'own_folder' } : {}); }
     catch (error) {
       if (epoch !== generation.current) return true;
       if (toFaultCode(error) === 'destination_exists') {
@@ -92,7 +93,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     }
     setCopyRevision(value => value + 1);
     if (epoch !== generation.current) return true;
-    if (paste) pasted(job, destination);
+    pasted?.(job, destination);
     setNotice(() => t('복사 작업 {count}개 시작. 복사·삭제 작업에서 진행 상황과 결과를 확인하세요.', 'Started copying {count} items. Check Copy and delete jobs for progress and results.', { count: job.rootsTotal.toLocaleString(locale()) }));
     return true;
   };
@@ -331,12 +332,12 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     finally { finish(); }
   };
   // Copies a capture to `root`; keeps it only while a name-conflict dialog needs it.
-  const copyCaptured = async (id: string, count: number, root: string, epoch: number, paste = false) => {
+  const copyCaptured = async (id: string, count: number, root: string, epoch: number, pasted?: Pasted) => {
     let retained = false;
     try {
       if (epoch === generation.current) {
         copyCount.current = count;
-        retained = !await startCopy(id, root, paste);
+        retained = !await startCopy(id, root, pasted);
         if (retained) hold(id);
       }
     } finally { if (!retained) await discardCopyCapture(id).catch(() => {}); }
@@ -354,6 +355,8 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   const paste = async (root: string, legacy: boolean) => {
     if (!begin()) return;
     const epoch = generation.current;
+    // Reading the clipboard and collecting its items can take seconds, in which something else may be selected.
+    const pasted = pasting();
     try {
       const state = await readClipboardState().catch(() => null);
       if (epoch !== generation.current) return;
@@ -366,14 +369,14 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         if (record.transfer.mode === 'move') open({ kind: 'move', root, selection: null, transfer: record.transfer, copyFallback: record.copyFallback });
         // A cut that was switched to a copy is confirmed every time it is pasted.
         else if (record.fallbackCode) open({ kind: 'copy', root, destination: root, selection: null, transfer: record.transfer, copyFallbackCode: record.fallbackCode });
-        else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root, true); }
+        else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root, pasted); }
       } else if (source === 'cut_expired') {
         dropRecord();
         setError(() => t("Windows 클립보드가 바뀌어 앱 잘라내기를 취소했습니다. Ctrl+V를 다시 누르면 Windows에서 붙여넣습니다.", "The Windows clipboard changed, so the in-app cut was cancelled. Press Ctrl+V again to paste from Windows."));
       } else if (source === 'windows_copy' || source === 'windows_cut') {
         setStage('Windows 클립보드 읽기');
         const result = await captureCopyClipboard(source === 'windows_cut');
-        if (source === 'windows_copy') await copyCaptured(result.id, result.count, root, epoch, true);
+        if (source === 'windows_copy') await copyCaptured(result.id, result.count, root, epoch, pasted);
         else if (epoch !== generation.current) await discardCopyCapture(result.id).catch(() => {});
         else {
           hold(result.id); copyCount.current = result.count;

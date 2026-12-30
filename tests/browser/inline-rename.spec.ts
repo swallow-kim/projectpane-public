@@ -157,7 +157,113 @@ test('the field closes with a notice when its entry is gone', async ({ page }) =
   await field(page).press('F5');
   await expect(field(page)).toHaveCount(0);
   await expect(page.getByText('이름을 바꾸던 항목이 목록에서 사라져')).toBeVisible();
+  // The keyboard goes back to the list.
+  await expect(list(page)).toBeFocused();
   expect(await names(page)).toEqual([]);
+});
+
+test('Escape does not look like a cancel once the name was sent', async ({ page }) => {
+  await open(page); await list(page).press('F2'); await field(page).fill('보고서.txt');
+  await page.evaluate(() => Reflect.set(window, 'p4HoldPrepare', true));
+  await field(page).press('Enter');
+  await expect.poll(async () => (await names(page)).length).toBe(1);
+  await field(page).press('Escape');
+  await expect(field(page)).toBeVisible();
+  await page.evaluate(() => Reflect.get(window, 'p4Release')());
+  await expect(field(page)).toHaveCount(0); await expect(list(page)).toBeFocused();
+  expect(await executed(page)).toBe(1);
+});
+
+test('a refusal that comes after the tab was left is still told', async ({ page }) => {
+  await open(page); await list(page).press('F2'); await field(page).fill('보고서.txt');
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__'), previous = bridge.invoke;
+    bridge.invoke = async (command: string, args: unknown) => {
+      if (command !== 'prepare_operation') return previous(command, args);
+      await new Promise(resolve => Reflect.set(window, 'refuse', resolve));
+      throw { code: 'destination_exists' };
+    };
+  });
+  await field(page).press('Enter');
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'refuse'))).toBe('function');
+  await field(page).press('Control+t');
+  await expect(field(page)).toHaveCount(0);
+  await page.evaluate(() => Reflect.get(window, 'refuse')());
+  await expect(page.getByRole('alert').filter({ hasText: '같은 이름의 항목이 이미 있습니다' })).toBeVisible();
+});
+
+test('a taken name is explained without choices that a rename does not have', async ({ page }) => {
+  await open(page); await page.evaluate(() => Reflect.set(window, 'p4PrepareError', 'destination_exists'));
+  await list(page).press('F2'); await field(page).fill('있는 이름.txt'); await field(page).press('Enter');
+  await expect(page.locator('.rename-reason')).toContainText('다른 이름을 입력하세요');
+  await expect(page.locator('.rename-reason')).not.toContainText('건너뛰기');
+});
+
+test('a service that is busy did not rename, and says so in the field', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__'), previous = bridge.invoke;
+    bridge.invoke = async (command: string, args: unknown) => { if (command === 'execute_operation') throw { code: 'busy' }; return previous(command, args); };
+  });
+  await list(page).press('F2'); await field(page).fill('보고서.txt'); await field(page).press('Enter');
+  await expect(page.locator('.rename-reason')).toContainText('다른 작업을 처리 중');
+  await expect(field(page)).toBeFocused();
+  // What was prepared is given back, so it does not count against the limit.
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p4Prepared').size)).toBe(0);
+});
+
+test('a rename that is done before its start is answered is selected too', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__'), previous = bridge.invoke;
+    let reads = 0;
+    bridge.invoke = async (command: string, args: unknown) => {
+      if (command === 'get_operation_state') reads++;
+      const answer = await previous(command, args);
+      if (command === 'execute_operation') {
+        const name = '보고서.txt', id = 'w-' + [...name].map(char => char.charCodeAt(0).toString(16).padStart(4, '0')).join('');
+        Reflect.get(window, 'p3ChangeRows')(0, 1, [{ id, name, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 }]);
+        const early = structuredClone(answer); Reflect.get(window, 'p4Finish')();
+        const from = reads;
+        while (reads < from + 2) await new Promise(resolve => setTimeout(resolve, 50));
+        return early;
+      }
+      return answer;
+    };
+  });
+  await list(page).press('F2'); await field(page).fill('보고서.txt'); await field(page).press('Enter');
+  await expect(field(page)).toHaveCount(0, { timeout: 8000 });
+  await expect(row(page, '보고서.txt')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('이름을 바꾸던 항목이 목록에서 사라져')).toHaveCount(0);
+});
+
+test('a late question about the extension does not take over another dialog', async ({ page }) => {
+  await open(page);
+  const second = page.getByRole('region', { name: '패널 2', exact: true });
+  await second.locator('[role="tab"][data-source="real"]').click();
+  await second.getByRole('textbox', { name: '패널 2 주소', exact: true }).fill('D:\\대상');
+  await second.getByRole('textbox', { name: '패널 2 주소', exact: true }).press('Enter');
+  await expect(second.getByRole('button', { name: '패널 2 새 폴더', exact: true })).toBeEnabled();
+  await list(page).getByRole('option').first().click();
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__'), previous = bridge.invoke;
+    bridge.invoke = async (command: string, args: { identity?: { pane: number } }) => {
+      if (command === 'start_listing' && args.identity?.pane === 0) await new Promise(resolve => Reflect.set(window, 'releaseRead', resolve));
+      return previous(command, args);
+    };
+  });
+  await list(page).press('F2'); await field(page).fill('보고서.md'); await field(page).press('F5');
+  await expect(list(page)).toHaveAttribute('aria-busy', 'true');
+  await field(page).press('Enter');
+  await second.getByRole('button', { name: '패널 2 새 폴더', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '새 폴더', exact: true });
+  await dialog.getByRole('textbox').first().fill('쓰던 폴더');
+  await page.evaluate(() => Reflect.get(window, 'releaseRead')());
+  await expect(list(page)).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByText('다른 창이 열려 있어 이름을 바꾸지 않았습니다', { exact: false })).toHaveCount(1);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('textbox').first()).toHaveValue('쓰던 폴더');
+  await expect(page.getByRole('dialog', { name: '이름 변경', exact: true })).toHaveCount(0);
 });
 
 test('keys typed in the field do not act on the list', async ({ page }) => {

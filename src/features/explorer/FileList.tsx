@@ -105,9 +105,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const menuOpen = menu !== null && menuReady;
   useEffect(() => { onMenuOpenChange?.(menuOpen); }, [menuOpen]);
   useEffect(() => () => onMenuOpenChange?.(false), []);
-  // A layout cleanup runs while the list is still in the page, so it can still tell that it has the focus.
+  // A layout cleanup runs while the list is still in the page, so it can still tell that it, or the name field in it, has the focus.
   const leaveFocused = useRef(onLeaveFocused); leaveFocused.current = onLeaveFocused;
-  useLayoutEffect(() => () => { if (scroller.current && document.activeElement === scroller.current) leaveFocused.current?.(); }, []);
+  useLayoutEffect(() => () => { if (scroller.current?.contains(document.activeElement)) leaveFocused.current?.(); }, []);
   // With the Windows menu as the default, a plain right-click on a row asks
   // Windows first and Shift+right-click opens this app's menu.
   const contextMenu = usePreference('contextMenu');

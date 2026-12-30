@@ -163,9 +163,11 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     if (scope === 'all') panes.current.forEach((_, index) => read(index));
     else unwatchedPanes(panes.current, !watchFailedRef.current).forEach(read);
   }, []);
-  // The latest copy or rename whose new entries a pane shows: they are selected when it is done.
+  // The latest copy or rename whose new entries a pane shows: they are selected when it is done, but not
+  // while a dialog or a transfer uses the list as it is, because selecting them reads the folder again.
   const [created] = useState(() => followCreatedEntries<{ readonly pane: number; readonly mark: SelectionMark; readonly names: readonly string[]; readonly renamed: boolean }>(
-    ({ pane, mark, names, renamed }) => panes.current[pane]?.selectCreated?.(mark, names, renamed)));
+    ({ pane, mark, names, renamed }) => panes.current[pane]?.selectCreated?.(mark, names, renamed),
+    () => fileActionOpen.current || refreshBusy.current));
   const operationDone = useCallback((ended: readonly EndedOperation[]) => { created.ended(ended); watchBinding.current?.expedite(); refreshFiles('unwatched'); }, [created, refreshFiles]);
   const copyJobsDone = useCallback((ended: readonly CopyJob[]) => operationDone(ended.map(job => ({ id: job.id, succeeded: job.status === 'succeeded' }))), [operationDone]);
   const paneWatchRead = useCallback((pane: number, result: Parameters<NonNullable<typeof watchBinding.current>['track']>[1]) => { watchBinding.current?.track(pane, result); }, []);
@@ -173,8 +175,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const changeFileAction = useCallback((draft: FileActionDraft | null) => {
     fileActionOpen.current = draft !== null;
     setFileAction(draft);
-    if (!draft && pendingRefresh.current) refreshFiles(pendingRefresh.current);
-  }, [refreshFiles]);
+    if (draft) return;
+    created.release();
+    if (pendingRefresh.current) refreshFiles(pendingRefresh.current);
+  }, [created, refreshFiles]);
   const operations = useOperationState(operationDone, startup.push?.operations === true);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
@@ -204,26 +208,27 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     const pane = list?.closest<HTMLElement>('[data-pane]');
     return pane ? panes.current[Number(pane.dataset.pane)]?.transferTarget?.() ?? null : null;
   }, []);
-  const copyStarted = (job: StartedCopy, destination: string) => {
-    const pane = Math.min(active.current ?? 0, layout - 1);
-    const mark = panes.current[pane]?.selectionMark?.();
+  const shownNow = (pane = Math.min(active.current ?? 0, layout - 1)) => ({ pane, mark: panes.current[pane]?.selectionMark?.() });
+  const copyStarted = (job: StartedCopy, destination: string, { pane, mark } = shownNow()) => {
     if (job.copyNames.length && mark && folderKey(mark.path) === folderKey(destination)) created.expect(job.id, { pane, mark, names: job.copyNames, renamed: false });
     else created.forget();
   };
-  const renameStarted = (draft: FileActionDraft, name: string, id: string, pane = Math.min(active.current ?? 0, layout - 1)) => {
-    const mark = panes.current[pane]?.selectionMark?.();
+  const renameStarted = (draft: FileActionDraft, name: string, id: string, { pane, mark } = shownNow()) => {
     const entryId = draft.selection?.entryIds[0];
     // Something else may be selected already, when a click elsewhere applied the name.
     if (mark && mark.path === draft.root && mark.selected.size === 1 && entryId !== undefined && mark.selected.has(entryId)) created.expect(id, { pane, mark, names: [name], renamed: true });
     else created.forget();
   };
   const rename = async (pane: number, draft: FileActionDraft, name: string) => {
+    // A quick rename can be done, and its old name gone from the list, before its start is answered.
+    const shown = shownNow(pane);
     const id = await renameNow(draft, name, projects.toolbar.selectedId);
-    if (id !== null) renameStarted(draft, name, id, pane);
+    if (id !== null) renameStarted(draft, name, id, shown);
     operations.refresh();
     return id !== null;
   };
-  const transfer = useFileTransfer(projects.toolbar.selectedId, changeFileAction, transferTarget, operations.refresh, copyStarted);
+  const transfer = useFileTransfer(projects.toolbar.selectedId, changeFileAction, transferTarget, operations.refresh,
+    () => { const shown = shownNow(); return (job, destination) => copyStarted(job, destination, shown); });
   useEffect(() => { if (desktop && projects.ready && projects.available) void favorites.reload(); }, [projects.ready, projects.available, favorites.reload]);
   const importNative = useRef(transfer.importNative);
   importNative.current = transfer.importNative;
@@ -338,6 +343,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     else pane?.shortcut(action.command);
   };
   refreshBusy.current = !projects.ready || projects.busy || transfer.busy || closing;
+  useEffect(() => { created.release(); }, [created, projects.ready, projects.busy, transfer.busy, closing]);
   const incrementalWatch = usePreference('incrementalWatch');
   const watchOn = projects.ready && !projects.busy && !closing;
   watchEnabled.current = watchOn;

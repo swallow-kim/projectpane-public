@@ -112,7 +112,12 @@ export const changedFolders = (draft: FileActionDraft, preview: OperationPreview
 export async function renameNow(draft: FileActionDraft, name: string, projectId: string | null): Promise<string | null> {
   const preview = await prepareFileAction(draft, name, projectId);
   try { return (await executeFileAction(preview.id, changedFolders(draft, preview))).id; }
-  catch { return null; }
+  catch (error) {
+    // These two are answered before anything is accepted; any other error may hide an accepted rename.
+    if (!['busy', 'stale_request'].includes(toFaultCode(error))) return null;
+    await discardFileAction(preview.id).catch(() => {});
+    throw error;
+  }
 }
 export const cancelFileAction = (id: string) => changeState('cancel_operation', id);
 export const discardFileAction = (id: string): Promise<void> => invoke('discard_operation', { request: { id } });
@@ -126,14 +131,14 @@ export function operationError(error: unknown, kind?: FileActionKind | 'copy_as'
     case 'destination_streams_unsupported': return t("대상 저장소는 이 항목의 추가 데이터 스트림(ADS)을 보존할 수 없어 복사를 중단했습니다. 해당 항목은 새로 만들지 않았습니다. ADS를 지원하는 대상 저장소를 선택하세요.", "Copying stopped because the destination cannot preserve this item’s alternate data streams (ADS). The item was not created. Choose destination storage that supports ADS.");
     case 'unsupported_provider': return t("이 저장소는 안전한 복사에 필요한 파일 식별 또는 생성 기능을 지원하지 않습니다. 원본과 대상 저장소를 확인하세요.", "This storage does not support the file identification or creation features required for safe copying. Check the source and destination storage.");
     case 'unsafe_reparse_point': return t("선택한 항목이나 상위 경로에 심볼릭 링크 또는 재분석 지점이 있어 처리하지 않았습니다. 링크를 따라가지 않습니다. 링크가 없는 실제 원본 경로와 대상 폴더를 직접 선택하세요.", "The selected item or a parent path contains a symbolic link or reparse point and was not processed. Links are not followed. Select the actual source path and destination folder without links.");
-    case 'destination_exists': if (kind === 'new_folder' || kind === 'new_file') return t("같은 이름의 항목이 이미 있습니다. 기존 항목은 변경하지 않았습니다. 다른 이름을 입력하세요.", "An item with the same name already exists. It was not changed. Enter a different name.");
+    case 'destination_exists': if (kind === 'new_folder' || kind === 'new_file' || kind === 'rename') return t("같은 이름의 항목이 이미 있습니다. 기존 항목은 변경하지 않았습니다. 다른 이름을 입력하세요.", "An item with the same name already exists. It was not changed. Enter a different name.");
       return t("대상에 같은 이름의 항목이 있습니다. 기존 항목은 변경하지 않았습니다. 건너뛰기 또는 다른 이름으로 복사를 선택할 수 있습니다.", "An item with the same name exists at the destination. It was not changed. You can skip it or copy with a different name.");
     case 'busy': return t("대상 이름이 이미 있거나 다른 작업을 처리 중입니다. 경로와 작업 상태를 확인하세요.", "The destination name already exists or another operation is in progress. Check the path and operation status.");
     case 'stale_request': return t("선택한 항목이 바뀌었습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "The selected items have changed. Refresh the list and select them again.");
     case 'invalid_request': case 'invalid_path': return kind === 'copy_skip_existing'
       ? t("기존 파일 건너뛰기는 고정 드라이브의 일반 파일만 지원합니다. 폴더·링크·원본과 같은 대상은 지원하지 않습니다.", "Skipping existing files supports ordinary files on fixed drives only. Folders, links, and destinations identical to the source are not supported.")
       : kind === 'copy_as'
-      ? t("새 이름으로 복사는 고정 드라이브의 일반 파일 하나만 지원합니다. 이름에는 경로 구분자를 넣을 수 없습니다. 원본과 대상 경로·파일명을 확인하세요.", "Copying with a new name supports one ordinary file on a fixed drive. The name cannot contain path separators. Check the source, destination, and filename.")
+      ? t("새 이름으로 복사는 항목 하나만 지원합니다. 이름에는 경로 구분자를 넣을 수 없습니다. 원본과 대상 경로·파일명을 확인하세요.", "Copying with a new name supports one item. The name cannot contain path separators. Check the source, destination, and filename.")
       : kind === 'compress' || kind === 'extract' ? t("기본 ZIP은 일반 파일·폴더, UTF-8 이름, 최대 2,048항목·1GiB를 지원합니다. 암호화·ZIP64·링크·중복 이름·잘못된 경로는 지원하지 않습니다. 설치된 압축 앱을 선택할 수 있습니다.", "Built-in ZIP supports ordinary files and folders, UTF-8 names, and up to 2,048 items / 1 GiB. Encryption, ZIP64, links, duplicate names, and invalid paths are not supported. You can choose an installed archive app instead.")
       : t("경로·연결 상태·권한을 확인하세요. 링크와 자기 안으로 복사는 지원하지 않습니다. 다른 드라이브 폴더 이동은 링크·암호화·폴더 추가 데이터가 없는 로컬 NTFS 폴더만 지원합니다. WSL 이동은 같은 배포판·볼륨 안에서만 지원합니다. Windows↔WSL·다른 배포판·일반 네트워크 사이는 복사를 사용하세요.", "Check paths, connections, and permissions. Links and copying a folder into itself are not supported. Cross-drive folder moves require local NTFS folders without links, encryption, or alternate data streams on folders. WSL moves must stay within the same distribution and volume. Use copy between Windows and WSL, different distributions, or general network storage.");
     case 'access_denied': return t("이 항목을 변경할 권한이 없거나 다른 앱이 사용 중입니다.", "You do not have permission to change this item, or another app is using it.");

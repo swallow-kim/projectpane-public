@@ -72,6 +72,81 @@ test('a selection made while the copy runs is kept', async ({ page }) => {
   await expect(list(page).locator('[role=option][aria-selected=true]')).toHaveCount(1);
 });
 
+/** Lets `start_listing` of the first pane wait, with the rows of that moment, while `holdRead` is set. */
+async function holdReads(page: Page) {
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__'), previous = bridge.invoke;
+    const held: (() => void)[] = [];
+    Object.assign(window, { holdRead: true, releaseReads: () => { Reflect.set(window, 'holdRead', false); for (const release of held.splice(0)) release(); } });
+    bridge.invoke = async (command: string, args: { identity?: { pane: number } }) => {
+      const answer = await previous(command, args);
+      if (command === 'start_listing' && args.identity?.pane === 0 && Reflect.get(window, 'holdRead')) await new Promise<void>(resolve => held.push(resolve));
+      return answer;
+    };
+  });
+}
+/** The app has read that the job is done. */
+async function seenDone(page: Page) {
+  const reads = () => page.evaluate(() => Reflect.get(window, 'p4Calls').filter((item: { command: string }) => item.command === 'list_copy_jobs').length);
+  const before = await reads();
+  await expect.poll(reads).toBeGreaterThan(before);
+  await page.waitForTimeout(100);
+}
+
+test('an open menu keeps the file it was opened for when the copy is done', async ({ page }) => {
+  await open(page, 5);
+  await pasteCopies(page, ['한글 - 복사본.txt']);
+  await row(page, '한글.txt').click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
+  await expect(menu).toBeVisible();
+  await finish(page, ['한글 - 복사본.txt'], 1);
+  await seenDone(page);
+  await expect(menu).toBeVisible();
+  await expect(row(page, '한글.txt')).toHaveAttribute('aria-selected', 'true');
+  await menu.getByRole('menuitem', { name: '복사', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => [...Reflect.get(window, 'p4CopyRoots').values()].at(-1))).toEqual(['entry-0']);
+});
+
+test('an open dialog keeps its list, and the copies are selected when it closes', async ({ page }) => {
+  await open(page, 5);
+  await pasteCopies(page, ['한글 - 복사본.txt']);
+  await openTransferDialog(page, 'copy');
+  await finish(page, ['한글 - 복사본.txt'], 1);
+  await seenDone(page);
+  await expect(dialog(page)).toBeVisible();
+  // The dialog acts on the list it was opened from, so that list is not read again under it.
+  await expect(list(page).locator('.file-name[title="한글 - 복사본.txt"]')).toHaveCount(0);
+  await dialog(page).getByRole('button', { name: '취소', exact: true }).click();
+  await expect(row(page, '한글 - 복사본.txt')).toHaveAttribute('aria-selected', 'true');
+  await expect(list(page).locator('[role=option][aria-selected=true]')).toHaveCount(1);
+});
+
+test('a selection made before the copy has started is kept too', async ({ page }) => {
+  await open(page, 5);
+  await page.evaluate(() => Reflect.set(window, 'p4HoldCopyStart', true));
+  await pasteCopies(page, ['한글 - 복사본.txt']);
+  await row(page, '파일-3.txt').click();
+  await page.evaluate(() => { Reflect.set(window, 'p4HoldCopyStart', false); Reflect.get(window, 'p4Release')(); });
+  await expect(page.locator('.transfer-status')).toContainText('복사 작업');
+  await finish(page, ['한글 - 복사본.txt'], 1);
+  await expect(row(page, '한글 - 복사본.txt')).toBeVisible();
+  await expect(row(page, '파일-3.txt')).toHaveAttribute('aria-selected', 'true');
+  await expect(list(page).locator('[role=option][aria-selected=true]')).toHaveCount(1);
+});
+
+test('a read that began before the copy was made does not lose its selection', async ({ page }) => {
+  await open(page, 5);
+  await pasteCopies(page, ['한글 - 복사본.txt']);
+  await holdReads(page);
+  await page.getByRole('region', { name: '패널 1', exact: true }).getByRole('button', { name: '새로 고침', exact: true }).click();
+  await expect(list(page)).toHaveAttribute('aria-busy', 'true');
+  await finish(page, ['한글 - 복사본.txt'], 1);
+  await seenDone(page);
+  await page.evaluate(() => Reflect.get(window, 'releaseReads')());
+  await expect(row(page, '한글 - 복사본.txt')).toHaveAttribute('aria-selected', 'true');
+  await expect(list(page).locator('[role=option][aria-selected=true]')).toHaveCount(1);
+});
+
 test('a name taken by another file offers a free name for the copy', async ({ page }) => {
   await open(page);
   await page.evaluate(() => { Reflect.set(window, 'p4SamplePaths', ['C:\\Temporary\\한글.txt']); Reflect.set(window, 'p4TransferError', 'destination_exists'); Reflect.set(window, 'p4TakenNames', ['한글 - 복사본.txt']); });

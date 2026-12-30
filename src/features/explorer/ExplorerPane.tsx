@@ -274,12 +274,22 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const [renaming, setRenaming] = useState<{ readonly entry: RenameEntry; readonly tabId: string; readonly path: string } | null>(null);
   const [renameRefusal, setRenameRefusal] = useState<RenameRefusal | null>(null);
   const renamedEntry = renaming && renaming.tabId === tab.id && renaming.path === location.path ? renaming.entry : null;
-  const applyRename = async ({ entry, tabId, path }: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
+  // The name was sent: its entry leaves the list because it was renamed.
+  const applyingRename = useRef(false);
+  const applyRename = async (target: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
+    applyingRename.current = true;
+    try { return await sendRename(target, name); } finally { applyingRename.current = false; }
+  };
+  const sendRename = async ({ entry, tabId, path }: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
     if (!validRenameName(name)) return () => t("Windows에서 사용할 수 있는 파일명을 입력하세요. 금지 문자·예약 이름·끝의 점이나 공백은 사용할 수 없습니다.", "Enter a valid Windows filename. Forbidden characters, reserved names, and trailing dots or spaces are not allowed.");
     try {
       if (!await listing.settled(SETTLE_WAIT_MS)) return () => t("새로 고침이 끝나지 않아 이름을 바꾸지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the name was not changed. Try again shortly.");
       const draft: FileActionDraft = { kind: 'rename', root: path, selection: { identity: listing.operationIdentity(tabId, path), entryIds: [entry.id] }, renameEntry: { name: entry.name, kind: entry.kind } };
-      if (changesExtension(entry.name, name, entry.kind === 'folder')) { onFileAction?.({ ...draft, renameTo: name }); return null; }
+      if (changesExtension(entry.name, name, entry.kind === 'folder')) {
+        // The question needs a dialog; one that was opened meanwhile keeps its place.
+        if (document.querySelector('dialog[open]')) return () => t("다른 창이 열려 있어 이름을 바꾸지 않았습니다. 창을 닫고 다시 시도하세요.", "Another dialog is open, so the name was not changed. Close it and try again.");
+        onFileAction?.({ ...draft, renameTo: name }); return null;
+      }
       if (!await onRename?.(draft, name)) setRenameRefusal(() => () => t("작업 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
       return null;
     } catch (error) { return () => operationError(error, 'rename'); }
@@ -288,10 +298,28 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   useEffect(() => {
     if (!renaming || (renamedEntry && location.position.focusedId === renaming.entry.id)) return;
     setRenaming(null);
-    if (renamedEntry) setTabNotice(["이름을 바꾸던 항목이 목록에서 사라져 이름 변경을 취소했습니다.", "The item being renamed is no longer in the list, so the rename was cancelled."]);
+    if (renamedEntry && !applyingRename.current) setTabNotice(["이름을 바꾸던 항목이 목록에서 사라져 이름 변경을 취소했습니다.", "The item being renamed is no longer in the list, so the rename was cancelled."]);
   }, [renaming, renamedEntry, location.position.focusedId]);
   // The entry the next listing scrolls into view.
   const revealEntry = useRef<string | null>(null);
+  // New entries whose selection waits for a read that may have begun before they existed, or for the name field to close.
+  const createdWait = useRef<Parameters<NonNullable<PaneHandle['selectCreated']>> | null>(null);
+  const selectCreated: NonNullable<PaneHandle['selectCreated']> = (mark, names, renamed = false) => {
+    createdWait.current = null;
+    const { selected, focusedId } = location.position;
+    const unchanged = visible && tab.id === mark.tabId && location.path === mark.path
+      && ((focusedId === mark.focusedId && selected.size === mark.selected.size && [...mark.selected].every(id => selected.has(id)))
+        || (renamed && focusedId === null && selected.size === 0));
+    // A name filter may hide the entries; what is selected must be in the list. A menu, a click that
+    // waits for its row or a name being typed belongs to the entries selected now.
+    if (!unchanged || !names.length || tab.view.filter || menuOpen || menuWait || selectionPendingRef.current || composition.current || (renaming && !renamed)) return;
+    nav.scroll.current?.flush();
+    if (renaming || !listing.refresh(location.path, tab.id, tab.view)) { createdWait.current = [mark, names, renamed]; return; }
+    const ids = names.map(entryIdForName), first = ids[0]!;
+    revealEntry.current = first;
+    changePosition(current => ({ ...current, selected: new Set(ids), focusedId: first, anchorId: first }));
+  };
+  useEffect(() => { if (createdWait.current && !renaming && !listing.state.refreshing) selectCreated(...createdWait.current); });
   useImperativeHandle(ref, () => ({
     initializeRoot: nav.initializeRoot,
     selectTab: id => { nav.select(id); setTabFocusRequest(value => value + 1); },
@@ -317,19 +345,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     },
     selectionMark: () => visible && desktop && tab.source === 'real' && location.path
       ? { tabId: tab.id, path: location.path, selected: location.position.selected, focusedId: location.position.focusedId } : null,
-    selectCreated: (mark, names, renamed = false) => {
-      const { selected, focusedId } = location.position;
-      const unchanged = visible && !renaming && tab.id === mark.tabId && location.path === mark.path
-        && ((focusedId === mark.focusedId && selected.size === mark.selected.size && [...mark.selected].every(id => selected.has(id)))
-          || (renamed && focusedId === null && selected.size === 0));
-      // A name filter may hide the entries; what is selected must be in the list.
-      if (!unchanged || !names.length || tab.view.filter) return;
-      const ids = names.map(entryIdForName), first = ids[0]!;
-      nav.scroll.current?.flush();
-      revealEntry.current = first;
-      changePosition(current => ({ ...current, selected: new Set(ids), focusedId: first, anchorId: first }));
-      listing.refresh(location.path, tab.id, tab.view);
-    },
+    selectCreated,
     compareSource: () => !desktop || !visible || tab.source !== 'real' || !location.path || compareError ? null
       : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, readAll: signal => listing.readAll(signal) },
     protectTab: nav.protect,
