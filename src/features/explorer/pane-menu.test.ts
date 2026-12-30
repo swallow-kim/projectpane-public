@@ -120,6 +120,12 @@ describe('pane menu', () => {
       item(found, 'Convert')?.run();
       expect(menu.run.staticVerb).toHaveBeenCalledWith('file|convert');
     });
+    it('starts each program with a separator, but not each extension of one program', () => {
+      const from = (program: string, digit: number, label: string) => ({ program, class: `{4EB37360-49E8-11D3-95B5-00403338298${digit}}`, items: [leaf(label, 1), leaf(`${label} 2`, 2)] });
+      const found = children({ more: { verbs, items: [from('ext:acrobat', 1, 'Edit'), from('ext:acrobat', 2, 'Share'), from('ext:alzip', 3, 'Zip')] } }) ?? [];
+      expect(found.filter(child => child.separated).map(child => child.label)).toEqual(['Edit', 'Zip']);
+      expect(children({ more: { verbs: [], items: [from('ext:alzip', 3, 'Zip')] } })?.some(child => child.separated)).toBe(false);
+    });
     it('is disabled while the menu cannot act on the files', () => {
       expect(item(buildPaneMenu(context({ more: 'waiting', steady: false })), MORE)?.disabled).toBe(true);
       expect(item(buildPaneMenu(context({ more: 'waiting' })), MORE)?.disabled).toBe(false);

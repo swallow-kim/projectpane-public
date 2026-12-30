@@ -81,7 +81,12 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     return { ...common, id: `${EXTENSION}${found.class}/${command}`, run: () => run.extensionItem({ program: found.program, class: found.class, command, label }) };
   });
   const moreActions = (more: MorePrograms): readonly FileMenuAction[] => {
-    const found = typeof more === 'string' ? [] : [...more.verbs.map(verbAction), ...more.items.flatMap(found => extensionActions(found, found.items, `${EXTENSION}${found.class}`))];
+    const found = typeof more === 'string' ? [] : more.verbs.map(verbAction);
+    if (typeof more !== 'string') more.items.forEach((from, index) => {
+      const [first, ...rest] = extensionActions(from, from.items, `${EXTENSION}${from.class}`);
+      // A line between programs; the extensions of one program stay together.
+      if (first) found.push(found.length && more.items[index - 1]?.program !== from.program ? { ...first, separated: true } : first, ...rest);
+    });
     return found.length ? found : [{ id: 'more-note', group: 'commands', disabled: true, run: () => {},
       label: more === 'waiting' ? t("불러오는 중…", "Loading…") : more === 'failed' ? t("항목을 불러오지 못했습니다", "The items could not be loaded") : t("표시할 항목이 없습니다", "Nothing for this selection") }];
   };

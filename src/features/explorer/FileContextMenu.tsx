@@ -8,6 +8,8 @@ export type FileMenuAction = {
   /** Stable within one menu. */
   readonly id: string;
   readonly group: FileMenuGroup;
+  /** Draws a separator above the item although its neighbour is of the same group. */
+  readonly separated?: boolean;
   readonly label: string;
   readonly opens?: boolean;
   readonly description?: string;
@@ -128,7 +130,7 @@ export function FileContextMenu({ x, y, actions, close, run, label, flipX, leftw
       if (index !== null) { event.preventDefault(); buttons[index]?.focus(); }
     }}>
     {actions.map((action, index) => <Fragment key={action.id}>
-      {index > 0 && actions[index - 1]?.group !== action.group && <div role="separator" className="file-context-menu-separator" />}
+      {index > 0 && (action.separated || actions[index - 1]?.group !== action.group) && <div role="separator" className="file-context-menu-separator" />}
       <button role={action.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={action.checked} type="button" data-menu-id={action.id} title={action.description} disabled={action.disabled} aria-keyshortcuts={action.shortcut}
         aria-haspopup={action.children ? 'menu' : undefined} aria-expanded={action.children ? opened?.id === action.id : undefined}
         onClick={event => {
