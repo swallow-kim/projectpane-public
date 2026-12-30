@@ -501,6 +501,20 @@ test('the menu keeps its length while the programs answer', async ({ page }) => 
   await expect(itemNamed(page, MORE)).toBeFocused();
 });
 
+test('the submenu draws a line between two programs', async ({ page }) => {
+  await installExtension(page, { 'entry-0': [command('알집으로 압축', 1), command('알집으로 풀기', 2)] });
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> };
+    const previous = bridge.invoke;
+    bridge.invoke = async (command, args) => command !== 'list_extension_items' ? previous(command, args)
+      : [{ program: 'ext:alpdf', class: '{4EB37360-49E8-11D3-95B5-004033382981}', items: [{ label: '알PDF로 편집', command: 1, disabled: false, children: [] }] }, ...await previous(command, args) as unknown[]];
+  });
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await openMorePrograms(page);
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['알PDF로 편집', '알집으로 압축', '알집으로 풀기']);
+  expect(await menuNamed(page, MORE).locator(':scope > *').evaluateAll(parts => parts.map(part => part.getAttribute('role')))).toEqual(['menuitem', 'separator', 'menuitem', 'menuitem']);
+});
+
 test('Escape closes a submenu that still waits', async ({ page }) => {
   await installExtension(page, { 'entry-0': [command('알집으로 압축', 1)] });
   await page.evaluate(() => Reflect.set(window, 'holdExtensions', true));
