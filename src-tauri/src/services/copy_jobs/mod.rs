@@ -1,6 +1,9 @@
 //! Durable, bounded-record copy and delete jobs. Never replay an interrupted mutation.
 #[cfg(test)]
 mod benchmark_tests;
+mod names;
+#[cfg(test)]
+mod new_name_tests;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -11,10 +14,12 @@ use crate::{
         operations::{ItemOutcome, ItemStatus, OperationSource, valid_token, validate_leaf_name},
     },
     platform::file_operations::{
-        CopySink, DeleteMode, capture_source, copy_roots, delete_roots, is_fixed_local,
+        CopySink, DeleteMode, RootNames, capture_source, copy_roots, delete_roots, is_fixed_local,
         phase_probe::timed, scan_sizes,
     },
 };
+use names::{CopyNames, Naming, occupied};
+pub use names::{NameLanguage, NewNameScope, NewNames};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -617,6 +622,28 @@ impl CopyJobs {
         Ok(view(job))
     }
     pub fn begin(self: &Arc<Self>, request: BeginJob) -> Result<Snapshot, Fault> {
+        let (snapshot, _) = self.start(request, None)?;
+        Ok(snapshot)
+    }
+    /// Starts a copy that gives the copies in `new_names`' scope a new name
+    /// when theirs is taken, and returns the name of every root's copy, in
+    /// capture order. Nothing is overwritten: when another item takes a chosen
+    /// name before its copy is made, that copy fails.
+    pub fn begin_new_names(
+        self: &Arc<Self>,
+        request: BeginJob,
+        new_names: NewNames,
+    ) -> Result<(Snapshot, Vec<String>), Fault> {
+        if request.name.is_some() || !matches!(request.conflict_policy, ConflictPolicy::Fail) {
+            return Err(Fault::new(FaultCode::InvalidRequest));
+        }
+        self.start(request, Some(new_names))
+    }
+    fn start(
+        self: &Arc<Self>,
+        request: BeginJob,
+        new_names: Option<NewNames>,
+    ) -> Result<(Snapshot, Vec<String>), Fault> {
         if request.project_id.as_ref().is_some_and(|s| !valid_token(s)) {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
@@ -639,6 +666,7 @@ impl CopyJobs {
         let mut reader = BufReader::new(read_file(
             &self.directory.join(format!("{}.sources", captured.id)),
         )?);
+        let mut naming = new_names.map(|request| Naming::new(request, &destination));
         for _ in 0..captured.count {
             let source: OperationSource =
                 read_record(&mut reader)?.ok_or_else(|| Fault::new(FaultCode::InvalidState))?;
@@ -651,17 +679,17 @@ impl CopyJobs {
                     .ok_or_else(|| Fault::new(FaultCode::InvalidPath))?
             };
             validate_leaf_name(leaf)?;
-            let target = Path::new(&destination.path).join(leaf);
-            match fs::symlink_metadata(&target) {
-                Ok(_) => {
-                    if matches!(request.conflict_policy, ConflictPolicy::Fail) {
-                        return Err(Fault::new(FaultCode::DestinationExists));
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+            let occupied = occupied(&destination, leaf)?;
+            if let Some(naming) = &mut naming {
+                naming.add(&source, leaf, occupied)?;
+            } else if occupied && matches!(request.conflict_policy, ConflictPolicy::Fail) {
+                return Err(Fault::new(FaultCode::DestinationExists));
             }
         }
+        let (names, all_names) = match naming {
+            Some(naming) => naming.choose()?,
+            None => Default::default(),
+        };
         let (state, capture) = self.admit(&request.capture_id)?;
         if request.name.is_some() && capture.count != 1 {
             return Err(Fault::new(FaultCode::InvalidRequest));
@@ -676,7 +704,8 @@ impl CopyJobs {
             name: request.name,
             delete: None,
         };
-        self.launch(state, header, "projectpane-copy-job", 0)
+        let snapshot = self.launch(state, header, names, "projectpane-copy-job", 0)?;
+        Ok((snapshot, all_names))
     }
     /// Starts a job that deletes the capture's roots with `request.mode`,
     /// after the same checks as `begin`, in the same order. In place of the
@@ -709,7 +738,8 @@ impl CopyJobs {
             name: None,
             delete: Some(request.mode),
         };
-        self.launch(state, header, "projectpane-delete-job", owner)
+        let names = CopyNames::new();
+        self.launch(state, header, names, "projectpane-delete-job", owner)
     }
     /// Reads the capture's roots once and checks that they are distinct
     /// items (paths compared without case) directly inside one folder; else
@@ -773,11 +803,13 @@ impl CopyJobs {
         Ok((state, capture))
     }
     /// Writes an admitted job's journal and header, enters it in the job
-    /// table, and runs it on a new thread named `thread`.
+    /// table, and runs it on a new thread named `thread`. `names` are the new
+    /// names of a copy's roots.
     fn launch(
         self: &Arc<Self>,
         mut state: MutexGuard<'_, State>,
         header: Header,
+        names: CopyNames,
         thread: &str,
         owner: usize,
     ) -> Result<Snapshot, Fault> {
@@ -803,7 +835,7 @@ impl CopyJobs {
         let service = self.clone();
         if std::thread::Builder::new()
             .name(thread.into())
-            .spawn(move || service.run(header, &mut journal, &cancel, &progress, owner))
+            .spawn(move || service.run(header, &names, &mut journal, &cancel, &progress, owner))
             .is_err()
         {
             let mut failed = snapshot.clone();
@@ -833,6 +865,7 @@ impl CopyJobs {
     fn run(
         &self,
         header: Header,
+        names: &CopyNames,
         journal: &mut File,
         cancel: &AtomicBool,
         progress: &ByteProgress,
@@ -879,7 +912,7 @@ impl CopyJobs {
                         }
                     });
                 let stopper = ScanStopper(&progress.scan_stop);
-                let result = self.engine(&header.id, || self.copy(&header, cancel, &sink));
+                let result = self.engine(&header.id, || self.copy(&header, names, cancel, &sink));
                 drop(stopper);
                 // A scan that could not start leaves `scan_complete` false.
                 if let Ok(scan) = scan {
@@ -954,7 +987,13 @@ impl CopyJobs {
     }
     /// Copies the capture's roots into the destination, reading the sources
     /// in capture order.
-    fn copy(&self, header: &Header, cancel: &AtomicBool, sink: &JobSink) -> Result<(), Fault> {
+    fn copy(
+        &self,
+        header: &Header,
+        names: &CopyNames,
+        cancel: &AtomicBool,
+        sink: &JobSink,
+    ) -> Result<(), Fault> {
         // A copy header always has a destination; `valid_header` and `begin`
         // see to it.
         let destination = header
@@ -965,7 +1004,10 @@ impl CopyJobs {
         copy_roots(
             &mut sources,
             destination,
-            header.name.as_deref(),
+            Some(match header.name.as_deref() {
+                Some(name) => RootNames::One(name),
+                None => RootNames::New(names),
+            }),
             matches!(header.conflict_policy, ConflictPolicy::Skip),
             cancel,
             sink,

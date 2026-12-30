@@ -4,7 +4,7 @@
 //! records, and treat any returned error (including callback failure) as an
 //! incomplete operation.
 use super::{
-    copy_scheduler::{CopySink, Request, copy_with_planner, one_worker},
+    copy_scheduler::{CopySink, Request, RootNames, copy_with_planner, one_worker},
     guarded_io,
     volume_profile::is_wsl_path,
 };
@@ -82,7 +82,7 @@ pub fn copy_root(
     };
     let request = Request {
         destination,
-        name,
+        names: name.map(RootNames::One),
         skip_existing,
         cancel,
         sink: &sink,

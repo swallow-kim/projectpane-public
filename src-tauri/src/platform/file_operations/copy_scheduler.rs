@@ -96,11 +96,30 @@ pub(super) type Planner<'a> =
 /// The roots, in capture order.
 type Roots<'a> = dyn Iterator<Item = Result<OperationSource, Fault>> + Send + 'a;
 
+/// What the copies of the roots are called.
+#[derive(Clone, Copy)]
+pub enum RootNames<'a> {
+    /// The one root's copy.
+    One(&'a str),
+    /// By root index, from 0 in capture order; a root that is not in it keeps
+    /// the name of its source.
+    New(&'a HashMap<u64, String>),
+}
+impl RootNames<'_> {
+    fn of(&self, index: u64) -> Option<&str> {
+        match self {
+            Self::One(name) => Some(name),
+            Self::New(names) => names.get(&index).map(String::as_str),
+        }
+    }
+}
+
 /// What every root of one copy shares.
 #[derive(Clone, Copy)]
 pub(super) struct Request<'a> {
     pub destination: &'a OperationSource,
-    pub name: Option<&'a str>,
+    /// `None` when every copy keeps its source's name.
+    pub names: Option<RootNames<'a>>,
     pub skip_existing: bool,
     pub cancel: &'a AtomicBool,
     pub sink: &'a dyn CopySink,
@@ -114,14 +133,14 @@ pub(super) struct Request<'a> {
 pub fn copy_roots(
     roots: &mut (dyn Iterator<Item = Result<OperationSource, Fault>> + Send),
     destination: &OperationSource,
-    name: Option<&str>,
+    names: Option<RootNames>,
     skip_existing: bool,
     cancel: &AtomicBool,
     sink: &dyn CopySink,
 ) -> Result<(), Fault> {
     let request = Request {
         destination,
-        name,
+        names,
         skip_existing,
         cancel,
         sink,
@@ -201,7 +220,7 @@ pub(super) fn copy_roots_with(
 ) -> (Result<(), Fault>, RunStats) {
     let request = Request {
         destination,
-        name,
+        names: name.map(RootNames::One),
         skip_existing,
         cancel,
         sink,
@@ -1032,15 +1051,19 @@ impl<'r> Engine<'r> {
             }
             let checked = match planned.checked.take() {
                 Some(checked) => checked,
-                None => match self.check_root(&planned.source, &mut cursor.ancestors) {
-                    Ok(checked) => checked,
-                    Err(error) => {
-                        drop(batch);
-                        self.give_back(cursor, true);
-                        self.fail(error, Some(intentless(&planned.source)));
-                        return;
+                // The root takes this index below, once a slot is free.
+                None => {
+                    match self.check_root(&planned.source, cursor.next_index, &mut cursor.ancestors)
+                    {
+                        Ok(checked) => checked,
+                        Err(error) => {
+                            drop(batch);
+                            self.give_back(cursor, true);
+                            self.fail(error, Some(intentless(&planned.source)));
+                            return;
+                        }
                     }
-                },
+                }
             };
             let index = {
                 let mut state = self.lock();
@@ -1111,6 +1134,7 @@ impl<'r> Engine<'r> {
     fn check_root(
         &self,
         source: &OperationSource,
+        index: u64,
         last: &mut Option<Arc<Ancestors>>,
     ) -> Result<CheckedRoot, Fault> {
         let destination = self.request.destination;
@@ -1119,7 +1143,12 @@ impl<'r> Engine<'r> {
         if destination.kind != EntryKind::Folder {
             return Err(Fault::new(FaultCode::InvalidPath));
         }
-        let leaf = match self.request.name {
+        let leaf = match self
+            .request
+            .names
+            .as_ref()
+            .and_then(|names| names.of(index))
+        {
             Some(name) => name,
             None => Path::new(&source.path)
                 .file_name()
