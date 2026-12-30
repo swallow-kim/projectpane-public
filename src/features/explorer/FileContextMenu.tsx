@@ -18,6 +18,8 @@ export type FileMenuAction = {
   readonly checked?: boolean;
   /** Draws a dot on the item, as for an update that is ready. */
   readonly attention?: boolean;
+  /** Acts on the folder whatever is selected. */
+  readonly onFolder?: boolean;
   readonly shortcut?: 'F2' | 'Delete' | 'Shift+Delete' | 'Alt+Enter' | 'Ctrl+C' | 'Ctrl+X' | 'Ctrl+V' | 'Ctrl+Shift+C' | 'Ctrl+Shift+D' | 'Ctrl+Shift+E';
   /** Items of a submenu, which opens beside this item; choosing the item itself runs nothing. */
   readonly children?: readonly FileMenuAction[];

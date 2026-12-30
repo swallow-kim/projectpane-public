@@ -55,6 +55,8 @@ function stageLabel(stage: string | null): string {
 }
 export const INTERNAL_TRANSFER = 'application/x-projectpane-transfer';
 type Pasted = (job: StartedCopy, destination: string) => void;
+/** The copy or cut a waiting paste is about: one made before (`marker`, null for none in the app), or the one with number `ask`, not finished when the paste was pressed. */
+export type PasteTicket = { readonly marker: string | null } | { readonly ask: number };
 
 export function useFileTransfer(projectId: string | null, open: (draft: FileActionDraft) => void, target: (x: number, y: number) => string | null, refresh: () => void,
   /** A paste was asked for. What it answers is told the copy it started; `job.copyNames` are the names its copies got when new ones were chosen. */
@@ -65,6 +67,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   const [clipboard, setClipboard] = useState<ClipboardRecord | null>(null);
   const recordRef = useRef<ClipboardRecord | null>(null);
   const [busy, setBusy] = useState(false);
+  const [finished, setFinished] = useState(0);
   const [copyRevision, setCopyRevision] = useState(0);
   const [stage, updateStage] = useState<string | null>(null);
   const stageRef = useRef<string | null>(null);
@@ -108,6 +111,18 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   // Raised only when collecting is cancelled: a copy or cut belongs to the app, not to the project it was made in.
   const collecting = useRef(0);
   const collection = () => { const epoch = collecting.current; return () => epoch === collecting.current; };
+  // Copies and cuts are numbered as they are asked for, also those that wait for their list. The number of
+  // the one the record holds tells whether the one a paste was pressed after came about and is still the last.
+  const lastAsk = useRef(0);
+  const runningAsk = useRef<number | null>(null);
+  const recordAsk = useRef(0);
+  const askCopy = () => ++lastAsk.current;
+  // The number of the one being collected.
+  const copying = useRef<number | null>(null);
+  const recorded = (ask: number) => { recordAsk.current = ask; if (lost.current && lost.current.ask < ask) lost.current = null; };
+  // A copy or cut that waited was not run, and the Windows clipboard's number then. It showed as waiting, so
+  // the next paste does not take an earlier one in its place unasked.
+  const lost = useRef<{ readonly ask: number; readonly sequence: Promise<number | null> } | null>(null);
   const drag = useRef<{ token: string; selection: OperationSelection } | null>(null);
   const cancelPointer = useRef<(() => void) | null>(null);
   const loading = useRef(switching);
@@ -132,13 +147,13 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   const copyFailure = (error: unknown) => { const failedStage = stageRef.current; const uncertain = dispatchUncertain.current; return () => uncertain
     ? t("복사 실행 상태를 확인하지 못했습니다. 복사·삭제 작업에서 결과를 확인하세요. 자동으로 다시 실행하지 않습니다.", "The copy execution status could not be confirmed. Check Copy and delete jobs for results. It will not run again automatically.")
     : stageLabel(failedStage) + ': ' + operationError(error); };
-  const busyMessage = () => setError(() => t('현재 {stage} 처리 중입니다. 완료 후 다시 시도하거나 항목 수집을 취소하세요.', '{stage} is in progress. Try again when it finishes, or cancel item collection.', { stage: stageLabel(stageRef.current) }));
+  const busyMessage = (at = stageRef.current) => setError(() => t('현재 {stage} 처리 중입니다. 완료 후 다시 시도하거나 항목 수집을 취소하세요.', '{stage} is in progress. Try again when it finishes, or cancel item collection.', { stage: stageLabel(at) }));
   const begin = () => {
     if (pending.current) { busyMessage(); return false; }
     pending.current = true; dispatchUncertain.current = false; setBusy(true); setError(null); setNotice(null);
     return true;
   };
-  const finish = () => { pending.current = false; setBusy(false); setStage(null); };
+  const finish = () => { pending.current = false; copying.current = null; setFinished(value => value + 1); setBusy(false); setStage(null); };
   // A capture kept for an open dialog that is not the clipboard record.
   const hold = (id: string) => { if (heldCapture.current && heldCapture.current !== id) void discardCopyCapture(heldCapture.current).catch(() => {}); heldCapture.current = id; };
   // Drops only the app record; the Windows clipboard is left as it is.
@@ -169,7 +184,9 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     return sequence;
   };
   const copy = async (selection: OperationSelection) => {
+    const ask = runningAsk.current ?? askCopy();
     if (!begin()) return;
+    copying.current = ask;
     const alive = collection();
     try {
       const firstSequence = await readSequence();
@@ -183,6 +200,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       const marker = newClipboardMarker();
       const transfer = { token: result.id, mode: 'copy' as const, count: result.count };
       keepRecord({ transfer, marker, windows: { kind: 'not_written', sequenceBefore } }, result.id);
+      recorded(ask);
       setStage('Windows로 선택 항목 전달');
       try {
         const sequence = await publishCopyCapture(result.id, marker);
@@ -222,7 +240,9 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     return { kind: 'move' as const, result, copyFallback };
   };
   const cut = async (selection: OperationSelection) => {
+    const ask = runningAsk.current ?? askCopy();
     if (!begin()) return;
+    copying.current = ask;
     const epoch = generation.current;
     const alive = collection();
     try {
@@ -240,6 +260,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         const transfer = { token: copied.id, mode: 'copy' as const, count: copied.count };
         const fallbackCode = toFaultCode(failure);
         keepRecord({ transfer, fallbackCode, marker: newClipboardMarker(), windows: { kind: 'not_written', sequenceBefore } }, copied.id);
+        recorded(ask);
         // Pasting asks as well, so a project opened meanwhile is not interrupted.
         if (epoch === generation.current) open({ kind: 'copy', root: '', destination: '', selection: null, transfer, copyFallbackCode: fallbackCode });
         return;
@@ -250,6 +271,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       const marker = newClipboardMarker();
       const base = { transfer: result, ...(copyFallback ? { copyFallback } : {}), marker };
       keepRecord({ ...base, windows: { kind: 'not_written', sequenceBefore } }, copyFallback?.token ?? null);
+      recorded(ask);
       setStage('Windows로 선택 항목 전달');
       try {
         const sequence = await markCutClipboard(marker);
@@ -390,7 +412,25 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     } catch (error) { if (epoch === generation.current) setError(copyFailure(error)); }
     finally { finish(); }
   };
-  const paste = async (root: string, legacy: boolean) => {
+  // The copies and cuts that wait for their list to be read, by pane.
+  const awaited = useRef(new Map<number, readonly number[]>());
+  const [awaiting, setAwaiting] = useState<readonly number[]>([]);
+  const awaitItems = (pane: number, asks: readonly number[]) => {
+    const tell = () => setAwaiting([...awaited.current.keys()]);
+    awaited.current.set(pane, asks); tell();
+    return () => { awaited.current.delete(pane); tell(); };
+  };
+  // What a paste pressed now is about. It may have to wait, and must not paste anything else then: the copy
+  // or cut it follows may fail, or something else may be copied meanwhile.
+  const pasteTicket = (follows: boolean): PasteTicket => follows || awaited.current.size > 0 || copying.current !== null
+    ? { ask: lastAsk.current } : { marker: recordRef.current?.marker ?? null };
+  const pasteStands = (ticket: PasteTicket) => 'ask' in ticket ? ticket.ask === recordAsk.current : ticket.marker === (recordRef.current?.marker ?? null);
+  // A paste waits only for the one asked for just before it, so panes never wait for each other.
+  const pasteComes = (ticket: PasteTicket) => 'ask' in ticket && (copying.current === ticket.ask || [...awaited.current.values()].some(asks => asks.includes(ticket.ask)));
+  // What runs now has waited for its turn.
+  const inTurn = useRef(false);
+  const paste = async (root: string, legacy: boolean, pane?: number) => {
+    if (!inTurn.current && [...awaited.current.keys()].some(other => other !== pane)) { busyMessage('선택 항목 수집'); return; }
     if (!begin()) return;
     const epoch = generation.current;
     // Reading the clipboard and collecting its items can take seconds, in which something else may be selected.
@@ -400,6 +440,17 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       if (epoch !== generation.current) return;
       const record = recordRef.current;
       const source = choosePasteSource(record, state);
+      if (state && lost.current) {
+        const { sequence } = lost.current;
+        lost.current = null;
+        const then = await sequence;
+        if (epoch !== generation.current) return;
+        // Only something another program copied since then is what this paste is for.
+        if (source === 'record' || then === null || then === state.sequence) {
+          tellError(() => t('앞의 복사나 잘라내기가 실행되지 않아 붙여넣지 않았습니다. 다시 복사하거나 잘라내세요. 그대로 다시 붙여넣으면 그 전에 복사하거나 잘라낸 항목을 붙여넣습니다.', 'The copy or cut before this was not run, so nothing was pasted. Copy or cut again. Pasting once more pastes what was copied or cut before that.'));
+          return;
+        }
+      }
       // A record Windows no longer matches is not offered again. A failed read
       // proves nothing about the clipboard, so the record is kept for the next try.
       if (record && source !== 'record' && source !== 'cut_expired' && source !== 'unavailable') dropRecord();
@@ -470,7 +521,33 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     },
     copy: (selection: OperationSelection) => { void copy(selection); },
     cut: (selection: OperationSelection) => { void cut(selection); },
-    paste: (root: string, legacy = false) => { void paste(root, legacy); },
+    paste: (root: string, legacy = false, pane?: number) => { void paste(root, legacy, pane); },
+    /** For a paste that has to wait: what it is about, and whether that still is what a paste would take. `follows` when a copy or cut waits before it. */
+    pasteTicket, pasteStands,
+    /** Whether the copy or cut a paste is about still waits or runs. */
+    pasteComes,
+    /** Numbers a copy or cut that has to wait. */
+    askCopy, newestAsk: () => lastAsk.current,
+    /** Whether a copy, cut or paste runs right now, also one started since the last render; `finished` changes when it ends. */
+    occupied: () => pending.current, finished,
+    /** Whether a copy or cut asked for after this one already ran, which would have taken its place. */
+    superseded: (ask: number) => ask < recordAsk.current,
+    /** Runs what waited, a copy or cut under its number. */
+    runInTurn: (ask: number | undefined, run: () => void) => { runningAsk.current = ask ?? null; inTurn.current = true; try { run(); } finally { runningAsk.current = null; inTurn.current = false; } },
+    /** Copies and cuts that waited will not run. */
+    collectsLost: (asks: readonly number[]) => {
+      const ask = Math.max(...asks);
+      if (ask > recordAsk.current) lost.current = { ask, sequence: readSequence() };
+    },
+    /** What waited for a list was given up because its folder was left or could not be read. */
+    waitGivenUp: (label: string) => {
+      // A project switch clears the messages just after this one.
+      late.current = true;
+      setTimeout(() => { late.current = loading.current; });
+      setError(() => t('목록이 준비되기 전에 폴더를 벗어났거나 목록을 읽지 못해 기다리던 작업({label})을 실행하지 않았습니다. 다시 시도하세요.', 'The folder was left before its list was ready, or could not be read, so what waited for it ({label}) was not run. Try again.', { label }));
+    },
+    /** These copies and cuts in `pane` wait for its list; until the returned function is called, a paste in another pane waits or is refused. */
+    awaitItems, awaiting,
     submitted: (draft: FileActionDraft) => {
       if (['copy', 'move', 'recycle', 'delete'].includes(draft.kind)) setCopyRevision(value => value + 1);
       // A cut that could not be moved to the chosen folder was copied there instead.

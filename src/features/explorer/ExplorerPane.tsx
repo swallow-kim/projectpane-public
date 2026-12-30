@@ -401,8 +401,10 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     catch { setTabNotice(["선택 항목을 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "Could not verify the selection. Refresh the list and select the items again."]); return null; }
   };
   const transferAction = (action: 'copy' | 'move' | 'paste' | 'paste_legacy') => {
-    if (!filesReady || composition.current) return;
-    if (action === 'paste' || action === 'paste_legacy') { transfer?.paste(location.path, action === 'paste_legacy'); return; }
+    if (action === 'paste' || action === 'paste_legacy') {
+      if (filesReady && !composition.current) transfer?.paste(location.path, action === 'paste_legacy', pane);
+      return;
+    }
     const selection = captureSelection();
     if (selection) { if (action === 'copy') transfer?.copy(selection); else transfer?.cut(selection); }
   };
@@ -482,6 +484,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   // What the open menu, or an item chosen from it, is about: the folder and its
   // selection. A refresh can drop an entry from the selection while the menu is
   // open, and what an extension offered for it must not run on the folder.
+  // Until a copy or cut that waits for this pane's list has run, a paste in another pane would use an earlier one.
+  const awaitedAsks = menuWait?.asks.join() ?? '';
+  useEffect(() => awaitedAsks ? transfer?.awaitItems(pane, awaitedAsks.split(',').map(Number)) : undefined, [awaitedAsks, pane]);
   const menuTarget = (menuOpen || menuWait) && location.position.selected.size <= MAX_ITEMS_AT_ONCE ? JSON.stringify([location.path, ...[...location.position.selected].sort()]) : null;
   // The submenu's item is there from the start or not at all, by the settings alone.
   const moreShown = location.position.selected.size <= MAX_ITEMS_AT_ONCE
@@ -598,7 +603,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
       ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
       : nav.keptDropped === 'elsewhere' ? t("다른 곳을 사용하는 중이라 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "Something else was in use, so the requested action was not run. Try again.")
-      : t("새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the requested action was not run. Try again shortly."), () => nav.dropKept(null)),
+      : nav.keptDropped === 'unopened' ? t("앞의 항목을 열지 못해 뒤에 누른 작업은 실행하지 않았습니다. 다시 시도하세요.", "The item before it could not be opened, so what was pressed after it was not run. Try again.")
+      : nav.keptDropped === 'uncopied' ? t("앞의 복사나 잘라내기가 끝나지 않았거나 다른 것으로 바뀌어 붙여넣지 않았습니다. 다시 시도하세요.", "The copy or cut before it did not finish or was replaced, so nothing was pasted. Try again.")
+      : t("목록 읽기가 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.", "The list was not read in time, so the requested action was not run. Try again shortly."), () => nav.dropKept(null)),
     tabNotice && <div className="listing-feedback" role="status">{t(...tabNotice)}</div>,
     nav.state.selectionLimited && alertNotice(t("선택 상태 한도에 도달했습니다. 기존 선택을 해제하거나 탭을 닫은 뒤 다시 시도하세요.", "The selection state limit has been reached. Clear an existing selection or close a tab, then try again."),
       () => nav.setState(value => ({ ...value, selectionLimited: false }))),
@@ -694,6 +701,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         onSelectionPending={changeSelectionPending} onMenuWait={wait => { setMenuWait(wait); if (wait) nav.dropKept(null); }} onMenuDropped={nav.dropKept} onMenuOpenChange={setMenuOpen}
         cancelTransfer={transfer?.clear}
         transfer={filesReady ? transferAction : undefined}
+        transferBusy={Boolean(transfer?.busy)} waits={transfer} pasteWaits={transfer?.awaiting.some(other => other !== pane)}
         nativeTransfer={filesReady ? nativeAction : undefined}
         beginPointerDrag={(event, id, started) => { const selection = captureSelection(id); if (selection) transfer?.beginPointerDrag(selection, event, started); }}
         beginDrag={() => { const selection = captureSelection(); return selection ? transfer?.beginDrag(selection) ?? null : null; }}

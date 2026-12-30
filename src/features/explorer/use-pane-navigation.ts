@@ -19,7 +19,7 @@ const OPENING_MIN_MS = 1500;
 export const MAX_SEEDS = 32;
 
 /** Why an action kept during a background refresh was not run. */
-export type KeptDropReason = 'changed' | 'unsettled' | 'elsewhere';
+export type KeptDropReason = 'changed' | 'unsettled' | 'elsewhere' | 'uncopied' | 'unopened';
 /** What the list knows about the entry it asks to open, and how Windows should open a file. */
 export type ActivateOptions = { readonly name?: string; readonly kind?: Entry['kind']; readonly verb?: LaunchVerb };
 
@@ -169,7 +169,8 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
       if (code !== 'cancelled' && code !== 'stale_request' && shown()) setActionError(code);
     });
   };
-  const activate = (entryId: string, options: ActivateOptions = {}) => {
+  /** For an entry that is not opened at once, resolves when that has been tried; false when it failed. */
+  const activate = (entryId: string, options: ActivateOptions = {}): Promise<boolean> | undefined => {
     if (!desktop || source !== 'real' || !visible) return;
     const clickedAt = performance.now();
     const request = ++activateRequest.current;
@@ -185,24 +186,26 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     setKeptDropped(null);
     const token = showOpening(options.name ?? null);
     const shown = () => generation.current === epoch && current.current.tab.id === id && currentLocation(current.current.tab).path === path && current.current.visible;
-    void (async () => {
+    return (async () => {
       if (listing.state.refreshing || listing.state.viewPending) {
         // Keep the request while the retained rows are swapped for fresh ones.
         const ready = await listing.settled(SETTLE_WAIT_MS);
         if (!ready || request !== activateRequest.current) {
           if (!ready && request === activateRequest.current && shown() && listing.state.status !== 'error') setKeptDropped('unsettled');
           finishOpening(token, true);
-          return;
+          return ready;
         }
       }
       try {
         const result = await listing.activate(entryId, options.verb);
         finishOpening(token, result.kind === 'folder');
         if (shown() && result.kind === 'folder' && result.path !== null) go(result.path, undefined, clickedAt);
+        return true;
       } catch (error: unknown) {
         finishOpening(token, false);
         const code = toFaultCode(error);
         if (code !== 'cancelled' && code !== 'stale_request' && shown()) setLaunchError(code);
+        return false;
       }
     })();
   };
