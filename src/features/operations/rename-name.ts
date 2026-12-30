@@ -15,6 +15,10 @@ export function joinRenameName(stem: string, extension: string, folder = false) 
   return !folder && extension ? `${stem}.${extension}` : stem;
 }
 
+/** Whether a file gets another extension with its new name; letter case does not count. */
+export function changesExtension(from: string, to: string, folder: boolean): boolean {
+  return !folder && splitRenameName(to).extension.toLowerCase() !== splitRenameName(from).extension.toLowerCase();
+}
 /** The start of `text` that fits in `limit` UTF-16 units, cut between characters. */
 function cut(text: string, limit: number): string {
   let end = 0;

@@ -6,7 +6,7 @@ import { IpcFault, toFaultCode } from '../../shared/fault';
 import { normalizeAbsolutePath, normalizeRelativePath } from '../../shared/projects-path';
 import { ProjectContractError } from '../../shared/projects-error';
 import { normalizeExplorerPath } from './native-drop';
-import { ownChanges } from './own-changes';
+import { ownChanges, parentFolder } from './own-changes';
 import { operationPreviewSchema, operationReportSchema, operationSelectionSchema, operationSnapshotSchema, transferPreviewSchema, type FileActionDraft, type FileActionKind, type OperationPreview, type OperationSelection, type TransferMode } from '../../shared/operations';
 
 async function parsed<T>(command: string, args: Record<string, unknown>, schema: z.ZodType<T>): Promise<T> {
@@ -106,6 +106,14 @@ async function changeState(command: 'execute_operation' | 'cancel_operation', id
 /** Runs a prepared operation; `folders` are the folders it changes, so their watch changes are the app's own. */
 export const executeFileAction = (id: string, folders: readonly (string | null | undefined)[] = []) =>
   ownChanges.run('operation', folders, () => changeState('execute_operation', id), () => id);
+/** The folders an operation changes: the pane's folder, the destination and the folder that holds it. */
+export const changedFolders = (draft: FileActionDraft, preview: OperationPreview) => [draft.root, preview.destination, preview.destination ? parentFolder(preview.destination) : null];
+/** Renames the entry of `draft` without a review. Answers the operation's id, or null when it may have been accepted and the answer was lost. */
+export async function renameNow(draft: FileActionDraft, name: string, projectId: string | null): Promise<string | null> {
+  const preview = await prepareFileAction(draft, name, projectId);
+  try { return (await executeFileAction(preview.id, changedFolders(draft, preview))).id; }
+  catch { return null; }
+}
 export const cancelFileAction = (id: string) => changeState('cancel_operation', id);
 export const discardFileAction = (id: string): Promise<void> => invoke('discard_operation', { request: { id } });
 export const loadFileActionReport = (id: string) => parsed('get_operation_report', { request: { id } }, operationReportSchema.nullable());

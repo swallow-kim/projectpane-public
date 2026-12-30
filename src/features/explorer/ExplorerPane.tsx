@@ -17,7 +17,10 @@ import { usePaneNavigation } from './use-pane-navigation';
 import { PaneFileActions } from '../operations/PaneFileActions';
 import { createsEntry, type FileActionDraft, type FileActionKind } from '../../shared/operations';
 import type { FileTransfer } from '../operations/use-file-transfer';
-import { prepareShellMenu } from '../operations/operation-client';
+import { operationError, prepareShellMenu } from '../operations/operation-client';
+import { changesExtension, validRenameName } from '../operations/rename-name';
+import type { RenameEntry, RenameRefusal } from './RenameField';
+import { SETTLE_WAIT_MS } from './listing';
 import { navigationTiming } from './navigation-timing';
 import { readPreference, usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchPane, type WatchTarget } from './watch-refresh';
@@ -38,6 +41,8 @@ const NO_EXTENSION_ITEMS: readonly ProgramItems[] = [];
 const EXTENSION_ATTEMPTS = 4;
 const EXTENSION_RETRY_MS = 100;
 
+/** A pane's folder and what was selected in it. */
+export type SelectionMark = { readonly tabId: string; readonly path: string; readonly selected: ReadonlySet<string>; readonly focusedId: string | null };
 export type PaneHandle = {
   readonly initializeRoot?: (root: string) => void;
   readonly selectTab?: (id: string) => void;
@@ -47,6 +52,13 @@ export type PaneHandle = {
   readonly focusList?: () => void;
   /** Opens `path` and selects the entry `name` in it, with the keyboard focus in the list. */
   readonly reveal?: (path: string, name: string) => void;
+  /** What is selected in the shown folder now, for `selectCreated`; null when the pane shows no folder. */
+  readonly selectionMark?: () => SelectionMark | null;
+  /**
+   * Reads the folder of `mark` again and selects its entries `names`, unless the pane has left it or something else was selected since.
+   * With `renamed` they replace the marked entries, which may be gone from the list already.
+   */
+  readonly selectCreated?: (mark: SelectionMark, names: readonly string[], renamed?: boolean) => void;
   /** The shown folder for "compare two panes"; null when the pane shows no folder listing. */
   readonly compareSource?: () => CompareSource | null;
   readonly protectTab?: () => void;
@@ -68,7 +80,7 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, projectName, homeRoot = false, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare, onTreeTarget }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, projectName, homeRoot = false, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, onRename, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare, onTreeTarget }: {
   /** Set while a folder tree is shown: takes the folder this pane shows, and each new listing of it. */
   readonly onTreeTarget?: (pane: number, target: TreeTarget) => void;
   /** Set while this pane is one of the two being compared. */
@@ -82,6 +94,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   readonly transfer?: FileTransfer;
   readonly fileActionsAvailable?: boolean;
   readonly onFileAction?: (draft: FileActionDraft) => void;
+  /** Renames the entry of `draft` at once; false when its acceptance could not be confirmed. */
+  readonly onRename?: (draft: FileActionDraft, name: string) => Promise<boolean>;
   readonly restored?: PaneState;
   readonly onWorkspaceChange?: () => void;
   readonly pane: number;
@@ -262,6 +276,29 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     } else nav.navigate(path);
     return true;
   };
+  // The entry whose name is edited in the list, and why the last name was not applied once the field was gone.
+  const renameSetting = usePreference('rename');
+  const [renaming, setRenaming] = useState<{ readonly entry: RenameEntry; readonly tabId: string; readonly path: string } | null>(null);
+  const [renameRefusal, setRenameRefusal] = useState<RenameRefusal | null>(null);
+  const renamedEntry = renaming && renaming.tabId === tab.id && renaming.path === location.path ? renaming.entry : null;
+  const applyRename = async ({ entry, tabId, path }: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
+    if (!validRenameName(name)) return () => t("Windows에서 사용할 수 있는 파일명을 입력하세요. 금지 문자·예약 이름·끝의 점이나 공백은 사용할 수 없습니다.", "Enter a valid Windows filename. Forbidden characters, reserved names, and trailing dots or spaces are not allowed.");
+    try {
+      if (!await listing.settled(SETTLE_WAIT_MS)) return () => t("새로 고침이 끝나지 않아 이름을 바꾸지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the name was not changed. Try again shortly.");
+      const draft: FileActionDraft = { kind: 'rename', root: path, selection: { identity: listing.operationIdentity(tabId, path), entryIds: [entry.id] }, renameEntry: { name: entry.name, kind: entry.kind } };
+      if (changesExtension(entry.name, name, entry.kind === 'folder')) { onFileAction?.({ ...draft, renameTo: name }); return null; }
+      if (!await onRename?.(draft, name)) setRenameRefusal(() => () => t("작업 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
+      return null;
+    } catch (error) { return () => operationError(error, 'rename'); }
+  };
+  // A refresh can remove the entry, or the tab or folder changes: the field has nothing to rename then.
+  useEffect(() => {
+    if (!renaming || (renamedEntry && location.position.focusedId === renaming.entry.id)) return;
+    setRenaming(null);
+    if (renamedEntry) setTabNotice(["이름을 바꾸던 항목이 목록에서 사라져 이름 변경을 취소했습니다.", "The item being renamed is no longer in the list, so the rename was cancelled."]);
+  }, [renaming, renamedEntry, location.position.focusedId]);
+  // The entry the next listing scrolls into view.
+  const revealEntry = useRef<string | null>(null);
   useImperativeHandle(ref, () => ({
     initializeRoot: nav.initializeRoot,
     selectTab: id => { nav.select(id); setTabFocusRequest(value => value + 1); },
@@ -284,6 +321,21 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         } else nav.navigate(path, id);
       }
       setListFocusRequest(value => value + 1);
+    },
+    selectionMark: () => visible && desktop && tab.source === 'real' && location.path
+      ? { tabId: tab.id, path: location.path, selected: location.position.selected, focusedId: location.position.focusedId } : null,
+    selectCreated: (mark, names, renamed = false) => {
+      const { selected, focusedId } = location.position;
+      const unchanged = visible && !renaming && tab.id === mark.tabId && location.path === mark.path
+        && ((focusedId === mark.focusedId && selected.size === mark.selected.size && [...mark.selected].every(id => selected.has(id)))
+          || (renamed && focusedId === null && selected.size === 0));
+      // A name filter may hide the entries; what is selected must be in the list.
+      if (!unchanged || !names.length || tab.view.filter) return;
+      const ids = names.map(entryIdForName), first = ids[0]!;
+      nav.scroll.current?.flush();
+      revealEntry.current = first;
+      changePosition(current => ({ ...current, selected: new Set(ids), focusedId: first, anchorId: first }));
+      listing.refresh(location.path, tab.id, tab.view);
     },
     compareSource: () => !desktop || !visible || tab.source !== 'real' || !location.path || compareError ? null
       : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, readAll: signal => listing.readAll(signal) },
@@ -525,6 +577,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       ? t("이 명령은 더 이상 Windows에 등록되어 있지 않습니다. 메뉴를 다시 여세요.", "This command is no longer registered in Windows. Open the menu again.")
       : launchFaultMessage(verbError), () => setVerbError(null)),
     folderError && alertNotice(folderLaunchFaultMessage(folderError), () => setFolderError(null)),
+    renameRefusal && alertNotice(renameRefusal(), () => setRenameRefusal(null)),
     itemsError && alertNotice(itemsLaunchFaultMessage(itemsError.code, itemsError.program), () => setItemsError(null)),
     nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
       ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
@@ -557,8 +610,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         if (selection?.entryIds.length !== 1) return;
         const entry = focusedEntry;
         if (!entry || entry.id !== selection.entryIds[0] || !['file', 'folder'].includes(entry.kind)) return;
-        onFileAction?.({ kind, root: location.path, selection, renameEntry: { name: entry.name, kind: entry.kind as 'file' | 'folder' } });
-      } else onFileAction?.({ kind, root: location.path, selection });
+        const renameEntry = { name: entry.name, kind: entry.kind as 'file' | 'folder' };
+        if (renameSetting === 'list') { setRenameRefusal(null); setRenaming({ entry: { id: entry.id, ...renameEntry }, tabId: tab.id, path: location.path }); return; }
+        onFileAction?.({ kind, root: location.path, selection, renameEntry });
+      } else {
+        const entry = kind === 'copy' && selection?.entryIds.length === 1 && focusedEntry?.id === selection.entryIds[0] ? focusedEntry : undefined;
+        onFileAction?.({ kind, root: location.path, selection, ...(entry ? { copyEntry: { name: entry.name, folder: entry.kind === 'folder' } } : {}) });
+      }
     } catch { /* A view transition disables file actions until its current snapshot is ready. */ }
   };
   return <section className="pane" data-pane={pane} data-active={active || undefined} hidden={!visible} aria-label={t('패널 {number}', 'Pane {number}', { number: pane + 1 })} onFocusCapture={activate} onPointerDownCapture={activate}
@@ -592,7 +650,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       {atHome ? <PlacesList key={`${nav.generation}/${tab.id}/home`} pane={pane} visible={visible} position={location.position} onPosition={changePosition}
         open={path => nav.navigate(path)} onBack={() => nav.travel(-1)} onLeaveFocused={() => { listLeftFocused.current = true; }} onCount={setPlacesCount}
         refresh={placesRefresh} composing={() => composition.current} /> : <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
-        scrollHandle={nav.scroll} folderMenuHandle={folderMenu}
+        scrollHandle={nav.scroll} revealEntry={revealEntry} folderMenuHandle={folderMenu}
+        rename={renaming && renamedEntry ? { entry: renamedEntry, apply: name => applyRename(renaming, name), close: () => setRenaming(null), refused: refusal => setRenameRefusal(() => refusal) } : undefined}
         view={tab.view} sort={canNavigate ? key => nav.changeView(sortByColumn(tab.view, key)) : undefined}
         toggleFoldersFirst={canNavigate ? () => nav.changeView({ ...tab.view, foldersFirst: !tab.view.foldersFirst }) : undefined}
         typeFilter={key => nameFilter.current?.typeFilter(key) ?? false} eraseFilter={() => nameFilter.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}

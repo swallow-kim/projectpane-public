@@ -12,7 +12,7 @@ for (const option of ['skip', 'name'] as const) test(`paste collision offers ${o
   await expect(dialog.getByRole('textbox', { name: '대상 폴더 절대 경로' })).toHaveValue('C:\\Temporary');
   if (option === 'skip') await dialog.getByRole('checkbox', { name: '같은 이름의 기존 파일 모두 건너뛰기' }).check();
   else {
-    await dialog.getByRole('checkbox', { name: '다른 이름으로 복사 (파일 1개)' }).check();
+    await dialog.getByRole('checkbox', { name: '다른 이름으로 복사 (항목 1개)' }).check();
     await dialog.getByRole('textbox', { name: '복사할 새 이름' }).fill('새 이름.txt');
   }
   await dialog.getByRole('button', { name: '복사', exact: true }).click();

@@ -9,7 +9,9 @@ import { ownChanges } from './own-changes';
 // Reads the state every 2 s, or every 250 ms while an operation is unfinished. With `push` the
 // service sends OPERATION_STATE_EVENT on each change: the state is read once per event, and
 // every PUSH_SAFETY_MS in case one was missed.
-export function useOperationState(onFinished: () => void, push = false) {
+/** An operation that just ended. */
+export type EndedOperation = { readonly id: string; readonly succeeded: boolean };
+export function useOperationState(onFinished: (ended: readonly EndedOperation[]) => void, push = false) {
   const [state, setState] = useState<OperationState | null>(null);
   const [error, setError] = useState(false);
   const [version, refresh] = useState(0);
@@ -35,9 +37,10 @@ export function useOperationState(onFinished: () => void, push = false) {
         const next = parseOperationState(await invoke<unknown>('get_operation_state'));
         if (stopped) return;
         ownChanges.settle('operation', next.operations.map(item => ({ id: item.id, active: !terminalOperation(item.status) })));
-        const finished = next.operations.filter(item => terminalOperation(item.status)).map(item => item.id);
-        if (seen.current && finished.some(id => !seen.current?.has(id))) latest.current();
-        seen.current = new Set(finished);
+        const finished = next.operations.filter(item => terminalOperation(item.status));
+        const ended = finished.filter(item => seen.current && !seen.current.has(item.id));
+        if (ended.length) latest.current(ended.map(item => ({ id: item.id, succeeded: item.status === 'succeeded' })));
+        seen.current = new Set(finished.map(item => item.id));
         setState(next); setError(false);
         if (!pushing && next.operations.some(item => !terminalOperation(item.status))) interval = 250;
       } catch { if (!stopped) setError(true); } finally { running = false; }

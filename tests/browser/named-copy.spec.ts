@@ -8,7 +8,7 @@ async function openNamedCopy(page: Page) {
   await openTransferDialog(page, 'copy');
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await dialog.getByRole('textbox', { name: '대상 폴더 절대 경로', exact: true }).fill('D:\\대상');
-  await dialog.getByRole('checkbox', { name: '다른 이름으로 복사 (파일 1개)', exact: true }).check();
+  await dialog.getByRole('checkbox', { name: '다른 이름으로 복사 (항목 1개)', exact: true }).check();
   return dialog;
 }
 const prepareCount = (page: Page) => page.evaluate(() => Reflect.get(window, 'p4Calls').filter((item: { command: string }) => item.command === 'begin_copy_job').length);
@@ -16,8 +16,11 @@ const prepareCount = (page: Page) => page.evaluate(() => Reflect.get(window, 'p4
 for (const width of [375, 768, 1280]) test(`named copy submits the exact target once at ${width}px`, async ({ page }, info) => {
   const dialog = await openNamedCopy(page);
   await page.setViewportSize({ width, height: 900 });
+  const name = dialog.getByRole('textbox', { name: '복사할 새 이름', exact: true });
+  await expect(name).toHaveValue('한글 - 복사본.txt');
+  await name.fill('');
   await expect(dialog.getByRole('button', { name: '복사', exact: true })).toBeDisabled();
-  await dialog.getByRole('textbox', { name: '복사할 새 이름', exact: true }).fill('한글 새 이름.txt');
+  await name.fill('한글 새 이름.txt');
   await dialog.screenshot({ path: info.outputPath(`named-copy-input-${width}.png`) });
   await dialog.getByRole('button', { name: '복사', exact: true }).click();
   await expect(dialog).not.toBeVisible();
