@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -114,6 +114,8 @@ impl TestServer {
             down: Throttle::new(options.rate),
             requests: Mutex::default(),
             passwords: AtomicUsize::new(0),
+            hang_up: AtomicBool::new(false),
+            largest_piece: AtomicUsize::new(0),
             options,
         });
 
@@ -164,6 +166,11 @@ impl TestServer {
         self.shared.set_lines(Line::Silent);
     }
 
+    /// Hangs up without a word when the next password arrives, right or wrong.
+    pub fn hang_up_on_the_next_password(&self) {
+        self.shared.hang_up.store(true, Ordering::SeqCst);
+    }
+
     /// The SFTP requests so far, as `<operation> <path>`. An operation on an
     /// open file or folder has the path it was opened with.
     pub fn requests(&self) -> Vec<String> {
@@ -173,6 +180,17 @@ impl TestServer {
     /// How many passwords arrived, right or wrong. Codes do not count.
     pub fn passwords(&self) -> usize {
         self.shared.passwords.load(Ordering::SeqCst)
+    }
+
+    /// How many clients are connected now.
+    pub fn connections(&self) -> usize {
+        let lines = self.shared.lines.lock().unwrap();
+        lines.iter().filter(|line| !line.is_closed()).count()
+    }
+
+    /// The most bytes a client sent in one piece.
+    pub fn largest_piece(&self) -> usize {
+        self.shared.largest_piece.load(Ordering::SeqCst)
     }
 }
 
@@ -199,6 +217,8 @@ struct Shared {
     down: Throttle,
     requests: Mutex<Vec<String>>,
     passwords: AtomicUsize,
+    hang_up: AtomicBool,
+    largest_piece: AtomicUsize,
 }
 
 impl Shared {
@@ -403,8 +423,12 @@ impl Connection {
         }
     }
 
-    fn count_password(&self) {
+    fn count_password(&self) -> Result<(), russh::Error> {
         self.shared.passwords.fetch_add(1, Ordering::SeqCst);
+        if self.shared.hang_up.swap(false, Ordering::SeqCst) {
+            return Err(russh::Error::Disconnect);
+        }
+        Ok(())
     }
 
     fn check_key(&self, given: &PublicKey) -> Auth {
@@ -436,7 +460,7 @@ impl server::Handler for Connection {
     }
 
     async fn auth_password(&mut self, _: &str, given: &str) -> Result<Auth, Self::Error> {
-        self.count_password();
+        self.count_password()?;
         Ok(match self.shared.options.login {
             Login::Password(right) | Login::PasswordOrInteractive(right) if given == right => {
                 Auth::Accept
@@ -464,7 +488,7 @@ impl server::Handler for Connection {
             },
             (Login::PasswordOrInteractive(_), None) => question("Password: "),
             (Login::PasswordOrInteractive(right), Some(given)) => {
-                self.count_password();
+                self.count_password()?;
                 if given == right.as_bytes() {
                     Auth::Accept
                 } else {
@@ -500,6 +524,42 @@ impl server::Handler for Connection {
     ) -> Result<(), Self::Error> {
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    /// The way over a jump host. It only leads to other servers of the tests.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if host != "127.0.0.1" {
+            return Ok(());
+        }
+        let Ok(mut other) = TcpStream::connect((host, port as u16)).await else {
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut other).await;
+        });
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        _: ChannelId,
+        data: &[u8],
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shared
+            .largest_piece
+            .fetch_max(data.len(), Ordering::SeqCst);
         Ok(())
     }
 

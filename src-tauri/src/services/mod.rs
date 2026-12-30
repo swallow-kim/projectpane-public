@@ -8,6 +8,8 @@ pub use name_search::NameSearch;
 pub mod operations;
 pub mod projects;
 #[cfg(windows)]
+pub mod remote;
+#[cfg(windows)]
 pub mod watch;
 
 #[cfg(windows)]

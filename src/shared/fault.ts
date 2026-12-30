@@ -2,7 +2,7 @@ import { t } from './i18n';
 import { z } from 'zod';
 import type { ItemProgram } from './contracts';
 
-export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted'] as const;
+export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed'] as const;
 export const nativeFaultSchema = z.strictObject({ code: z.enum(nativeFaultCodes) });
 export type FaultCode = typeof nativeFaultCodes[number] | 'ipc_error';
 
@@ -32,6 +32,21 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   shell_host_unresponsive: t('Windows 확장이 응답하지 않아 Windows 메뉴를 닫았습니다. 다시 열면 새로 시작합니다.', 'A Windows extension stopped responding, so the Windows menu was closed. Open it again to start it afresh.'),
   shell_host_exits_repeatedly: t('Windows 메뉴를 열지 못했습니다. 이번 실행에서 Windows 확장이 여러 번 오류를 냈습니다. 앱 메뉴를 사용하세요.', 'The Windows menu could not be opened. Windows extensions failed several times in this session. Use the app menu.'),
   shell_command_interrupted: t('Windows 메뉴 명령을 처리하는 중 Windows 확장이 종료되었습니다.', 'A Windows extension ended while the Windows menu command was being handled.'),
+  ssh_missing: t('이 PC에 OpenSSH 클라이언트가 없습니다. Windows 설정의 ‘선택적 기능’에서 ‘OpenSSH 클라이언트’를 추가한 뒤 다시 연결하세요.', 'The OpenSSH client is not on this PC. Add “OpenSSH Client” under “Optional features” in Windows Settings, then connect again.'),
+  ssh_config_invalid: t('Windows의 OpenSSH가 SSH 설정 파일(~/.ssh/config)을 받아들이지 않습니다. 터미널에서 ssh로 이 서버에 접속하면 자세한 이유가 나옵니다.', 'The OpenSSH of Windows does not accept the SSH config file (~/.ssh/config). Connect to this server with ssh in a terminal to see why.'),
+  login_needed: t('로그인이 필요합니다. 연결을 눌러 로그인하세요.', 'You need to log in. Choose Connect to log in.'),
+  auth_failed: t('서버가 로그인을 받아들이지 않았습니다. 사용자 이름, 비밀번호, 키를 확인하세요.', 'The server did not accept the login. Check the user name, the password and the key.'),
+  key_file_missing: t('키 파일이 없습니다. 서버 정보에 적은 키 파일의 위치를 확인하세요.', 'The key file is missing. Check its location in the server’s settings.'),
+  key_file_exposed: t('이 PC의 다른 사용자도 키 파일을 읽을 수 있어 OpenSSH가 쓰지 않았습니다. 키 파일의 속성에서 ‘보안’ 탭을 열어 본인만 남기세요.', 'OpenSSH did not use the key file because other users of this PC can read it. Open the “Security” tab in the file’s properties and leave only yourself.'),
+  host_key_changed: t('서버의 지문이 전에 확인한 것과 다릅니다. 다른 컴퓨터가 이 서버인 척할 수 있어 연결하지 않았습니다. 서버 관리자에게 키가 바뀐 것이 맞는지 확인한 뒤 known_hosts 파일에서 이 서버의 줄을 지우세요.', 'The server’s fingerprint is not the one that was confirmed before. Another computer may be posing as this server, so no connection was made. Ask the server’s administrator whether its key has changed, then remove this server’s line from the known_hosts file.'),
+  host_key_rejected: t('서버의 지문을 확인하지 않아 연결하지 않았습니다.', 'No connection was made because the server’s fingerprint was not confirmed.'),
+  host_not_found: t('서버의 주소를 찾을 수 없습니다. 주소와 네트워크 연결을 확인하세요.', 'The server’s address was not found. Check the address and your network connection.'),
+  host_unreachable: t('서버가 응답하지 않습니다. 주소와 포트, 네트워크나 VPN 연결을 확인하세요.', 'The server does not answer. Check the address, the port, and your network or VPN connection.'),
+  host_unsupported: t('이 서버는 이 PC의 OpenSSH가 쓰지 않는 오래된 암호 방식만 지원합니다.', 'This server supports only old encryption that the OpenSSH on this PC does not use.'),
+  sftp_unavailable: t('로그인했지만 서버가 SFTP를 지원하지 않거나 꺼 두었습니다.', 'The login worked, but the server does not support SFTP or has it turned off.'),
+  remote_noise: t('서버가 로그인할 때 글자를 출력해 SFTP를 열 수 없습니다. 서버의 .bashrc 같은 시작 파일에서 글자를 출력하는 줄을 지우거나 터미널에서만 실행되게 하세요.', 'The server prints text at login, so SFTP cannot be opened. In the server’s startup files, such as .bashrc, remove the lines that print text or run them only in a terminal.'),
+  remote_disconnected: t('서버와 연결이 끊어졌습니다.', 'The connection to the server was lost.'),
+  remote_changed: t('서버에 있는 파일이 그사이 바뀌었습니다.', 'The file on the server has changed in the meantime.'),
   ipc_error: t("앱과 연결하지 못했습니다. 다시 시도하세요.", "Could not connect to the app. Try again."),
 });
 

@@ -3,6 +3,8 @@ pub(crate) mod activation;
 pub mod archive_tools;
 pub mod change_watch;
 #[cfg(windows)]
+pub mod credentials;
+#[cfg(windows)]
 pub mod explorer;
 #[cfg(windows)]
 pub mod file_operations;

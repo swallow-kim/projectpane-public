@@ -17,6 +17,29 @@ const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
 beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi.fn(() => null) }); setLanguage('ko'); });
 afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
 
+describe('server fault messages', () => {
+  const codes = ['ssh_missing', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed'] as const;
+
+  it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
+    expect(nativeFaultSchema.parse({ code })).toEqual({ code });
+    const korean = faultMessage(code);
+    setLanguage('en');
+    const english = faultMessage(code);
+    expect(korean).toMatch(/[가-힣]/);
+    expect(english).not.toMatch(/[가-힣]/);
+    // Nothing about listing a folder on this PC.
+    for (const text of [korean, english]) expect(text).not.toMatch(/폴더 조회|listing/);
+    expect(codes.filter(other => faultMessage(other) === english)).toEqual([code]);
+  });
+
+  it('tells what to do about the ones a person can do something about', () => {
+    expect(faultMessage('ssh_missing')).toContain('선택적 기능');
+    expect(faultMessage('key_file_exposed')).toContain('보안');
+    expect(faultMessage('host_key_changed')).toContain('known_hosts');
+    expect(faultMessage('remote_noise')).toContain('서버가 로그인할 때 글자를 출력해 SFTP를 열 수 없습니다');
+  });
+});
+
 describe('launch fault messages', () => {
   it.each(launchMessages)('explains %s in Korean and English', (code, ko, en) => {
     expect(launchFaultMessage(code)).toBe(ko);
