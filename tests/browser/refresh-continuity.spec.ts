@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { installProjects } from './p3-project-fixture';
 import { columnTitle, openMore } from './v2-ui-fixture';
-import { installPausedClock, runUntil } from './paused-clock';
+import { CHANGED, callsOf, holdRefreshes, operationCalls, release, releaseWith, startHeldRefresh, UNSETTLED } from './refresh-fixture';
 
 test('held refresh preserves rows, selection and geometry while stale actions are disabled', async ({ page }) => {
   await installOperations(page, 3); await page.goto('/');
@@ -64,70 +64,6 @@ test('End cannot scroll retained rows away from selection while refresh is pendi
   await list.press('End');
   await expect(pane.locator('.file-row[data-focused=true]')).toContainText('599');
 });
-
-type HeldCall = { command: string; args: { entryId?: string } };
-// Records every IPC call, answers activate_entry, and holds start_listing while
-// `holdRefresh` is set. A focus refresh restarts both panes, so keep every hold.
-async function holdRefreshes(page: Page, options: { clock?: boolean } = {}) {
-  // A clock stands still from the start; the page loads with time moved in small steps.
-  if (options.clock) await installPausedClock(page);
-  await installOperations(page, 3); await page.goto('/');
-  const pane = page.getByRole('region', { name: '패널 1', exact: true });
-  const list = pane.getByRole('listbox');
-  const watchNotice = page.getByText('자동 갱신을 사용할 수 없습니다.', { exact: false });
-  if (options.clock) await runUntil(page, async () => await list.getByRole('option').count() === 3 && await list.getAttribute('aria-busy') === 'false' && await watchNotice.count() > 0);
-  await expect(list.getByRole('option')).toHaveCount(3);
-  await expect(list).toHaveAttribute('aria-busy', 'false');
-  // The watch-unavailable notice moves the panes down; wait for it before any
-  // test uses pointer coordinates.
-  await expect(watchNotice).toBeVisible();
-  await page.evaluate(() => {
-    const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
-    const previous = bridge.invoke;
-    const calls: { command: string; args: unknown }[] = [];
-    const held: (() => void)[] = [];
-    Object.assign(window, { heldCalls: calls, releaseRefresh: () => { Reflect.set(window, 'holdRefresh', false); for (const release of held.splice(0)) release(); } });
-    bridge.invoke = async (command: string, args: { identity?: unknown }) => {
-      calls.push({ command, args: structuredClone(args) });
-      if (command === 'start_listing' && Reflect.get(window, 'holdRefresh')) await new Promise<void>(resolve => held.push(resolve));
-      if (command === 'activate_entry') {
-        const fault = Reflect.get(window, 'activateFault');
-        if (fault) throw { code: fault };
-        return { identity: args.identity, kind: 'file', path: null };
-      }
-      // `listingEntries`, once set, replaces the folder contents for every later reply.
-      const entries = Reflect.get(window, 'listingEntries') as { id: string; name: string }[] | undefined;
-      if (entries && command === 'locate_entry') {
-        const index = entries.findIndex(entry => entry.id === (args as { entryId?: string }).entryId);
-        return { identity: args.identity, revision: 0, index: index < 0 ? null : index };
-      }
-      const value = await previous(command, args);
-      if (entries && ['start_listing', 'read_listing', 'set_listing_view'].includes(command)) {
-        const offset = value.batch.offset as number;
-        value.batch.entries = entries.slice(offset, offset + 64).map(entry => ({ ...entry, kind: 'file', sizeBytes: 12, modifiedAtMs: 0 }));
-        value.batch.total = entries.length;
-      }
-      return value;
-    };
-  });
-  return { pane, list };
-}
-const callsOf = (page: Page, command: string) => page.evaluate(name => (Reflect.get(window, 'heldCalls') as HeldCall[]).filter(call => call.command === name).map(call => call.args.entryId ?? null), command);
-async function startHeldRefresh(page: Page, pane: Locator, list: Locator) {
-  await page.evaluate(() => Reflect.set(window, 'holdRefresh', true));
-  await pane.getByRole('button', { name: '새로 고침', exact: true }).click();
-  await expect(list).toHaveAttribute('aria-busy', 'true');
-}
-const release = (page: Page) => page.evaluate(() => Reflect.get(window, 'releaseRefresh')());
-// Releases the held refresh with these entries as the new folder contents.
-const releaseWith = (page: Page, entries: readonly (readonly [string, string])[]) => page.evaluate(list => {
-  Reflect.set(window, 'listingEntries', list.map(([id, name]) => ({ id, name })));
-  Reflect.get(window, 'releaseRefresh')();
-}, entries);
-// Operation calls other than the background state polls.
-const operationCalls = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p4Calls') as { command: string }[]).map(call => call.command)
-  .filter(command => command !== 'get_operation_state' && command !== 'list_copy_jobs'));
-const CHANGED = '목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.';
 
 test('double click during a background refresh opens the file after the swap', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page);
@@ -346,8 +282,6 @@ test('a menu item is dropped when the selection changes before the refresh finis
   expect(await operationCalls(page)).toEqual([]);
   await expect(list.getByRole('option').nth(2)).toHaveAttribute('aria-selected', 'true');
 });
-
-const UNSETTLED = '새로 고침이 끝나지 않아 요청한 작업을 실행하지 않았습니다. 잠시 후 다시 시도하세요.';
 
 test('a kept open whose refresh outlasts the wait is not run and says why', async ({ page }) => {
   const { pane, list } = await holdRefreshes(page, { clock: true });

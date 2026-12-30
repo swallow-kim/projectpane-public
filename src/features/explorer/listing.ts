@@ -407,6 +407,16 @@ export class ListingController {
       return result.index;
     });
   }
+  /** Whether the settled view lists every one of `entryIds`. */
+  async listsAll(entryIds: ReadonlySet<string>): Promise<boolean> {
+    // A few are looked up one by one; for many, reading the pages asks less often.
+    if (entryIds.size > Math.ceil(this.state.total / PAGE_SIZE)) {
+      const listed = await this.selectRange(0, this.state.total - 1);
+      return [...entryIds].every(id => listed.has(id));
+    }
+    for (const id of entryIds) if (await this.locate(id) === null) return false;
+    return true;
+  }
   /** The entry of the shown view, after index `after` and wrapping around, whose name starts with `prefix`; null when none does. */
   async findPrefix(prefix: string, after: number | null): Promise<{ index: number; entryId: string } | null> {
     if (this.state.viewPending || this.replacement) throw new IpcFault('busy');

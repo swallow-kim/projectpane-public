@@ -81,6 +81,18 @@ impl Apartment {
         if let PreparedAction::NewFile { parent, name } = &plan.action {
             return super::new_file::execute(parent, name, &cancel, &progress);
         }
+        // Before the dispatch below: a copy that skips existing files must name every destination.
+        let destinations_left = match &plan.action {
+            PreparedAction::Copy {
+                sources,
+                destination,
+            }
+            | PreparedAction::Move {
+                sources,
+                destination,
+            } => super::budget::kept_destinations(sources, destination)?,
+            _ => usize::MAX,
+        };
         let (plan, decisions) = super::skip_existing::dispatch(plan);
         if matches!(&plan.action, PreparedAction::Copy { sources, .. } if sources.is_empty()) {
             return super::skip_existing::decision_only(decisions);
@@ -122,6 +134,7 @@ impl Apartment {
             vec![]
         };
         let context = SinkContext::new(expected, Arc::clone(&cancel), Arc::clone(&progress));
+        context.state.borrow_mut().destinations_left = destinations_left;
         let skipped_count =
             u32::try_from(decisions.len()).map_err(|_| Fault::new(FaultCode::ResourceLimit))?;
         if !decisions.is_empty() {

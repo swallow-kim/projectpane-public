@@ -18,9 +18,11 @@ import { usePreference } from '../../shared/preferences';
 import { useMarquee } from './use-marquee';
 import { filterTypingKey } from './filter-typing';
 import { EMPTY_JUMP, typeJump } from './jump-typing';
+import { collects, heldLabel, holdKey, isPaste, leavesKeyboard, listKey, needsNoFocus, stepFrom, takesKeyboard, type HeldKey } from './list-keys';
 import { ColumnHeading, useColumnWidths } from './ColumnHeading';
 import { RenameField, type InlineRename } from './RenameField';
 import type { ActivateOptions, KeptDropReason } from './use-pane-navigation';
+import type { PasteTicket, useFileTransfer } from '../operations/use-file-transfer';
 import { navigationTiming } from './navigation-timing';
 import { CompareBadge, compareMarkText } from '../compare/CompareStrip';
 import type { CompareMarks } from '../compare/compare-runner';
@@ -35,15 +37,20 @@ function EntryName({ kind, name }: { readonly kind: Entry['kind']; readonly name
   return <>{name.slice(0, dot)}<span className="file-ext">{name.slice(dot)}</span></>;
 }
 
-/** A menu item chosen during a refresh and waiting for the swap. `name` is set for "Open". */
-export type MenuWait = { readonly label: string; readonly name?: string };
+/** What was asked for and waits until the list can act. `name` is set for "Open". */
+export type MenuWait = { readonly label: string; readonly name?: string; /** The numbers of the copies and cuts among what waits. */ readonly asks: readonly number[] };
 
 /** Opens the menu of the folder itself, with nothing selected. */
 export type OpenFolderMenu = (at: { readonly x: number; readonly y: number }) => void;
 
+type Kept = { readonly id: string; readonly label: string; readonly name?: string; readonly ask?: number };
+/** A paste also carries what it is about, a copy or cut its number. */
+type Held = HeldKey & { readonly ticket?: PasteTicket; readonly ask?: number };
+const isCollecting = (id: string | undefined) => id === 'copy' || id === 'cut';
+
 const NO_MODIFIERS = { ctrlKey: false, shiftKey: false, metaKey: false } as const;
 
-export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, revealEntry, rename, folderMenuHandle, onActivate, transfer, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, onLeaveFocused, view, sort, toggleFoldersFirst, compareMarks }: {
+export function FileList({ pane, path, tabId, visible, synthetic, listing, composing, position, onPosition, scrollHandle, revealEntry, rename, folderMenuHandle, onActivate, transfer, transferBusy = false, waits, pasteWaits = false, nativeTransfer, onNativeMenu, beginPointerDrag, beginDrag, canDrop, endDrag, drop, onSelectionPending, menuActions, cancelTransfer, typeFilter, onBack, eraseFilter, onMenuWait, onMenuDropped, onMenuOpenChange, onLeaveFocused, view, sort, toggleFoldersFirst, compareMarks }: {
   /** With "compare two panes" on: this folder's entries that differ from the other pane's, by entry id. */
   readonly compareMarks?: CompareMarks;
   // The folder and tab shown here. Until the pane's listing is for both, it is
@@ -72,6 +79,12 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly menuActions?: readonly FileMenuAction[];
   readonly onSelectionPending?: (pending: boolean) => void;
   readonly transfer?: (action: 'copy' | 'move' | 'paste' | 'paste_legacy') => void;
+  /** Items are being collected, copied or moved; a transfer asked for now would be refused. */
+  readonly transferBusy?: boolean;
+  /** Keeps a copy, cut or paste that waits here from acting on anything else than it was pressed for. */
+  readonly waits?: Pick<ReturnType<typeof useFileTransfer>, 'pasteTicket' | 'pasteStands' | 'pasteComes' | 'askCopy' | 'newestAsk' | 'superseded' | 'occupied' | 'finished' | 'runInTurn' | 'collectsLost' | 'waitGivenUp'>;
+  /** A copy or cut in another pane waits for its list; a paste here comes after it. */
+  readonly pasteWaits?: boolean;
   readonly beginDrag?: () => string | null;
   readonly canDrop?: () => boolean;
   readonly endDrag?: () => void;
@@ -91,7 +104,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   readonly rename?: InlineRename;
   /** Receives what a right-click on this list's empty space does, for the pane's bottom row. */
   readonly folderMenuHandle?: RefObject<OpenFolderMenu | null>;
-  readonly onActivate: (entryId: string, options?: ActivateOptions) => void;
+  readonly onActivate: (entryId: string, options?: ActivateOptions) => Promise<boolean> | undefined;
 }) {
   useLanguage();
   const fileIcons = useFileIcons();
@@ -125,8 +138,55 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   // With nothing selected the item acts on the folder, so the focus, which the
   // fresh rows may place on the first row, does not matter.
   const menuRun = useRef(0);
+  const [kept, setKept] = useState<Kept | null>(null);
+  const latestKept = useRef(kept);
+  const changeKept = (next: Kept | null) => { latestKept.current = next; setKept(next); };
+  // Keys pressed while the list cannot act on them (it is being read, refreshed,
+  // sorted or filtered, a selection is still collected, or an earlier key waits),
+  // in the order they were pressed. They run one by one once it can.
+  const [held, setHeld] = useState<readonly Held[]>([]);
+  const latestHeld = useRef(held);
+  latestHeld.current = held;
+  const changeHeld = (keys: readonly Held[]) => { latestHeld.current = keys; setHeld(keys); };
+  const lose = (waiting: readonly { readonly ask?: number }[]) => {
+    const asks = waiting.flatMap(({ ask }) => ask ?? []);
+    if (asks.length) waits?.collectsLost(asks);
+  };
+  const dropHeld = (reason?: KeptDropReason) => {
+    const keys = latestHeld.current;
+    if (!keys.length) return;
+    changeHeld([]); lose(keys);
+    if (reason && keys.some(key => heldLabel(key) !== null)) onMenuDropped?.(reason);
+  };
+  // Another selection, order or filter than the keys were pressed for. A paste is not about those.
+  const dropForList = () => { if (!latestHeld.current.every(isPaste)) dropHeld('changed'); };
+  // The folder was left or could not be read. The pane's own notices go with the folder, so this one is the app's.
+  const giveUp = () => {
+    const { current: before } = latestKept, keys = latestHeld.current;
+    const label = before?.label ?? keys.map(heldLabel).find(value => value !== null);
+    menuRun.current++; changeKept(null); changeHeld([]); lose(before ? [before, ...keys] : keys);
+    if (label) waits?.waitGivenUp(label);
+  };
+  const viewKey = JSON.stringify(view ?? null);
+  const pressedFor = useRef(viewKey);
+  useEffect(() => {
+    if (pressedFor.current === viewKey) return;
+    pressedFor.current = viewKey;
+    dropForList();
+  }, [viewKey]);
+  const waitLabel = held.map(heldLabel).find(label => label !== null);
+  const waitAsks = [kept, ...held].flatMap(waiting => waiting?.ask ?? []);
+  useEffect(() => {
+    const wait = kept ? { label: kept.label, name: kept.name } : waitLabel ? { label: waitLabel } : null;
+    onMenuWait?.(wait && { ...wait, asks: waitAsks });
+  }, [kept, waitLabel, waitAsks.join()]);
+  // The person went on elsewhere: an open dialog is not replaced, and the name field does not take what is typed into another field.
+  const usedElsewhere = (id?: string) => document.querySelector('dialog[open]') !== null
+    || (id === 'rename' && document.activeElement instanceof HTMLInputElement && !scroller.current?.contains(document.activeElement));
   const [queuedMenu, setQueuedMenu] = useState<{ readonly token: number; readonly id: string; readonly at: { x: number; y: number }; readonly focusedIndex: number | null; readonly unchanged: () => boolean } | null>(null);
   const runMenuAction = (action: FileMenuAction, at: { x: number; y: number }) => {
+    // A paste is about no entry here, but may have to wait for a copy or cut as well.
+    if (action.id === 'paste' && (listing.state.refreshing || pasteWaits)) { hold({ kind: 'action', id: 'paste' }); return; }
     if (!listing.state.refreshing) {
       // A new item replaces the report of an earlier one that was not run.
       onMenuDropped?.(null);
@@ -134,33 +194,37 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
       return;
     }
     const token = ++menuRun.current;
+    // Chosen instead of what waited before.
+    lose(latestKept.current ? [latestKept.current] : []);
     const chosen = latestPosition.current;
-    const onFolder = chosen.selected.size === 0;
+    const onFolder = action.onFolder === true || chosen.selected.size === 0;
     const focusedId = onFolder ? null : chosen.focusedId;
-    const ids = [...new Set([...(focusedId ? [focusedId] : []), ...chosen.selected])];
     const unchanged = () => {
       const now = latestPosition.current;
-      return token === menuRun.current && (onFolder || now.focusedId === focusedId) && now.selected.size === chosen.selected.size
-        && [...chosen.selected].every(id => now.selected.has(id));
+      return token === menuRun.current && (action.onFolder === true || ((onFolder || now.focusedId === focusedId) && now.selected.size === chosen.selected.size
+        && [...chosen.selected].every(id => now.selected.has(id))));
     };
-    const drop = (reason?: KeptDropReason) => {
+    const drop = (reason: KeptDropReason) => {
       if (token !== menuRun.current) return;
-      onMenuWait?.(null);
-      if (reason) onMenuDropped?.(reason);
+      lose(latestKept.current ? [latestKept.current] : []); changeKept(null);
+      // The keys pressed after it counted on it.
+      dropHeld();
+      onMenuDropped?.(reason);
     };
-    onMenuWait?.({ label: action.label, name: action.opens && focusedId ? focusedEntry(focusedId)?.name : undefined });
+    changeKept({ id: action.id, label: action.label, name: action.opens && focusedId ? focusedEntry(focusedId)?.name : undefined,
+      ask: isCollecting(action.id) ? waits?.askCopy() : undefined });
     void (async () => {
       const ready = await listing.settled(SETTLE_WAIT_MS);
       if (token !== menuRun.current) return;
-      if (!ready) { drop(listing.state.status === 'error' ? undefined : 'unsettled'); return; }
+      if (!ready) { if (listing.state.status === 'error') giveUp(); else drop('unsettled'); return; }
       let focusedIndex = latestPosition.current.focusedIndex;
       try {
-        for (const id of ids) {
-          if (!unchanged()) break;
-          const index = await listing.locate(id);
+        if (focusedId && unchanged()) {
+          const index = await listing.locate(focusedId);
           if (index === null) { drop('changed'); return; }
-          if (id === focusedId) focusedIndex = index;
+          focusedIndex = index;
         }
+        if (!onFolder && unchanged() && !await listing.listsAll(chosen.selected)) { drop('changed'); return; }
         if (focusedId && unchanged() && (await listing.entryAt(focusedIndex))?.id !== focusedId) { drop('changed'); return; }
       } catch { drop('changed'); return; }
       if (!unchanged()) { drop('changed'); return; }
@@ -172,20 +236,29 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   // rebuilt menu item reads the focused entry's own row.
   useEffect(() => {
     if (!queuedMenu || queuedMenu.token !== menuRun.current) return;
+    const ask = latestKept.current?.ask;
+    // A copy, cut or paste still runs, for example in another pane: this copy or cut comes after it.
+    if (ask !== undefined && waits?.occupied()) return;
     setQueuedMenu(null);
+    if (ask !== undefined && waits?.superseded(ask)) { menuRun.current++; changeKept(null); return; }
     const runnable = queuedMenu.unchanged() && (queuedMenu.focusedIndex === null || position.focusedIndex === queuedMenu.focusedIndex);
     menuRun.current++;
-    onMenuWait?.(null);
     const latest = findMenuAction(latestMenuActions.current, queuedMenu.id);
-    if (!runnable || !latest || latest.disabled || listing.state.refreshing) { onMenuDropped?.('changed'); return; }
-    // The person went on elsewhere: an open dialog is not replaced, and the name field does not take what is typed into another field.
-    const typing = document.activeElement;
-    if (document.querySelector('dialog[open]') || (latest.id === 'rename' && typing instanceof HTMLInputElement && !scroller.current?.contains(typing))) { onMenuDropped?.('elsewhere'); return; }
-    latest.run(queuedMenu.at);
-  }, [queuedMenu]);
-  // Leaving the folder or tab abandons a waiting item without a message.
-  useEffect(() => () => { menuRun.current++; onMenuWait?.(null); }, []);
+    const refused: KeptDropReason | null = !runnable || !latest || latest.disabled || listing.state.refreshing ? 'changed'
+      : usedElsewhere(latest.id) ? 'elsewhere' : null;
+    changeKept(null);
+    if (refused || !latest) { lose([{ ask }]); dropHeld(); onMenuDropped?.(refused); return; }
+    if (!leavesKeyboard(latest.id)) dropHeld('elsewhere');
+    runAction(latest, queuedMenu.at, ask);
+  }, [queuedMenu, waits?.finished]);
+  // Leaving the folder or tab gives up what waits.
+  const leave = useRef(() => {});
+  leave.current = () => { giveUp(); onMenuWait?.(null); };
+  useEffect(() => () => leave.current(), []);
   const initialized = useRef(position.focusedId !== null);
+  // Raised when the focused row is about to change without a key; `focusing` is the run in which it has.
+  const [focusRun, setFocusRun] = useState(0);
+  const focusing = useRef(0);
   const current = synthetic || (listing.path === path && listing.tabId === tabId);
   // Remembered rows stand in for the listing until it swaps in.
   const seeded = !synthetic && current && listing.state.seeded === true;
@@ -205,7 +278,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     && !(current && count > target && listing.shownRow(target) !== undefined);
   useLayoutEffect(() => { if (!placed && !awaiting && current && count > 0) setPlaced(true); }, [placed, awaiting, current, count]);
   const rows = awaiting ? [] : virtual.rows;
-  const selection = useSelection({ synthetic, listing, position, onPosition, count, reveal: virtual.scrollToIndex, onPending: onSelectionPending });
+  const selection = useSelection({ synthetic, listing, position, onPosition, count, reveal: virtual.scrollToIndex, onPending: onSelectionPending,
+    onAbandoned: told => { if (told) dropHeld(); else dropForList(); } });
   const scroll = useListPosition({ visible, synthetic, listing, position, onPosition, scroller, path, tabId, count, sync: virtual.sync, handle: scrollHandle, reveal: revealEntry });
   const marquee = useMarquee({ scroller, enabled: visible && !composing() && !selection.pending && !menu
     && (synthetic || (!listing.state.viewPending && !listing.state.refreshing && ['complete', 'capped'].includes(listing.state.status))),
@@ -243,12 +317,15 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   useEffect(() => {
     if (initialized.current || !firstEntry || !count) return;
     initialized.current = true;
+    // A key waiting for this row sees it focused in the next render.
+    focusing.current = focusRun + 1; setFocusRun(focusing.current);
     // Focus the first row without selecting it, as File Explorer does: a selected
     // first row flashed on every project switch before the saved position applied.
     onPosition(current => ({ ...current, focusedId: firstEntry.id, anchorId: firstEntry.id }));
   }, [firstEntry, count, onPosition, position]);
   const openFolderMenu: OpenFolderMenu = at => {
     if (!menuActions || !menuReady || selection.pending) return;
+    dropForList();
     onPosition(current => ({ ...current, selected: new Set(), focusedId: null, anchorId: null }));
     setMenu(at);
   };
@@ -258,8 +335,18 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     const bounds = element?.getBoundingClientRect();
     return bounds ? { x: bounds.left + 16, y: bounds.top + 16 } : null;
   };
-  const activate = (id: string, entry?: Entry) => {
-    if (!synthetic && !composing() && !selection.pending) onActivate(id, entry && { name: entry.name, kind: entry.kind });
+  // Entries asked for before the list was ready that may open a folder here once
+  // Windows has been asked: what is pressed next is not for the folder left then.
+  const [opening, setOpening] = useState(0);
+  const activate = (id: string, entry?: Entry, inTurn = false) => {
+    if (synthetic || composing() || selection.pending) return;
+    const opened = onActivate(id, entry && { name: entry.name, kind: entry.kind });
+    if (!opened || (settled && !inTurn) || (entry?.kind === 'file' && !/\.lnk$/i.test(entry.name))) return;
+    setOpening(count => count + 1);
+    void opened.then(success => {
+      if (!success) dropHeld('unopened');
+      setOpening(count => count - 1);
+    });
   };
   const renamingId = rename?.entry.id;
   useLayoutEffect(() => { if (renamingId !== undefined) virtual.scrollToIndex(position.focusedIndex); }, [renamingId]);
@@ -269,19 +356,106 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   };
   // Leaving the folder or tab drops a search still running.
   useEffect(() => () => { jump.current.token++; }, []);
-  const jumpTo = (key: string) => {
-    const typed = typeJump(jump.current.buffer, key, performance.now());
+  // A search for typed letters is under way: what is pressed next is for the row it goes to.
+  const [searching, setSearching] = useState(false);
+  const jumpTo = (key: string, at = performance.now()) => {
+    const typed = typeJump(jump.current.buffer, key, at);
     const token = jump.current.token + 1;
     jump.current = { buffer: typed.buffer, token };
-    // Like other actions, a search needs the current, settled rows: retained
-    // rows and a view being applied are not the list the worker searches.
-    if (!current || !count || listing.state.viewPending || listing.state.refreshing || !['complete', 'capped'].includes(listing.state.status)) return;
+    if (!count || !settled) { setSearching(false); return; }
+    setSearching(true);
     void listing.findPrefix(typed.prefix, typed.fromFocus ? selection.jumpOrigin() : null).then(found => {
       if (!found || token !== jump.current.token) return;
       scroll.interrupt();
       void selection.select(found.index, NO_MODIFIERS);
-    }, () => { /* A changed or busy listing: the next character searches again. */ });
+    }, () => { if (token === jump.current.token) dropForList(); /* A changed or busy listing: the next character searches again. */ })
+      .finally(() => { if (token === jump.current.token) setSearching(false); });
   };
+
+  // The rows are the folder's current ones, in the current sort and filter.
+  const settled = !synthetic && current && !listing.state.viewPending && !listing.state.refreshing && ['complete', 'capped'].includes(listing.state.status);
+  // They are on their way; after an error nothing is.
+  const settling = !synthetic && !settled && listing.state.status !== 'error';
+  // The rows read so far can be walked and opened while the rest of the folder is read.
+  const partly = settling && current && count > 0 && !listing.state.viewPending && !listing.state.refreshing;
+  const pageRows = () => Math.max(1, Math.floor((scroller.current?.clientHeight ?? ROW_HEIGHT) / ROW_HEIGHT));
+  const hold = (key: HeldKey) => {
+    const before = latestHeld.current, last = before.at(-1), first = latestKept.current;
+    const ticket = () => waits?.pasteTicket(isCollecting(first?.id) || before.some(collects));
+    // The same shortcut again, while the first press still waits. It counts once, but from now on:
+    // something may have been copied elsewhere in between.
+    const renewed = (ask: number | undefined) => ask !== undefined && ask !== waits?.newestAsk() ? waits?.askCopy() : ask;
+    if (first && !last && key.kind === 'action' && key.id === first.id) { changeKept({ ...first, ask: renewed(first.ask) }); return; }
+    if (holdKey(before, key, position.selected.size > 0 || selection.pending) === before) {
+      if (last && isPaste(key) && isPaste(last)) changeHeld([...before.slice(0, -1), { ...last, ticket: ticket() }]);
+      else if (last?.kind === 'action' && key.kind === 'action' && last.id === key.id && collects(key)) changeHeld([...before.slice(0, -1), { ...last, ask: renewed(last.ask) }]);
+      return;
+    }
+    changeHeld([...before, isPaste(key) ? { ...key, ticket: ticket() } : collects(key) ? { ...key, ask: waits?.askCopy() } : key]);
+  };
+  // A key's own work, on settled rows with the focused index at the focused row.
+  const runAction = (action: FileMenuAction, at: { x: number; y: number }, ask: number | undefined) => {
+    if (waits) waits.runInTurn(ask, () => action.run(at)); else action.run(at);
+  };
+  const runHeld = (key: Held) => {
+    const at = focusedRowPoint() ?? { x: 0, y: 0 };
+    switch (key.kind) {
+      case 'move': scroll.interrupt(); void selection.select(stepFrom(key.key, position.focusedIndex, count, pageRows()), key.modifiers, key.modifiers.ctrlKey && !key.modifiers.shiftKey && key.key !== ' '); break;
+      case 'jump': scroll.interrupt(); jumpTo(key.key, key.at); break;
+      case 'select-all': void selection.all(); break;
+      case 'open': if (position.focusedId) activate(position.focusedId, focusedEntry(position.focusedId), true); break;
+      case 'menu': if (!(key.native && onNativeMenu?.(at))) setMenu(at); break;
+      case 'paste-legacy': waits?.runInTurn(undefined, () => transfer?.('paste_legacy')); break;
+      case 'action': { const action = findMenuAction(menuActions, key.id); if (action) runAction(action, at, key.ask); }
+    }
+  };
+  // The focused row was looked up in these rows: after a swap the focused index
+  // can still point at a neighbour.
+  const focusPlaced = useRef('');
+  const focusKey = `${listing.requestId ?? ''}/${listing.state.revision}/${position.focusedId ?? ''}`;
+  const canAct = settled && visible && !selection.pending && !searching && !opening && !transferBusy && kept === null;
+  // The folder could not be read, or this pane is no longer shown.
+  const pointless = !visible || (!settled && !settling);
+  // The copy or cut the next paste is about is still to come, in the other pane.
+  const pasteBlocked = held[0]?.ticket !== undefined && waits?.pasteComes(held[0].ticket) === true;
+  useEffect(() => {
+    if (pointless) { if (held.length) giveUp(); return; }
+    if (focusRun < focusing.current) return;
+    const [key, ...rest] = held;
+    if (!key || !canAct || pasteBlocked || waits?.occupied()) return;
+    if (composing() || usedElsewhere(key.kind === 'action' ? key.id : undefined)) { dropHeld('elsewhere'); return; }
+    if (key.ticket && !waits?.pasteStands(key.ticket)) { dropHeld('uncopied'); return; }
+    // As on a list that can act, only the copy or cut pressed last is left.
+    if (key.ask !== undefined && waits?.superseded(key.ask)) { changeHeld(rest); return; }
+    // It does not fit the selection, as F2 with several entries selected: it does nothing, and the next one runs.
+    const action = key.kind === 'action' ? findMenuAction(menuActions, key.id) : undefined;
+    if (key.kind === 'action' && (!action || action.disabled)) { lose([key]); changeHeld(rest); return; }
+    const { focusedId } = position;
+    if (focusedId && !needsNoFocus(key) && listing.cache.row(position.focusedIndex)?.id !== focusedId && focusPlaced.current !== focusKey) {
+      let active = true;
+      void (async () => {
+        const index = await listing.locate(focusedId);
+        if (index !== null) await listing.entryAt(index);
+        if (!active) return;
+        // Its row is gone, and with it what the keys were about.
+        if (index === null) { dropHeld('changed'); return; }
+        focusPlaced.current = focusKey;
+        onPosition(current => current.focusedId === focusedId ? { ...current, focusedIndex: index } : current);
+        setFocusRun(value => value + 1);
+      })().catch(() => { if (active) dropHeld('changed'); });
+      return () => { active = false; };
+    }
+    changeHeld(rest);
+    if (takesKeyboard(key)) dropHeld('elsewhere');
+    runHeld(key);
+  }, [held, canAct, pasteBlocked, pointless, focusRun, waits?.finished]);
+  const waitsForRows = held.length > 0 && settling;
+  useEffect(() => {
+    if (!waitsForRows) return;
+    let active = true;
+    void listing.settled(SETTLE_WAIT_MS).then(ready => { if (active && !ready && listing.state.status !== 'error') dropHeld('unsettled'); });
+    return () => { active = false; };
+  }, [waitsForRows]);
 
   return <><div className="listing-table" style={columns.style}>
     <ColumnHeading widths={columns.widths} change={columns.change} view={view} sort={key => sort?.(key)} disabled={!sort} toggleFoldersFirst={toggleFoldersFirst} />
@@ -309,52 +483,63 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
         // Keys typed in the name field are for its text; the window's own shortcuts still work.
         if (event.target instanceof HTMLInputElement) return;
         if (event.key === 'Escape' && marquee.cancel()) { event.preventDefault(); event.stopPropagation(); return; }
+        if (event.key === 'Escape' && (held.length || kept)) {
+          event.preventDefault(); event.stopPropagation();
+          menuRun.current++; changeKept(null); changeHeld([]);
+          if (selection.pending) selection.cancel();
+          return;
+        }
         if (marquee.active) { event.preventDefault(); event.stopPropagation(); return; }
         if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && visible
           && event.target === event.currentTarget && !document.querySelector('dialog[open]')) {
           event.preventDefault(); event.stopPropagation();
           if (event.repeat) return;
-          if (!eraseFilter?.()) onBack?.();
+          if (eraseFilter?.()) dropForList(); else onBack?.();
           return;
         }
         if (visible && event.target === event.currentTarget && !document.querySelector('dialog[open]') && filterTypingKey(event)) {
-          // Jump to a matching name. Over rows that are not settled the key is dropped.
           if (typing === 'jump' && !synthetic) {
-            event.preventDefault(); event.stopPropagation(); scroll.interrupt(); jumpTo(event.key); return;
+            event.preventDefault(); event.stopPropagation();
+            if (settling || held.length || kept || opening) hold({ kind: 'jump', key: event.key, at: performance.now() });
+            else { scroll.interrupt(); jumpTo(event.key); }
+            return;
           }
           // Redirect one printable key, including when the current filter has no
           // results. The original key's default insertion must not run twice.
           if (typeFilter?.(event.key)) {
-            event.preventDefault(); event.stopPropagation(); selection.cancel(); scroll.interrupt(); return;
+            event.preventDefault(); event.stopPropagation(); dropForList(); selection.cancel(); scroll.interrupt(); return;
           }
         }
         // Before the refresh guard: the browser would otherwise send its own
         // contextmenu event, which opens the empty-area menu and clears the selection.
         if (!event.altKey && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
-          if (menuActions && menuReady && !selection.pending) {
+          if (menuActions && (held.length || selection.pending || searching || opening || (settling && !menuReady))) {
+            event.preventDefault();
+            if (!event.repeat) hold({ kind: 'menu', native: event.key === 'F10' && event.ctrlKey });
+          } else if (menuActions && menuReady) {
             event.preventDefault();
             const at = focusedRowPoint();
             if (at && !(event.ctrlKey && event.shiftKey && event.key === 'F10' && onNativeMenu?.(at))) setMenu(at);
           }
           return;
         }
-        if (!synthetic && (listing.state.viewPending || listing.state.refreshing)) {
-          // The retained rows are not an actionable snapshot. Suppress the
-          // browser's default End/Page scrolling as well as stale selection.
-          if (['Home', 'End', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' '].includes(event.key)
-            || ((event.ctrlKey || event.metaKey) && ['a', 'c', 'x', 'v'].includes(event.key.toLowerCase()))) event.preventDefault();
-          // Opening the focused row is kept and runs after the swap.
-          if (event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
-            event.preventDefault();
-            if (!event.repeat && position.focusedId) activate(position.focusedId, focusedEntry(position.focusedId));
+        const key = synthetic ? null : listKey(event);
+        // A movement or Ctrl+A takes the place of a selection still being collected; other keys wait for it.
+        const direct = key?.kind === 'move' || key?.kind === 'open';
+        if (key && ((settling && !(partly && direct)) || held.length || kept || searching || opening || (pasteWaits && isPaste(key)) || (selection.pending && key.kind !== 'move' && key.kind !== 'select-all'))) {
+          // Also keeps the browser's own End and Page scrolling off rows about to be replaced.
+          event.preventDefault();
+          if (event.repeat) return;
+          // Over retained rows an entry can be bound to the request at once.
+          if (!held.length && !kept && !selection.pending && (listing.state.refreshing || listing.state.viewPending)) {
+            if (key.kind === 'open') { if (position.focusedId) activate(position.focusedId, focusedEntry(position.focusedId)); return; }
+            const action = key.kind === 'action' && !opening ? findMenuAction(menuActions, key.id) : undefined;
+            if (action && !action.disabled) { runMenuAction(action, focusedRowPoint() ?? { x: 0, y: 0 }); return; }
           }
-          // So is a rename: a copy or a rename that just ended has selected its entry and reads the folder again.
-          if (event.key === 'F2' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && menuReady && !selection.pending) {
-            const action = menuActions?.find(action => action.shortcut === 'F2');
-            if (action && !action.disabled) { event.preventDefault(); if (!event.repeat) runMenuAction(action, focusedRowPoint() ?? { x: 0, y: 0 }); }
-          }
+          hold(key);
           return;
         }
+        if (!synthetic && (listing.state.viewPending || listing.state.refreshing)) return;
         // Shift reaches the menu only with Delete; other Shift chords keep their own meaning.
         if (!synthetic && menuReady && !selection.pending && !event.ctrlKey && !event.metaKey && (!event.shiftKey || event.key === 'Delete')) {
           const shortcut = event.altKey ? event.key === 'Enter' ? 'Alt+Enter' : null : event.shiftKey ? 'Shift+Delete' : event.key;
@@ -384,19 +569,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           if (!event.repeat && position.focusedId) { event.preventDefault(); activate(position.focusedId, focusedEntry(position.focusedId)); }
           return;
         }
-        let next: number;
-        const focusedIndex = selection.focusIndex();
-        const page = Math.max(1, Math.floor((scroller.current?.clientHeight ?? ROW_HEIGHT) / ROW_HEIGHT));
-        switch (event.key) {
-          case 'Home': next = 0; break;
-          case 'End': next = count - 1; break;
-          case 'ArrowDown': next = focusedIndex + 1; break;
-          case 'ArrowUp': next = focusedIndex - 1; break;
-          case 'PageDown': next = focusedIndex + page; break;
-          case 'PageUp': next = focusedIndex - page; break;
-          case ' ': next = focusedIndex; break;
-          default: return;
-        }
+        const move = listKey(event);
+        if (move?.kind !== 'move') return;
+        const next = stepFrom(move.key, selection.focusIndex(), count, pageRows());
         event.preventDefault(); scroll.interrupt();
         void selection.select(next, event, event.ctrlKey && !event.shiftKey && event.key !== ' ');
       }}>
@@ -414,6 +589,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
               if (!menuActions) return;
               event.preventDefault(); event.stopPropagation();
               if (!entry || !menuReady || selection.pending) return;
+              dropForList();
               onPosition(current => ({ ...current, selected: current.selected.has(entry.id) ? current.selected : new Set([entry.id]),
                 focusedId: entry.id, focusedIndex: row.index, anchorId: current.selected.has(entry.id) ? current.anchorId : entry.id }));
               const at = { x: event.clientX, y: event.clientY };
@@ -437,6 +613,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
               event.dataTransfer.effectAllowed = 'copyMove'; event.dataTransfer.setData(INTERNAL_TRANSFER, token);
             }} onDragEnd={endDrag}
             onClick={event => {
+              dropForList();
               if (!synthetic && (listing.state.viewPending || listing.state.refreshing)) {
                 // A plain click over retained rows still selects that row;
                 // range and toggle clicks need the fresh snapshot.

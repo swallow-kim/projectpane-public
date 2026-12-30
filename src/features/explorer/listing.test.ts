@@ -30,6 +30,26 @@ describe('bounded listing state', () => {
     expect(() => listing.operationIdentity('tab-1', '/one')).toThrow();
     listing.dispose();
   });
+  it('tells whether every entry is still listed, asking less for many than one by one', async () => {
+    const entries = Array.from({ length: PAGE_SIZE * 3 }, (_, index) => ({ id: `entry-${index}`, name: `file-${index}`, kind: 'file' as const, modifiedAtMs: null, sizeBytes: null }));
+    const page = (identity: Identity, offset: number): Reply => ({ identity, batch: { ...reply(identity).batch, offset, entries: entries.slice(offset, offset + PAGE_SIZE), total: entries.length } });
+    const locate = vi.fn(async (identity: Identity, entryId: string) => { const index = entries.findIndex(entry => entry.id === entryId); return { identity, revision: 0, index: index < 0 ? null : index }; });
+    const read = vi.fn(async (identity: Identity, offset: number | null) => page(identity, offset ?? 0));
+    const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate, find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => page(identity, 0)), read, cancel: vi.fn(async () => {}) };
+    const listing = new ListingController(0, api, () => {});
+    listing.navigate('/one', 'tab-1'); await settle();
+    expect(await listing.listsAll(new Set())).toBe(true);
+    expect(await listing.listsAll(new Set(['entry-1', 'entry-190']))).toBe(true);
+    expect(await listing.listsAll(new Set(['entry-1', 'gone']))).toBe(false);
+    expect(locate).toHaveBeenCalledTimes(4);
+    read.mockClear();
+    const all = entries.map(entry => entry.id);
+    expect(await listing.listsAll(new Set(all))).toBe(true);
+    expect(await listing.listsAll(new Set([...all.slice(1), 'gone']))).toBe(false);
+    expect(locate).toHaveBeenCalledTimes(4);
+    expect(read).toHaveBeenCalledTimes(6);
+    listing.dispose();
+  });
   it('coalesces cancellation floods while retaining only the newest navigation', async () => {
     let finishStart: ((value: Reply) => void) | undefined;
     let firstIdentity: Identity | undefined;

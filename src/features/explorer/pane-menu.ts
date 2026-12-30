@@ -1,6 +1,7 @@
 import { t } from '../../shared/i18n';
 import { MAX_ITEMS_AT_ONCE, type ChosenExtensionItem, type Entry, type ExtensionItem, type FolderProgram, type ItemProgram, type LaunchVerb, type ProgramItems, type StaticVerb } from '../../shared/contracts';
 import type { FileMenuAction } from './FileContextMenu';
+import { shortcutLabel } from './list-keys';
 
 /** What the menu knows about the focused row. */
 export type PaneMenuEntry = { readonly name: string; readonly kind: Entry['kind']; readonly selected: boolean };
@@ -111,10 +112,10 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
       disabled: !steady || transfer.busy || (empty ? !transfer.available : nativeLimit), run: at => run.windowsMenu(at) },
     ...verbs.map(verbAction),
     ...(context.more === undefined ? [] : [{ id: 'more-programs', group: 'commands' as const, label: t("프로그램 더 보기", "More programs"), children: moreActions(context.more), disabled: !steady, run: () => {} }]),
-    { id: 'copy', group: 'clipboard', label: t("복사", "Copy"), shortcut: 'Ctrl+C', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('copy') },
-    { id: 'cut', group: 'clipboard', label: t("잘라내기", "Cut"), shortcut: 'Ctrl+X', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('move') },
-    { id: 'paste', group: 'clipboard', label: t("붙여넣기", "Paste"), shortcut: 'Ctrl+V', disabled: !steady || !transfer.available || transfer.busy, run: () => run.transfer('paste') },
-    { id: 'absolute-path', group: 'clipboard', label: t("절대경로 복사", "Copy absolute path"), shortcut: 'Ctrl+Shift+C',
+    { id: 'copy', group: 'clipboard', label: shortcutLabel('copy'), shortcut: 'Ctrl+C', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('copy') },
+    { id: 'cut', group: 'clipboard', label: shortcutLabel('cut'), shortcut: 'Ctrl+X', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('move') },
+    { id: 'paste', group: 'clipboard', label: shortcutLabel('paste'), shortcut: 'Ctrl+V', onFolder: true, disabled: !steady || !transfer.available || transfer.busy, run: () => run.transfer('paste') },
+    { id: 'absolute-path', group: 'clipboard', label: shortcutLabel('absolute-path'), shortcut: 'Ctrl+Shift+C',
       description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."),
       disabled: !steady || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('absolute_path') },
     { id: 'relative-path', group: 'clipboard',
@@ -123,14 +124,14 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
       disabled: !steady || !context.path || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('relative_path') },
     { id: 'copy-to', group: 'organize', label: t("복사...", "Copy to..."), description: t("대상 폴더를 정해 복사합니다.", "Copy to a folder you choose."), disabled: !steady || !selected, run: () => run.file('copy') },
     { id: 'move-to', group: 'organize', label: t("이동...", "Move to..."), description: t("대상 폴더를 정해 이동합니다.", "Move to a folder you choose."), disabled: !steady || !selected, run: () => run.file('move') },
-    { id: 'rename', group: 'organize', label: t("이름 변경", "Rename"), shortcut: 'F2', disabled: !steady || !one, run: () => run.file('rename') },
-    { id: 'recycle', group: 'organize', label: t("휴지통으로 이동", "Move to Recycle Bin"), shortcut: 'Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('recycle') },
-    { id: 'delete', group: 'organize', label: t("영구 삭제", "Delete permanently"), shortcut: 'Shift+Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('delete') },
+    { id: 'rename', group: 'organize', label: shortcutLabel('rename'), shortcut: 'F2', disabled: !steady || !one, run: () => run.file('rename') },
+    { id: 'recycle', group: 'organize', label: shortcutLabel('recycle'), shortcut: 'Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('recycle') },
+    { id: 'delete', group: 'organize', label: shortcutLabel('delete'), shortcut: 'Shift+Delete', disabled: !steady || !context.recycleEligible || !selected, run: () => run.file('delete') },
     { id: 'compress', group: 'organize', label: t("압축하기…", "Compress…"), disabled: !steady || !selected || selected > MAX_FILE_ACTION_ITEMS, run: () => run.file('compress') },
     ...(one && ARCHIVE.test(focused?.name ?? '') ? [{ id: 'extract', group: 'organize' as const, label: t("압축 해제…", "Extract…"), disabled: !steady, run: () => run.file('extract') }] : []),
     { id: 'new-folder', group: 'create', label: t("새 폴더", "New folder"), disabled: !steady, run: () => run.file('new_folder') },
     { id: 'new-file', group: 'create', label: t("새 파일", "New file"), description: t("이름과 확장자를 정해 빈 파일을 만듭니다.", "Creates an empty file with the name and extension you choose."), disabled: !steady, run: () => run.file('new_file') },
-    { id: 'properties', group: 'info', label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !steady || !one, run: () => run.native('properties') },
+    { id: 'properties', group: 'info', label: shortcutLabel('properties'), shortcut: 'Alt+Enter', disabled: !steady || !one, run: () => run.native('properties') },
     { id: 'refresh', group: 'info', label: t("새로 고침", "Refresh"), run: () => run.refresh() },
   ];
   return empty ? items.filter(item => EMPTY_SPACE.has(item.id) || item.id.startsWith(COMMAND)) : items;

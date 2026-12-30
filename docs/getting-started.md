@@ -27,7 +27,7 @@ A project is only a way of looking at folders. Creating or removing one never ch
 - **Tabs:** Ctrl+T new tab, Ctrl+W close tab, Ctrl+Shift+T reopen a closed tab. Each pane holds up to 32 tabs. When the project tabs in the top row do not fit, drag the thin bar under them or turn the mouse wheel over them.
 - **Moving around:** type a path in the address box (Ctrl+L) or double-click a folder. Alt+← back, Alt+↑ up one level, F6 next pane. One more Alt+↑ at the top of a drive shows **This PC**, the list of drives, network locations and WSL distributions; the arrow keys and Enter open another drive.
 - **Folder tree:** Ctrl+Shift+E (or **More → Show folder tree**) shows a tree beside the panes that follows the active pane. Click a folder to open it there; press the keys again to hide the tree. Each project remembers whether it is shown and how wide it is.
-- **File operations:** Ctrl+C, Ctrl+X and Ctrl+V share File Explorer's clipboard. Pasting into the same folder makes a copy named `name - Copy`. When another item has the name, nothing is overwritten; you choose to skip or copy under another name. F2 edits a name in the list: Enter applies it, Esc cancels. Delete asks before sending items to the Recycle Bin.
+- **File operations:** Ctrl+C, Ctrl+X and Ctrl+V share File Explorer's clipboard. Pasting into the same folder makes a copy named `name - Copy`. Pasting cut items moves them at once without asking, also into another project. When another item has the name, nothing is overwritten: for a copy you choose to skip or copy under another name, and a move is not made and the app says so. Dragging to another pane copies; dragging with Shift held moves after asking once. F2 edits a name in the list: Enter applies it, Esc cancels. Delete asks before sending items to the Recycle Bin.
 - **New folder, New file:** use the buttons below each pane or the right-click menu. A new file is empty and can have any extension. Past and running jobs are under **More → Jobs**.
 - **Open in a terminal or editor:** right-click the empty space of a pane, or its bottom row, to open the folder in File Explorer, PowerShell, VS Code or Visual Studio. Right-click selected files to open them in VS Code or Visual Studio. Only installed programs are listed; **More → Settings → Programs in the right-click menu** turns each one on or off.
 - **Finding things:** Ctrl+Shift+P finds projects, tabs, favorites and commands; Ctrl+Shift+F finds file names in the project. Typing in a list starts a name filter (Esc clears it).
@@ -41,7 +41,7 @@ The app checks for a new version once a day and puts a dot on the **Check for up
 
 ## 5. Known limitations
 
-- Items cut in another program are not moved; pasting them offers a copy. Items cut in the app can be pasted only inside the app.
+- Items cut in another program are not moved; pasting them offers a copy. Items cut in the app can be pasted only inside the app, in any project.
 - Folder merging, overwriting, a general Undo and SSH/SFTP are not supported. Cancelling an operation does not roll back the part already done.
 - Moving folders across drives works only between local fixed NTFS disks. Moves between network locations and between Windows and WSL are not supported (copying is).
 - Development and testing happen mainly on Windows 10. Windows 11, a physical Korean IME, multi-monitor DPI and real drag-and-drop with File Explorer have not finished validation.

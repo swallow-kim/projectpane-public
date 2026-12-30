@@ -134,9 +134,9 @@ export function useListPosition(options: PositionOptions) {
         }
         const top = element?.scrollTop ?? 0;
         const scrollIndex = Math.floor(top / ROW_HEIGHT);
-        const selected = new Set(position.selected);
-        if (focus === null && position.focusedId) selected.delete(position.focusedId);
-        latest.current.onPosition(current => ({ ...current, selected, focusedId: focus === null ? null : position.focusedId,
+        const gone = focus === null ? position.focusedId : null;
+        // What was selected while the rows were looked up, as by Ctrl+A, stays.
+        latest.current.onPosition(current => ({ ...current, selected: gone !== null && current.selected.has(gone) ? new Set([...current.selected].filter(id => id !== gone)) : current.selected, focusedId: focus === null ? null : position.focusedId,
           focusedIndex: focus ?? 0, scrollIndex, scrollId: scroll === null || shown ? listing.cache.row(scrollIndex)?.id ?? null : position.scrollId,
           scrollTop: top }));
       } catch (error) {

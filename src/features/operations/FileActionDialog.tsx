@@ -15,7 +15,7 @@ const NAME_TRIES = 100;
 export function FileActionDialog({ draft: initialDraft, projectId, close, submitted, renamed }: { /** A rename to `name` was accepted as the operation `id`. */ readonly renamed: (draft: FileActionDraft, name: string, id: string) => void; readonly draft: FileActionDraft; readonly projectId: string | null; readonly close: () => void; readonly submitted: (draft: FileActionDraft, copy?: { readonly job: StartedCopy; readonly destination: string }) => void }) {
   useLanguage();
   const [fallback, setFallback] = useState<string | null>(null);
-  const draft: FileActionDraft = fallback ? { ...initialDraft, kind: 'copy', transfer: initialDraft.copyFallback, copyFallbackCode: fallback } : initialDraft;
+  const draft: FileActionDraft = fallback ? { ...initialDraft, kind: 'copy', copyFallbackCode: fallback } : initialDraft;
   const archive = draft.kind === 'compress' || draft.kind === 'extract';
   const [tools, setTools] = useState<ArchiveTool[]>([]);
   const [engine, setEngine] = useState<'windows' | ArchiveTool['id']>('windows');
@@ -50,6 +50,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
   const [uncertain, setUncertain] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const run = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
   const settling = useRef(false);
   const generation = useRef(0);
@@ -62,7 +63,10 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
     if (newFile) input.current?.setSelectionRange(0, splitRenameName(value).stem.length);
     return () => { generation.current++; if (prepared.current && !sending.current) void discardFileAction(prepared.current).catch(() => {}); };
   }, []);
-  useEffect(() => { if (draft.renameTo !== undefined) void prepare(); }, []);
+  // Items dropped on a folder: only the check of sources and destination is left.
+  const dropped = initialDraft.kind === 'move' && Boolean(initialDraft.destination);
+  useEffect(() => { if (draft.renameTo !== undefined || dropped) void prepare(); }, []);
+  useEffect(() => { if (preview && dropped) run.current?.focus(); }, [preview]);
   const captured = copyCount === 1 && !copySource ? draft.transfer?.token : undefined;
   useEffect(() => {
     if (!captured) return;
@@ -120,7 +124,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
         prepared.current = null; if (rename) renamed(draft, finalName, result.id); submitted(draft); close();
       } else setPreview(result);
     } catch (error) {
-      if (epoch === generation.current && draft.kind === 'move' && !sending.current && !prepared.current && canFallbackToCopy(error) && (draft.selection || draft.copyFallback)) {
+      if (epoch === generation.current && draft.kind === 'move' && !sending.current && !prepared.current && canFallbackToCopy(error) && draft.selection) {
         setFallback(toFaultCode(error)); setError(null); return;
       }
       if (draft.kind === 'copy' && !['ipc_error', 'io_error', 'protocol_error', 'timeout'].includes(toFaultCode(error))) sending.current = false;
@@ -157,7 +161,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
   };
   const named = archive || draft.kind === 'new_folder' || newFile || draft.kind === 'rename';
   return <dialog ref={dialog} className="operation-dialog" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); if (!sending.current) close(); }}
-    onKeyDown={event => { event.stopPropagation(); if ((event.key === 'Enter' || event.key === 'Escape') && (composing.current || settling.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}
+    onKeyDown={event => { event.stopPropagation(); /* A held Enter answers one question only. */ if (event.key === 'Enter' && event.repeat) event.preventDefault(); if ((event.key === 'Enter' || event.key === 'Escape') && (composing.current || settling.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }}
     onKeyUp={() => { if (!composing.current) settling.current = false; }} onPointerDown={() => { if (!composing.current) settling.current = false; }}
     onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; settling.current = true; }}>
     <h2 id={`${id}-title`}>{fileActionText[draft.kind]}</h2>
@@ -168,7 +172,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
     {handedOff ? <><p role="status">{t("압축 앱으로 전달했습니다. 완료 여부와 취소는 해당 앱에서 확인하세요.", "Sent to the archive app. Check completion or cancel in that app.")}</p><button onClick={close}>{t("닫기", "Close")}</button></> : <>
     {(draft.copyFallbackCode || draft.copyFallbackReason) && <p role="alert">{draft.copyFallbackCode ? copyFallbackNotice({ code: draft.copyFallbackCode }) : draft.copyFallbackReason}</p>}
     {draft.copyConflict && <p role="alert">{t("같은 이름의 항목이 있어 복사하지 않았습니다. 아래에서 기존 파일 건너뛰기 또는 다른 이름으로 복사를 선택하세요. 덮어쓰기는 지원하지 않습니다.", "Nothing was copied because an item with the same name exists. Choose to skip existing files or copy with a different name below. Overwriting is not supported.")}</p>}
-    {draft.transfer && <p>{t("앱 안에 담은 ", "Stored in app: ")}{draft.transfer.count}{t("개 · ", " · ")}{draft.transfer.mode === 'copy' ? t("복사", "Copy") : t("잘라내기", "Cut")}. {draft.transfer.mode === 'move' && t("실행을 접수하면 비워집니다. 실패한 항목은 결과를 확인한 뒤 다시 선택하세요.", "Cleared when the operation is accepted. Check results before selecting failed items again.")}</p>}
+    {draft.transfer && <p>{t("앱 안에 담은 ", "Stored in app: ")}{draft.transfer.count}{t("개 · 복사.", " · Copy.")}</p>}
     {archive && <p>{t("Windows 기본 ZIP 엔진 · 최대 2,048항목 / 1GiB · 새 파일/폴더에만 생성합니다. 실패·취소 시 일부 출력은 남을 수 있으며 상단 파일 작업에서 결과를 확인하세요.", "Windows built-in ZIP engine · Up to 2,048 items / 1 GiB · Creates new files or folders only. Partial output may remain after failure or cancellation. Check File operations at the top for results.")}</p>}
     {draft.kind === 'move' && <p>{t("같은 WSL 배포판·볼륨 안에서는 파일·폴더를 그대로 이동합니다. Windows↔WSL·다른 배포판·일반 네트워크 사이에는 복사를 사용하세요. 다른 드라이브의 폴더 이동은 로컬 NTFS의 일반 폴더만 지원합니다(최대 2,048항목). 링크·암호화·폴더의 추가 데이터 스트림은 지원하지 않습니다. 작업 중 다른 앱에서 원본을 수정하지 마세요. 취소는 완료된 이동을 되돌리지 않습니다.", "Files and folders can be moved within the same WSL distribution and volume. Use copy between Windows and WSL, different distributions, or general network storage. Cross-drive folder moves support ordinary local NTFS folders only (up to 2,048 items). Links, encryption, and alternate data streams on folders are not supported. Do not modify the sources in other apps during the operation. Cancelling does not undo completed moves.")}</p>}
     {draft.kind === 'copy' && <p>{skipExisting ? t("고정 드라이브의 일반 파일만 지원합니다. 같은 이름의 대상 파일은 그대로 두고, 나머지를 복사합니다. 확인 뒤 대상이 바뀌면 다시 확인해야 합니다.", "Supports ordinary files on fixed drives only. Existing destination files with the same name are kept; the rest are copied. If the destination changes after review, review it again.") : copyWithName ? t("항목 하나를 새 이름으로 복사합니다. 원본은 유지하며, 같은 이름의 대상은 덮어쓰지 않습니다.", "Copies one item with a new name. The source is preserved. An existing item with that name is not overwritten.") : newNames ? t("같은 이름이 있는 항목은 이름 뒤에 ‘ - 복사본’을 붙여 복사합니다. 나머지는 이름 그대로 복사하며, 원본과 기존 항목은 유지합니다.", "Items whose name is taken are copied with “ - Copy” after the name. The rest keep their names. The originals and the existing items are kept.") : t("폴더 내용도 복사하며 원본은 유지합니다. 같은 이름의 대상은 덮어쓰지 않습니다. 링크나 보존할 수 없는 추가 데이터가 있으면 해당 항목을 중단하고 결과에 표시합니다.", "Copies folder contents and preserves the originals. Existing items with the same name are not overwritten. Items containing links or extra data that cannot be preserved are stopped and listed in the results.")}</p>}
@@ -178,7 +182,7 @@ export function FileActionDialog({ draft: initialDraft, projectId, close, submit
       <dl className="operation-paths"><dt>{t("원본 ", "Sources: ")}{preview.sources.length}{t("개", " items")}</dt><dd>{preview.sources.slice(previewPage * 16, (previewPage + 1) * 16).map(source => <div key={source}>{preview.kind === 'copy_skip_existing' && <strong>{preview.skippedSources?.includes(source) ? t("건너뜀 · ", "Skip · ") : t("복사 · ", "Copy · ")}</strong>}{source}</div>)}</dd>
         <dt>{t("대상", "Destination")}</dt><dd>{preview.destination}</dd></dl>
       {preview.sources.length > 16 && <div className="operation-dialog__actions"><button disabled={previewPage === 0 || busy} onClick={() => setPreviewPage(page => page - 1)}>{t("이전 원본", "Previous sources")}</button><span>{previewPage + 1} / {Math.ceil(preview.sources.length / 16)}</span><button disabled={(previewPage + 1) * 16 >= preview.sources.length || busy} onClick={() => setPreviewPage(page => page + 1)}>{t("다음 원본", "Next sources")}</button></div>}
-      <div className="operation-dialog__actions"><button disabled={busy} onClick={() => void execute()}>{preview.kind === 'copy_skip_existing' && preview.skippedSources?.length === preview.sources.length ? t("모두 건너뛰기", "Skip all") : t("실행", "Run")}</button><button disabled={busy} onClick={() => void revise()}>{t("조건 변경", "Change options")}</button><button disabled={busy} onClick={close}>{t("취소", "Cancel")}</button></div>
+      <div className="operation-dialog__actions"><button ref={run} disabled={busy} onClick={() => void execute()}>{preview.kind === 'copy_skip_existing' && preview.skippedSources?.length === preview.sources.length ? t("모두 건너뛰기", "Skip all") : t("실행", "Run")}</button><button disabled={busy} onClick={() => void revise()}>{t("조건 변경", "Change options")}</button><button disabled={busy} onClick={close}>{t("취소", "Cancel")}</button></div>
     </> : <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
       {!named && <FavoriteDestination disabled={busy} choose={setValue} />}
       {draft.root && <p className="operation-path">{t("현재 폴더: ", "Current folder: ")}{draft.root}</p>}

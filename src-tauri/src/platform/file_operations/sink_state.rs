@@ -24,6 +24,8 @@ pub(super) struct SinkState {
     pub seen: HashSet<String>,
     pub bytes: usize,
     pub reserved_rows: usize,
+    /// See `kept_destinations`.
+    pub destinations_left: usize,
 }
 
 pub(super) struct SinkContext {
@@ -58,8 +60,9 @@ impl SinkContext {
                 finished: None,
                 expected,
                 seen: HashSet::new(),
-                bytes: 4096,
+                bytes: super::budget::RECORD_OVERHEAD,
                 reserved_rows: 0,
+                destinations_left: usize::MAX,
             })),
         }
     }
@@ -100,6 +103,10 @@ impl SinkContext {
                 return Err(E_ABORT.into());
             }
         };
+        let destination = destination.filter(|_| state.destinations_left > 0);
+        if destination.is_some() {
+            state.destinations_left -= 1;
+        }
         state.push(ItemOutcome {
             source,
             destination,

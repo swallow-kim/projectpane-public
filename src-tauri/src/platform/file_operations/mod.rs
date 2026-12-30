@@ -16,6 +16,8 @@ pub(crate) mod guarded_move;
 mod identity;
 mod lane;
 mod message_pump;
+#[cfg(test)]
+mod move_results_tests;
 mod move_tree;
 mod move_tree_sink;
 mod new_file;

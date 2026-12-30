@@ -36,7 +36,7 @@ test('copy remains available after navigation and submits once to the current de
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
 });
 
-test('cut can discard a preview, then is consumed after one explicit submission', async ({ page }) => {
+test('a cut is consumed by one paste', async ({ page }) => {
   await list(page).press('Control+x');
   await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
   const secondAddress = page.getByRole('textbox', { name: '패널 2 주소', exact: true });
@@ -44,19 +44,13 @@ test('cut can discard a preview, then is consumed after one explicit submission'
   await secondAddress.fill('C:\\Target'); await secondAddress.press('Enter');
   await expect(list(page, 2)).toHaveAttribute('aria-busy', 'false');
   await list(page, 2).press('Control+v');
-  const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
-  await dialog.getByRole('button', { name: '대상 확인', exact: true }).click();
-  await dialog.getByRole('button', { name: '취소', exact: true }).click();
-  await expect.poll(async () => (await calls(page, 'discard_operation')).length).toBe(1);
-  await list(page, 2).press('Control+v');
-  await dialog.getByRole('button', { name: '대상 확인', exact: true }).click();
-  await dialog.getByRole('button', { name: '실행', exact: true }).click();
+  await expect.poll(async () => calls(page, 'execute_operation')).toHaveLength(1);
   await expect(page.locator('.transfer-status')).not.toContainText('잘라내기 1개');
   // Windows still holds the moved cut's marker, so nothing is pasted.
   await list(page, 2).press('Control+v');
   await expect(page.getByRole('alert')).toContainText('잘라낸 항목은 이미 옮겼습니다');
-  await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole('dialog', { name: '파일 복사', exact: true })).not.toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await calls(page, 'execute_operation')).toHaveLength(1);
   expect(await calls(page, 'capture_copy_clipboard')).toHaveLength(0);
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
 });
@@ -112,7 +106,7 @@ test('internal panel drag copies and an unrelated external payload is ignored', 
   await page.screenshot({ path: info.outputPath('internal-panel-drop.png') });
 });
 
-test('Shift drag previews a move and foreign file drop elsewhere cannot navigate or submit', async ({ page }) => {
+test('Shift drag asks before it moves and foreign file drop elsewhere cannot navigate or submit', async ({ page }) => {
   const pane = page.getByRole('region', { name: '패널 2', exact: true });
   await pane.locator('[role="tab"][data-source="real"]').click();
   const address = page.getByRole('textbox', { name: '패널 2 주소', exact: true });
@@ -137,7 +131,13 @@ test('Shift drag previews a move and foreign file drop elsewhere cannot navigate
     await page.mouse.up();
   } finally { await page.keyboard.up('Shift'); await page.mouse.up(); }
   const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
-  await expect(dialog.getByRole('textbox')).toHaveValue('C:\\MoveTarget');
-  await expect(dialog).toContainText('잘라내기');
+  // The folder was chosen by dropping, so the check of sources and destination comes at once.
+  await expect(dialog.getByRole('button', { name: '실행', exact: true })).toBeVisible();
+  await expect(dialog.locator('.operation-paths')).toContainText('C:\\MoveTarget');
+  expect((await calls(page, 'prepare_operation'))[0].args).toMatchObject({ request: { action: { kind: 'move', destination: 'C:\\MoveTarget' } } });
   expect(await calls(page, 'execute_operation')).toHaveLength(0);
+  await dialog.getByRole('button', { name: '실행', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await calls(page, 'execute_operation')).toHaveLength(1);
+  expect(await calls(page, 'prepare_operation')).toHaveLength(1);
 });

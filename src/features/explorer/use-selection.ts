@@ -14,6 +14,8 @@ type SelectionOptions = {
   readonly reveal: (index: number) => void;
   readonly count: number;
   readonly onPending?: (pending: boolean) => void;
+  /** A selection still being collected ended without selecting: replaced by another one, cancelled or failed. `told` when an error says so. */
+  readonly onAbandoned?: (told: boolean) => void;
 };
 type Modifiers = Pick<KeyboardEvent | MouseEvent, 'ctrlKey' | 'shiftKey' | 'metaKey'>;
 
@@ -24,9 +26,11 @@ export function useSelection(options: SelectionOptions) {
   const requestedIndex = useRef<number | null>(null);
   const abort = useRef<AbortController | null>(null);
   const [pending, setPendingState] = useState(false);
+  const collecting = useRef(false);
   // Notify the parent in the initiating event/async completion, not in a
   // render effect that dispatches another update for each keyboard selection.
   const setPending = (value: boolean) => {
+    collecting.current = value;
     setPendingState(value);
     latest.current.onPending?.(value);
   };
@@ -37,6 +41,13 @@ export function useSelection(options: SelectionOptions) {
   useLayoutEffect(() => {
     if (requestedIndex.current === options.position.focusedIndex) requestedIndex.current = null;
   }, [options.position.focusedIndex, options.position.focusedId]);
+  const failed = (cause: unknown) => {
+    const code = toFaultCode(cause);
+    const told = code !== 'stale_request' && code !== 'cancelled';
+    if (told) setError(code);
+    latest.current.onAbandoned?.(told);
+  };
+  const replace = () => { if (collecting.current) latest.current.onAbandoned?.(false); };
   const focusIndex = () => requestedIndex.current ?? latest.current.position.focusedIndex;
 
   const range = async (first: number, last: number, signal: AbortSignal): Promise<ReadonlySet<string>> => {
@@ -47,6 +58,7 @@ export function useSelection(options: SelectionOptions) {
   };
   const select = async (index: number, modifiers: Modifiers, focusOnly = false) => {
     const { ctrlKey, metaKey, shiftKey } = modifiers;
+    replace();
     const token = ++sequence.current;
     abort.current?.abort();
     const controller = new AbortController();
@@ -63,7 +75,8 @@ export function useSelection(options: SelectionOptions) {
       // an already cached row lets the next sequence discard a Ctrl toggle.
       const cached = synthetic ? syntheticRow(target) : listing.cachedEntryAt(target);
       const entry = cached ?? await listing.entryAt(target, true);
-      if (!entry || token !== sequence.current) return;
+      if (token !== sequence.current) return;
+      if (!entry) { latest.current.onAbandoned?.(false); return; }
       let rangeValues: ReadonlySet<string> | null = null;
       if (!focusOnly && shiftKey) {
         const anchor = position.anchorId;
@@ -87,13 +100,12 @@ export function useSelection(options: SelectionOptions) {
           anchorId: shiftKey ? position.anchorId ?? position.focusedId ?? entry.id : entry.id };
       });
     } catch (cause) {
-      const code = toFaultCode(cause);
-      if (token === sequence.current) requestedIndex.current = null;
-      if (token === sequence.current && code !== 'stale_request' && code !== 'cancelled') setError(code);
+      if (token === sequence.current) { requestedIndex.current = null; failed(cause); }
     } finally { if (token === sequence.current) setPending(false); }
   };
   const all = async () => {
     requestedIndex.current = null;
+    replace();
     const token = ++sequence.current;
     abort.current?.abort();
     const controller = new AbortController();
@@ -103,12 +115,12 @@ export function useSelection(options: SelectionOptions) {
       const selected = latest.current.count ? await range(0, latest.current.count - 1, controller.signal) : new Set<string>();
       if (token === sequence.current) latest.current.onPosition(current => ({ ...current, selected }));
     } catch (cause) {
-      const code = toFaultCode(cause);
-      if (token === sequence.current && code !== 'stale_request' && code !== 'cancelled') setError(code);
+      if (token === sequence.current) failed(cause);
     } finally { if (token === sequence.current) setPending(false); }
   };
-  const cancel = () => { sequence.current++; requestedIndex.current = null; abort.current?.abort(); setPending(false); };
+  const cancel = () => { replace(); sequence.current++; requestedIndex.current = null; abort.current?.abort(); setPending(false); };
   const marquee = async ({ range: bounds, baseline, mode }: MarqueeSelection) => {
+    replace();
     const token = ++sequence.current;
     abort.current?.abort();
     const controller = new AbortController(); abort.current = controller;
@@ -116,7 +128,8 @@ export function useSelection(options: SelectionOptions) {
     requestedIndex.current = null; setError(null); setPending(true);
     try {
       const values = bounds ? await range(bounds.first, bounds.last, controller.signal) : new Set<string>();
-      if (token !== sequence.current || (!latest.current.synthetic && latest.current.listing.state.revision !== startRevision)) return;
+      if (token !== sequence.current) return;
+      if (!latest.current.synthetic && latest.current.listing.state.revision !== startRevision) { latest.current.onAbandoned?.(false); return; }
       const selected = mode === 'replace' ? new Set(values) : new Set(baseline);
       let focusedId: string | null = null;
       for (const id of values) {
@@ -128,8 +141,7 @@ export function useSelection(options: SelectionOptions) {
         focusedId: focusedId ?? current.focusedId, focusedIndex: bounds?.last ?? current.focusedIndex,
         anchorId: focusedId ?? current.anchorId }));
     } catch (cause) {
-      const code = toFaultCode(cause);
-      if (token === sequence.current && code !== 'stale_request' && code !== 'cancelled') setError(code);
+      if (token === sequence.current) failed(cause);
     } finally { if (token === sequence.current) setPending(false); }
   };
   return { select, all, marquee, cancel, pending, error: error ? faultMessage(error) : null, focusIndex,
