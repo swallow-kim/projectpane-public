@@ -40,7 +40,10 @@ tokio = { version = "1", features = ["test-util"] }
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Wdk_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl"] }
+russh = { version = "=0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-gcm", "cipher-aes-ctr"] }
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
+tokio = { version = "1", features = ["net"] }
+windows-sys = { version = "0.61", features = ["Wdk_Storage_FileSystem", "Win32_Media", "Win32_System_IO", "Win32_System_Ioctl"] }
 
 [target.'cfg(windows)'.dependencies]
 sha2 = "=0.10.9"
