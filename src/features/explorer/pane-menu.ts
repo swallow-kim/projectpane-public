@@ -105,7 +105,7 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
       description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + (empty ? '' : t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly.")),
       disabled: !steady || transfer.busy || (empty ? !transfer.available : nativeLimit), run: at => run.windowsMenu(at) },
     ...verbs.map(verbAction),
-    ...(context.more === undefined ? [] : [{ id: 'more-programs', group: 'commands' as const, label: t("프로그램 더 보기", "More programs"), children: moreActions(context.more), run: () => {} }]),
+    ...(context.more === undefined ? [] : [{ id: 'more-programs', group: 'commands' as const, label: t("프로그램 더 보기", "More programs"), children: moreActions(context.more), disabled: !steady, run: () => {} }]),
     { id: 'copy', group: 'clipboard', label: t("복사", "Copy"), shortcut: 'Ctrl+C', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('copy') },
     { id: 'cut', group: 'clipboard', label: t("잘라내기", "Cut"), shortcut: 'Ctrl+X', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('move') },
     { id: 'paste', group: 'clipboard', label: t("붙여넣기", "Paste"), shortcut: 'Ctrl+V', disabled: !steady || !transfer.available || transfer.busy, run: () => run.transfer('paste') },

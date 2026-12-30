@@ -55,7 +55,7 @@ export function FileContextMenu({ x, y, actions, close, run, label, flipX, leftw
   const menu = useRef<HTMLDivElement>(null);
   const drawn = useRef<{ x: number; y: number; openedAt: number; tops: ReadonlyMap<string, number> } | null>(null);
   const moved = useRef<{ until: number; ids: ReadonlySet<string> }>({ until: 0, ids: new Set() });
-  const [submenu, setSubmenu] = useState<{ readonly id: string; readonly x: number; readonly y: number; readonly flipX: number; readonly leftward: boolean; readonly opener: HTMLButtonElement } | null>(null);
+  const [submenu, setSubmenu] = useState<{ readonly id: string; readonly x: number; readonly y: number; readonly flipX: number; readonly leftward: boolean } | null>(null);
   const nested = back !== undefined;
   const shown = actions.map(action => action.id).join('\n');
   // Placed again when items join the open menu, so a longer menu stays inside the window.
@@ -91,17 +91,19 @@ export function FileContextMenu({ x, y, actions, close, run, label, flipX, leftw
   }, [x, y, close, nested]);
   // The focused item can leave the open menu, as when its file is deleted. The
   // keyboard then stays with the menu, or Escape would no longer close it. A
-  // submenu that waited for its items gives it to the first of them.
+  // submenu that waited for its items gives it to the first of them, and one
+  // that lost them all takes it itself.
   useLayoutEffect(() => {
-    if (document.activeElement === document.body || document.activeElement === menu.current) menu.current?.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)')?.focus();
+    if (document.activeElement === document.body || document.activeElement === menu.current) (menu.current?.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)') ?? menu.current)?.focus();
   }, [actions]);
   const open = (action: FileMenuAction, opener: HTMLButtonElement) => {
     const bounds = opener.getBoundingClientRect();
     const wentLeft = flipX !== undefined && bounds.left < flipX;
-    setSubmenu({ id: action.id, x: bounds.right, y: bounds.top, flipX: bounds.left, leftward: wentLeft, opener });
+    setSubmenu({ id: action.id, x: bounds.right, y: bounds.top, flipX: bounds.left, leftward: wentLeft });
   };
   const leaveSubmenu = () => {
-    submenu?.opener.focus();
+    // Looked up, because an item that left the menu and came back is another button.
+    [...(menu.current?.querySelectorAll<HTMLButtonElement>(':scope > button') ?? [])].find(button => button.dataset.menuId === submenu?.id)?.focus();
     setSubmenu(null);
   };
   const opened = submenu ? actions.find(action => action.id === submenu.id && action.children) : undefined;

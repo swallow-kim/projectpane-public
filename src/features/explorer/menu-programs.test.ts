@@ -69,6 +69,10 @@ describe('the installed program list', () => {
     await refreshMenuPrograms();
     await expect(refreshMenuPrograms()).rejects.toThrow('unavailable');
     expect(menuProgramList()).toEqual({ ...reply(installed), failed: true });
+    vi.mocked(installedMenuPrograms).mockReset();
+    vi.mocked(installedMenuPrograms).mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(reply([]));
+    // The last list is still better than none.
+    expect(await knownMenuPrograms()).toBe(installed);
     expect(await knownMenuPrograms()).toEqual([]);
     expect(menuProgramList()).toEqual({ ...reply([]), failed: false });
   });

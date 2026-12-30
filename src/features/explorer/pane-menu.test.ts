@@ -120,6 +120,10 @@ describe('pane menu', () => {
       item(found, 'Convert')?.run();
       expect(menu.run.staticVerb).toHaveBeenCalledWith('file|convert');
     });
+    it('is disabled while the menu cannot act on the files', () => {
+      expect(item(buildPaneMenu(context({ more: 'waiting', steady: false })), MORE)?.disabled).toBe(true);
+      expect(item(buildPaneMenu(context({ more: 'waiting' })), MORE)?.disabled).toBe(false);
+    });
     it('its items wait for a running file operation, like the Windows menu', () => {
       const busy = children({ more: { verbs: [], items }, transfer: { available: true, busy: true } }) ?? [];
       expect([item(busy, 'Zip')?.disabled, item(busy, 'Compare Using')?.children?.[0]?.disabled]).toEqual([true, true]);

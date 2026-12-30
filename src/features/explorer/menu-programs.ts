@@ -45,9 +45,15 @@ const update = (next: MenuProgramList) => {
 };
 
 export const menuProgramList = (): MenuProgramList => current;
-/** The installed programs, read first if they are not known or the last read failed. */
-export const knownMenuPrograms = async (): Promise<readonly MenuProgram[]> =>
-  current.programs === null || current.failed ? (await refreshMenuPrograms()).programs : current.programs;
+/** The installed programs, read first if they are not known or the last read failed; when that fails, those known before. */
+export async function knownMenuPrograms(): Promise<readonly MenuProgram[]> {
+  if (current.programs !== null && !current.failed) return current.programs;
+  try { return (await refreshMenuPrograms()).programs; }
+  catch (error) {
+    if (current.programs !== null) return current.programs;
+    throw error;
+  }
+}
 
 export function subscribeMenuPrograms(listener: () => void): () => void {
   listeners.add(listener);

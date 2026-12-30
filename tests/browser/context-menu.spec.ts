@@ -258,10 +258,12 @@ test('a click aimed before late commands moved the items runs nothing', async ({
 });
 
 test('commands that arrive after the menu opened at the bottom stay inside the window', async ({ page }) => {
-  await registerStaticVerbs(page, Array.from({ length: 16 }, (_, index) => ({ id: `background|v${index}`, label: `${'긴 이름 '.repeat(index === 0 ? 40 : 1)}${index}` })));
+  await registerStaticVerbs(page, Array.from({ length: 16 }, (_, index) => ({ id: `background|v${index}`, label: `${'긴 이름 '.repeat(index === 0 ? 40 : 1)}${index}` })), true);
   const size = page.viewportSize();
   if (!size) throw new Error('no viewport');
   await rightClickSpace(page, size.width - 20, size.height - 20);
+  await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(6);
+  await page.evaluate(() => Reflect.get(window, 'answerPrograms')());
   await expect(fileMenu(page).getByRole('menuitem')).toHaveCount(22);
   const bounds = await fileMenu(page).boundingBox();
   if (!bounds) throw new Error('menu has no bounds');
@@ -523,6 +525,15 @@ test('a program without items for the selection, or that fails, says so in the s
   await list(page).getByRole('option').nth(1).click({ button: 'right' });
   await openMorePrograms(page);
   await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['항목을 불러오지 못했습니다']);
+});
+
+test('a link has nothing in the submenu, which keeps the keyboard', async ({ page }) => {
+  await installExtension(page, { 'entry-0': [command('알집으로 압축', 1)] });
+  await page.evaluate(() => (Reflect.get(window, 'extensionFaults') as string[]).push('invalid_path'));
+  await list(page).getByRole('option').first().click({ button: 'right' });
+  await openMorePrograms(page);
+  await expect(menuNamed(page, MORE).getByRole('menuitem')).toHaveText(['표시할 항목이 없습니다']);
+  await expect(menuNamed(page, MORE)).toBeFocused();
 });
 
 test('the commands for one file type are in the submenu and asked for once per type', async ({ page }) => {

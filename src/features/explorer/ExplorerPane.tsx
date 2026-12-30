@@ -394,7 +394,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   // Newest first; the current entry is shown but cannot be chosen.
   const historyActions: FileMenuAction[] = tab.history.map((entry, index) => ({ id: `history-${index}`, group: 'open' as const,
     label: folderName(entry.path) || homeLabel(), description: entry.path, disabled: index === tab.cursor, run: () => nav.travelTo(index) })).reverse();
-  const menuEntry: PaneMenuEntry | undefined = focusedEntry && { name: focusedEntry.name, kind: focusedEntry.kind, selected: location.position.selected.has(focusedEntry.id) };
+  // Until a refresh has found the focused entry's new row, the menu goes by what
+  // it was before, or its items would leave for a moment and come back.
+  const lastFocused = useRef<{ readonly path: string; readonly entry: NonNullable<typeof focusedEntry> } | null>(null);
+  if (focusedEntry) lastFocused.current = { path: location.path, entry: focusedEntry };
+  const known = lastFocused.current;
+  const menuFocus = focusedEntry ?? (known?.path === location.path && known.entry.id === location.position.focusedId ? known.entry : undefined);
+  const menuEntry: PaneMenuEntry | undefined = menuFocus && { name: menuFocus.name, kind: menuFocus.kind, selected: location.position.selected.has(menuFocus.id) };
   const verbKey = canNavigate ? staticVerbKey(location.position.selected.size, menuEntry) : null;
   // The entry a registered command applies to; none for the folder's empty space.
   const verbTarget = (key: string): { readonly identity: Identity; readonly entryId: string | null } | null => {
@@ -426,6 +432,17 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     const place = entryIds.length ? 'items' : 'space';
     const target = verbKey !== null && verbKey.startsWith('file:') ? verbTarget(verbKey) : null;
     let wanted = true;
+    // The pane's helper process can be busy with another request, as right after a refresh.
+    const patiently = async <T,>(request: () => Promise<T>): Promise<T> => {
+      for (let attempt = 1; ; attempt++) {
+        try { return await request(); }
+        catch (error) {
+          if (toFaultCode(error) !== 'busy' || attempt === EXTENSION_ATTEMPTS) throw error;
+          await new Promise(resolve => setTimeout(resolve, EXTENSION_RETRY_MS));
+          if (!wanted) throw error;
+        }
+      }
+    };
     const ask = async () => {
       const known = await knownMenuPrograms().catch(() => []);
       const choices = readPreference('menuPrograms');
@@ -437,28 +454,26 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       if (wanted && verbKey !== null && target && on.includes(TYPE_COMMANDS)) {
         const cached = cachedStaticVerbs(verbKey);
         try {
-          verbs = cached ?? (await listStaticVerbs(target.identity, target.entryId)).filter(verb => verb.program === TYPE_COMMANDS);
+          verbs = cached ?? (await patiently(() => listStaticVerbs(target.identity, target.entryId))).filter(verb => verb.program === TYPE_COMMANDS);
           // A failed answer is not kept, so the next menu asks again.
           if (!cached) rememberStaticVerbs(verbKey, verbs);
         } catch { failed = true; }
       }
-      for (let attempt = 1; wanted && programs.length; attempt++) {
-        try {
-          items = await listExtensionItems(identity, entryIds, programs);
-          break;
-        } catch (error) {
+      if (wanted && programs.length) {
+        try { items = await patiently(() => listExtensionItems(identity, entryIds, programs)); }
+        catch (error) {
           const code = toFaultCode(error);
           // A program is gone: read the installed ones again for the next menu.
           if (code === 'invalid_request') void refreshMenuPrograms().catch(() => {});
-          if (code !== 'busy' || attempt === EXTENSION_ATTEMPTS) { failed = true; break; }
-          await new Promise(resolve => setTimeout(resolve, EXTENSION_RETRY_MS));
+          // Extensions are not asked about a link, which is no failure.
+          failed ||= code !== 'invalid_path';
         }
       }
       if (wanted) setMore({ target: menuTarget, found: failed && !verbs.length && !items.length ? 'failed' : { verbs, items } });
     };
     moreFetch.current = ask();
     return () => { wanted = false; };
-  }, [menuOpen, filesReady, menuTarget]);
+  }, [menuOpen, filesReady, menuTarget, verbKey]);
   // The items end with their menu, or once an item chosen during a refresh has run.
   useEffect(() => { if (!menuOpen && !menuWait) setMore(null); }, [menuOpen, menuWait]);
   // With the setting on, opening this menu builds the Windows menu for the

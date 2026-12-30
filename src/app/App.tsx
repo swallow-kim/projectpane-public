@@ -351,9 +351,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   useEffect(() => { if (desktop && projectsReady) void setWindowProject(projectName); }, [projectName, projectsReady]);
   // Read the installed programs as soon as the app is up, so that the first right-click menu has them.
   useEffect(() => {
-    if (!desktop || !projectsReady) return;
-    const idle = requestIdleCallback(() => { void knownMenuPrograms().catch(() => { /* The first menu asks again. */ }); }, { timeout: 2000 });
-    return () => cancelIdleCallback(idle);
+    if (desktop && projectsReady) void knownMenuPrograms().catch(() => { /* The first menu asks again. */ });
   }, [projectsReady]);
   useEffect(() => {
     if (!desktop) return;
