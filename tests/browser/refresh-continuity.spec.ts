@@ -419,8 +419,7 @@ test('a Windows command chosen during refresh runs after the swap', async ({ pag
     const runs: unknown[] = [];
     Reflect.set(window, 'verbRuns', runs);
     bridge.invoke = async (command: string, args: unknown) => {
-      if (command === 'installed_menu_programs') return [{ id: 'verb:code', name: 'Code로 열기', items: true, space: false }];
-      if (command === 'list_static_verbs') return [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }];
+      if (command === 'installed_menu_programs') return { programs: [{ id: 'verb:code', name: 'Code로 열기', items: true, space: false }], commands: [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }] };
       if (command === 'run_static_verb') { runs.push(structuredClone(args)); return null; }
       return previous(command, args);
     };
@@ -452,7 +451,7 @@ const installExtension = (page: Page) => page.evaluate(() => {
     const asked: string[][] = [];
     Object.assign(window, { extensionRuns: runs, extensionAsked: asked });
     bridge.invoke = async (command: string, args: { entryIds: string[] }) => {
-      if (command === 'installed_menu_programs') return [{ id: 'ext:alzip', name: 'ALZip', items: true, space: true }];
+      if (command === 'installed_menu_programs') return { programs: [{ id: 'ext:alzip', name: 'ALZip', items: true, space: true }], commands: [] };
       if (command === 'list_static_verbs') return [];
       if (command === 'list_extension_items') {
         asked.push(args.entryIds);
@@ -471,6 +470,7 @@ test('an item of an extension\'s submenu chosen during refresh runs after the sw
   await installExtension(page);
   const runs = () => page.evaluate(() => Reflect.get(window, 'extensionRuns') as unknown[]);
   await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
   const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
   await formats.waitFor();
   await page.waitForTimeout(450);
@@ -492,6 +492,7 @@ test('extension items leave an open menu when their entry disappears', async ({ 
   const { pane, list } = await holdRefreshes(page);
   await installExtension(page);
   await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
   const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
   await formats.waitFor();
   // The entry is deleted on the disk while its menu is open.

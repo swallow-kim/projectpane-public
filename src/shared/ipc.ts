@@ -1,6 +1,6 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { invoke } from './client-log';
-import { MAX_ITEMS_AT_ONCE, MAX_MENU_PROGRAMS, launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseMenuPrograms, parseOffset, parsePath, parseProgramItems, parseReply, parseStaticVerbs, parseSyncReply, parseVerbId, type ChosenExtensionItem, type FolderProgram, type Identity, type ItemProgram, type MenuProgram, type ProgramItems, type StaticVerb, type Transport } from './contracts';
+import { MAX_ITEMS_AT_ONCE, MAX_MENU_PROGRAMS, launchVerbSchema, parseActivation, parseFindPrefix, parseFound, parseIdentity, parseLocated, parseInstalledPrograms, parseOffset, parsePath, parseProgramItems, parseReply, parseStaticVerbs, parseSyncReply, parseVerbId, type ChosenExtensionItem, type FolderProgram, type Identity, type ItemProgram, type InstalledPrograms, type ProgramItems, type StaticVerb, type Transport } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 import { beginIpcObservation, type IpcCommand } from './ipc-observation';
 import { DEFAULT_VIEW, parseEntryId, parseView } from './listing-view';
@@ -79,9 +79,9 @@ export async function runStaticVerb(identity: Identity, entryId: string | null, 
   if (result !== null && result !== undefined) throw new IpcFault('protocol_error');
 }
 
-/** The installed programs the right-click menu can offer. */
-export async function installedMenuPrograms(): Promise<readonly MenuProgram[]> {
-  return parseMenuPrograms(await verbRequest('installed_menu_programs', {}));
+/** The installed programs the right-click menu can offer, with the commands registered for every file, folders and the empty space. */
+export async function installedMenuPrograms(): Promise<InstalledPrograms> {
+  return parseInstalledPrograms(await verbRequest('installed_menu_programs', {}));
 }
 
 /** Opens the folder the listing of `identity` shows in `program`. */

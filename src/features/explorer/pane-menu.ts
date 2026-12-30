@@ -5,6 +5,12 @@ import type { FileMenuAction } from './FileContextMenu';
 /** What the menu knows about the focused row. */
 export type PaneMenuEntry = { readonly name: string; readonly kind: Entry['kind']; readonly selected: boolean };
 export type NativeMenuAction = 'reveal' | 'properties' | 'absolute_path' | 'relative_path';
+/**
+ * What can only be asked for once the menu is open: the commands registered for
+ * the file's type and the items extensions offer for the selection. They have a
+ * submenu of their own, so the menu keeps its length whenever they answer.
+ */
+export type MorePrograms = 'waiting' | 'failed' | { readonly verbs: readonly StaticVerb[]; readonly items: readonly ProgramItems[] };
 export type PaneMenuContext = {
   /** How many rows are selected; none means the folder's empty space. */
   readonly selected: number;
@@ -15,11 +21,11 @@ export type PaneMenuContext = {
   readonly path: string;
   readonly projectRoot?: string;
   readonly recycleEligible: boolean;
-  /** The commands Windows lists for this menu, once they have arrived. */
-  readonly staticVerbs?: readonly StaticVerb[];
-  /** What the extensions of other programs offer for this menu, once they have answered. */
-  readonly extensionItems?: readonly ProgramItems[];
-  /** The ids of the programs turned on for this menu; commands and items of any other program are left out. */
+  /** The commands registered for every file, for folders and for the empty space. */
+  readonly commands?: readonly StaticVerb[];
+  /** What the "more programs" submenu holds; without it the menu has no such item. */
+  readonly more?: MorePrograms;
+  /** The ids of the programs turned on for this menu; `commands` of any other program are left out. */
   readonly programs?: ReadonlySet<string>;
   readonly run: {
     readonly open: (verb?: Exclude<LaunchVerb, 'default'>) => void;
@@ -33,14 +39,14 @@ export type PaneMenuContext = {
     /** Opens the selection together. */
     readonly openItemsIn: (program: ItemProgram) => void;
     readonly staticVerb: (id: string) => void;
-    /** Runs an item of `extensionItems`. */
+    /** Runs an extension's item in `more`. */
     readonly extensionItem: (item: ChosenExtensionItem) => void;
     readonly refresh: () => void;
   };
 };
 
 // What the menu of the folder's empty space keeps, besides the registered commands.
-const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell7', 'folder-powershell', 'vscode', 'visual-studio', 'windows-menu', 'paste', 'new-folder', 'new-file', 'refresh']);
+const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell7', 'folder-powershell', 'vscode', 'visual-studio', 'windows-menu', 'more-programs', 'paste', 'new-folder', 'new-file', 'refresh']);
 // The id prefix of a command Windows registers.
 const COMMAND = 'command/';
 // The id prefix of an extension's item.
@@ -58,7 +64,12 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
   const nativeLimit = !selected || selected > MAX_ITEMS_AT_ONCE;
   const oneFile = one && focused?.kind === 'file' && focused.selected;
   const shown = (program: string) => context.programs?.has(program) ?? false;
-  const verbs = (context.staticVerbs ?? []).filter(verb => shown(verb.program));
+  // The scope is the first part of a command's id, as in `staticVerbKey`.
+  const scope = staticVerbKey(selected, focused)?.split(':')[0];
+  const verbs = (context.commands ?? []).filter(verb => verb.id.startsWith(`${scope}|`) && shown(verb.program));
+  const verbAction = (verb: StaticVerb): FileMenuAction => ({ id: `${COMMAND}${verb.id}`, group: 'commands', label: verb.label,
+    description: t("Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "A command registered in Windows. App operation history and recovery do not apply."),
+    disabled: !steady, run: () => run.staticVerb(verb.id) });
   // An extension's items as they are in the Windows menu, submenus included. A
   // submenu has no number to go by, so its id is its place among its neighbours.
   const extensionActions = (found: ProgramItems, items: readonly ExtensionItem[], place: string): FileMenuAction[] => items.map((item, index) => {
@@ -69,7 +80,11 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     if (command === null) return { ...common, id: `${place}/menu-${index}`, children: extensionActions(found, item.children, `${place}/menu-${index}`), run: () => {} };
     return { ...common, id: `${EXTENSION}${found.class}/${command}`, run: () => run.extensionItem({ program: found.program, class: found.class, command, label }) };
   });
-  const extensions = (context.extensionItems ?? []).filter(found => shown(found.program)).flatMap(found => extensionActions(found, found.items, `${EXTENSION}${found.class}`));
+  const moreActions = (more: MorePrograms): readonly FileMenuAction[] => {
+    const found = typeof more === 'string' ? [] : [...more.verbs.map(verbAction), ...more.items.flatMap(found => extensionActions(found, found.items, `${EXTENSION}${found.class}`))];
+    return found.length ? found : [{ id: 'more-note', group: 'commands', disabled: true, run: () => {},
+      label: more === 'waiting' ? t("불러오는 중…", "Loading…") : more === 'failed' ? t("항목을 불러오지 못했습니다", "The items could not be loaded") : t("표시할 항목이 없습니다", "Nothing for this selection") }];
+  };
   // The current folder from its empty space, the selection otherwise.
   const editor = (id: string, program: ItemProgram, label: string): FileMenuAction => ({ id, group: 'open', label,
     disabled: !steady || (!empty && nativeLimit), run: () => empty ? run.openFolderIn(program) : run.openItemsIn(program) });
@@ -89,10 +104,8 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     { id: 'windows-menu', group: 'open', label: t("Windows 메뉴 보기", "Show Windows menu"),
       description: t("Windows가 처리하는 메뉴입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "Windows handles these actions. App operation history and recovery do not apply.") + (empty ? '' : t(" Shift+우클릭으로 바로 열 수 있습니다.", " Shift+right-click opens it directly.")),
       disabled: !steady || transfer.busy || (empty ? !transfer.available : nativeLimit), run: at => run.windowsMenu(at) },
-    ...verbs.map(verb => ({ id: `${COMMAND}${verb.id}`, group: 'commands' as const, label: verb.label,
-      description: t("Windows에 등록된 명령입니다. 앱 작업 기록과 복구 기능은 적용되지 않습니다.", "A command registered in Windows. App operation history and recovery do not apply."),
-      disabled: !steady, run: () => run.staticVerb(verb.id) })),
-    ...extensions,
+    ...verbs.map(verbAction),
+    ...(context.more === undefined ? [] : [{ id: 'more-programs', group: 'commands' as const, label: t("프로그램 더 보기", "More programs"), children: moreActions(context.more), run: () => {} }]),
     { id: 'copy', group: 'clipboard', label: t("복사", "Copy"), shortcut: 'Ctrl+C', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('copy') },
     { id: 'cut', group: 'clipboard', label: t("잘라내기", "Cut"), shortcut: 'Ctrl+X', disabled: !steady || !transfer.available || transfer.busy || !selected, run: () => run.transfer('move') },
     { id: 'paste', group: 'clipboard', label: t("붙여넣기", "Paste"), shortcut: 'Ctrl+V', disabled: !steady || !transfer.available || transfer.busy, run: () => run.transfer('paste') },
@@ -115,13 +128,13 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     { id: 'properties', group: 'info', label: t("Windows 속성", "Windows properties"), shortcut: 'Alt+Enter', disabled: !steady || !one, run: () => run.native('properties') },
     { id: 'refresh', group: 'info', label: t("새로 고침", "Refresh"), run: () => run.refresh() },
   ];
-  return empty ? items.filter(item => EMPTY_SPACE.has(item.id) || item.id.startsWith(COMMAND) || item.id.startsWith(EXTENSION)) : items;
+  return empty ? items.filter(item => EMPTY_SPACE.has(item.id) || item.id.startsWith(COMMAND)) : items;
 }
 
 /**
  * Which registered commands a menu shows: the folder background's with nothing
- * selected, the folders' or one extension's for a single selected item, and
- * none for several items or a link.
+ * selected, the folders' or one file name extension's for a single selected
+ * item, and none for several items or a link.
  */
 export function staticVerbKey(selected: number, focused: PaneMenuEntry | undefined): string | null {
   if (selected === 0) return 'background';
@@ -132,8 +145,8 @@ export function staticVerbKey(selected: number, focused: PaneMenuEntry | undefin
   return `file:${dot < 0 ? '' : focused.name.slice(dot + 1).toLowerCase()}`;
 }
 
-// Registered commands rarely change while the app runs; ask Windows once per
-// extension, for folders and for the folder background in each session.
+// The commands registered for one file type rarely change while the app runs; ask
+// Windows once per file name extension in each session.
 const staticVerbCache = new Map<string, readonly StaticVerb[]>();
 export const cachedStaticVerbs = (key: string) => staticVerbCache.get(key);
 export const rememberStaticVerbs = (key: string, verbs: readonly StaticVerb[]) => { staticVerbCache.set(key, verbs); };

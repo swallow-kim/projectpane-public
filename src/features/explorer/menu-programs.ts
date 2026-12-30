@@ -1,7 +1,12 @@
 import { useSyncExternalStore } from 'react';
-import type { MenuProgram } from '../../shared/contracts';
+import type { InstalledPrograms, MenuProgram, StaticVerb } from '../../shared/contracts';
 import { installedMenuPrograms } from '../../shared/ipc';
 import { MAX_MENU_PROGRAM_CHOICES, type MenuPlace, type MenuProgramChoices } from '../../shared/preferences';
+
+/** The start of the id of a program that builds its own menu items. */
+export const EXTENSION_PROGRAM = 'ext:';
+/** The id of the row for the commands registered for one file type only. */
+export const TYPE_COMMANDS = 'verb-type';
 
 /** What a program does until the user chooses: the terminal, the editors and Everything are shown. */
 function shownByDefault(program: MenuProgram, installed: readonly MenuProgram[]): boolean {
@@ -28,11 +33,11 @@ export function chooseProgram(choices: MenuProgramChoices, id: string, place: Me
   return Object.fromEntries([...others, [id, { ...choices[id], [place]: on }] as const].slice(-MAX_MENU_PROGRAM_CHOICES));
 }
 
-type MenuProgramList = { readonly programs: readonly MenuProgram[] | null; readonly failed: boolean };
-const EMPTY: MenuProgramList = { programs: null, failed: false };
-// Read when the first menu or the settings open, and shared by every pane.
-let current = EMPTY;
-let pending: Promise<readonly MenuProgram[]> | null = null;
+/** `commands` are those registered for every file, for folders and for the empty space. */
+type MenuProgramList = { readonly programs: readonly MenuProgram[] | null; readonly commands: readonly StaticVerb[]; readonly failed: boolean };
+// Read after the app started and whenever the settings open, and shared by every pane.
+let current: MenuProgramList = { programs: null, commands: [], failed: false };
+let pending: Promise<InstalledPrograms> | null = null;
 const listeners = new Set<() => void>();
 const update = (next: MenuProgramList) => {
   current = next;
@@ -40,10 +45,9 @@ const update = (next: MenuProgramList) => {
 };
 
 export const menuProgramList = (): MenuProgramList => current;
-/** The installed programs, or null until they were read. */
-export const cachedMenuPrograms = () => current.programs;
-/** Makes the next menu read the installed programs again. */
-export const forgetMenuPrograms = () => update(EMPTY);
+/** The installed programs, read first if they are not known or the last read failed. */
+export const knownMenuPrograms = async (): Promise<readonly MenuProgram[]> =>
+  current.programs === null || current.failed ? (await refreshMenuPrograms()).programs : current.programs;
 
 export function subscribeMenuPrograms(listener: () => void): () => void {
   listeners.add(listener);
@@ -51,10 +55,10 @@ export function subscribeMenuPrograms(listener: () => void): () => void {
 }
 
 /** Reads the installed programs again; requests made meanwhile share the answer. */
-export function refreshMenuPrograms(): Promise<readonly MenuProgram[]> {
-  pending ??= installedMenuPrograms().then(programs => {
-    update({ programs, failed: false });
-    return programs;
+export function refreshMenuPrograms(): Promise<InstalledPrograms> {
+  pending ??= installedMenuPrograms().then(installed => {
+    update({ ...installed, failed: false });
+    return installed;
   }, (error: unknown) => {
     update({ ...current, failed: true });
     throw error;

@@ -48,6 +48,7 @@ import { StatusBar, type StatusNotice } from './StatusBar';
 import { applyAccent } from '../shared/theme';
 import { ChevronDownIcon, MoreIcon, SearchIcon, UpdateIcon } from '../shared/icons';
 import type { FileMenuAction } from '../features/explorer/FileContextMenu';
+import { knownMenuPrograms } from '../features/explorer/menu-programs';
 import { version as packageVersion } from '../../package.json';
 import { warmShellMenu } from '../features/operations/operation-client';
 import { ownChanges } from '../features/operations/own-changes';
@@ -348,6 +349,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const projectName = project?.name ?? null;
   const projectsReady = projects.ready;
   useEffect(() => { if (desktop && projectsReady) void setWindowProject(projectName); }, [projectName, projectsReady]);
+  // Read the installed programs as soon as the app is up, so that the first right-click menu has them.
+  useEffect(() => {
+    if (!desktop || !projectsReady) return;
+    const idle = requestIdleCallback(() => { void knownMenuPrograms().catch(() => { /* The first menu asks again. */ }); }, { timeout: 2000 });
+    return () => cancelIdleCallback(idle);
+  }, [projectsReady]);
   useEffect(() => {
     if (!desktop) return;
     let current = true;

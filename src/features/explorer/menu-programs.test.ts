@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MenuProgram } from '../../shared/contracts';
 import { installedMenuPrograms } from '../../shared/ipc';
-import { cachedMenuPrograms, chooseProgram, forgetMenuPrograms, programEnabled, refreshMenuPrograms, subscribeMenuPrograms, menuProgramList } from './menu-programs';
+import { chooseProgram, programEnabled } from './menu-programs';
 
 vi.mock('../../shared/ipc', () => ({ installedMenuPrograms: vi.fn() }));
 
@@ -45,25 +45,31 @@ describe('programs in the right-click menu', () => {
 });
 
 describe('the installed program list', () => {
-  beforeEach(() => { vi.mocked(installedMenuPrograms).mockReset(); forgetMenuPrograms(); });
+  const reply = (programs: readonly MenuProgram[]) => ({ programs, commands: [{ id: 'folder|git_shell', label: 'Open Git Bash here', program: 'verb:git_shell' }] });
+  // Each test starts as a newly started app does, with nothing read.
+  const list = async () => { vi.resetModules(); return import('./menu-programs'); };
+  beforeEach(() => { vi.mocked(installedMenuPrograms).mockReset(); });
 
   it('asks once for requests made together and tells its readers', async () => {
-    vi.mocked(installedMenuPrograms).mockResolvedValue(installed);
+    const { knownMenuPrograms, menuProgramList, refreshMenuPrograms, subscribeMenuPrograms } = await list();
+    vi.mocked(installedMenuPrograms).mockResolvedValue(reply(installed));
     const listener = vi.fn();
     const unsubscribe = subscribeMenuPrograms(listener);
-    expect(cachedMenuPrograms()).toBeNull();
-    await Promise.all([refreshMenuPrograms(), refreshMenuPrograms()]);
+    expect(menuProgramList()).toEqual({ programs: null, commands: [], failed: false });
+    await Promise.all([refreshMenuPrograms(), knownMenuPrograms()]);
+    expect(await knownMenuPrograms()).toBe(installed);
     expect(installedMenuPrograms).toHaveBeenCalledTimes(1);
-    expect(cachedMenuPrograms()).toBe(installed);
+    expect(menuProgramList()).toEqual({ ...reply(installed), failed: false });
     expect(listener).toHaveBeenCalled();
     unsubscribe();
   });
   it('reports a failure, keeps the last list and recovers on the next request', async () => {
-    vi.mocked(installedMenuPrograms).mockResolvedValueOnce(installed).mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([]);
+    const { knownMenuPrograms, menuProgramList, refreshMenuPrograms } = await list();
+    vi.mocked(installedMenuPrograms).mockResolvedValueOnce(reply(installed)).mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(reply([]));
     await refreshMenuPrograms();
     await expect(refreshMenuPrograms()).rejects.toThrow('unavailable');
-    expect(menuProgramList()).toEqual({ programs: installed, failed: true });
-    await refreshMenuPrograms();
-    expect(menuProgramList()).toEqual({ programs: [], failed: false });
+    expect(menuProgramList()).toEqual({ ...reply(installed), failed: true });
+    expect(await knownMenuPrograms()).toEqual([]);
+    expect(menuProgramList()).toEqual({ ...reply([]), failed: false });
   });
 });
