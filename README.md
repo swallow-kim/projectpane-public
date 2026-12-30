@@ -6,7 +6,7 @@ A lightweight multi-pane, multi-tab file explorer for Windows, organised by proj
 
 ![ProjectPane 2.1 with the folder tree and three panes of a violet project](docs/images/main-light.png)
 
-The current version is **2.3.1**. New here? Start with [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)): install, first project, known limitations and how to report a problem. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
+The current version is **2.3.2**. New here? Start with [Getting started](docs/getting-started.md) ([한국어](docs/getting-started.ko.md)): install, first project, known limitations and how to report a problem. See the [changelog](CHANGELOG.md) for what changed and the [user guide](docs/user-guide.md) (Korean) for every control.
 
 ## Why ProjectPane
 
@@ -15,7 +15,7 @@ The current version is **2.3.1**. New here? Start with [Getting started](docs/ge
 - **A folder tree when you want one.** Ctrl+Shift+E shows a tree beside the panes that follows the active pane. It is off until you turn it on, for each project separately, and reads only the folders you open.
 - **Find files without an index.** Ctrl+Shift+F searches file and folder names under the project root as you type. Nothing runs in the background and nothing is indexed.
 - **Compare two folders.** Ctrl+Shift+D marks what differs between two panes (only here, newer, size differs, kind differs) and selects the differences for copying.
-- **Careful file operations.** Copy, cut and paste work with File Explorer's clipboard; conflicts offer skip or copy under another name and nothing is overwritten. **New file** makes an empty file with any name and extension. Moves and deletions ask first, long copies and deletes run as jobs you can follow and cancel, and results are recorded.
+- **Careful file operations.** Copy, cut and paste work with File Explorer's clipboard; conflicts offer skip or copy under another name and nothing is overwritten. **New file** makes an empty file with any name and extension. Items cut in one project can be pasted in another. Deletions ask first, long copies and deletes run as jobs you can follow and cancel, and results are recorded.
 - **Terminals and editors one right-click away.** Right-click the empty space of a pane to open the folder in File Explorer, PowerShell, VS Code or Visual Studio, or right-click the selected files to open them together. The settings list the installed programs, so you choose which ones the menu shows, such as Git Bash or ALZip with its submenus.
 - **Windows integration.** Windows file-type icons, the Windows right-click menu (Shift+right-click), Open with, Properties, Show in Explorer, dropping files in from Explorer (as a copy), ZIP compression and extraction, and handoff to 7-Zip, WinRAR or Bandizip.
 - **Fits your desktop.** Light, dark or system theme, Windows high-contrast support, a colour per project, and Korean or English.
@@ -37,7 +37,7 @@ The installer is not Authenticode-signed, so Windows SmartScreen may warn on fir
 
 **Upgrading from 1.x:** 2.0.0 saves projects in a new format that 1.x cannot read, so you cannot go back to 1.x afterwards. Copy `%LOCALAPPDATA%\com.swallowkim.projectpane\foundation` before upgrading if you want a way back. Details are in the [2.0.0 upgrade notes](CHANGELOG.md#200--2026-12-11).
 
-**Going back to 2.1.x or 2.0.x:** projects saved by 2.3.1, 2.3.0, 2.2.0 and 2.1.1 can be read by 2.1.x and 2.0.x. A project rooted at This PC opens there rooted at the drive its file names, usually `C:\`. Only 2.1.0 wrote a working state and an operation log that 2.0.x cannot read, once the folder tree or **New file** had been used; 2.1.1 puts the log right when it starts and a project when you open it. Details are in the [2.1.1 upgrade notes](CHANGELOG.md#211--2026-12-16).
+**Going back to 2.1.x or 2.0.x:** projects saved by 2.3.2, 2.3.1, 2.3.0, 2.2.0 and 2.1.1 can be read by 2.1.x and 2.0.x. A project rooted at This PC opens there rooted at the drive its file names, usually `C:\`. Only 2.1.0 wrote a working state and an operation log that 2.0.x cannot read, once the folder tree or **New file** had been used; 2.1.1 puts the log right when it starts and a project when you open it. Details are in the [2.1.1 upgrade notes](CHANGELOG.md#211--2026-12-16).
 
 Version 1.2.1 and earlier have no updater: install a newer version manually once. See [update behavior and failure recovery](docs/updater.md) and [installation and distribution](docs/distribution.md).
 
@@ -109,6 +109,6 @@ This [public source repository](https://github.com/swallow-kim/projectpane-publi
 - [Architecture](docs/architecture.md), [UI rules](docs/design-system.md), [follow-up phases](docs/post-v1-phases.md)
 - Release validation records: [2.3.1](docs/release-2.3.1-validation.md), [2.3.0](docs/release-2.3.0-validation.md), [2.2.0](docs/release-2.2.0-validation.md), [2.1.1](docs/release-2.1.1-validation.md), [2.1.0](docs/release-2.1.0-validation.md), [2.0.2](docs/release-2.0.2-validation.md), [2.0.1](docs/release-2.0.1-validation.md) and earlier in `docs/`
 - [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md)
-- [Dependency inventory](docs/dependency-licenses-2.3.1.md), [full third-party notices](docs/third-party-license-texts.md)
+- [Dependency inventory](docs/dependency-licenses-2.3.2.md), [full third-party notices](docs/third-party-license-texts.md)
 
 ProjectPane-owned code and documentation are MIT-licensed. Third-party code, icons (Fluent UI System Icons, MIT), SDKs and installer tools retain their respective licenses.

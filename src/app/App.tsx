@@ -50,7 +50,7 @@ import { ChevronDownIcon, MoreIcon, SearchIcon, UpdateIcon } from '../shared/ico
 import type { FileMenuAction } from '../features/explorer/FileContextMenu';
 import { knownMenuPrograms } from '../features/explorer/menu-programs';
 import { version as packageVersion } from '../../package.json';
-import { renameNow, warmShellMenu } from '../features/operations/operation-client';
+import { fileActionNow, warmShellMenu } from '../features/operations/operation-client';
 import { folderKey, ownChanges } from '../features/operations/own-changes';
 import type { CopyJob, StartedCopy } from '../features/operations/copy-job-client';
 import { followCreatedEntries } from '../features/operations/created-entries';
@@ -222,13 +222,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const rename = async (pane: number, draft: FileActionDraft, name: string) => {
     // A quick rename can be done, and its old name gone from the list, before its start is answered.
     const shown = shownNow(pane);
-    const id = await renameNow(draft, name, projects.toolbar.selectedId);
+    const id = await fileActionNow(draft, name, projects.toolbar.selectedId);
     if (id !== null) renameStarted(draft, name, id, shown);
     operations.refresh();
     return id !== null;
   };
   const transfer = useFileTransfer(projects.toolbar.selectedId, changeFileAction, transferTarget, operations.refresh,
-    () => { const shown = shownNow(); return (job, destination) => copyStarted(job, destination, shown); });
+    () => { const shown = shownNow(); return (job, destination) => copyStarted(job, destination, shown); }, projects.busy);
   useEffect(() => { if (desktop && projects.ready && projects.available) void favorites.reload(); }, [projects.ready, projects.available, favorites.reload]);
   const importNative = useRef(transfer.importNative);
   importNative.current = transfer.importNative;

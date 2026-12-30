@@ -41,7 +41,7 @@ The app checks for a new version once a day and puts a dot on the **Check for up
 
 ## 5. Known limitations
 
-- Items cut in another program are not moved; pasting them offers a copy. Items cut in the app can be pasted only inside the app.
+- Items cut in another program are not moved; pasting them offers a copy. Items cut in the app can be pasted only inside the app, in any project.
 - Folder merging, overwriting, a general Undo and SSH/SFTP are not supported. Cancelling an operation does not roll back the part already done.
 - Moving folders across drives works only between local fixed NTFS disks. Moves between network locations and between Windows and WSL are not supported (copying is).
 - Development and testing happen mainly on Windows 10. Windows 11, a physical Korean IME, multi-monitor DPI and real drag-and-drop with File Explorer have not finished validation.

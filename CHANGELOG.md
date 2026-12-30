@@ -1,5 +1,18 @@
 # 변경 내역
 
+## 2.3.2 — 2026-12-30
+
+### Changed
+
+- **Pasting cut items and Shift+dragging between panes move at once.** The dialog that asked to check the destination and then to run the move is gone. Nothing is overwritten, as before: when the destination already has an item with the same name, nothing is moved, the status bar says so and the cut is kept for another folder. A move cannot be undone in the app, so a Shift+drag onto the wrong folder has to be moved back.
+- **이동...** (Move to...) in the right-click menu still opens its dialog, because the destination is typed there. The dialogs that offer a copy when a move is not possible, and those for deleting, are unchanged.
+
+### Fixed
+
+- **Items cut in one project can be pasted in another.** Switching projects dropped the cut, so pasting said that the cut items were gone. A cut now stays until it is pasted, cancelled with Esc or replaced by another copy or cut, until something else is put on the Windows clipboard, or until the app is closed. Copied items that Windows did not accept stay as well.
+- Switching the project while many items are still being collected for Ctrl+C or Ctrl+X no longer drops them without a message. The app finishes collecting them if it can, and otherwise says that they have to be selected again. Before, the next paste could then copy older items from the Windows clipboard.
+- Shift+dragging other items to another pane no longer makes an earlier cut impossible to paste.
+
 ## 2.3.1 — 2026-12-30
 
 ### New

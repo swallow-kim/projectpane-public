@@ -34,7 +34,9 @@ test('a cut puts only a marker on Windows and pastes as a move inside the app', 
   expect(await calls(page, 'mark_cut_clipboard')).toHaveLength(1);
   expect(await calls(page, 'publish_copy_capture')).toHaveLength(0);
   await list(page).press('Control+v');
-  await expect(page.getByRole('dialog')).toContainText('파일 이동');
+  await expect.poll(async () => calls(page, 'execute_operation')).toHaveLength(1);
+  expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 test('changed Windows clipboard cancels a pending cut before showing a move', async ({ page }) => {
   await list(page).press('Control+x');

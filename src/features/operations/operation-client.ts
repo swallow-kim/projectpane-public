@@ -108,12 +108,12 @@ export const executeFileAction = (id: string, folders: readonly (string | null |
   ownChanges.run('operation', folders, () => changeState('execute_operation', id), () => id);
 /** The folders an operation changes: the pane's folder, the destination and the folder that holds it. */
 export const changedFolders = (draft: FileActionDraft, preview: OperationPreview) => [draft.root, preview.destination, preview.destination ? parentFolder(preview.destination) : null];
-/** Renames the entry of `draft` without a review. Answers the operation's id, or null when it may have been accepted and the answer was lost. */
-export async function renameNow(draft: FileActionDraft, name: string, projectId: string | null): Promise<string | null> {
-  const preview = await prepareFileAction(draft, name, projectId);
+/** Runs `draft` without a review; `value` is its new name or destination. Answers the operation's id, or null when it may have been accepted and the answer was lost. */
+export async function fileActionNow(draft: FileActionDraft, value: string, projectId: string | null): Promise<string | null> {
+  const preview = await prepareFileAction(draft, value, projectId);
   try { return (await executeFileAction(preview.id, changedFolders(draft, preview))).id; }
   catch (error) {
-    // These two are answered before anything is accepted; any other error may hide an accepted rename.
+    // These two are answered before anything is accepted; any other error may hide an accepted operation.
     if (!['busy', 'stale_request'].includes(toFaultCode(error))) return null;
     await discardFileAction(preview.id).catch(() => {});
     throw error;
@@ -132,9 +132,11 @@ export function operationError(error: unknown, kind?: FileActionKind | 'copy_as'
     case 'unsupported_provider': return t("이 저장소는 안전한 복사에 필요한 파일 식별 또는 생성 기능을 지원하지 않습니다. 원본과 대상 저장소를 확인하세요.", "This storage does not support the file identification or creation features required for safe copying. Check the source and destination storage.");
     case 'unsafe_reparse_point': return t("선택한 항목이나 상위 경로에 심볼릭 링크 또는 재분석 지점이 있어 처리하지 않았습니다. 링크를 따라가지 않습니다. 링크가 없는 실제 원본 경로와 대상 폴더를 직접 선택하세요.", "The selected item or a parent path contains a symbolic link or reparse point and was not processed. Links are not followed. Select the actual source path and destination folder without links.");
     case 'destination_exists': if (kind === 'new_folder' || kind === 'new_file' || kind === 'rename') return t("같은 이름의 항목이 이미 있습니다. 기존 항목은 변경하지 않았습니다. 다른 이름을 입력하세요.", "An item with the same name already exists. It was not changed. Enter a different name.");
+      if (kind === 'move') return t("같은 이름의 항목이 대상 폴더에 이미 있어 옮기지 않았습니다. 다른 폴더를 고르거나 한쪽의 이름을 바꾸세요.", "Nothing was moved because the destination folder already has an item with the same name. Choose another folder or rename one of them.");
       return t("대상에 같은 이름의 항목이 있습니다. 기존 항목은 변경하지 않았습니다. 건너뛰기 또는 다른 이름으로 복사를 선택할 수 있습니다.", "An item with the same name exists at the destination. It was not changed. You can skip it or copy with a different name.");
     case 'busy': return t("대상 이름이 이미 있거나 다른 작업을 처리 중입니다. 경로와 작업 상태를 확인하세요.", "The destination name already exists or another operation is in progress. Check the path and operation status.");
-    case 'stale_request': return t("선택한 항목이 바뀌었습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "The selected items have changed. Refresh the list and select them again.");
+    // `cancelled`: the folder was closed or read again while its items were being collected.
+    case 'stale_request': case 'cancelled': return t("선택한 항목이 바뀌었습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "The selected items have changed. Refresh the list and select them again.");
     case 'invalid_request': case 'invalid_path': return kind === 'copy_skip_existing'
       ? t("기존 파일 건너뛰기는 고정 드라이브의 일반 파일만 지원합니다. 폴더·링크·원본과 같은 대상은 지원하지 않습니다.", "Skipping existing files supports ordinary files on fixed drives only. Folders, links, and destinations identical to the source are not supported.")
       : kind === 'copy_as'

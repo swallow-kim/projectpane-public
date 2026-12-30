@@ -72,7 +72,6 @@ test('move destination fallback survives source navigation and only copies after
   await expect(list(page)).toHaveAttribute('aria-busy', 'false');
   await page.evaluate(() => { Reflect.set(window, 'cutFailureCommand', 'prepare_transfer'); Reflect.set(window, 'cutFailureCode', 'invalid_request'); });
   await list(page).press('Control+v');
-  await page.getByRole('dialog', { name: '파일 이동', exact: true }).getByRole('button', { name: '대상 확인', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '파일 복사', exact: true });
   await expect(dialog.getByRole('alert')).toContainText('원본은 그대로 남습니다');
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
@@ -93,23 +92,24 @@ for (const code of ['stale_request', 'io_error', 'protocol_error']) test(`move p
   await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
   await page.evaluate(code => { Reflect.set(window, 'cutFailureCommand', 'prepare_transfer'); Reflect.set(window, 'cutFailureCode', code); }, code);
   await list(page).press('Control+v');
-  const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
-  await dialog.getByRole('button', { name: '대상 확인', exact: true }).click();
-  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect.poll(() => page.getByRole('alert').allInnerTexts().then(texts => texts.join('\n'))).toMatch(/선택한 항목이 바뀌었습니다|작업을 처리하지 못했습니다/);
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
-  await expect(page.getByRole('dialog', { name: '파일 복사', exact: true })).not.toBeVisible();
+  expect(await calls(page, 'execute_operation')).toHaveLength(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개');
 });
 
 test('failed execution cannot become a second copy', async ({ page }) => {
   await setup(page);
   await list(page).press('Control+x');
   await expect(page.locator('.transfer-status')).toContainText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V');
-  await list(page).press('Control+v');
-  const dialog = page.getByRole('dialog', { name: '파일 이동', exact: true });
-  await dialog.getByRole('button', { name: '대상 확인', exact: true }).click();
   await page.evaluate(() => Reflect.set(window, 'p4LoseReply', true));
-  await dialog.getByRole('button', { name: '실행', exact: true }).click();
-  await expect(dialog.getByRole('alert')).toBeVisible();
+  await list(page).press('Control+v');
+  await expect(page.getByRole('alert')).toContainText('작업 접수 상태를 확인하지 못했습니다');
+  // The move may have been accepted, so the cut is gone and pasting again starts nothing.
+  await expect(page.locator('.transfer-status')).not.toContainText('잘라내기 1개');
+  await list(page).press('Control+v');
+  await expect(page.getByRole('alert')).toContainText('다시 잘라내세요');
   expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
   expect(await calls(page, 'execute_operation')).toHaveLength(1);
 });
