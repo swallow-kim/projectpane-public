@@ -169,6 +169,7 @@ pub(super) fn execute_with_probe(
     probe: &dyn Fn(usize, bool) -> Result<(), Fault>,
 ) -> Result<OperationReport, Fault> {
     check(sources, destination)?;
+    let destinations_left = super::budget::kept_destinations(sources, destination)?;
     let parent = open(destination, false)?;
     let mut report = OperationReport {
         failure: None,
@@ -236,7 +237,7 @@ pub(super) fn execute_with_probe(
         };
         report.items.push(ItemOutcome {
             source: source.path.clone(),
-            destination: Some(target),
+            destination: (index < destinations_left).then_some(target),
             status,
             hresult: if status == ItemStatus::Changed { 0 } else { -1 },
         });

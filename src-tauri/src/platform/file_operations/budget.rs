@@ -1,9 +1,51 @@
 use super::sink_state::SinkState;
 use crate::domain::{
-    MAX_FRAME,
-    operations::{ItemOutcome, ItemStatus, MAX_OPERATION_RESULTS},
+    Fault, FaultCode, MAX_FRAME,
+    operations::{ItemOutcome, ItemStatus, MAX_OPERATION_RESULTS, OperationSource},
 };
 use windows::Win32::Foundation::E_ABORT;
+
+/// What a record takes besides its items.
+pub(super) const RECORD_OVERHEAD: usize = 4096;
+
+/// How many items of a move or copy into one folder keep their destination in the record.
+/// Two long paths for each of many items do not fit into it, and a full record stops the
+/// operation halfway. All items go to the same folder, so one destination then tells it.
+/// Refuses, before anything has changed, when not even the sources fit.
+pub(super) fn kept_destinations(
+    sources: &[OperationSource],
+    destination: &OperationSource,
+) -> Result<usize, Fault> {
+    let folder = destination.path.trim_end_matches('\\');
+    let (mut every, mut one) = (RECORD_OVERHEAD, RECORD_OVERHEAD);
+    for (index, source) in sources.iter().enumerate() {
+        let name = source.path.rsplit('\\').next().unwrap_or_default();
+        let mut row = ItemOutcome {
+            source: source.path.clone(),
+            destination: Some(format!("{folder}\\{name}")),
+            status: ItemStatus::Unknown,
+            hresult: i32::MIN,
+        };
+        let full = row_size(&row)?;
+        row.destination = None;
+        every += full;
+        one += if index == 0 { full } else { row_size(&row)? };
+    }
+    if every < MAX_FRAME {
+        Ok(usize::MAX)
+    } else if one < MAX_FRAME {
+        Ok(1)
+    } else {
+        Err(Fault::new(FaultCode::PayloadLimit))
+    }
+}
+
+/// With the comma after it.
+fn row_size(row: &ItemOutcome) -> Result<usize, Fault> {
+    serde_json::to_vec(row)
+        .map(|bytes| bytes.len() + 1)
+        .map_err(|_| Fault::new(FaultCode::InvalidRequest))
+}
 
 impl SinkState {
     pub(super) fn count(&mut self, status: ItemStatus) {
@@ -25,12 +67,9 @@ impl SinkState {
 
     pub(super) fn push(&mut self, item: ItemOutcome) -> windows::core::Result<()> {
         self.count(item.status);
-        let size = match serde_json::to_vec(&item) {
-            Ok(bytes) => bytes.len() + 1,
-            Err(_) => {
-                self.report.evidence.outcomes_complete = false;
-                return Err(E_ABORT.into());
-            }
+        let Ok(size) = row_size(&item) else {
+            self.report.evidence.outcomes_complete = false;
+            return Err(E_ABORT.into());
         };
         if self.report.items.len() + self.reserved_rows >= MAX_OPERATION_RESULTS
             || self.bytes + size >= MAX_FRAME

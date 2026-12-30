@@ -91,6 +91,7 @@ pub fn check_plan(plan: &OperationPlan) -> Result<(), Fault> {
             sources,
             destination,
         } => {
+            super::budget::kept_destinations(sources, destination)?;
             recheck(destination)?;
             if matches!(plan.action, PreparedAction::Move { .. })
                 && super::wsl_move::compatible(sources, destination)

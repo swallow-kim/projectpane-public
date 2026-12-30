@@ -47,3 +47,33 @@ for (const code of ['stale_request', 'worker_unavailable'] as const) {
     expect(await page.evaluate(() => Reflect.get(window, 'p4Calls').filter((call: { command: string }) => call.command === 'execute_operation').length)).toBe(0);
   });
 }
+
+test('a long move whose record names the destination once says where the other items went', async ({ page }) => {
+  await installOperations(page); await page.goto('/');
+  await expect(page.getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
+  await page.evaluate(() => {
+    for (const [id, second] of [['long-1', null], ['short-1', 'C:\\to\\b.txt']]) {
+      const counts = { changed: 2, skipped: 0, failed: 0, unknown: 0 };
+      Reflect.get(window, 'p4Operations').set(id, { id, projectId: null, status: 'succeeded', counts, journalSaved: true });
+      Reflect.get(window, 'p4Reports').set(id, { counts, items: [
+        { source: 'C:\\from\\a.txt', destination: 'C:\\to\\a.txt', status: 'changed', hresult: 0 },
+        { source: 'C:\\from\\b.txt', destination: second, status: 'changed', hresult: 0 },
+      ], evidence: { performSucceeded: true, aborted: false, outcomesComplete: true, cancellationConfirmed: false } });
+    }
+  });
+  await expandOperations(page);
+  const result = page.getByRole('dialog', { name: '파일 작업 결과', exact: true });
+  const views = page.getByRole('region', { name: '파일 작업 기록' }).getByRole('button', { name: '결과 보기', exact: true });
+  await expect(views).toHaveCount(2);
+  const notes: number[] = [];
+  for (const index of [0, 1]) {
+    await views.nth(index).click();
+    await expect(result).toContainText('C:\\from\\b.txt');
+    const note = result.getByText('나머지 항목의 대상도 같은 폴더입니다.');
+    notes.push(await note.count());
+    expect(await result.getByText('→ C:\\to\\b.txt').count()).toBe(1 - await note.count());
+    await result.getByRole('button', { name: '닫기', exact: true }).click();
+  }
+  // Only the record that leaves destinations out explains it.
+  expect(notes.sort()).toEqual([0, 1]);
+});

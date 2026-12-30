@@ -22,6 +22,8 @@ export function OperationReportDialog({ report, status, operationId, removable, 
   useEffect(() => { dialog.current?.showModal(); }, []);
   const labels = { changed: t("변경됨", "Changed"), skipped: t("건너뜀", "Skipped"), failed: t("실패", "Failed"), unknown: t("확인 필요", "Needs review") } as const;
   const entries = [...report.items.map(item => ({ origin: 'native' as const, item })), ...(report.userSkipped ?? []).map(item => ({ origin: 'user' as const, item }))];
+  // Many long paths do not fit into one record, which then names the destination once.
+  const destinationOnce = report.items.some(item => item.destination) && report.items.some(item => item.status === 'changed' && !item.destination);
   const forget = async () => {
     if (pending.current || !removable || !confirm || composing.current || settling.current) return;
     pending.current = true; setBusy(true); setError(null);
@@ -46,6 +48,7 @@ export function OperationReportDialog({ report, status, operationId, removable, 
     {!report.failure && !report.userDecisionsOnly && report.evidence.outcomesComplete && !report.evidence.performSucceeded && !report.evidence.cancellationConfirmed && report.items.length === 0 && <p>{t("작업을 시작하지 못했습니다. 경로·권한·대상 이름을 확인하세요.", "The operation could not start. Check paths, permissions, and the destination name.")}</p>}
     {(uncertain || !report.evidence.outcomesComplete || report.counts.unknown > 0) && <p role="alert">{uncertain ? t("작업 전체의 완료·취소 여부를 확인하지 못했습니다.", "Completion or cancellation of the overall operation could not be confirmed.") : t("일부 결과를 확인하지 못했습니다.", "Some results could not be confirmed.")} {t(" 원본과 대상 폴더를 확인하세요. 자동으로 재실행하지 않습니다.", " Check the source and destination folders. It will not run again automatically.")}</p>}
     {report.evidence.cancellationConfirmed && report.counts.changed > 0 && <p>{t("취소 신호가 있어도 이미 변경된 항목은 자동으로 되돌리지 않습니다.", "Items already changed are not automatically restored after a cancellation signal.")}</p>}
+    {destinationOnce && <p>{t("경로가 길어 대상 경로는 첫 항목에만 적었습니다. 나머지 항목의 대상도 같은 폴더입니다.", "The paths are long, so only the first item lists its destination. The other items use the same folder.")}</p>}
     <ol className="operation-result-items" start={page * 16 + 1}>{entries.slice(page * 16, (page + 1) * 16).map((entry, index) => <li key={`${page}-${index}`}>
       <strong>{entry.origin === 'user' ? t("건너뜀 · 사용자 선택", "Skipped · User choice") : labels[entry.item.status]}</strong><div>{entry.item.source}</div>{entry.item.destination && <div>→ {entry.item.destination}</div>}
       {entry.origin === 'user' ? <div>{t("같은 이름의 기존 파일 유지", "Existing file with the same name preserved")}</div> : entry.item.status !== 'changed' && <div>{nativeResultReason(entry.item.hresult)} <span>{t("Windows 코드 ", "Windows code ")}{nativeResultCode(entry.item.hresult)}</span></div>}
