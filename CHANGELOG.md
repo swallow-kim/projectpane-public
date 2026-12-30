@@ -1,5 +1,19 @@
 # 변경 내역
 
+## 2.3.1
+
+### Changed
+
+- The right-click menu keeps its length once it is open. Before, the items of installed programs joined it a moment later and pushed the others away. The programs and their registered commands are now read right after the app starts, so they are in the menu from the beginning, and the menu still opens without a wait. Only a menu opened in the first moment after the start, before that read has ended (about half a second here), still gets them late. It also keeps its items while the list refreshes behind it.
+- **프로그램 더 보기** (More programs) is a new submenu for what can only be asked for at the moment of the right-click: the items of programs that build their own menu, such as ALZip and Beyond Compare, and the commands registered for one file type. It is there only when one of them is turned on in **우클릭 메뉴에 표시할 프로그램** (Programs in the right-click menu), always at the same place, and says when it is still loading or has nothing for the selection.
+- The text of the menus is 12px in 24px rows, the size of Windows' own menus, instead of 13px in 28px rows, so it is no longer larger than the text around it and a long menu is shorter.
+
+### Fixed
+
+- **연결 프로그램…** (Open with) opens the Windows dialog again. For a file that already has a program it failed with "no app is associated with this file"; it only worked for files without one.
+- The folder search of Everything is on by default in every language of Everything. Only its English name was recognised, so with the Korean Everything it had to be turned on in the settings.
+- Near the right edge of the window, a submenu of a submenu opens to the left as well instead of covering the menu it came from.
+
 ## 2.3.0 — 2026-12-29
 
 **After this update some items may be missing from your right-click menu.** Commands that other programs registered in Windows, such as Open Git Bash here, Open Git GUI here and Send with Tailscale, are now shown only when you turn them on, and Windows PowerShell is shown by itself only where PowerShell 7 is not installed. To bring one back, open **더 보기 → 설정** (More → Settings) and tick it under **우클릭 메뉴에 표시할 프로그램** (Programs in the right-click menu).

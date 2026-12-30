@@ -6,15 +6,16 @@ use super::{
     static_verbs::{self, VERB_TYPE, VerbScope},
 };
 use crate::{
-    domain::{MenuProgram, StaticVerb},
+    domain::{InstalledPrograms, MenuProgram, StaticVerb},
     platform::programs,
 };
 
 /// The most programs listed.
 pub const MAX_MENU_PROGRAMS: usize = 128;
 
-/// The programs on this computer, those the app knows itself first.
-pub fn installed() -> Vec<MenuProgram> {
+/// The programs on this computer, those the app knows itself first, and the
+/// commands registered for every file, folder and empty space.
+pub fn installed() -> InstalledPrograms {
     let own = own(
         programs::powershell7().is_some(),
         programs::vscode().is_some(),
@@ -49,13 +50,15 @@ fn own(powershell7: bool, vscode: bool, visual_studio: bool) -> Vec<MenuProgram>
 /// `own`, then by name one program for each command registered for files and
 /// folders (`items`) or a folder's empty space (`space`) and for each product
 /// with `extensions`, then the row for commands registered for one file type,
-/// which are not looked up one by one.
+/// which are not looked up one by one. The commands themselves are `items` and
+/// then `space`.
 fn collect(
     own: Vec<MenuProgram>,
     items: Vec<StaticVerb>,
     space: Vec<StaticVerb>,
     extensions: Vec<Extension>,
-) -> Vec<MenuProgram> {
+) -> InstalledPrograms {
+    let commands = items.iter().chain(&space).cloned().collect();
     let command = |verb: StaticVerb, items: bool| MenuProgram {
         id: verb.program,
         name: verb.label,
@@ -92,7 +95,7 @@ fn collect(
         items: true,
         space: false,
     });
-    programs
+    InstalledPrograms { programs, commands }
 }
 
 #[cfg(test)]
@@ -122,18 +125,22 @@ mod tests {
 
     #[test]
     fn one_program_covers_both_places() {
-        let programs = collect(
+        let items = [
+            verb("folder", "git_shell", "Open Git Bash here"),
+            verb("folder", "Everything", "Search Everything..."),
+        ];
+        let space = [
+            verb("background", "git_shell", "Open Git Bash here"),
+            verb("background", "git_gui", "Open Git GUI here"),
+        ];
+        let InstalledPrograms { programs, commands } = collect(
             vec![row("vscode", "VS Code", true, true)],
-            vec![
-                verb("folder", "git_shell", "Open Git Bash here"),
-                verb("folder", "Everything", "Search Everything..."),
-            ],
-            vec![
-                verb("background", "git_shell", "Open Git Bash here"),
-                verb("background", "git_gui", "Open Git GUI here"),
-            ],
+            items.to_vec(),
+            space.to_vec(),
             Vec::new(),
         );
+        // The menu draws the commands themselves without asking again.
+        assert_eq!(commands, [items, space].concat());
         assert_eq!(
             programs,
             [
@@ -151,7 +158,7 @@ mod tests {
         let many = (0..200)
             .map(|index| verb("folder", &format!("v{index}"), &format!("V {index:03}")))
             .collect();
-        let programs = collect(Vec::new(), many, Vec::new(), Vec::new());
+        let programs = collect(Vec::new(), many, Vec::new(), Vec::new()).programs;
         assert_eq!(programs.len(), MAX_MENU_PROGRAMS);
         assert_eq!(programs.last(), Some(&one_type()));
     }
@@ -174,7 +181,8 @@ mod tests {
                 extension("{1}", true, false, false),
                 extension("{2}", false, false, true),
             ],
-        );
+        )
+        .programs;
         assert_eq!(
             programs,
             [

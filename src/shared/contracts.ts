@@ -135,12 +135,6 @@ const menuProgramSchema = z.strictObject({
 }).readonly();
 export type MenuProgram = z.infer<typeof menuProgramSchema>;
 export const MAX_MENU_PROGRAMS = 128;
-export function parseMenuPrograms(value: unknown): readonly MenuProgram[] {
-  const parsed = z.array(menuProgramSchema).max(MAX_MENU_PROGRAMS).readonly().safeParse(value);
-  if (!parsed.success || new Set(parsed.data.map(program => program.id)).size !== parsed.data.length) throw new IpcFault('protocol_error');
-  return parsed.data;
-}
-
 export const MAX_STATIC_VERBS = 64;
 /** `<file|folder|background>|<registry verb name>`; a key name has no backslash. */
 const verbIdSchema = z.string().max(300).regex(/^(?:file|folder|background)\|[^\\]+$/);
@@ -155,6 +149,19 @@ export type StaticVerb = z.infer<typeof staticVerbSchema>;
 export function parseStaticVerbs(value: unknown): readonly StaticVerb[] {
   const parsed = z.array(staticVerbSchema).max(MAX_STATIC_VERBS).readonly().safeParse(value);
   if (!parsed.success || new Set(parsed.data.map(verb => verb.id)).size !== parsed.data.length) throw new IpcFault('protocol_error');
+  return parsed.data;
+}
+const installedProgramsSchema = z.strictObject({
+  programs: z.array(menuProgramSchema).max(MAX_MENU_PROGRAMS).readonly(),
+  /** Registered for every file, for folders and for the empty space; those for one file type only are not here. */
+  commands: z.array(staticVerbSchema).max(3 * MAX_STATIC_VERBS).readonly(),
+}).readonly();
+/** The programs the right-click menu can offer and the commands it can list without asking again. */
+export type InstalledPrograms = z.infer<typeof installedProgramsSchema>;
+export function parseInstalledPrograms(value: unknown): InstalledPrograms {
+  const parsed = installedProgramsSchema.safeParse(value);
+  const repeated = (items: readonly { readonly id: string }[]) => new Set(items.map(item => item.id)).size !== items.length;
+  if (!parsed.success || repeated(parsed.data.programs) || repeated(parsed.data.commands)) throw new IpcFault('protocol_error');
   return parsed.data;
 }
 /** A command an extension of another program adds to the menu, or a submenu with `children`. */

@@ -37,13 +37,15 @@ const MOVED_CLICK_MS = 400;
 // Nobody has aimed at an item yet in a menu this new.
 const JUST_OPENED_MS = 150;
 
-export function FileContextMenu({ x, y, actions, close, run, label, flipX, back, alignEnd = false }: {
+export function FileContextMenu({ x, y, actions, close, run, label, flipX, leftward = false, back, alignEnd = false }: {
   readonly x: number; readonly y: number; readonly actions: readonly FileMenuAction[]; readonly close: () => void;
   // The menu's accessible name; file actions unless given.
   readonly label?: string;
   readonly run?: (action: FileMenuAction, at: { x: number; y: number }) => void;
   /** A submenu's right edge when it does not fit to the right of its item. */
   readonly flipX?: number;
+  /** A submenu of one that opened to the left goes on to the left while there is room. */
+  readonly leftward?: boolean;
   /** Closes this submenu only, and focuses its item. */
   readonly back?: () => void;
   /** Puts the menu's right edge at `x`, for a menu button at the window's right side. */
@@ -53,14 +55,15 @@ export function FileContextMenu({ x, y, actions, close, run, label, flipX, back,
   const menu = useRef<HTMLDivElement>(null);
   const drawn = useRef<{ x: number; y: number; openedAt: number; tops: ReadonlyMap<string, number> } | null>(null);
   const moved = useRef<{ until: number; ids: ReadonlySet<string> }>({ until: 0, ids: new Set() });
-  const [submenu, setSubmenu] = useState<{ readonly id: string; readonly x: number; readonly y: number; readonly flipX: number; readonly opener: HTMLButtonElement } | null>(null);
+  const [submenu, setSubmenu] = useState<{ readonly id: string; readonly x: number; readonly y: number; readonly flipX: number; readonly leftward: boolean } | null>(null);
   const nested = back !== undefined;
+  const shown = actions.map(action => action.id).join('\n');
   // Placed again when items join the open menu, so a longer menu stays inside the window.
   useLayoutEffect(() => {
     const element = menu.current;
     if (!element) return;
     const bounds = element.getBoundingClientRect();
-    const fits = flipX === undefined || x + bounds.width <= window.innerWidth - 4;
+    const fits = flipX === undefined || (!(leftward && flipX - bounds.width >= 4) && x + bounds.width <= window.innerWidth - 4);
     const left = alignEnd ? x - bounds.width : fits ? x : flipX - bounds.width;
     element.style.left = `${Math.max(4, Math.min(left, window.innerWidth - bounds.width - 4))}px`;
     element.style.top = `${Math.max(4, Math.min(y, window.innerHeight - bounds.height - 4))}px`;
@@ -72,11 +75,12 @@ export function FileContextMenu({ x, y, actions, close, run, label, flipX, back,
       moved.current = { until: now + MOVED_CLICK_MS, ids: new Set([...tops].filter(([id, top]) => before.tops.get(id) !== top).map(([id]) => id)) };
     }
     drawn.current = { x, y, openedAt: before?.openedAt ?? now, tops };
-  }, [x, y, flipX, alignEnd, language, actions.length]);
+  }, [x, y, flipX, leftward, alignEnd, language, shown]);
   useLayoutEffect(() => {
     const element = menu.current;
     if (!element) return;
-    element.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)')?.focus();
+    // Without an item to choose yet the menu itself takes the keyboard.
+    (element.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)') ?? element).focus();
     // A submenu lies inside the top menu and closes with it.
     if (nested) return;
     const outside = (event: PointerEvent) => { if (!element.contains(event.target as Node)) close(); };
@@ -86,21 +90,25 @@ export function FileContextMenu({ x, y, actions, close, run, label, flipX, back,
     return () => { document.removeEventListener('pointerdown', outside, true); window.removeEventListener('blur', blur); };
   }, [x, y, close, nested]);
   // The focused item can leave the open menu, as when its file is deleted. The
-  // keyboard then stays with the menu, or Escape would no longer close it.
+  // keyboard then stays with the menu, or Escape would no longer close it. A
+  // submenu that waited for its items gives it to the first of them, and one
+  // that lost them all takes it itself.
   useLayoutEffect(() => {
-    if (document.activeElement === document.body) menu.current?.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)')?.focus();
+    if (document.activeElement === document.body || document.activeElement === menu.current) (menu.current?.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)') ?? menu.current)?.focus();
   }, [actions]);
   const open = (action: FileMenuAction, opener: HTMLButtonElement) => {
     const bounds = opener.getBoundingClientRect();
-    setSubmenu({ id: action.id, x: bounds.right, y: bounds.top, flipX: bounds.left, opener });
+    const wentLeft = flipX !== undefined && bounds.left < flipX;
+    setSubmenu({ id: action.id, x: bounds.right, y: bounds.top, flipX: bounds.left, leftward: wentLeft });
   };
   const leaveSubmenu = () => {
-    submenu?.opener.focus();
+    // Looked up, because an item that left the menu and came back is another button.
+    [...(menu.current?.querySelectorAll<HTMLButtonElement>(':scope > button') ?? [])].find(button => button.dataset.menuId === submenu?.id)?.focus();
     setSubmenu(null);
   };
   const opened = submenu ? actions.find(action => action.id === submenu.id && action.children) : undefined;
   const checks = actions.some(action => action.checked !== undefined);
-  return <div ref={menu} className="file-context-menu" data-checks={checks || undefined} role="menu" aria-label={label ?? t("파일 작업 메뉴", "File actions")} style={{ left: x, top: y }}
+  return <div ref={menu} className="file-context-menu" data-checks={checks || undefined} role="menu" tabIndex={-1} aria-label={label ?? t("파일 작업 메뉴", "File actions")} style={{ left: x, top: y }}
     onContextMenu={event => event.preventDefault()} onKeyDown={event => {
       event.stopPropagation();
       // Only this menu's own items: an open submenu handles its own keys.
@@ -134,6 +142,6 @@ export function FileContextMenu({ x, y, actions, close, run, label, flipX, back,
           if (run) run(action, { x, y }); else action.run({ x, y });
         }}>{checks && <span className="file-context-menu-check" aria-hidden="true">{action.checked && <CheckIcon size={14} />}</span>}<span className="file-context-menu-label">{action.label}{action.attention && <span className="attention-dot" aria-hidden="true" />}</span>{action.shortcut && <kbd aria-hidden="true">{action.shortcut}</kbd>}{action.children && <span className="file-context-menu-arrow" aria-hidden="true"><ChevronRightIcon size={12} /></span>}</button>
     </Fragment>)}
-    {opened?.children && submenu && <FileContextMenu key={opened.id} x={submenu.x} y={submenu.y} flipX={submenu.flipX} label={opened.label} actions={opened.children} close={close} run={run} back={leaveSubmenu} />}
+    {opened?.children && submenu && <FileContextMenu key={opened.id} x={submenu.x} y={submenu.y} flipX={submenu.flipX} leftward={submenu.leftward} label={opened.label} actions={opened.children} close={close} run={run} back={leaveSubmenu} />}
   </div>;
 }

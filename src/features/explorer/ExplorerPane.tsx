@@ -25,9 +25,9 @@ import { navigationTiming } from './navigation-timing';
 import { readPreference, usePreference } from '../../shared/preferences';
 import { watchablePath, type WatchPane, type WatchTarget } from './watch-refresh';
 import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
-import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
-import { cachedMenuPrograms, forgetMenuPrograms, programEnabled, refreshMenuPrograms } from './menu-programs';
-import { MAX_ITEMS_AT_ONCE, type ChosenExtensionItem, type FolderProgram, type Identity, type ItemProgram, type ProgramItems } from '../../shared/contracts';
+import { buildPaneMenu, cachedStaticVerbs, forgetStaticVerbs, rememberStaticVerbs, staticVerbKey, type MorePrograms, type NativeMenuAction, type PaneMenuEntry } from './pane-menu';
+import { EXTENSION_PROGRAM, TYPE_COMMANDS, knownMenuPrograms, programEnabled, refreshMenuPrograms, useMenuPrograms } from './menu-programs';
+import { MAX_ITEMS_AT_ONCE, type ChosenExtensionItem, type FolderProgram, type Identity, type ItemProgram, type ProgramItems, type StaticVerb } from '../../shared/contracts';
 import { sortByColumn } from './column-sort';
 import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
 import type { CompareSource } from '../compare/compare-runner';
@@ -36,7 +36,6 @@ import type { TreeTarget } from '../tree/tree-targets';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
-const NO_EXTENSION_ITEMS: readonly ProgramItems[] = [];
 // A request for extension items the pane's helper process was too busy for is made again.
 const EXTENSION_ATTEMPTS = 4;
 const EXTENSION_RETRY_MS = 100;
@@ -132,17 +131,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const [tabNotice, setTabNotice] = useState<readonly [string, string] | null>(null);
   const [menuWait, setMenuWait] = useState<MenuWait | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Counts arrivals of registered Windows commands and installed programs, so an open menu redraws with them.
-  const [, setVerbsArrived] = useState(0);
-  const verbRequests = useRef(new Set<string>());
-  // This pane's menu asked for the installed programs and has not drawn them yet.
-  const programsAwaited = useRef(false);
   const menuPrograms = usePreference('menuPrograms');
-  // Settles when the latest request for registered commands does.
-  const verbFetch = useRef<Promise<void>>(Promise.resolve());
-  // What the extensions of other programs offer for the open menu, and the end of that request.
-  const [extensionItems, setExtensionItems] = useState<{ readonly target: string; readonly items: readonly ProgramItems[] } | null>(null);
-  const extensionFetch = useRef<Promise<void>>(Promise.resolve());
+  const { programs: installed, commands } = useMenuPrograms();
+  // What the "more programs" submenu of the open menu holds, and the end of the request for it.
+  const [more, setMore] = useState<{ readonly target: string; readonly found: Exclude<MorePrograms, 'waiting'> } | null>(null);
+  const moreFetch = useRef<Promise<void>>(Promise.resolve());
   const prebuildShellMenu = usePreference('shellMenuPrebuild');
   const [verbError, setVerbError] = useState<FaultCode | null>(null);
   const [folderError, setFolderError] = useState<FaultCode | null>(null);
@@ -429,8 +422,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     setFolderError(null); setItemsError(null);
     void openFolderIn(identity, program).catch((error: unknown) => {
       const code = toFaultCode(error);
-      // The program may have been removed: read the installed ones again for the next menu.
-      if (code === 'not_found') forgetMenuPrograms();
+      // The program may have been removed: read the installed ones again.
+      if (code === 'not_found') void refreshMenuPrograms().catch(() => {});
       if (code !== 'cancelled' && code !== 'stale_request') setFolderError(code);
     });
   };
@@ -440,7 +433,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     setItemsError(null); setFolderError(null);
     void openItemsIn(selection.identity, selection.entryIds, program).catch((error: unknown) => {
       const code = toFaultCode(error);
-      if (code === 'not_found') forgetMenuPrograms();
+      if (code === 'not_found') void refreshMenuPrograms().catch(() => {});
       if (code !== 'cancelled' && code !== 'stale_request') setItemsError({ code, program });
     });
   };
@@ -453,7 +446,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   // Newest first; the current entry is shown but cannot be chosen.
   const historyActions: FileMenuAction[] = tab.history.map((entry, index) => ({ id: `history-${index}`, group: 'open' as const,
     label: folderName(entry.path) || homeLabel(), description: entry.path, disabled: index === tab.cursor, run: () => nav.travelTo(index) })).reverse();
-  const menuEntry: PaneMenuEntry | undefined = focusedEntry && { name: focusedEntry.name, kind: focusedEntry.kind, selected: location.position.selected.has(focusedEntry.id) };
+  // Until a refresh has found the focused entry's new row, the menu goes by what
+  // it was before, or its items would leave for a moment and come back.
+  const lastFocused = useRef<{ readonly path: string; readonly entry: NonNullable<typeof focusedEntry> } | null>(null);
+  if (focusedEntry) lastFocused.current = { path: location.path, entry: focusedEntry };
+  const known = lastFocused.current;
+  const menuFocus = focusedEntry ?? (known?.path === location.path && known.entry.id === location.position.focusedId ? known.entry : undefined);
+  const menuEntry: PaneMenuEntry | undefined = menuFocus && { name: menuFocus.name, kind: menuFocus.kind, selected: location.position.selected.has(menuFocus.id) };
   const verbKey = canNavigate ? staticVerbKey(location.position.selected.size, menuEntry) : null;
   // The entry a registered command applies to; none for the folder's empty space.
   const verbTarget = (key: string): { readonly identity: Identity; readonly entryId: string | null } | null => {
@@ -462,69 +461,73 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     try { return { identity: listing.operationIdentity(tab.id, location.path), entryId }; }
     catch { return null; }
   };
-  // Ask Windows for its registered commands, and once for the installed programs,
-  // when the menu opens; they join the open menu when they arrive. A failed
-  // answer is not kept, so the next menu asks again.
-  useEffect(() => {
-    if (!menuOpen || !desktop || !filesReady) return;
-    const key = verbKey !== null && cachedStaticVerbs(verbKey) === undefined && !verbRequests.current.has(verbKey) ? verbKey : null;
-    const target = key === null ? null : verbTarget(key);
-    const programs = cachedMenuPrograms() === null && !programsAwaited.current;
-    if (!target && !programs) return;
-    if (target && key !== null) verbRequests.current.add(key);
-    if (programs) programsAwaited.current = true;
-    // Both answers join the open menu at once, so its items move one time only.
-    verbFetch.current = Promise.all([
-      target && listStaticVerbs(target.identity, target.entryId).catch(() => null),
-      programs && refreshMenuPrograms().catch(() => null),
-    ]).then(([verbs]) => {
-      if (key !== null && target) {
-        verbRequests.current.delete(key);
-        if (verbs) rememberStaticVerbs(key, verbs);
-      }
-      if (programs) programsAwaited.current = false;
-      setVerbsArrived(value => value + 1);
-    });
-  }, [menuOpen, verbKey, filesReady]);
+  const menuPlace = location.position.selected.size ? 'items' : 'space';
+  const shownPrograms = new Set(installed?.filter(program => programEnabled(program, menuPlace, menuPrograms, installed)).map(program => program.id));
   // What the open menu, or an item chosen from it, is about: the folder and its
   // selection. A refresh can drop an entry from the selection while the menu is
   // open, and what an extension offered for it must not run on the folder.
   const menuTarget = (menuOpen || menuWait) && location.position.selected.size <= MAX_ITEMS_AT_ONCE ? JSON.stringify([location.path, ...[...location.position.selected].sort()]) : null;
-  // Ask the extensions that are turned on what they offer here; their items join
-  // the open menu together. Nobody asks them while all are off. The request
-  // follows the one above, because the pane's helper process answers one at a
-  // time, and gives up when the menu closes.
+  // The submenu's item is there from the start or not at all, by the settings alone.
+  const moreShown = location.position.selected.size <= MAX_ITEMS_AT_ONCE
+    && ([...shownPrograms].some(id => id.startsWith(EXTENSION_PROGRAM)) || (shownPrograms.has(TYPE_COMMANDS) && verbKey !== null && verbKey.startsWith('file:')));
+  // Fill the "more programs" submenu while the menu is open: with the commands
+  // Windows registers for the file's type and with what the extensions that are
+  // turned on offer here. Nobody is asked while all of them are off. The pane's
+  // helper process answers one request at a time, and the rest gives up when
+  // the menu closes.
   useEffect(() => {
     if (!menuOpen || !desktop || !filesReady || menuTarget === null) return;
     const entryIds = [...location.position.selected];
     let identity: Identity;
     try { identity = listing.operationIdentity(tab.id, location.path); }
     catch { return; }
+    const place = entryIds.length ? 'items' : 'space';
+    const target = verbKey !== null && verbKey.startsWith('file:') ? verbTarget(verbKey) : null;
     let wanted = true;
-    const ask = async () => {
-      await verbFetch.current;
-      const installed = cachedMenuPrograms() ?? [];
-      const choices = readPreference('menuPrograms');
-      const programs = installed.filter(program => program.id.startsWith('ext:') && programEnabled(program, entryIds.length ? 'items' : 'space', choices, installed)).map(program => program.id);
-      for (let attempt = 1; wanted && programs.length; attempt++) {
-        try {
-          const found = await listExtensionItems(identity, entryIds, programs);
-          if (wanted) setExtensionItems({ target: menuTarget, items: found });
-          return;
-        } catch (error) {
-          const code = toFaultCode(error);
-          // A program is gone: read the installed ones again for the next menu.
-          if (code === 'invalid_request') void refreshMenuPrograms().catch(() => {});
-          if (code !== 'busy' || attempt === EXTENSION_ATTEMPTS) return;
+    // The pane's helper process can be busy with another request, as right after a refresh.
+    const patiently = async <T,>(request: () => Promise<T>): Promise<T> => {
+      for (let attempt = 1; ; attempt++) {
+        try { return await request(); }
+        catch (error) {
+          if (toFaultCode(error) !== 'busy' || attempt === EXTENSION_ATTEMPTS) throw error;
           await new Promise(resolve => setTimeout(resolve, EXTENSION_RETRY_MS));
+          if (!wanted) throw error;
         }
       }
     };
-    extensionFetch.current = ask();
+    const ask = async () => {
+      const known = await knownMenuPrograms().catch(() => []);
+      const choices = readPreference('menuPrograms');
+      const on = known.filter(program => programEnabled(program, place, choices, known)).map(program => program.id);
+      const programs = on.filter(id => id.startsWith(EXTENSION_PROGRAM));
+      let verbs: readonly StaticVerb[] = [];
+      let items: readonly ProgramItems[] = [];
+      let failed = false;
+      if (wanted && verbKey !== null && target && on.includes(TYPE_COMMANDS)) {
+        const cached = cachedStaticVerbs(verbKey);
+        try {
+          verbs = cached ?? (await patiently(() => listStaticVerbs(target.identity, target.entryId))).filter(verb => verb.program === TYPE_COMMANDS);
+          // A failed answer is not kept, so the next menu asks again.
+          if (!cached) rememberStaticVerbs(verbKey, verbs);
+        } catch { failed = true; }
+      }
+      if (wanted && programs.length) {
+        try { items = await patiently(() => listExtensionItems(identity, entryIds, programs)); }
+        catch (error) {
+          const code = toFaultCode(error);
+          // A program is gone: read the installed ones again for the next menu.
+          if (code === 'invalid_request') void refreshMenuPrograms().catch(() => {});
+          // Extensions are not asked about a link, which is no failure.
+          failed ||= code !== 'invalid_path';
+        }
+      }
+      if (wanted) setMore({ target: menuTarget, found: failed && !verbs.length && !items.length ? 'failed' : { verbs, items } });
+    };
+    moreFetch.current = ask();
     return () => { wanted = false; };
-  }, [menuOpen, filesReady, menuTarget]);
+  }, [menuOpen, filesReady, menuTarget, verbKey]);
   // The items end with their menu, or once an item chosen during a refresh has run.
-  useEffect(() => { if (!menuOpen && !menuWait) setExtensionItems(null); }, [menuOpen, menuWait]);
+  useEffect(() => { if (!menuOpen && !menuWait) setMore(null); }, [menuOpen, menuWait]);
   // With the setting on, opening this menu builds the Windows menu for the
   // selection ahead, so its "Windows menu" item shows it without the wait.
   // Only a speed-up: nothing waits for it and its failure is not shown. It
@@ -538,12 +541,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     try { identity = listing.operationIdentity(tab.id, location.path); }
     catch { return; }
     let wanted = true;
-    void extensionFetch.current.then(() => wanted ? prepareShellMenu({ identity, entryIds }) : undefined).catch(() => {});
+    void moreFetch.current.then(() => wanted ? prepareShellMenu({ identity, entryIds }) : undefined).catch(() => {});
     return () => { wanted = false; };
   }, [menuOpen, filesReady, prebuildShellMenu]);
-  const installed = programsAwaited.current ? null : cachedMenuPrograms();
-  const menuPlace = location.position.selected.size ? 'items' : 'space';
-  const shownPrograms = new Set(installed?.filter(program => programEnabled(program, menuPlace, menuPrograms, installed)).map(program => program.id));
   const runRegisteredVerb = (verbId: string) => {
     if (!filesReady || composition.current || verbKey === null) return;
     const key = verbKey;
@@ -552,8 +552,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     setVerbError(null);
     void runStaticVerb(target.identity, target.entryId, verbId).catch((error: unknown) => {
       const code = toFaultCode(error);
-      // Windows no longer lists the command: ask again next time.
-      if (code === 'invalid_request') forgetStaticVerbs(key);
+      // Windows no longer lists the command: ask again.
+      if (code === 'invalid_request') { forgetStaticVerbs(key); void refreshMenuPrograms().catch(() => {}); }
       if (code !== 'cancelled' && code !== 'stale_request') setVerbError(code);
     });
   };
@@ -658,8 +658,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         menuActions={canNavigate ? buildPaneMenu({
           selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
-          staticVerbs: verbKey === null ? undefined : cachedStaticVerbs(verbKey),
-          extensionItems: extensionItems !== null && extensionItems.target === menuTarget ? extensionItems.items : NO_EXTENSION_ITEMS,
+          commands,
+          more: !moreShown ? undefined : more !== null && more.target === menuTarget ? more.found : 'waiting',
           programs: shownPrograms,
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },

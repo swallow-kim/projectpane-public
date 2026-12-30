@@ -419,8 +419,7 @@ test('a Windows command chosen during refresh runs after the swap', async ({ pag
     const runs: unknown[] = [];
     Reflect.set(window, 'verbRuns', runs);
     bridge.invoke = async (command: string, args: unknown) => {
-      if (command === 'installed_menu_programs') return [{ id: 'verb:code', name: 'Code로 열기', items: true, space: false }];
-      if (command === 'list_static_verbs') return [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }];
+      if (command === 'installed_menu_programs') return { programs: [{ id: 'verb:code', name: 'Code로 열기', items: true, space: false }], commands: [{ id: 'file|code', label: 'Code로 열기', program: 'verb:code' }] };
       if (command === 'run_static_verb') { runs.push(structuredClone(args)); return null; }
       return previous(command, args);
     };
@@ -452,7 +451,7 @@ const installExtension = (page: Page) => page.evaluate(() => {
     const asked: string[][] = [];
     Object.assign(window, { extensionRuns: runs, extensionAsked: asked });
     bridge.invoke = async (command: string, args: { entryIds: string[] }) => {
-      if (command === 'installed_menu_programs') return [{ id: 'ext:alzip', name: 'ALZip', items: true, space: true }];
+      if (command === 'installed_menu_programs') return { programs: [{ id: 'ext:alzip', name: 'ALZip', items: true, space: true }], commands: [] };
       if (command === 'list_static_verbs') return [];
       if (command === 'list_extension_items') {
         asked.push(args.entryIds);
@@ -471,6 +470,7 @@ test('an item of an extension\'s submenu chosen during refresh runs after the sw
   await installExtension(page);
   const runs = () => page.evaluate(() => Reflect.get(window, 'extensionRuns') as unknown[]);
   await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
   const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
   await formats.waitFor();
   await page.waitForTimeout(450);
@@ -492,6 +492,7 @@ test('extension items leave an open menu when their entry disappears', async ({ 
   const { pane, list } = await holdRefreshes(page);
   await installExtension(page);
   await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
   const formats = page.getByRole('menuitem', { name: '다른 형식', exact: true });
   await formats.waitFor();
   // The entry is deleted on the disk while its menu is open.
@@ -505,6 +506,73 @@ test('extension items leave an open menu when their entry disappears', async ({ 
   await expect(page.getByRole('menuitem', { name: '탐색기에서 해당 폴더 열기', exact: true })).toBeVisible();
   await expect(formats).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (Reflect.get(window, 'extensionAsked') as string[][]).at(-1))).toEqual([]);
+});
+
+test('an open menu keeps its items while a refresh looks for the row that moved', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await page.evaluate(() => {
+    localStorage.setItem('projectpane.pref.menuPrograms', JSON.stringify({ 'verb:scan': { items: true }, 'verb-type': { items: true } }));
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
+    const previous = bridge.invoke;
+    // The pane's helper answers one request at a time: the first question for the type meets another.
+    let refused = false;
+    bridge.invoke = async (command: string, args: unknown) => {
+      if (command === 'installed_menu_programs') return { programs: [{ id: 'verb:scan', name: '검사', items: true, space: false }, { id: 'verb-type', name: 'type', items: true, space: false }], commands: [{ id: 'file|scan', label: '검사', program: 'verb:scan' }] };
+      if (command === 'list_static_verbs') {
+        if (!refused) { refused = true; throw { code: 'busy' }; }
+        return [{ id: 'file|convert', label: '변환', program: 'verb-type' }];
+      }
+      if (command === 'locate_entry' && Reflect.get(window, 'holdLocate')) await new Promise(resolve => Reflect.set(window, 'answerLocate', resolve));
+      return previous(command, args);
+    };
+  });
+  // Reads the programs again, now with the ones above.
+  await page.getByRole('button', { name: '더 보기' }).click();
+  await page.getByRole('menuitem', { name: '설정' }).click();
+  await page.getByRole('dialog', { name: '설정', exact: true }).getByRole('checkbox', { name: '검사, 파일·폴더', exact: true }).waitFor();
+  await page.getByRole('dialog', { name: '설정', exact: true }).getByRole('button', { name: '닫기', exact: true }).click();
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: '파일 작업 메뉴', exact: true });
+  const items = () => menu.locator(':scope > button').allInnerTexts();
+  const before = await items();
+  expect(before).toEqual(expect.arrayContaining(['연결 프로그램…', '검사', '프로그램 더 보기']));
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
+  const more = page.getByRole('menu', { name: '프로그램 더 보기', exact: true }).getByRole('menuitem');
+  await expect(more).toHaveText(['변환']);
+  await page.evaluate(() => { Reflect.set(window, 'holdRefresh', true); Reflect.set(window, 'holdLocate', true); });
+  await pane.getByRole('button', { name: '새로 고침', exact: true }).evaluate(button => (button as HTMLButtonElement).click());
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await releaseWith(page, [['entry-new', '새-파일.txt'], ['entry-0', '한글.txt'], ['entry-1', '파일-1.txt'], ['entry-2', '파일-2.txt']]);
+  await expect(list.getByRole('option')).toHaveCount(4);
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'answerLocate'))).toBe('function');
+  expect(await items()).toEqual(before);
+  await expect(more).toHaveText(['변환']);
+  await page.evaluate(() => { Reflect.set(window, 'holdLocate', false); Reflect.get(window, 'answerLocate')(); });
+  await expect(list.getByRole('option', { selected: true })).toContainText('파일-1.txt');
+  expect(await items()).toEqual(before);
+  await expect(more).toHaveText(['변환']);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true })).toBeFocused();
+});
+
+test('a submenu that loses its items during a refresh keeps the keyboard', async ({ page }) => {
+  const { pane, list } = await holdRefreshes(page);
+  await installExtension(page);
+  await list.getByRole('option').nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '프로그램 더 보기', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: '다른 형식', exact: true })).toBeFocused();
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__');
+    const previous = bridge.invoke;
+    bridge.invoke = (command: string, args: unknown) => command === 'list_extension_items' ? Promise.resolve([]) : previous(command, args);
+    Reflect.set(window, 'holdRefresh', true);
+  });
+  await pane.getByRole('button', { name: '새로 고침', exact: true }).evaluate(button => (button as HTMLButtonElement).click());
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await release(page);
+  const more = page.getByRole('menu', { name: '프로그램 더 보기', exact: true });
+  await expect(more.getByRole('menuitem')).toHaveText(['표시할 항목이 없습니다']);
+  await expect(more).toBeFocused();
 });
 
 test('Escape still closes a menu whose focused item disappeared', async ({ page }) => {
