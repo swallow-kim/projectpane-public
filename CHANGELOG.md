@@ -2,8 +2,15 @@
 
 ## 2.3.1
 
+### New
+
+- **Rename in the list.** F2, the right-click menu and the rename button now edit the name right over its row, as File Explorer does, with the part before the extension selected. Enter or a click elsewhere applies the name and Esc cancels. A name that is taken or not allowed keeps the field open and says why, and a changed extension is still confirmed first. **더 보기 → 설정 → 이름 변경** (More → Settings → Rename) brings the dialog back.
+
 ### Changed
 
+- **Pasting into the folder the items came from makes a copy at once**, named like File Explorer's: `report - Copy.txt`, then `report - Copy (2).txt` (`보고서 - 복사본.txt` in Korean). It no longer opens a dialog, also when the files were copied in File Explorer. Dragging within the same folder still asks.
+- When a copy meets another item with the same name, the dialog offers a free name for a single item, ready to change or to accept with Enter, instead of an empty field. For several items it can copy those whose names are taken under a new name. Nothing is overwritten, as before.
+- The copies made this way and a renamed item are selected when they are done, unless you selected something else meanwhile.
 - The right-click menu keeps its length once it is open. Before, the items of installed programs joined it a moment later and pushed the others away. The programs and their registered commands are now read right after the app starts, so they are in the menu from the beginning, and the menu still opens without a wait. Only a menu opened in the first moment after the start, before that read has ended (about half a second here), still gets them late. It also keeps its items while the list refreshes behind it.
 - **프로그램 더 보기** (More programs) is a new submenu for what can only be asked for at the moment of the right-click: the items of programs that build their own menu, such as ALZip and Beyond Compare, and the commands registered for one file type. It is there only when one of them is turned on in **우클릭 메뉴에 표시할 프로그램** (Programs in the right-click menu), always at the same place, and says when it is still loading or has nothing for the selection.
 - The text of the menus is 12px in 24px rows, the size of Windows' own menus, instead of 13px in 28px rows, so it is no longer larger than the text around it and a long menu is shorter.

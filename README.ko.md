@@ -60,9 +60,9 @@
 | Alt+← / → / ↑, Backspace | 뒤로, 앞으로, 상위 폴더 / 뒤로 |
 | F5 | 새로 고침 |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | 새 탭, 탭 닫기, 닫은 탭 복원 |
-| Ctrl+C, Ctrl+X, Ctrl+V | 복사(Windows 클립보드에도), 잘라내기(앱 안에서만), 붙여넣기 |
+| Ctrl+C, Ctrl+X, Ctrl+V | 복사(Windows 클립보드에도), 잘라내기(앱 안에서만), 붙여넣기(같은 폴더에서는 복사본 만들기) |
 | Ctrl+Shift+C | 절대경로를 텍스트로 복사 |
-| F2 | 이름 변경 |
+| F2 | 목록에서 이름 변경(Enter 적용, Esc 취소) |
 | Delete, Shift+Delete | 휴지통으로 보내기, 영구 삭제(둘 다 먼저 확인) |
 | Alt+Enter | Windows 속성 |
 | Shift+F10, 메뉴 키 | 선택 항목의 앱 메뉴 |

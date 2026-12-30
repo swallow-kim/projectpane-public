@@ -60,9 +60,9 @@ Development and validation happen mainly on Windows 10 x64. Windows 11, a physic
 | Alt+← / → / ↑, Backspace | Back, forward, up one level; back |
 | F5 | Refresh |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close tab, reopen closed tab |
-| Ctrl+C, Ctrl+X, Ctrl+V | Copy (also to the Windows clipboard), cut (inside the app only), paste |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy (also to the Windows clipboard), cut (inside the app only), paste; into the same folder, makes a copy |
 | Ctrl+Shift+C | Copy the absolute path as text |
-| F2 | Rename |
+| F2 | Rename in the list (Enter applies, Esc cancels) |
 | Delete, Shift+Delete | Send to the Recycle Bin, delete permanently (both ask first) |
 | Alt+Enter | Windows Properties |
 | Shift+F10, Menu key | App menu for the selection |
