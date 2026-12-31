@@ -21,7 +21,7 @@ use FaultCode::*;
 use projectpane_core::{
     domain::{Fault, FaultCode, operations::ItemStatus},
     services::{
-        copy_jobs::{Counts, CopyStatus, JobKind, OutcomeFilter, Snapshot},
+        copy_jobs::{CopyStatus, Counts, JobKind, OutcomeFilter, Snapshot},
         remote::{
             jobs::{RemoteJob, RemoteOutcome, RemoteOutcomes},
             transfer::{
