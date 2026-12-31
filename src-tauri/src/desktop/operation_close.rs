@@ -224,7 +224,7 @@ pub fn request_close(app: &AppHandle) {
         let service = match state.service().await {
             Ok(service) => service,
             Err(_) => {
-                if super::updates::pending(&app) {
+                if stays_open(&jobs(&app), super::updates::pending(&app)) {
                     super::updates::fail_pending(&app, "operations_unconfirmed");
                     state.closing.store(false, Ordering::Release);
                     return;
@@ -324,6 +324,16 @@ pub async fn operation_close_choice(
     Ok(())
 }
 
+/// What happens when nobody knows how earlier operations have ended. An update
+/// is not installed then, so new jobs may begin again.
+fn stays_open(jobs: &Jobs, is_update: bool) -> bool {
+    if is_update {
+        // Those that do not answer cannot be helped.
+        let _ = jobs.keep_open();
+    }
+    is_update
+}
+
 // Jobs remain controllable even if the independent legacy journal is corrupt.
 fn copy_close_fallback(jobs: &Jobs, choice: CloseChoice) -> Result<bool, Fault> {
     match choice {
@@ -412,6 +422,16 @@ mod copy_close_tests {
         servers.are_active.store(false, Ordering::Relaxed);
         assert!(!jobs.active());
         assert!(!copy_close_fallback(&jobs, CloseChoice::ExitWithoutResults).unwrap());
+    }
+
+    #[test]
+    fn jobs_can_begin_again_when_an_update_is_not_installed() {
+        let others = Others::default();
+        let jobs = Jobs(vec![&others]);
+        assert!(!stays_open(&jobs, false));
+        assert!(others.asked.lock().unwrap().is_empty());
+        assert!(stays_open(&jobs, true));
+        assert_eq!(*others.asked.lock().unwrap(), ["keep open"]);
     }
 
     #[test]

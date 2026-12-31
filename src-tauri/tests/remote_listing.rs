@@ -705,6 +705,24 @@ async fn a_folder_that_cannot_be_read_says_why() {
     assert_eq!(nowhere.unwrap_err().code, FaultCode::NotFound);
 }
 
+/// Such a server only leaves out what nobody may know. An empty folder has at
+/// least itself in it.
+#[tokio::test]
+async fn a_folder_that_cannot_be_entered_is_not_shown_as_empty() {
+    let server = server(Login::Open);
+    server.write("/closed/a.txt", "x");
+    server.change("/closed", |folder| folder.mode = 0o040_600);
+    server.make_folder("/empty");
+    let app = App::new(&server);
+
+    let closed = app.start(&identity(0, 1), "sftp://web/closed").await;
+    assert_eq!(closed.unwrap_err().code, FaultCode::AccessDenied);
+    let rows = app
+        .list(2, "sftp://web/empty", ListingView::default())
+        .await;
+    assert_eq!(rows.len(), 0);
+}
+
 #[tokio::test]
 async fn a_server_that_fails_after_the_last_name_has_said_it_all() {
     let server = server(Login::Open);

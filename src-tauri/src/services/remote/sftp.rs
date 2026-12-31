@@ -17,12 +17,21 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::{runtime, task::JoinSet};
+use tokio::{
+    runtime,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+};
 
 /// Extensions of OpenSSH, by which a server copies files itself, and puts one
 /// file in the place of another.
 pub(super) const COPY_DATA: &str = "copy-data";
 pub(super) const POSIX_RENAME: &str = "posix-rename@openssh.com";
+
+/// As many files and folders fit into a job at once.
+pub(super) const MOST: usize = 500_000;
+/// After as many answers without a new name a folder has no end.
+pub(super) const IN_VAIN: usize = 16;
 
 pub(super) fn fault(error: Error) -> Fault {
     Fault::new(match error {
@@ -98,6 +107,7 @@ fn is_end(error: &Error) -> bool {
 /// A folder or a file that is open on the server until this is dropped.
 pub(super) struct Opened {
     pub(super) session: Arc<Session>,
+    path: SftpString,
     handle: SftpHandle,
     is_closed: AtomicBool,
 }
@@ -108,7 +118,9 @@ impl Opened {
         path: impl Into<SftpString>,
     ) -> Result<Self, Fault> {
         let (asked, path) = (session.clone(), path.into());
-        Self::when(session, async move { asked.sftp.opendir(path).await }).await
+        let folder = path.clone();
+        let open = async move { asked.sftp.opendir(folder).await };
+        Self::when(session, path, open).await
     }
 
     pub(super) async fn file(
@@ -118,14 +130,16 @@ impl Opened {
         attributes: FileAttributes,
     ) -> Result<Self, Fault> {
         let (asked, path) = (session.clone(), path.into());
-        let open = async move { asked.sftp.open(path, flags, attributes).await };
-        Self::when(session, open).await
+        let file = path.clone();
+        let open = async move { asked.sftp.open(file, flags, attributes).await };
+        Self::when(session, path, open).await
     }
 
     /// This can be given up at any time. The server may still open it then, and
     /// it is closed at once.
     async fn when(
         session: Arc<Session>,
+        path: SftpString,
         open: impl Future<Output = Result<Handle, Error>> + Send + 'static,
     ) -> Result<Self, Fault> {
         let opening = tokio::spawn(async move {
@@ -133,6 +147,7 @@ impl Opened {
             let is_closed = AtomicBool::new(false);
             Ok(Self {
                 session,
+                path,
                 handle,
                 is_closed,
             })
@@ -147,6 +162,17 @@ impl Opened {
             Ok(names) => Ok(names.files),
             Err(error) if is_end(&error) => Ok(Vec::new()),
             Err(error) => Err(fault(error)),
+        }
+    }
+
+    /// Fails when nobody may know what is in a folder. OpenSSH leaves out all
+    /// that it may not ask about, so it seems to be empty.
+    async fn may_enter(&self) -> Result<(), Fault> {
+        let itself = self.session.sftp.lstat(self.path.join(".")).await;
+        match itself.map_err(fault) {
+            Err(fault) if fault.code == FaultCode::AccessDenied => Err(fault),
+            Err(fault) if is_about_all(&fault) => Err(fault),
+            _ => Ok(()),
         }
     }
 
@@ -227,11 +253,44 @@ impl Drop for Opened {
     }
 }
 
+/// How much the names are that a job keeps at once. Whoever has some of it can
+/// take as many more. A server can tell them without an end.
+pub(super) fn room() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(MOST))
+}
+
+/// All names in a folder, and the part of the `room` that they have until that
+/// is dropped.
+pub(super) async fn all_names(
+    folder: Opened,
+    at_once: usize,
+    room: &Arc<Semaphore>,
+) -> Result<(Vec<RemoteRow>, OwnedSemaphorePermit), Fault> {
+    let take = |count| {
+        let taken = room.clone().try_acquire_many_owned(count);
+        taken.map_err(|_| Fault::new(FaultCode::ResourceLimit))
+    };
+    let mut names = Names::of(folder, at_once);
+    let (mut rows, mut taken) = (Vec::new(), take(0)?);
+    let mut in_vain = 0;
+    while let Some(new) = names.next().await? {
+        in_vain = if new.is_empty() { in_vain + 1 } else { 0 };
+        if in_vain > IN_VAIN {
+            return Err(Fault::new(FaultCode::ProtocolError));
+        }
+        let size = new.iter().map(|row| 1 + row.name.len() as u32 / 256);
+        taken.merge(take(size.sum())?);
+        rows.extend(new);
+    }
+    Ok((rows, taken))
+}
+
 /// Reads the names in a folder. The server is asked for more of them several
 /// times at once.
 pub(super) struct Names {
     folder: Arc<Opened>,
     asked: JoinSet<Result<Vec<File>, Fault>>,
+    /// Nothing was told yet, not even the folder itself.
     is_first: bool,
     end: Option<Result<(), Fault>>,
 }
@@ -273,7 +332,7 @@ impl Names {
             }
             // The first names are followed by the answer whether there are more,
             // so it is not asked for these again: a small folder is read by then.
-            if self.end.is_none() && !mem::take(&mut self.is_first) {
+            if !mem::take(&mut self.is_first) && self.end.is_none() {
                 self.ask();
             }
             // The folder itself and the one above are in the list too.
@@ -283,6 +342,63 @@ impl Names {
             return Ok(Some(files.map(row).collect()));
         }
         self.end.take().unwrap_or(Ok(()))?;
+        if self.is_first {
+            self.folder.may_enter().await?;
+        }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::in_memory::{Slow, hub},
+        *,
+    };
+    use crate::domain::remote::ServerName;
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    async fn open(server: Slow) -> Opened {
+        let name = ServerName::parse("web").unwrap();
+        let (hub, _root) = hub(&name, server).await;
+        let session = hub.browse(&name).await.unwrap();
+        Opened::folder(session, "/").await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_names_of_all_folders_share_one_room() {
+        let folder = || {
+            open(Slow {
+                entries: 3,
+                names: (2, Duration::ZERO),
+                ..Slow::default()
+            })
+        };
+        let room = Arc::new(Semaphore::new(5));
+
+        let (names, taken) = all_names(folder().await, 2, &room).await.unwrap();
+        assert_eq!(names.len(), 3);
+        let second = all_names(folder().await, 2, &room).await;
+        assert_eq!(second.err(), Some(Fault::new(FaultCode::ResourceLimit)));
+
+        drop(taken);
+        assert!(all_names(folder().await, 2, &room).await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_without_an_end_is_given_up() {
+        let endless = Slow {
+            repeats: true,
+            names: (1, Duration::from_secs(1)),
+            ..Slow::default()
+        };
+        let folder = open(endless).await;
+        let start = Instant::now();
+
+        let names = all_names(folder, 2, &room()).await;
+
+        assert_eq!(names.err(), Some(Fault::new(FaultCode::ProtocolError)));
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 }

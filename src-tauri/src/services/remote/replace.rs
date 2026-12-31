@@ -243,28 +243,48 @@ impl Original {
     /// Writes into the file that is there. The content can be from this very
     /// file: it can have another name, be on another server of the list as well,
     /// or be on a network drive of this PC. Nobody can be sure of that, so it is
-    /// only emptied when it does not have the size of the content.
+    /// not emptied when it has the size of the content.
     async fn write_over(
         self,
         flow: &Arc<Flow>,
         content: Content,
         server: &Arc<Session>,
     ) -> Result<RemoteStamp, WriteError> {
+        let (about, now) = join!(biased; content.about(), server.sftp.stat(&self.path));
+        let (about, now) = (about?, now.map_err(fault).map_err(gone)?.attrs);
+        self.is_still(RemoteStamp::from(&self.about), &now)?;
         let open = async |flags| {
             let nothing = FileAttributes::empty();
             Opened::file(server.clone(), &self.path, flags, nothing).await
         };
-        let mut file = open(OpenFlags::WRITE).await.map_err(gone)?;
-        let (about, now) = join!(biased; content.about(), server.sftp.stat(&self.path));
-        let (about, now) = (about?, now.map_err(fault).map_err(gone)?.attrs);
-        self.is_still(RemoteStamp::from(&self.about), &now)?;
-        let is_full = now.size == Some(about.size.unwrap_or(content.size));
-        let write = async {
-            if !is_full {
-                let empty = open(OpenFlags::WRITE | OpenFlags::TRUNCATE);
-                let (_, emptied) = join!(biased; file.close(), empty);
-                file = emptied?;
+        let mut full = None;
+        if now.size == Some(about.size.unwrap_or(content.size)) {
+            let write_into = async {
+                let file = open(OpenFlags::WRITE).await?;
+                file.write(0, Vec::new()).await?;
+                Ok(file)
+            };
+            match write_into.await {
+                Ok(file) => full = Some(file),
+                // Some servers only write a file anew. With another time it is
+                // not the one that the content is from.
+                Err(fault) if !is_about_all(&fault) && now.mtime != about.mtime => {}
+                Err(fault) => return Err(gone(fault).into()),
             }
+        }
+        let is_full = full.is_some();
+        let file = match full {
+            Some(file) => file,
+            None => {
+                let empty = open(OpenFlags::WRITE | OpenFlags::TRUNCATE).await;
+                empty.map_err(|fault| WriteError {
+                    // Without an answer it can be empty by now.
+                    partial: is_about_all(&fault),
+                    fault: gone(fault),
+                })?
+            }
+        };
+        let write = async {
             let file = Arc::new(file);
             let to = End::Server(file.clone());
             let (written, about) = flow.copy_all(&content, to, is_full).await?;

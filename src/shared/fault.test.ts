@@ -19,7 +19,7 @@ afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
 
 describe('server fault messages', () => {
   const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'part_left', 'partly_written',
-    'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'newer_data'] as const;
+    'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data'] as const;
 
   it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
     expect(nativeFaultSchema.parse({ code })).toEqual({ code });
@@ -96,7 +96,7 @@ describe('messages for files on servers', () => {
   });
 
   it('speak of the name when one was typed', () => {
-    expect(serverNameFaultMessage('name_not_allowed')).toBe('쓸 수 없는 이름입니다. ‘/’와 줄바꿈 같은 제어 문자는 쓸 수 없습니다. Windows 서버에서는 ‘:’ 같은 글자나 CON 같은 이름도 쓸 수 없습니다.');
+    expect(serverNameFaultMessage('name_not_allowed')).toBe('쓸 수 없는 이름입니다. ‘/’와 줄바꿈 같은 제어 문자, 너무 긴 이름은 쓸 수 없습니다. Windows 서버에서는 ‘:’ 같은 글자, CON 같은 이름, 끝의 점이나 공백도 쓸 수 없습니다.');
     expect(serverNameFaultMessage('destination_exists')).toBe('같은 이름의 항목이 이미 있습니다. 다른 이름을 쓰세요.');
     for (const code of ['access_denied', 'remote_disconnected', 'not_found'] as const) expect(serverNameFaultMessage(code)).toBe(serverFileFaultMessage(code));
     setLanguage('en');
@@ -105,6 +105,13 @@ describe('messages for files on servers', () => {
 
   it('do not say which of the two places refused, as the core does not tell', () => {
     for (const code of ['io_error', 'access_denied', 'not_found'] as const) expect(serverFileFaultMessage(code), code).not.toMatch(/이 PC|서버가/);
+    expect(serverFileFaultMessage('name_not_allowed')).not.toContain('받는 쪽');
+  });
+
+  it('name all that can be wrong with the name of an item', () => {
+    for (const part of ['너무 길', '‘:’', 'CON', '끝의 점이나 공백']) expect(serverFileFaultMessage('name_not_allowed')).toContain(part);
+    setLanguage('en');
+    for (const part of ['too long', '‘:’', 'CON', 'end with a dot or a space']) expect(serverFileFaultMessage('name_not_allowed')).toContain(part);
   });
 });
 

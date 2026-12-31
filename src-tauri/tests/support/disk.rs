@@ -190,7 +190,15 @@ impl Disk {
                 return Err(StatusCode::NoSuchFile);
             }
             self.check(&folder, 1)?;
-            let next = self.spelled([&path[..], b"/", &part].concat());
+            if part == b"." {
+                continue;
+            }
+            let part = if self.has_windows {
+                trimmed(&part)
+            } else {
+                &part
+            };
+            let next = self.spelled([&path[..], b"/", part].concat());
             let node = self.nodes.get(&next).map(Node::lock);
             let leads_on = |node: &Inode| node.is(LINK) || node.is_junction();
             match node {
@@ -229,6 +237,7 @@ impl Disk {
                 let mut real = Vec::new();
                 for part in parts(&path).into_iter().rev() {
                     match &part[..] {
+                        b"." => {}
                         b".." => real.truncate(parent(&real).len()),
                         part => real.extend([b"/", part].concat()),
                     }
@@ -485,8 +494,15 @@ impl Disk {
 /// The last one first.
 fn parts(path: &[u8]) -> Vec<Vec<u8>> {
     let parts = path.split(|byte| *byte == b'/').rev();
-    let parts = parts.filter(|part| !part.is_empty() && *part != b".");
+    let parts = parts.filter(|part| !part.is_empty());
     parts.map(<[u8]>::to_vec).collect()
+}
+
+/// The name that Windows takes this one for. It can have another one all the
+/// same, made by a program that goes around that.
+fn trimmed(name: &[u8]) -> &[u8] {
+    let end = name.iter().rposition(|byte| !b". ".contains(byte));
+    end.map_or(name, |end| &name[..=end])
 }
 
 fn folded(name: &[u8]) -> String {

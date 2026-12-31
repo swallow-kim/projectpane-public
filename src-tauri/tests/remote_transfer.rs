@@ -13,6 +13,7 @@ mod ssh_server;
 
 use std::{
     fs,
+    path::Path,
     process::Command,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -33,7 +34,7 @@ use projectpane_core::{
     },
 };
 use remote_app::{App, LARGE, count, large, name, set_time, time};
-use ssh_client::{both_that_rename, run, server, until};
+use ssh_client::{both_that_rename, run, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
 
 const FILE: u32 = 0o100_644;
@@ -236,7 +237,7 @@ async fn a_server_that_cannot_swap_files_gets_them_in_place() {
         no_posix_rename: true,
         ..Default::default()
     });
-    server.write("/srv/a.txt", "old");
+    server.write("/srv/a.txt", "old one");
     let app = App::new([("web", &server)]);
     let files = [app.file("a.txt", "new"), app.file("b.txt", "new")];
 
@@ -257,16 +258,29 @@ async fn a_server_that_stores_files_when_they_are_closed_gets_them() {
         ..Default::default()
     });
     server.write("/srv/a.txt", "old");
+    server.write("/srv/c.txt", "1.0");
+    server.write("/srv/d.txt", "1.0");
     let app = App::new([("web", &server)]);
-    let files = [app.file("a.txt", large()), app.file("b.txt", large())];
+    let files = [
+        app.file("a.txt", large()),
+        app.file("b.txt", large()),
+        app.file("c.txt", "1.1"),
+        app.file("d.txt", "1.0"),
+    ];
+    server.change("/srv/c.txt", |file| file.time = 1_500_000_000);
+    // This one can be the same file, whatever its name is there.
+    set_time(&files[3], 1_600_000_000);
+    server.change("/srv/d.txt", |file| file.time = 1_600_000_000);
 
     let done = app.upload(files, "/srv", Overwrite).await;
 
-    assert_eq!(done.job.status, CopyStatus::Succeeded);
-    assert_eq!(server.names("/srv"), ["a.txt", "b.txt"]);
+    assert_eq!(done.problems(), [("d.txt", IoError)]);
+    assert_eq!(server.names("/srv"), ["a.txt", "b.txt", "c.txt", "d.txt"]);
     for path in ["/srv/a.txt", "/srv/b.txt"] {
         assert!(server.read(path) == large(), "{path}");
     }
+    assert_eq!(server.read("/srv/c.txt"), b"1.1");
+    assert_eq!(server.read("/srv/d.txt"), b"1.0");
 }
 
 #[tokio::test]
@@ -583,6 +597,12 @@ async fn a_folder_never_replaces_a_file_of_the_same_name() {
     assert_eq!(server.names("/srv"), ["both", "c", "other"]);
 }
 
+/// Makes a junction on this PC.
+fn junction(path: &Path, target: &Path) {
+    let mut make = Command::new("cmd");
+    run(make.args(["/c", "mklink", "/J"]).arg(path).arg(target));
+}
+
 #[tokio::test]
 async fn links_on_this_pc_are_not_followed() {
     let server = server(Login::Open);
@@ -590,11 +610,7 @@ async fn links_on_this_pc_are_not_followed() {
     let app = App::new([("web", &server)]);
     app.file("site/index.html", "x");
     app.file("elsewhere/secret.txt", "x");
-    let link = app.pc("site/link");
-    run(Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(&link)
-        .arg(app.pc("elsewhere")));
+    junction(&app.pc("site/link"), &app.pc("elsewhere"));
 
     let done = app.upload([app.pc("site")], "/srv", Overwrite).await;
 
@@ -763,6 +779,42 @@ async fn download_never_overwrites() {
     assert_eq!(done.job.status, CopyStatus::Succeeded);
     assert_eq!(app.read("down/there.txt"), b"mine");
     assert_eq!(app.read("down/there - 복사본.txt"), b"theirs");
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_entered_is_not_copied_as_an_empty_one() {
+    let server = server(Login::Open);
+    server.write("/srv/site/a.txt", "x");
+    server.write("/srv/site/closed/b.txt", "x");
+    server.change("/srv/site/closed", |folder| folder.mode = 0o040_600);
+    let app = App::new([("web", &server)]);
+
+    let done = app.download(["/srv/site"], "down", Skip).await;
+
+    assert_eq!(done.problems(), [("closed", AccessDenied)]);
+    assert_eq!(app.names("down/site"), ["a.txt"]);
+}
+
+#[tokio::test]
+async fn a_download_does_not_go_where_a_junction_leads() {
+    let server = server(Login::Open);
+    server.write("/srv/site/index.html", "theirs");
+    let app = App::new([("web", &server)]);
+    app.file("elsewhere/index.html", "mine");
+    fs::create_dir(app.pc("down")).unwrap();
+    junction(&app.pc("down/site"), &app.pc("elsewhere"));
+
+    let plan = app.plan(app.down(["/srv/site"], "down")).await.unwrap();
+    assert_eq!(plan.conflict_count, 1);
+    let done = app.start(&plan, Skip).await;
+
+    assert_eq!(done.problems(), [("site", DestinationExists)]);
+    assert_eq!(app.names("elsewhere"), ["index.html"]);
+    let done = app.download(["/srv/site"], "down", NewName).await;
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(app.names("elsewhere"), ["index.html"]);
+    assert_eq!(app.read("elsewhere/index.html"), b"mine");
+    assert_eq!(app.read("down/site - 복사본/index.html"), b"theirs");
 }
 
 #[tokio::test]
@@ -988,8 +1040,14 @@ async fn a_copy_between_servers_leaves_no_file_on_the_pc() {
     let request = app.over(["web/srv/site"], "db/data");
     let plan = app.plan(request).await.unwrap();
     let before = app.all_files();
+    // Nor is there one in the middle of it.
+    db.when("write /data/site/.projectpane-", 3, |db| db.stall());
 
-    let done = app.start(&plan, Overwrite).await;
+    app.begin(&plan, Overwrite).unwrap();
+    until(|| count(&db, "write /data/site/.projectpane-") >= 3).await;
+    assert_eq!(app.all_files(), before);
+    db.go_on();
+    let done = app.end(&plan.id).await;
 
     assert_eq!(done.job.status, CopyStatus::Succeeded);
     assert!(db.read("/data/site/large.bin") == large());
@@ -1374,6 +1432,129 @@ async fn two_jobs_run_side_by_side_and_keep_the_server_connected() {
     assert!(!app.jobs.is_active());
     assert_eq!(app.jobs.list().len(), 2);
     assert!(app.read("down/there") == large());
+}
+
+/// Both have a file open there, and no answer comes any more.
+async fn two_silent_uploads(server: &TestServer, app: &App) -> [String; 2] {
+    server.make_folder("/srv");
+    let plan = async |name| {
+        let request = app.up([app.file(name, "content")], "/srv");
+        app.plan(request).await.unwrap()
+    };
+    let plans = [plan("one").await, plan("two").await];
+    server.when("open /srv/", 2, |server| server.stall());
+    for plan in &plans {
+        app.begin(plan, Overwrite).unwrap();
+    }
+    until(|| count(server, "open /srv/") == 2).await;
+    plans.map(|plan| plan.id)
+}
+
+#[tokio::test]
+async fn cancelling_a_job_leaves_the_others_alone() {
+    let server = server(Login::Open);
+    let app = App::new([("web", &server)]);
+    let [one, two] = two_silent_uploads(&server, &app).await;
+
+    app.jobs.cancel(&one).unwrap();
+    time_goes_by(Duration::from_secs(30)).await;
+    assert!(app.job(&two).status.active());
+    server.go_on();
+
+    assert_eq!(app.end(&one).await.job.status, CopyStatus::Cancelled);
+    assert_eq!(app.end(&two).await.job.status, CopyStatus::Succeeded);
+    assert_eq!(server.names("/srv"), ["two"]);
+}
+
+#[tokio::test]
+async fn cancelled_jobs_do_not_wait_for_a_silent_server() {
+    let server = server(Login::Open);
+    let app = App::new([("web", &server)]);
+    let jobs = two_silent_uploads(&server, &app).await;
+
+    for job in &jobs {
+        app.jobs.cancel(job).unwrap();
+    }
+    time_goes_by(Duration::from_secs(14)).await;
+
+    for job in &jobs {
+        assert_eq!(app.end(job).await.job.status, CopyStatus::Cancelled);
+    }
+    // They are removed over a new connection.
+    assert_eq!(server.names("/srv"), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_job_without_an_answer_does_not_end_the_others() {
+    let (server, other) = (server(Login::Open), server(Login::Open));
+    server.make_folder("/srv");
+    other.write("/data/two", "content");
+    let app = App::new([("web", &server), ("db", &other)]);
+    let one = app.up([app.file("one", "content")], "/srv");
+    let one = app.plan(one).await.unwrap();
+    let two = app.over(["db/data/two"], "web/srv");
+    let two = app.plan(two).await.unwrap();
+    // This one waits for the other server first.
+    other.when("read /data/two", 1, |other| other.stall());
+    app.begin(&two, Overwrite).unwrap();
+    until(|| count(&other, "read /data/two") > 0).await;
+    let opened = count(&server, "open /srv/");
+    server.when("open /srv/", 1, |server| server.stall());
+    app.begin(&one, Overwrite).unwrap();
+    until(|| count(&server, "open /srv/") > opened).await;
+    time_goes_by(Duration::from_secs(40)).await;
+    let before = server.requests().len();
+    other.go_on();
+    until(|| server.requests().len() > before).await;
+
+    // The first one has waited for a minute, and gives up to clean up as well.
+    time_goes_by(Duration::from_secs(45)).await;
+    let failure = app.end(&one.id).await.job.failure.unwrap();
+    assert_eq!(failure.code, Timeout);
+    server.go_on();
+
+    assert_eq!(app.end(&two.id).await.job.status, CopyStatus::Succeeded);
+    assert_eq!(server.read("/srv/two"), b"content");
+}
+
+/// It closes once the jobs have ended.
+#[tokio::test]
+async fn closing_the_app_leaves_nothing_half_written() {
+    let server = server(Login::Open);
+    server.write("/srv/a.bin", "old");
+    let app = App::new([("web", &server)]);
+    let plan = app.up([app.file("a.bin", large())], "/srv");
+    let plan = app.plan(plan).await.unwrap();
+    let next = app.up([app.file("b.bin", "new")], "/srv");
+    let next = app.plan(next).await.unwrap();
+    let jobs = app.jobs.clone();
+    server.when("write /srv/", 2, move |_| jobs.close(true));
+
+    app.begin(&plan, Overwrite).unwrap();
+    let done = app.end(&plan.id).await;
+
+    assert_eq!(done.job.status, CopyStatus::Cancelled);
+    assert!(!app.jobs.is_active());
+    assert_eq!(server.names("/srv"), ["a.bin"]);
+    assert_eq!(server.read("/srv/a.bin"), b"old");
+    assert_eq!(app.begin(&next, Overwrite).unwrap_err().code, Busy);
+}
+
+#[tokio::test]
+async fn a_search_for_free_names_can_be_cancelled() {
+    let server = server(Login::Open);
+    server.write("/srv/a.txt", "there");
+    let app = App::new([("web", &server)]);
+    let plan = app.up([app.file("a.txt", "new")], "/srv");
+    let plan = app.plan(plan).await.unwrap();
+    server.when("opendir /srv", 1, |server| server.stall());
+    app.begin(&plan, NewName).unwrap();
+    until(|| count(&server, "opendir /srv") == 1).await;
+
+    app.jobs.cancel(&plan.id).unwrap();
+
+    assert_eq!(app.end(&plan.id).await.job.status, CopyStatus::Cancelled);
+    assert_eq!(server.names("/srv"), ["a.txt"]);
 }
 
 #[tokio::test]

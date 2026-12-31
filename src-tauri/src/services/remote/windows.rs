@@ -1,11 +1,13 @@
 //! What is different on servers with Windows. They tell a junction as a folder
 //! like any other, although all that is in it belongs to another one.
 use super::{logins::Session, sftp::fault};
-use crate::domain::Fault;
+use crate::domain::{Fault, FaultCode};
 use russh_sftp::{
     client::{RawSftpSession, error::Error},
     protocol::{SftpString, StatusCode},
 };
+use std::sync::Arc;
+use tokio::{join, task::JoinSet};
 
 /// Whether a server has Windows. There a backslash stands between two folders,
 /// so none is left in the answer. The drives do not say it, as some servers
@@ -41,6 +43,53 @@ impl Junctions {
 
     pub(super) async fn is_one(self, session: &Session, path: &SftpString) -> Result<bool, Fault> {
         Ok(where_to(session, path).await? != self.folder)
+    }
+
+    /// Whether at least one of these folders is one.
+    pub(super) async fn are_there(
+        self,
+        session: &Arc<Session>,
+        folders: Vec<SftpString>,
+    ) -> Result<bool, Fault> {
+        let mut asked = JoinSet::new();
+        for folder in folders {
+            let session = session.clone();
+            asked.spawn(async move { self.is_one(&session, &folder).await });
+        }
+        let mut are_there = false;
+        while let Some(answer) = asked.join_next().await {
+            are_there |= answer.map_err(|_| Fault::new(FaultCode::IoError))??;
+        }
+        Ok(are_there)
+    }
+}
+
+/// The folder that a login begins in, when a junction is on the way to it. It
+/// has another path too then, and the server does not say which.
+pub(super) struct HiddenHome(SftpString);
+
+impl HiddenHome {
+    pub(super) async fn of(
+        session: &Arc<Session>,
+        junctions: Junctions,
+        home: SftpString,
+    ) -> Result<Option<Self>, Fault> {
+        let ends = (1..=home.len()).filter(|end| matches!(home.get(*end), None | Some(b'/')));
+        let way = ends.map(|end| home[..end].to_vec().into()).collect();
+        let is_hidden = junctions.are_there(session, way).await?;
+        Ok(is_hidden.then_some(Self(home)))
+    }
+
+    /// Whether a folder seems to be this one.
+    pub(super) async fn is_at(&self, session: &Session, path: &SftpString) -> Result<bool, Fault> {
+        let (home, other) = join!(biased; session.sftp.stat(&self.0), session.sftp.stat(path));
+        let home = match home.map_err(fault) {
+            // Nobody has to be able to log in there.
+            Err(fault) if fault.code == FaultCode::NotFound => return Ok(false),
+            home => home?.attrs,
+        };
+        let other = other.map_err(fault)?.attrs;
+        Ok((home.mtime, home.permissions) == (other.mtime, other.permissions))
     }
 }
 

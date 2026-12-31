@@ -77,6 +77,8 @@ pub enum FaultCode {
     IntoItself,
     /// The top of a server, or the folder that a login begins in.
     ProtectedFolder,
+    /// Something in the folder could not be removed.
+    FolderKept,
     /// A newer version of the app wrote the file.
     NewerData,
 }
@@ -136,6 +138,7 @@ impl FaultCode {
             Self::SameFile => "same_file",
             Self::IntoItself => "into_itself",
             Self::ProtectedFolder => "protected_folder",
+            Self::FolderKept => "folder_kept",
             Self::NewerData => "newer_data",
         }
     }
@@ -211,6 +214,8 @@ mod tests {
             (FaultCode::SpecialFile, "special_file"),
             (FaultCode::SameFile, "same_file"),
             (FaultCode::IntoItself, "into_itself"),
+            (FaultCode::ProtectedFolder, "protected_folder"),
+            (FaultCode::FolderKept, "folder_kept"),
         ] {
             assert_eq!(code.as_str(), name);
             assert_eq!(serde_json::to_value(code).unwrap(), name);

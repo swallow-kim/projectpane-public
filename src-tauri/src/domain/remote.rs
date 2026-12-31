@@ -80,13 +80,19 @@ impl RemotePath {
         Some(ServerName::parse(server).and_then(|server| Self::new(server, path)))
     }
 
-    /// `..` goes up in the text, without asking the server about links.
+    /// `..` goes up in the text, without asking the server about links. After a
+    /// drive a backslash stands between two folders too, as Windows writes it.
     pub fn new(server: ServerName, path: &str) -> Result<Self, Fault> {
         if !path.starts_with('/') || path.len() > MAX_PATH_BYTES || path.contains('\0') {
             return Err(invalid_path());
         }
+        let is_between: &[char] = match path.as_bytes() {
+            [b'/', letter, b':', b'\\', ..] if letter.is_ascii_alphabetic() => &['/', '\\'],
+            _ if drive(path.as_bytes()).is_some() => &['/', '\\'],
+            _ => &['/'],
+        };
         let mut parts = Vec::new();
-        for part in path.split('/') {
+        for part in path.split(is_between) {
             match part {
                 "" | "." => {}
                 ".." => {

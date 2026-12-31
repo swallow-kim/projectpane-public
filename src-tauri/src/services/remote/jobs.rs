@@ -442,4 +442,39 @@ mod tests {
         drop(work);
         assert_eq!(status(&jobs, "first"), CopyStatus::Cancelled);
     }
+
+    #[test]
+    fn only_the_last_jobs_are_kept_after_their_end() {
+        let jobs = RemoteJobs::default();
+        let work = begin(&jobs, "goes-on").unwrap();
+        for n in 0..=ENDED {
+            begin(&jobs, &format!("job-{n}")).unwrap().end(None);
+        }
+        assert!(!jobs.has("job-0"));
+        assert!(jobs.has("job-1") && jobs.has("goes-on"));
+        assert_eq!(jobs.list().len(), ENDED + 1);
+        work.end(None);
+        assert!(!jobs.has("goes-on"));
+    }
+
+    #[test]
+    fn results_do_not_take_more_and_more_memory() {
+        let jobs = RemoteJobs::default();
+        let fill = |id, count| {
+            let work = begin(&jobs, id).unwrap();
+            for _ in 0..count {
+                work.record(About::Item(0), ItemStatus::Changed, None);
+            }
+            work.end(None);
+        };
+        fill("first", 10);
+        fill("second", OUTCOMES - 10);
+        assert!(jobs.has("first"));
+        fill("third", 1);
+        assert!(!jobs.has("first") && jobs.has("second"));
+        // The last one is there however large it is.
+        fill("fourth", OUTCOMES + 1);
+        assert_eq!(jobs.list().len(), 1);
+        assert!(jobs.has("fourth"));
+    }
 }

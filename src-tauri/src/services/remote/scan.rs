@@ -3,7 +3,7 @@
 use super::{
     logins::Session,
     replace::RemoteStamp,
-    sftp::{Names, Opened, fault, is_about_all, stat},
+    sftp::{MOST, Opened, all_names, fault, is_about_all, room, stat},
     windows::Junctions,
 };
 use crate::{
@@ -26,13 +26,11 @@ use std::{
 };
 use tokio::{
     join,
-    sync::watch,
+    sync::{Semaphore, watch},
     task::{JoinSet, spawn_blocking},
     try_join,
 };
 
-/// The most that is copied at once. More of it would fill the memory.
-pub(super) const MOST: usize = 500_000;
 /// How many folders of a server are read at once, and how many times at once
 /// each of them is asked for names.
 const FOLDERS: usize = 16;
@@ -245,6 +243,9 @@ impl Found {
 /// The names that a folder can hold, one after the other.
 struct Rules {
     has_windows: bool,
+    /// The names come from a server with Windows. Some of them stand for other
+    /// files there.
+    from_windows: bool,
     /// Only for Windows.
     taken: HashSet<Vec<u8>>,
 }
@@ -253,6 +254,7 @@ impl Rules {
     fn new(has_windows: bool) -> Self {
         Self {
             has_windows,
+            from_windows: false,
             taken: HashSet::new(),
         }
     }
@@ -262,7 +264,7 @@ impl Rules {
     }
 
     fn refusal(&mut self, name: &[u8]) -> Option<FaultCode> {
-        let refusal = name_refusal(name, self.has_windows);
+        let refusal = name_refusal(name, self.has_windows || self.from_windows);
         if refusal.is_some() || !self.has_windows {
             return refusal;
         }
@@ -482,13 +484,18 @@ async fn walk_server(
     follow: bool,
 ) -> Result<Tree, Fault> {
     let junctions = Junctions::of(session).await?;
+    let rules = || Rules {
+        from_windows: session.has_windows,
+        ..Rules::new(has_windows)
+    };
+    let room = room();
     let mut tree = Tree::new();
     let mut folders = Vec::new();
     let mut asked = JoinSet::new();
     for (number, source) in sources.iter().enumerate() {
         let invalid = || Fault::new(FaultCode::InvalidRequest);
         let name = source.name().ok_or_else(invalid)?.as_bytes().into();
-        let trouble = Rules::new(has_windows).check(source.name().unwrap_or_default().as_bytes());
+        let trouble = rules().check(source.name().unwrap_or_default().as_bytes());
         let (session, path) = (session.clone(), SftpString::from(source.path()));
         let look = look_at(session, path, follow.then_some(None));
         asked.spawn(async move {
@@ -520,9 +527,11 @@ async fn walk_server(
             while asked.len() < FOLDERS
                 && let Some((place, folder)) = waiting.next()
             {
-                let (session, rules) = (session.clone(), Rules::new(has_windows));
+                let (session, rules) = (session.clone(), rules());
+                let room = room.clone();
                 asked.spawn(async move {
-                    let inside = read_folder(&session, &folder, rules, junctions).await;
+                    let inside = read_folder(&session, &folder, rules, junctions, &room);
+                    let inside = inside.await;
                     (place, folder, inside)
                 });
             }
@@ -600,6 +609,7 @@ async fn read_folder(
     folder: &Folder,
     mut rules: Rules,
     junctions: Option<Junctions>,
+    room: &Arc<Semaphore>,
 ) -> Result<Vec<(Box<[u8]>, Looked)>, Fault> {
     let is_junction = async {
         match junctions {
@@ -612,16 +622,9 @@ async fn read_folder(
     if is_junction? {
         return Err(Fault::new(FaultCode::LinkSkipped));
     }
-    let mut names = Names::of(opened?, ASKS);
-    let (mut rows, mut seen) = (Vec::new(), 0);
-    while let Some(new) = names.next().await? {
-        // Also of a server that says the same without an end.
-        seen += new.len().max(1);
-        if seen > MOST {
-            return Err(Fault::new(FaultCode::ResourceLimit));
-        }
-        rows.extend(new);
-    }
+    let (mut rows, taken) = all_names(opened?, ASKS, room).await?;
+    // They are kept as long as the copy.
+    taken.forget();
     rows.sort_unstable_by(|one, other| one.name.cmp(&other.name));
     // One can come twice when it is replaced meanwhile.
     rows.dedup_by(|one, other| one.name == other.name);

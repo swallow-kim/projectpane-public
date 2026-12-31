@@ -4,14 +4,15 @@
 //! that the person is asked once, before anything has changed. The copy itself
 //! goes on as a job, whatever becomes of the single files.
 use super::{
-    Awaited, RemoteHub,
+    RemoteHub,
     fetch::fetch,
     files::Flow,
     jobs::{About, Items, NewJob, RemoteJobs, Work},
-    links::{Crew, Links, Route},
+    links::{Crew, Links, Route, Work::Change},
+    logins::Session,
     replace::{RemoteStamp, Source, WriteError, put, put_link, refusal},
     scan::{Item, Kind, Scan, Sources, Target, There, folded, scan, there_at},
-    sftp::{Names, Opened, fault},
+    sftp::{Opened, all_names, fault, room},
 };
 use crate::{
     domain::{
@@ -299,11 +300,7 @@ async fn look(
         ),
     };
     let route = Route { from, to };
-    let links = Links::to_work(hub, &route).await?;
-    let awaited = links
-        .each()
-        .map(|(server, link)| Awaited::new(hub, server, &link.session));
-    let awaited: Vec<_> = awaited.collect();
+    let mut links = Links::to_work(hub, &route).await?;
     let (sources, target) = match request {
         TransferRequest::Upload { sources, target } => (
             Sources::Pc(sources),
@@ -318,15 +315,8 @@ async fn look(
             Target::Server(links.to()?.clone(), target),
         ),
     };
-    let scan = scan(sources, target, stopped).await;
-    awaited.into_iter().for_each(Awaited::has_come);
-    if let Err(Fault {
-        code: FaultCode::Timeout,
-    }) = scan
-    {
-        links.lose(hub);
-    }
-    let scan = Arc::new(scan?);
+    let scan = links.answer(hub, scan(sources, target, stopped)).await?;
+    let scan = Arc::new(scan);
     Ok(Ready { kind, route, scan })
 }
 
@@ -389,11 +379,22 @@ enum Action {
 
 impl Copy {
     async fn run(&self, work: &Work) -> Result<(), Fault> {
-        let links = Links::to_work(&self.hub, &self.route).await?;
+        let prepare = async {
+            let mut links = Links::to_work(&self.hub, &self.route).await?;
+            let to = links.to().ok().cloned();
+            let new = links.answer(&self.hub, self.new_names(to)).await?;
+            Ok::<_, Fault>((links, new))
+        };
+        let mut stopped = work.stopped();
+        let (links, new) = tokio::select! {
+            ready = prepare => ready?,
+            _ = stopped.wait_for(|stop| *stop) => {
+                return Err(Fault::new(FaultCode::Cancelled));
+            }
+        };
+        let _ = self.named.new.set(new);
         let flow = Arc::new(Flow::new(links.is_shared(), work.stopped()));
         work.shows(&flow);
-        let new = self.new_names(&links).await?;
-        let _ = self.named.new.set(new);
         let mut copying = Copying::new(self, links, &flow, work);
         let files = copying.make_folders().await;
         copying.copy_files(files).await;
@@ -408,7 +409,7 @@ impl Copy {
     }
 
     /// Gives other names to chosen ones whose own name is taken.
-    async fn new_names(&self, links: &Links) -> Result<Vec<Option<String>>, Fault> {
+    async fn new_names(&self, to: Option<Arc<Session>>) -> Result<Vec<Option<String>>, Fault> {
         let scan = &self.named.scan;
         let mut names = vec![None; scan.roots.len()];
         let chosen = || self.items().iter().take(names.len()).enumerate();
@@ -421,17 +422,14 @@ impl Copy {
         }
         let has_windows = scan.has_windows;
         let folded = |name: &[u8]| folded(name, has_windows);
-        let mut taken: HashSet<_> = match links.to() {
-            Ok(session) => {
+        let mut taken: HashSet<_> = match to {
+            Some(session) => {
                 let path = scan.target.on_server([].into_iter());
-                let mut read = Names::of(Opened::folder(session.clone(), path).await?, 8);
-                let mut names = HashSet::new();
-                while let Some(rows) = read.next().await? {
-                    names.extend(rows.into_iter().map(|row| folded(&row.name)));
-                }
-                names
+                let folder = Opened::folder(session, path).await?;
+                let (names, _) = all_names(folder, 8, &room()).await?;
+                names.iter().map(|row| folded(&row.name)).collect()
             }
-            Err(_) => {
+            None => {
                 let path = scan.target.on_pc([].into_iter());
                 let read = move || -> std::io::Result<Vec<_>> {
                     let entries = fs::read_dir(path)?;
@@ -534,7 +532,7 @@ impl<'a> Copying<'a> {
         }
         Self {
             copy,
-            crew: Crew::new(&copy.hub, links, work.stopped()),
+            crew: Crew::new(links, work.stopped()),
             flow,
             work,
             is_out: vec![false; copy.items().len()],
@@ -569,7 +567,7 @@ impl<'a> Copying<'a> {
             true => FaultCode::PartlyWritten,
             false => fault.code,
         };
-        if fault.code != FaultCode::Cancelled {
+        if !self.crew.is_given_up(&fault) {
             self.refuse(item, ItemStatus::Failed, reason);
         } else if partial {
             self.work
@@ -608,13 +606,13 @@ impl<'a> Copying<'a> {
                         self.refuse(number, status, FaultCode::DestinationExists);
                     }
                     (Kind::Folder, Action::Make) => {
-                        while !self.crew.has_room(0)
+                        while !self.crew.has_room(Change)
                             && let Some(done) = self.crew.next().await
                         {
                             self.folder_done(done);
                         }
                         let make = self.make_folder(number);
-                        self.crew.begin(async move { (number, make.await) });
+                        self.crew.begin(Change, async move { (number, make.await) });
                     }
                     (Kind::Folder, _) => self.record((number, Ok(false))),
                     (_, action) => files.push((number, action)),
@@ -682,17 +680,19 @@ impl<'a> Copying<'a> {
         let (mut small, mut large) = (small.into_iter(), large.into_iter());
         let mut large_one = None;
         loop {
-            while self.crew.has_room(large_one.iter().len())
+            while self.crew.has_room(Change)
                 && let Some((item, action)) = small.next()
             {
-                self.copy_file(item, action);
+                let copy = self.copy_file(item, action);
+                self.crew.begin(Change, copy);
             }
             if self.crew.goes_on()
                 && large_one.is_none()
                 && let Some((item, action)) = large.next()
             {
                 large_one = Some(item);
-                self.copy_file(item, action);
+                let copy = self.copy_file(item, action);
+                self.crew.begin_beside(copy);
             }
             let Some(done) = self.crew.next().await else {
                 return;
@@ -704,12 +704,12 @@ impl<'a> Copying<'a> {
         }
     }
 
-    fn copy_file(&mut self, number: u32, action: Action) {
+    fn copy_file(&self, number: u32, action: Action) -> impl Future<Output = Done> + Send + use<> {
         let named = self.copy.named.clone();
         let flow = self.flow.clone();
         let from = self.crew.links.from().ok().cloned();
         let to = self.crew.links.to().ok().cloned();
-        self.crew.begin(async move {
+        async move {
             let there = match action {
                 Action::Replace(there) => there,
                 _ => There::Nothing,
@@ -740,7 +740,7 @@ impl<'a> Copying<'a> {
                 put(&flow, &source, &to, &target, expected).await.map(drop)
             };
             (number, copy.await.map(|()| there == There::Nothing))
-        });
+        }
     }
 
     /// Whether new folders get the permissions of those they are copies of.
@@ -776,13 +776,13 @@ impl<'a> Copying<'a> {
                     permissions: Some(mode),
                     ..FileAttributes::empty()
                 };
-                while !self.crew.has_room(0) {
+                while !self.crew.has_room(Change) {
                     if self.crew.next().await.is_none() {
                         return;
                     }
                 }
                 let session = to.clone();
-                self.crew.begin(async move {
+                self.crew.begin(Change, async move {
                     let _ = session.sftp.setstat(path, attributes).await;
                     (item as u32, Ok(true))
                 });

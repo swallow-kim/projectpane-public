@@ -136,9 +136,20 @@ pub struct Session {
     /// What it says about files is different then.
     pub has_windows: bool,
     heard: Arc<Heard>,
+    /// Whoever works over it has one of these.
+    claims: Arc<()>,
 }
 
 impl Session {
+    /// As long as this lives the session is in use.
+    pub(super) fn claim(&self) -> Arc<()> {
+        self.claims.clone()
+    }
+
+    pub(super) fn is_in_use(&self) -> bool {
+        Arc::strong_count(&self.claims) > 1
+    }
+
     /// `None` when the server says nothing at all for `time`. One that is slow
     /// answers what others have asked before, and is not stuck.
     pub(super) async fn unless_silent<T>(
@@ -175,6 +186,7 @@ impl Session {
             extensions: version.extensions,
             has_windows: false,
             heard,
+            claims: Arc::default(),
         }
     }
 }
@@ -503,6 +515,7 @@ impl Login<'_> {
                 extensions: version.extensions,
                 has_windows,
                 heard,
+                claims: Arc::default(),
             },
             end: stream.end,
             login: record,

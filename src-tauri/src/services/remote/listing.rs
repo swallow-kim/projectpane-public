@@ -4,7 +4,7 @@
 use super::{
     Awaited, ConnectHow, QUICK_ANSWER, RemoteHub,
     logins::Session,
-    sftp::{self, Names, Opened, stat},
+    sftp::{self, IN_VAIN, Names, Opened, stat},
 };
 use crate::{
     domain::{remote::RemotePath, *},
@@ -25,8 +25,6 @@ use tokio::{
 /// How many times at once a folder is asked for more names, and how many links
 /// are followed at first.
 const AT_ONCE: usize = 8;
-/// A folder whose server has said nothing new this many times has no end.
-const IN_VAIN: usize = 16;
 /// How many links are followed at once by a server that is quick.
 const LINKS_AT_ONCE: usize = 256;
 /// As long as a folder waits for the next link to be followed.
@@ -487,6 +485,7 @@ mod tests {
             mode: 0o120_777,
             names: (100, Duration::ZERO),
             link: Duration::from_secs(1),
+            ..Slow::default()
         };
         let (hub, _data) = hub(folder().server(), server).await;
         let listings = RemoteListings::new(hub);

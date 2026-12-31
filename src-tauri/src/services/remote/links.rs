@@ -1,16 +1,21 @@
 //! The connections that a job works over, and the many things it does at once.
 use super::{
-    QUICK_ANSWER, RemoteHub, TransferLink,
+    Awaited, RemoteHub, TransferLink, is,
     logins::Session,
     sftp::{fault, is_about_all},
 };
 use crate::domain::{Fault, FaultCode, remote::ServerName};
-use std::sync::Arc;
-use tokio::{sync::watch, task::JoinSet, try_join};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::watch, task::JoinSet, time::Instant, try_join};
 
-/// How many requests of a job are on their way at once. Those that carry the
-/// content of large files are counted by themselves.
+/// How many files and folders a job is about at once at most.
 const AT_ONCE: usize = 64;
+/// As many before the first of them tells how fast the server is.
+const AT_FIRST: usize = 4;
+/// What begins together should be done after this time. A server that does one
+/// thing after the other would need so long for some of it otherwise that it is
+/// taken for gone.
+const SOON: Duration = Duration::from_secs(10);
 
 /// The servers of a job. `None` stands for this PC, or for no other server.
 #[derive(Clone)]
@@ -28,38 +33,43 @@ impl Route {
     }
 }
 
-type Link = (ServerName, Arc<TransferLink>);
-
 /// The connections to these servers. Both can be the same.
 pub(super) struct Links {
-    from: Option<Link>,
-    to: Option<Link>,
+    /// Each server once.
+    each: Vec<(ServerName, TransferLink)>,
+    /// Their places in that.
+    from: Option<usize>,
+    to: Option<usize>,
 }
 
 impl Links {
     /// Those that there are, as long as they have not ended without anybody
     /// having noticed it.
     pub(super) async fn to_work(hub: &RemoteHub, route: &Route) -> Result<Self, Fault> {
-        let links = Self::open(hub, route).await?;
-        let mut is_gone = false;
-        for (server, link) in links.each() {
-            let answer = link.session.sftp.realpath(".").await.map_err(fault);
-            match answer.err().map(|fault| fault.code) {
-                Some(FaultCode::RemoteDisconnected) => {
-                    hub.lose(server, &link.session);
-                    is_gone = true;
+        let mut links = Self::open(hub, route).await?;
+        let sessions = links.each.iter().map(|(_, link)| link.session.clone());
+        let sessions: Vec<_> = sessions.collect();
+        let ask = async {
+            let mut gone = Vec::new();
+            for session in &sessions {
+                let answer = session.sftp.realpath(".").await.map_err(fault);
+                match answer.err().map(|fault| fault.code) {
+                    Some(FaultCode::Timeout) => return Err(Fault::new(FaultCode::Timeout)),
+                    code => gone.push(code == Some(FaultCode::RemoteDisconnected)),
                 }
-                Some(FaultCode::Timeout) => {
-                    links.lose(hub);
-                    return Err(Fault::new(FaultCode::Timeout));
-                }
-                _ => {}
+            }
+            Ok(gone)
+        };
+        let gone = links.answer(hub, ask).await?;
+        if !gone.contains(&true) {
+            return Ok(links);
+        }
+        for ((server, link), is_gone) in links.each.iter().zip(gone) {
+            if is_gone {
+                hub.lose(server, &link.session);
             }
         }
-        match is_gone {
-            true => Self::open(hub, route).await,
-            false => Ok(links),
-        }
+        Self::open(hub, route).await
     }
 
     async fn open(hub: &RemoteHub, route: &Route) -> Result<Self, Fault> {
@@ -68,44 +78,59 @@ impl Links {
                 return Ok(None);
             };
             let link = hub.transfer(server).await?;
-            Ok(Some((server.clone(), Arc::new(link))))
+            Ok(Some((server.clone(), link)))
         };
         if route.from == route.to {
             let link = open(&route.to).await?;
+            let place = link.as_ref().map(|_| 0);
             return Ok(Self {
-                from: link.clone(),
-                to: link,
+                each: link.into_iter().collect(),
+                from: place,
+                to: place,
             });
         }
         let (from, to) = try_join!(open(&route.from), open(&route.to))?;
-        Ok(Self { from, to })
+        Ok(Self {
+            from: from.as_ref().map(|_| 0),
+            to: to.as_ref().map(|_| from.iter().len()),
+            each: from.into_iter().chain(to).collect(),
+        })
     }
 
-    pub(super) fn each(&self) -> impl Iterator<Item = (&ServerName, &Arc<TransferLink>)> {
-        let is_other = |(server, _): &&Link| {
-            let to = self.to.as_ref();
-            to.is_none_or(|(other, _)| other != server)
-        };
-        let from = self.from.as_ref().filter(is_other);
-        let links = from.into_iter().chain(&self.to);
-        links.map(|(server, link)| (server, link))
+    /// Waits for something that is asked before a job. It can be given up at any
+    /// time.
+    pub(super) async fn answer<T>(
+        &mut self,
+        hub: &RemoteHub,
+        asked: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        let links = self.each.iter();
+        let awaited = links.map(|(server, link)| Awaited::new(hub, server, &link.session));
+        let awaited: Vec<_> = awaited.collect();
+        let answer = asked.await;
+        awaited.into_iter().for_each(Awaited::has_come);
+        if is(&answer, FaultCode::Timeout) {
+            self.leave();
+        }
+        answer
     }
 
-    fn session(link: &Option<Link>) -> Result<&Arc<Session>, Fault> {
-        let link = link.as_ref().map(|(_, link)| &link.session);
-        link.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
+    fn session(&self, place: Option<usize>) -> Result<&Arc<Session>, Fault> {
+        let link = place.and_then(|place| self.each.get(place));
+        let session = link.map(|(_, link)| &link.session);
+        session.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
     }
 
     pub(super) fn from(&self) -> Result<&Arc<Session>, Fault> {
-        Self::session(&self.from)
+        self.session(self.from)
     }
 
     pub(super) fn to(&self) -> Result<&Arc<Session>, Fault> {
-        Self::session(&self.to)
+        self.session(self.to)
     }
 
     pub(super) fn is_shared(&self) -> bool {
-        self.each().any(|(_, link)| link.shared)
+        self.each.iter().any(|(_, link)| link.shared)
     }
 
     /// A server has open files for others too.
@@ -114,60 +139,121 @@ impl Links {
             true => AT_ONCE / 8,
             false => AT_ONCE,
         };
-        let limits = self.each().map(|(_, link)| link.session.limits);
+        let limits = self.each.iter().map(|(_, link)| link.session.limits);
         let limits = limits.filter_map(|limits| limits.open_handles);
         let limits = limits.map(|most| usize::try_from(most / 4).unwrap_or(usize::MAX));
         limits.min().map_or(most, |limit| limit.clamp(1, most))
     }
 
-    /// The servers do not answer any more. What waits for them fails.
-    pub(super) fn lose(&self, hub: &RemoteHub) {
-        for (server, link) in self.each() {
-            hub.lose(server, &link.session);
+    /// Nobody waits any more for what goes on there.
+    pub(super) fn leave(&mut self) {
+        for (_, link) in &mut self.each {
+            link.leave();
         }
     }
 }
 
+/// A server can be quick with one kind of work and need seconds for another.
+#[derive(Clone, Copy)]
+pub(super) enum Work {
+    /// It only tells something.
+    Look,
+    Change,
+    /// To remove a large file. Some disks have to go through all of it.
+    Remove,
+}
+
 /// Does many things at once for a job.
 pub(super) struct Crew<T> {
-    hub: RemoteHub,
     pub(super) links: Links,
     /// Becomes true when nobody wants the job any more.
     stopped: watch::Receiver<bool>,
-    at_once: usize,
-    tasks: JoinSet<T>,
+    /// For each kind of work.
+    at_once: [usize; 3],
+    most: usize,
+    /// How many have begun and are not done.
+    under_way: usize,
+    tasks: JoinSet<(Option<Took>, T)>,
     /// Why nothing goes on.
     failure: Option<Fault>,
 }
 
+/// How long some work has taken.
+struct Took {
+    work: Work,
+    /// Its place among those that were under way when it began.
+    place: usize,
+    time: Duration,
+}
+
 impl<T: Send + 'static> Crew<T> {
-    pub(super) fn new(hub: &RemoteHub, links: Links, stopped: watch::Receiver<bool>) -> Self {
+    pub(super) fn new(links: Links, stopped: watch::Receiver<bool>) -> Self {
+        let most = links.at_once();
         Self {
-            hub: hub.clone(),
-            at_once: links.at_once(),
             links,
             stopped,
+            at_once: [AT_FIRST.min(most); 3],
+            most,
+            under_way: 0,
             tasks: JoinSet::new(),
             failure: None,
         }
     }
 
     pub(super) fn goes_on(&self) -> bool {
-        self.failure.is_none() && !*self.stopped.borrow()
+        self.failure.is_none() && !self.is_stopped()
     }
 
-    /// Whether something new may begin beside `others`, which do not count.
-    pub(super) fn has_room(&self, others: usize) -> bool {
-        self.goes_on() && self.tasks.len() < self.at_once + others
+    fn is_stopped(&self) -> bool {
+        *self.stopped.borrow()
     }
 
-    pub(super) fn begin(&mut self, task: impl Future<Output = T> + Send + 'static) {
-        self.tasks.spawn(task);
+    /// Whether something has only failed because nobody wants the job any more.
+    /// The connection can have ended for that too.
+    pub(super) fn is_given_up(&self, fault: &Fault) -> bool {
+        fault.code == FaultCode::Cancelled || (self.is_stopped() && is_about_all(fault))
+    }
+
+    /// How much of this work may be under way now.
+    pub(super) fn at_once(&self, work: Work) -> usize {
+        self.at_once[work as usize]
+    }
+
+    pub(super) fn has_room(&self, work: Work) -> bool {
+        self.goes_on() && self.under_way < self.at_once(work)
+    }
+
+    pub(super) fn begin(&mut self, work: Work, task: impl Future<Output = T> + Send + 'static) {
+        self.under_way += 1;
+        let (place, start) = (self.under_way, Instant::now());
+        self.tasks.spawn(async move {
+            let done = task.await;
+            let time = start.elapsed();
+            (Some(Took { work, place, time }), done)
+        });
+    }
+
+    /// Begins something that says nothing about how fast the server is. It is
+    /// not counted.
+    pub(super) fn begin_beside(&mut self, task: impl Future<Output = T> + Send + 'static) {
+        self.tasks.spawn(async move { (None, task.await) });
+    }
+
+    /// As many are under way as are done soon if the server does one after the
+    /// other. The time of those that do several at once is shorter.
+    fn keep_pace(&mut self, took: &Took) {
+        let fit = took.place as f64 * SOON.as_secs_f64() / took.time.as_secs_f64();
+        let fit = (fit as usize).clamp(1, self.most);
+        let at_once = &mut self.at_once[took.work as usize];
+        *at_once = match took.time < SOON {
+            true => fit.max(*at_once),
+            false => fit,
+        };
     }
 
     /// The next thing that is done, or `None` after all of them. What has begun
-    /// is never dropped, but when nothing goes on any more it is not waited for
-    /// a server that says nothing.
+    /// is never dropped, but it fails soon when nothing goes on any more and the
+    /// server says nothing.
     pub(super) async fn next(&mut self) -> Option<T> {
         loop {
             let next = if self.goes_on() {
@@ -176,18 +262,17 @@ impl<T: Send + 'static> Crew<T> {
                     _ = self.stopped.wait_for(|stop| *stop) => continue,
                 }
             } else {
-                let session = self.links.to().or(self.links.from()).ok()?;
-                let next = self.tasks.join_next();
-                match session.unless_silent(2 * QUICK_ANSWER, next).await {
-                    Some(next) => next,
-                    None => {
-                        self.links.lose(&self.hub);
-                        self.tasks.join_next().await
-                    }
-                }
+                self.links.leave();
+                self.tasks.join_next().await
             };
             match next? {
-                Ok(done) => return Some(done),
+                Ok((took, done)) => {
+                    if let Some(took) = took {
+                        self.under_way -= 1;
+                        self.keep_pace(&took);
+                    }
+                    return Some(done);
+                }
                 Err(_) => {
                     let failure = Fault::new(FaultCode::IoError);
                     self.failure.get_or_insert(failure);
@@ -198,10 +283,6 @@ impl<T: Send + 'static> Crew<T> {
 
     /// Something has not worked. Nothing goes on when it is about more than that.
     pub(super) fn failed(&mut self, fault: &Fault) {
-        if fault.code == FaultCode::Timeout {
-            // The others would wait as long.
-            self.links.lose(&self.hub);
-        }
         if is_about_all(fault) {
             self.failure.get_or_insert_with(|| fault.clone());
         }

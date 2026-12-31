@@ -21,7 +21,8 @@ export function parseRemotePath(text: string): RemotePath | null {
   const typed = slash < 0 ? '/' : rest.slice(slash);
   if (!SERVER.test(server) || typed.includes('\0') || bytes.encode(typed).length > MAX_PATH_BYTES) return null;
   const parts: string[] = [];
-  for (const part of typed.split('/')) {
+  // After a drive a backslash stands between two folders too, as Windows writes it.
+  for (const part of typed.split(/^\/[A-Za-z]:([/\\]|$)/.test(typed) ? /[/\\]/ : '/')) {
     if (part === '..') parts.pop();
     else if (part !== '' && part !== '.') parts.push(part);
   }

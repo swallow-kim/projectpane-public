@@ -131,7 +131,28 @@ pub struct TransferLink {
     pub session: Arc<Session>,
     /// Folders are read over it as well, so a transfer has to leave room.
     pub shared: bool,
-    _hold: ServerHold,
+    hold: ServerHold,
+    claim: Option<Arc<()>>,
+}
+
+impl TransferLink {
+    /// Nobody waits any more for what was asked over this. If the server is
+    /// stuck with it, all that comes next would wait too, so the connection
+    /// ends then. It does not when somebody else works over it.
+    fn leave(&mut self) {
+        let hub = self.hold.hub.upgrade().map(RemoteHub);
+        let Some((hub, _)) = hub.zip(self.claim.take()) else {
+            return;
+        };
+        let (server, session) = (self.hold.server.clone(), self.session.clone());
+        tokio::spawn(async move {
+            let answer = session.sftp.realpath(".");
+            let answer = session.unless_silent(2 * QUICK_ANSWER, answer).await;
+            if answer.is_none() && !session.is_in_use() {
+                hub.lose(&server, &session);
+            }
+        });
+    }
 }
 
 /// Keeps a server connected as long as this lives.
@@ -635,8 +656,7 @@ impl RemoteHub {
     /// The server has not answered in time. What comes next needs another
     /// connection, unless something goes on over this one.
     fn give_up(&self, server: &ServerName, silent: &Arc<Session>) {
-        let is_held = self.0.lock().holds.contains_key(server);
-        if !is_held {
+        if !silent.is_in_use() {
             self.lose(server, silent);
         }
     }
@@ -657,7 +677,7 @@ impl RemoteHub {
                 }
                 _ => false,
             });
-            !is_typed && !state.holds.contains_key(server)
+            !is_typed && !session.is_in_use()
         };
         if is_free {
             let _ = self.renew(server, session).await;
@@ -691,10 +711,13 @@ impl RemoteHub {
             purpose: Purpose::Transfer,
         };
         let second = self.enter(key, ConnectHow::Silent, false).await.ok();
+        let shared = second.is_none();
+        let session = second.unwrap_or(first).session;
         Ok(TransferLink {
-            shared: second.is_none(),
-            session: second.unwrap_or(first).session,
-            _hold: hold,
+            claim: Some(session.claim()),
+            session,
+            shared,
+            hold,
         })
     }
 

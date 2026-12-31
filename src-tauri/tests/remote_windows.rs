@@ -18,7 +18,7 @@ use projectpane_core::{
     services::{
         copy_jobs::CopyStatus,
         remote::{
-            manage::ModeChange,
+            manage::{ModeChange, NewKind},
             transfer::Choice::{Overwrite, Skip},
         },
     },
@@ -83,7 +83,8 @@ async fn a_junction_that_cannot_go_is_not_entered() {
 
     let done = delete(&app, ["web/D:/srv/site"]).await.unwrap();
 
-    assert_eq!(done.problems(), [("data", AccessDenied)]);
+    let why = [("data", AccessDenied), ("site", FolderKept)];
+    assert_eq!(done.problems(), why);
     assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
     assert_eq!(count(&server, "opendir /D:/srv/site/data"), 0);
 }
@@ -101,8 +102,9 @@ async fn a_junction_that_was_a_folder_a_moment_ago_is_not_entered() {
 
     let done = delete(&app, ["web/D:/srv/site"]).await.unwrap();
 
-    assert_eq!(done.job.status, CopyStatus::Succeeded);
-    assert_eq!(server.names("/D:/srv"), [""; 0]);
+    let why = [("data", RemoteChanged), ("site", FolderKept)];
+    assert_eq!(done.problems(), why);
+    assert_eq!(server.names("/D:/srv/site"), ["data"]);
     assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
 }
 
@@ -151,7 +153,8 @@ async fn what_cannot_go_stays_read_only() {
 
     let done = delete(&app, ["web/D:/srv/site"]).await.unwrap();
 
-    assert_eq!(done.problems(), [("file", AccessDenied)]);
+    let why = [("file", AccessDenied), ("site", FolderKept)];
+    assert_eq!(done.problems(), why);
     assert_eq!(server.inode("/D:/srv/site/file").unwrap().mode, 0o100_405);
 }
 
@@ -176,7 +179,125 @@ async fn a_whole_drive_or_the_home_folder_cannot_be_removed() {
     assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
 }
 
+/// Everybody only sees one folder there, so no path says that it is Windows.
+#[tokio::test]
+async fn the_home_folder_is_known_by_its_name_in_any_case() {
+    let server = windows_at(b"/Users/tester");
+    server.write("/Users/tester/a.txt", "x");
+    let app = App::new([("web", &server)]);
+
+    for path in ["web/users", "web/Users/TESTER"] {
+        let done = delete(&app, [path]).await;
+        assert_eq!(done.err(), Some(Fault::new(ProtectedFolder)), "{path}");
+    }
+
+    assert_eq!(server.names("/Users/tester"), ["a.txt"]);
+}
+
+/// Nobody is told where the junction leads.
+#[tokio::test]
+async fn the_home_folder_is_kept_also_behind_a_junction() {
+    let server = windows_at(b"/C:/Users/tester");
+    for name in ["tester", "other"] {
+        server.write(&format!("/D:/people/{name}/a.txt"), "x");
+    }
+    server.junction("/C:/Users", "/D:/people");
+    server.change("/D:/people/tester", |folder| folder.time = 1_600_000_000);
+    let app = App::new([("web", &server)]);
+
+    let done = delete(&app, ["web/D:/people/tester"]).await.unwrap();
+    assert_eq!(done.problems(), [("tester", ProtectedFolder)]);
+    let done = delete(&app, ["web/D:/people"]).await.unwrap();
+    let why = [("people", FolderKept), ("tester", ProtectedFolder)];
+    assert_eq!(done.problems(), why);
+
+    assert_eq!(server.names("/D:/people"), ["tester"]);
+    assert_eq!(server.names("/D:/people/tester"), ["a.txt"]);
+}
+
+#[tokio::test]
+async fn a_junction_that_comes_up_above_a_folder_is_not_entered() {
+    let server = windows();
+    server.write("/D:/data/logs/keep.txt", "keep");
+    server.write("/D:/srv/site/app/logs/keep.txt", "x");
+    server.when("opendir /D:/srv/site/app/logs", 1, |server| {
+        let mut disk = server.disk();
+        disk.rename(b"/D:/srv/site/app", b"/D:/srv/app", false)
+            .unwrap();
+        disk.put("/D:/srv/site/app", 0o040_707, b"/D:/data");
+    });
+    let app = App::new([("web", &server)]);
+
+    let done = delete(&app, ["web/D:/srv/site"]).await.unwrap();
+
+    let why = [("logs", RemoteChanged), ("site", FolderKept)];
+    assert_eq!(done.problems(), why);
+    assert_eq!(server.names("/D:/data/logs"), ["keep.txt"]);
+}
+
 // --------------------------------------------------------------------- names
+
+/// Windows leaves out dots and spaces at the end, so another file would go.
+#[tokio::test]
+async fn what_has_a_name_that_stands_for_another_one_is_left_alone() {
+    let server = windows();
+    let linux = server_with_a_backup();
+    for (path, content) in [
+        ("/D:/srv/foo", "foo"),
+        ("/D:/srv/foo.", "odd"),
+        ("/D:/srv/site/foo ", "odd"),
+        ("/D:/srv/site/other", "x"),
+    ] {
+        server.write(path, content);
+    }
+    let app = App::new([("web", &server), ("db", &linux)]);
+    let odd = on("web/D:/srv/foo.");
+
+    let done = delete(&app, ["web/D:/srv/foo.", "web/D:/srv/site"]);
+    let why = [
+        ("foo ", NameNotAllowed),
+        ("foo.", NameNotAllowed),
+        ("site", FolderKept),
+    ];
+    assert_eq!(done.await.unwrap().problems(), why);
+    let renamed = app.files.rename(&odd, "bar").await;
+    assert_eq!(renamed.unwrap_err().code, NameNotAllowed);
+    let id = app.new_id();
+    app.files
+        .move_into(id.clone(), vec![odd], on("web/D:/data"))
+        .await
+        .unwrap();
+    let done = app.end(&id).await;
+    assert_eq!(done.problems(), [("foo.", NameNotAllowed)]);
+    let done = app.copy(["web/D:/srv"], "db/backup", Skip).await;
+    let why = [("foo ", NameNotAllowed), ("foo.", NameNotAllowed)];
+    assert_eq!(done.problems(), why);
+
+    assert_eq!(server.read("/D:/srv/foo"), b"foo");
+    assert_eq!(server.names("/D:/srv"), ["foo", "foo.", "site"]);
+    assert_eq!(server.names("/D:/srv/site"), ["foo "]);
+    assert_eq!(linux.names("/backup/srv"), ["foo", "site"]);
+}
+
+#[tokio::test]
+async fn names_that_windows_cannot_hold_are_not_given() {
+    for (server, folder) in [(windows(), "/D:/data"), (windows_without_drives(), "/data")] {
+        let app = App::new([("web", &server)]);
+        let place = on(&format!("web{folder}"));
+        let file = on(&format!("web{folder}/keep.txt"));
+
+        for name in ["a:b", "CON", "dot.", "space ", "a\\b"] {
+            for kind in [NewKind::File, NewKind::Folder] {
+                let made = app.files.create(&place, name, kind).await;
+                assert_eq!(made.unwrap_err().code, NameNotAllowed, "{name}");
+            }
+            let renamed = app.files.rename(&file, name).await;
+            assert_eq!(renamed.unwrap_err().code, NameNotAllowed, "{name}");
+        }
+
+        assert_eq!(server.names(folder), ["keep.txt"]);
+    }
+}
 
 #[tokio::test]
 async fn a_name_can_change_only_in_its_case() {
@@ -412,18 +533,28 @@ async fn what_is_copied_to_there_can_be_changed() {
 /// It has other ones.
 #[tokio::test]
 async fn there_are_no_permissions_to_change() {
-    let server = windows();
-    let app = App::new([("web", &server)]);
+    for (server, path) in [
+        (windows(), "web/D:/data"),
+        (windows_without_drives(), "web/data"),
+    ] {
+        let app = App::new([("web", &server)]);
 
-    let change = ModeChange {
-        set: 0o020,
-        clear: 0,
-    };
-    let paths = vec![on("web/D:/data")];
-    let changed = app.files.set_mode(app.new_id(), paths, change, true).await;
+        let change = ModeChange {
+            set: 0o020,
+            clear: 0,
+        };
+        let paths = vec![on(path)];
+        let changed = app.files.set_mode(app.new_id(), paths, change, true).await;
 
-    assert_eq!(changed.unwrap_err().code, UnsupportedProvider);
-    assert_eq!(count(&server, "setstat"), 0);
+        assert_eq!(changed.unwrap_err().code, UnsupportedProvider);
+        assert_eq!(count(&server, "setstat"), 0);
+    }
+}
+
+fn server_with_a_backup() -> TestServer {
+    let server = server(Login::Open);
+    server.make_folder("/backup");
+    server
 }
 
 async fn delete<const N: usize>(app: &App, paths: [&str; N]) -> Result<Done, Fault> {

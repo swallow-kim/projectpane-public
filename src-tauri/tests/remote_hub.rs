@@ -1211,29 +1211,43 @@ async fn a_server_that_is_stuck_is_connected_again_if_that_costs_nothing() {
     let app = App::new(&(host("free", &free) + &host("typed", &by_password)));
     let (web, typed) = (name("free"), name("typed"));
     app.log_in(&typed, "right", false).await;
-    let revive = async |server: &ServerName| {
-        let session = app.hub.browse(server).await.unwrap();
-        let time = time_goes_by(Duration::from_secs(5));
-        tokio::join!(app.hub.revive(server, &session), time);
-        assert_eq!(app.state(server).await, ServerState::Connected);
-    };
 
     // There was something else about the one question.
     let session = app.hub.browse(&web).await.unwrap();
     app.hub.revive(&web, &session).await;
     assert_eq!(free.visits(), 1);
 
+    // What goes on over the other connection is not in the way.
+    let link = app.hub.transfer(&web).await.unwrap();
+    assert_eq!(free.visits(), 2);
     free.stall();
     by_password.stall();
-    let hold = app.hub.hold(&web);
-    revive(&web).await;
-    assert_eq!(free.visits(), 1);
-    drop(hold);
-    revive(&web).await;
-    assert_eq!(free.visits(), 2);
+    app.revive_silent(&web).await;
+    assert_eq!(free.visits(), 3);
+    free.go_on();
+    link.session.sftp.stat("/").await.unwrap();
     // Another login would ask the person.
-    revive(&typed).await;
+    app.revive_silent(&typed).await;
     assert_eq!(by_password.visits(), 1);
+}
+
+#[tokio::test]
+async fn a_stuck_connection_stays_while_something_goes_on_over_it() {
+    let server = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.log_in(&web(), "right", true).await;
+    server.refuse_the_next_password();
+    let link = app.hub.transfer(&web()).await.unwrap();
+    assert!(link.shared);
+    let visits = server.visits();
+    server.stall();
+
+    app.revive_silent(&web()).await;
+    assert_eq!(server.visits(), visits);
+
+    drop(link);
+    app.revive_silent(&web()).await;
+    assert_eq!(server.visits(), visits + 1);
 }
 
 #[tokio::test]
@@ -1241,6 +1255,8 @@ async fn a_question_without_an_answer_ends_the_connection() {
     let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", false).await;
+    let link = app.hub.transfer(&web()).await.unwrap();
+    assert!(link.shared);
     server.stall();
     let ask = async || {
         let (web, time) = (web(), time_goes_by(Duration::from_secs(60)));
@@ -1249,10 +1265,9 @@ async fn a_question_without_an_answer_ends_the_connection() {
     };
 
     // Not while something else goes on there.
-    let hold = app.hub.hold(&web());
     ask().await;
     assert_eq!(app.state(&web()).await, ServerState::Connected);
-    drop(hold);
+    drop(link);
     ask().await;
 
     let row = app.row(&web()).await;
@@ -1808,6 +1823,15 @@ impl App {
             }
         };
         timeout(SOON, wait).await.expect("it happens soon");
+    }
+
+    /// Nobody waits any more for what was asked over the connection for
+    /// folders, and the server says nothing.
+    async fn revive_silent(&self, server: &ServerName) {
+        let session = self.hub.browse(server).await.unwrap();
+        let time = time_goes_by(Duration::from_secs(5));
+        tokio::join!(self.hub.revive(server, &session), time);
+        assert_eq!(self.state(server).await, ServerState::Connected);
     }
 
     /// Lets the time go by. Everything outside the app does not notice.

@@ -178,6 +178,25 @@ async fn rename_onto_an_existing_name_is_refused() {
     }
 }
 
+/// Nothing but a server that takes both names for one would do it.
+#[tokio::test]
+async fn a_name_changes_in_its_case_also_without_a_way_to_replace_files() {
+    let server = TestServer::start(TestServerOptions {
+        no_posix_rename: true,
+        rename_replaces: true,
+        ..Default::default()
+    });
+    server.disk().ignores_case = true;
+    server.write("/srv/readme.md", "text");
+    let app = App::new([("web", &server)]);
+
+    let file = on("web/srv/readme.md");
+    app.files.rename(&file, "README.md").await.unwrap();
+
+    assert_eq!(server.names("/srv"), ["README.md"]);
+    assert_eq!(server.read("/srv/README.md"), b"text");
+}
+
 // -------------------------------------------------------------------- moving
 
 #[tokio::test]
@@ -386,8 +405,94 @@ async fn a_link_that_was_a_folder_a_moment_ago_is_not_followed() {
 
     let done = delete(&app, ["web/srv/site"]).await.unwrap();
 
-    assert_eq!(done.problems(), [("data", RemoteChanged)]);
+    let why = [("data", RemoteChanged), ("site", FolderKept)];
+    assert_eq!(done.problems(), why);
     assert_eq!(server.read("/data/a.txt"), b"keep");
+}
+
+/// Somebody puts a link in the place of `folder`, and what was there elsewhere.
+fn put_a_link(server: &ssh_server::Shared, folder: &str, target: &str) {
+    let mut disk = server.disk();
+    let old = format!("{folder}.old");
+    disk.rename(folder.as_bytes(), old.as_bytes(), false)
+        .unwrap();
+    disk.make_link(folder.as_bytes(), target.as_bytes())
+        .unwrap();
+}
+
+/// The folder itself still looks like one then.
+#[tokio::test]
+async fn a_link_that_comes_up_above_a_folder_is_not_followed() {
+    let server = server(Login::Open);
+    for path in ["/data/logs/a.txt", "/srv/site/app/logs/a.txt"] {
+        server.write(path, "keep");
+    }
+    server.make_folder("/data/empty");
+    server.make_folder("/srv/site/app/empty");
+    let app = App::new([("web", &server)]);
+    server.when("opendir /srv/site/app/logs", 1, |server| {
+        put_a_link(server, "/srv/site/app", "/data");
+    });
+
+    let done = delete(&app, ["web/srv/site"]).await.unwrap();
+
+    let why = done.problems();
+    assert!(why.contains(&("logs", RemoteChanged)), "{why:?}");
+    assert!(why.contains(&("site", FolderKept)), "{why:?}");
+    assert_eq!(server.names("/data/logs"), ["a.txt"]);
+
+    server.when("opendir /srv/site/app.old/logs", 1, |server| {
+        put_a_link(server, "/srv/site/app.old", "/data");
+    });
+    let done = set_mode(&app, ["web/srv/site"], 0, 0o044, true).await;
+    let done = done.unwrap();
+    let why = done.problems();
+    assert!(why.contains(&("logs", RemoteChanged)), "{why:?}");
+    assert_eq!(server.inode("/data/logs").unwrap().mode, 0o040_755);
+    assert_eq!(server.inode("/data/logs/a.txt").unwrap().mode, 0o100_644);
+}
+
+/// So a new version often comes into the place of the old one.
+#[tokio::test]
+async fn a_link_that_comes_up_while_a_folder_is_emptied_is_noticed() {
+    let server = TestServer::start(TestServerOptions {
+        latency: Duration::from_millis(50),
+        ..Default::default()
+    });
+    let files = 0..3_000;
+    for n in files.clone() {
+        server.write(&format!("/srv/current/{n}"), "old");
+        server.write(&format!("/data/{n}"), "new");
+    }
+    let app = App::new([("web", &server)]);
+    server.when("realpath /srv/current", 2, |server| {
+        put_a_link(server, "/srv/current", "/data");
+    });
+
+    let done = delete(&app, ["web/srv/current"]).await.unwrap();
+
+    assert_eq!(done.problems(), [("current", RemoteChanged)]);
+    assert_eq!(server.names("/data").len(), files.len());
+}
+
+/// The path that was chosen is the one that people know.
+#[tokio::test]
+async fn a_folder_behind_a_link_is_emptied_and_told_by_its_known_path() {
+    let server = server(Login::Open);
+    for path in ["/data/www/site/a.txt", "/data/www/site/closed/b.txt"] {
+        server.write(path, "x");
+    }
+    server.change("/data/www/site/closed", |folder| folder.mode = 0o040_555);
+    server.link("/srv", "/data/www");
+    let app = App::new([("web", &server)]);
+
+    let done = delete(&app, ["web/srv/site"]).await.unwrap();
+
+    let mut failed = done.sources(ItemStatus::Failed);
+    failed.sort();
+    let known = ["sftp://web/srv/site", "sftp://web/srv/site/closed/b.txt"];
+    assert_eq!(failed, known);
+    assert_eq!(server.names("/data/www/site"), ["closed"]);
 }
 
 #[tokio::test]
@@ -443,6 +548,7 @@ async fn a_failed_item_does_not_stop_the_rest() {
         ("b.txt", AccessDenied),
         ("gone", NotFound),
         ("hidden", AccessDenied),
+        ("site", FolderKept),
     ];
     assert_eq!(done.problems(), why);
     assert_eq!(done.job.status, CopyStatus::Failed);
@@ -504,9 +610,37 @@ async fn a_cut_connection_ends_a_delete() {
     let done = delete(&app, ["web/srv/site"]).await.unwrap();
 
     assert_eq!(done.job.status, CopyStatus::Failed);
-    let why = done.job.failure.map(|fault| fault.code);
+    let why = done.job.failure.as_ref().map(|fault| fault.code);
     assert_eq!(why, Some(RemoteDisconnected));
-    assert_eq!((done.job.roots_completed, done.outcomes.len()), (0, 0));
+    assert_eq!(done.job.roots_completed, 0);
+    // Nobody knows whether these are gone.
+    let unknown = done.sources(ItemStatus::Unknown);
+    assert_eq!(done.outcomes.len(), unknown.len());
+    assert!(
+        done.outcomes
+            .iter()
+            .all(|it| it.3 == Some(RemoteDisconnected))
+    );
+    let left = server.names("/srv/site");
+    let gone = |path: &&&str| !left.iter().any(|name| path.ends_with(&format!("/{name}")));
+    let gone = unknown.iter().filter(gone).count() as u64;
+    assert_eq!(500 - left.len() as u64, done.job.entries_removed + gone);
+}
+
+#[tokio::test]
+async fn a_cut_connection_ends_a_move() {
+    let server = server(Login::Open);
+    server.write("/srv/a.txt", "x");
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    server.when("rename", 1, |server| server.drop_connections());
+
+    let done = move_into(&app, ["web/srv/a.txt"], "web/backup").await;
+
+    let done = done.unwrap();
+    assert_eq!(done.sources(ItemStatus::Unknown), ["sftp://web/srv/a.txt"]);
+    assert_eq!(done.problems(), [("a.txt", RemoteDisconnected)]);
+    assert_eq!(done.job.status, CopyStatus::Failed);
 }
 
 #[tokio::test]
@@ -600,6 +734,22 @@ async fn a_link_that_was_chosen_stands_for_its_target() {
 }
 
 #[tokio::test]
+async fn nobody_changes_the_permissions_of_a_whole_server() {
+    let server = server(Login::Open);
+    server.write("/srv/a.txt", "x");
+    server.link("/srv/all", "/");
+    let app = App::new([("web", &server)]);
+
+    for all in ["web/", "web/srv/all"] {
+        let done = set_mode(&app, [all], 0, 0o004, true).await.unwrap();
+        assert_eq!(done.job.counts.failed, 1, "{all}");
+        assert_eq!(done.outcomes[0].3, Some(InvalidRequest));
+        assert_eq!(count(&server, "opendir "), 0);
+        assert_eq!(count(&server, "setstat "), 0);
+    }
+}
+
+#[tokio::test]
 async fn removing_execute_from_a_folder_still_reaches_what_is_inside() {
     let server = server(Login::Open);
     for path in ["/srv/site/a", "/srv/site/one/b", "/srv/site/one/two/c"] {
@@ -639,6 +789,30 @@ async fn a_folder_that_cannot_be_read_is_changed_first_and_read_again() {
         ("/srv/site", 0o040_700),
         ("/srv/site/one", 0o040_700),
         ("/srv/site/one/a.txt", 0o100_700),
+    ] {
+        assert_eq!(server.inode(path).unwrap().mode, mode, "{path}");
+    }
+}
+
+/// It can be read, but nobody is told what is in it.
+#[tokio::test]
+async fn a_folder_that_cannot_be_entered_is_changed_first_and_read_again() {
+    let server = server(Login::Open);
+    server.write("/srv/site/one/a.txt", "x");
+    server.change("/srv/site/one", |folder| folder.mode = 0o040_600);
+    server.change("/srv/site", |folder| folder.mode = 0o040_600);
+    let app = App::new([("web", &server)]);
+
+    let site = ["web/srv/site"];
+    let done = set_mode(&app, site, 0o020, 0, true).await.unwrap();
+    assert_eq!(done.problems(), [("site", AccessDenied)]);
+    let done = set_mode(&app, site, 0o110, 0, true).await.unwrap();
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    for (path, mode) in [
+        ("/srv/site", 0o040_730),
+        ("/srv/site/one", 0o040_710),
+        ("/srv/site/one/a.txt", 0o100_754),
     ] {
         assert_eq!(server.inode(path).unwrap().mode, mode, "{path}");
     }

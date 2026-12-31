@@ -78,8 +78,9 @@ pub struct TestServerOptions {
     /// Everything seems to belong to them, whoever it belongs to. So it is on
     /// some network disks.
     pub owner: Option<u32>,
-    /// A new file is there when it is closed. So do servers that keep their
-    /// files in the storage of a cloud.
+    /// A new file is there when it is closed, and one that is there can only be
+    /// written anew or added to. So do servers that keep their files in the
+    /// storage of a cloud.
     pub stores_at_close: bool,
 }
 
@@ -249,6 +250,11 @@ impl Shared {
     /// more. New ones work.
     pub fn stall(&self) {
         self.set_lines(Line::Silent);
+    }
+
+    /// What was held back since then comes through.
+    pub fn go_on(&self) {
+        self.set_lines(Line::Open);
     }
 
     /// Hangs up without a word when the next password arrives, right or wrong.
@@ -863,6 +869,7 @@ impl server::Handler for Connection {
             handles: 0,
             files: HashMap::new(),
             unstored: HashMap::new(),
+            stored: HashMap::new(),
             folders: HashMap::new(),
         };
         russh_sftp::server::run(channel.into_stream(), sftp).await;
@@ -885,6 +892,8 @@ struct Sftp {
     files: HashMap<Vec<u8>, (String, Node)>,
     /// The open files that nobody else sees yet.
     unstored: HashMap<Vec<u8>, String>,
+    /// How much of the open files can only be read.
+    stored: HashMap<Vec<u8>, u64>,
     /// `None` in place of the names when it must not be asked for more.
     folders: HashMap<Vec<u8>, (String, Option<vec::IntoIter<File>>)>,
 }
@@ -1178,13 +1187,20 @@ impl russh_sftp::server::Handler for Sftp {
         let said = said(&path);
         self.hang(&said).await;
         let shown = self.shared.shown_in(&said);
-        let found = match found {
+        let mut found = match found {
             Err(StatusCode::NoSuchFile) if shown.is_some() => Vec::new(),
             found => found?,
         };
         let mut files = Vec::new();
-        for name in [".", ".."] {
-            files.push(File::new(name, with_mode(0o040_755)));
+        let itself = [path.as_bytes(), b"/."].concat();
+        if shown.is_none() && self.shared.disk().find(&itself, true).is_err() {
+            // OpenSSH asks about each of them, and leaves out those that it
+            // may not know anything about.
+            found.clear();
+        } else {
+            for name in [".", ".."] {
+                files.push(File::new(name, with_mode(0o040_755)));
+            }
         }
         for (name, node) in found {
             let told = self.tell(&self.shared.disk(), &node, true);
@@ -1228,8 +1244,12 @@ impl russh_sftp::server::Handler for Sftp {
         let mode = attrs.permissions.unwrap_or(0o666);
         let file = self.disk("open", &path).open(&path, flags, mode)?;
         let handle = self.handle();
-        if self.shared.options.stores_at_close && flags.contains(OpenFlags::EXCLUDE) {
-            self.unstored.insert(handle.clone(), said(&path));
+        if self.shared.options.stores_at_close {
+            if flags.contains(OpenFlags::EXCLUDE) {
+                self.unstored.insert(handle.clone(), said(&path));
+            }
+            let size = file.lock().data.len() as u64;
+            self.stored.insert(handle.clone(), size);
         }
         self.files.insert(handle.clone(), (said(&path), file));
         Ok(Handle {
@@ -1241,6 +1261,7 @@ impl russh_sftp::server::Handler for Sftp {
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, StatusCode> {
         let handle = handle.as_bytes();
         self.unstored.remove(handle);
+        self.stored.remove(handle);
         let file = self.files.remove(handle).map(|(path, _)| path);
         let folder = self.folders.remove(handle).map(|(path, _)| path);
         let path = file.or(folder).ok_or_else(|| self.stray("close"))?;
@@ -1276,6 +1297,10 @@ impl russh_sftp::server::Handler for Sftp {
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
         let file = self.file("write", handle.as_bytes())?;
+        let stored = self.stored.get(handle.as_bytes());
+        if stored.is_some_and(|stored| offset < *stored) {
+            return Err(StatusCode::Failure);
+        }
         self.shared.disk().write(&file, &data, offset)?;
         Ok(done(id))
     }
