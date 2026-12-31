@@ -15,7 +15,7 @@ use std::{
     fs,
     path::Path,
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -23,8 +23,9 @@ use FaultCode::*;
 use projectpane_core::{
     domain::{Fault, FaultCode, operations::ItemStatus},
     services::{
-        copy_jobs::{CopyStatus, Counts, JobKind, OutcomeFilter, Snapshot},
+        copy_jobs::{CopyStatus, Counts, JobKind, NameLanguage, OutcomeFilter, Snapshot},
         remote::{
+            Stop,
             jobs::{RemoteJob, RemoteOutcome, RemoteOutcomes},
             transfer::{
                 Choice::{NewName, Overwrite, Skip},
@@ -36,6 +37,7 @@ use projectpane_core::{
 use remote_app::{App, LARGE, count, large, name, set_time, time};
 use ssh_client::{both_that_rename, run, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
+use tokio::sync::Notify;
 
 const FILE: u32 = 0o100_644;
 
@@ -671,7 +673,7 @@ async fn cancel_keeps_finished_files() {
         .await;
 
     let start = Instant::now();
-    app.jobs.cancel(&plan.id).unwrap();
+    app.jobs.cancel(&plan.id);
     let done = app.end(&plan.id).await;
 
     assert!(
@@ -1429,19 +1431,52 @@ async fn a_plan_can_be_given_up() {
     let request = app.up([app.file("a.txt", "x")], "/srv");
     let plan = app.plan(request.clone()).await.unwrap();
 
-    app.transfers.give_up(&plan.id);
+    app.transfers.cancel(&plan.id);
 
     let gone = app.begin(&plan, Overwrite).unwrap_err();
     assert_eq!(gone.code, StaleRequest);
     assert_eq!(app.jobs.list().len(), 0);
     // Also before it is complete.
+    let before = count(&server, "stat /srv");
     server.hang_at("/srv");
-    let planning = app.transfers.plan("early".into(), request);
+    let planning = app.plan_as("early".into(), request);
     let (plan, ()) = tokio::join!(planning, async {
-        until(|| count(&server, "stat /srv") > 0).await;
-        app.transfers.give_up("early");
+        until(|| count(&server, "stat /srv") > before).await;
+        app.transfers.cancel("early");
     });
     assert_eq!(plan.unwrap_err().code, Cancelled);
+}
+
+/// To find out what is chosen can take a while, too.
+#[tokio::test]
+async fn a_plan_that_is_given_up_while_its_items_are_collected_looks_at_nothing() {
+    let server = server(Login::Open);
+    server.make_folder("/srv");
+    let app = App::new([("web", &server)]);
+    let request = app.up([app.file("a.txt", "x")], "/srv");
+    let (given, go_on) = (OnceLock::new(), Notify::new());
+    let collect = |stop: Stop| {
+        let _ = given.set(stop);
+        async {
+            go_on.notified().await;
+            Ok(request)
+        }
+    };
+
+    let planning = app.transfers.plan("early".into(), collect);
+    let (plan, ()) = tokio::join!(planning, async {
+        until(|| given.get().is_some()).await;
+        app.transfers.cancel("early");
+        go_on.notify_one();
+    });
+
+    assert_eq!(plan.unwrap_err().code, Cancelled);
+    // It is still told to a thread that nobody waits for any more.
+    let told = given.get().unwrap().check();
+    assert_eq!(told.unwrap_err().code, Cancelled);
+    assert_eq!(server.connections(), 0);
+    let start = app.transfers.start("early", Skip, NameLanguage::Ko);
+    assert_eq!(start.unwrap_err().code, StaleRequest);
 }
 
 #[tokio::test]
@@ -1491,7 +1526,7 @@ async fn cancelling_a_job_leaves_the_others_alone() {
     let app = App::new([("web", &server)]);
     let [one, two] = two_silent_uploads(&server, &app).await;
 
-    app.jobs.cancel(&one).unwrap();
+    app.jobs.cancel(&one);
     time_goes_by(Duration::from_secs(30)).await;
     assert!(app.job(&two).status.active());
     server.go_on();
@@ -1508,7 +1543,7 @@ async fn cancelled_jobs_do_not_wait_for_a_silent_server() {
     let jobs = two_silent_uploads(&server, &app).await;
 
     for job in &jobs {
-        app.jobs.cancel(job).unwrap();
+        app.jobs.cancel(job);
     }
     time_goes_by(Duration::from_secs(14)).await;
 
@@ -1586,7 +1621,7 @@ async fn a_search_for_free_names_can_be_cancelled() {
     app.begin(&plan, NewName).unwrap();
     until(|| count(&server, "opendir /srv") == 1).await;
 
-    app.jobs.cancel(&plan.id).unwrap();
+    app.jobs.cancel(&plan.id);
 
     assert_eq!(app.end(&plan.id).await.job.status, CopyStatus::Cancelled);
     assert_eq!(server.names("/srv"), ["a.txt"]);

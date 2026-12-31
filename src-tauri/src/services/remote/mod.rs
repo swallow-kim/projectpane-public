@@ -24,6 +24,8 @@ pub mod transfer;
 mod turns;
 mod windows;
 
+pub use turns::Stop;
+
 use crate::{
     domain::{
         Fault, FaultCode,

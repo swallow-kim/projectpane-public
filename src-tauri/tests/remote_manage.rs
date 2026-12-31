@@ -16,16 +16,17 @@ use std::time::{Duration, Instant};
 
 use FaultCode::*;
 use projectpane_core::{
-    domain::{FaultCode, operations::ItemStatus},
+    domain::{Fault, FaultCode, operations::ItemStatus},
     services::{
         copy_jobs::{CopyStatus, JobKind},
-        remote::manage::NewKind,
+        remote::manage::{ModeChange, NewKind},
     },
 };
 use remote_app::{App, Done, code, count, delete, move_into, on, set_mode};
 use russh_sftp::protocol::OpenFlags;
 use ssh_client::{both_that_rename, server, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
+use tokio::{join, time::timeout};
 
 // --------------------------------------------------------------- new entries
 
@@ -701,13 +702,103 @@ async fn a_delete_can_be_stopped() {
     let site = vec![on("web/srv/site")];
     app.files.delete(id.clone(), site).await.unwrap();
     until(|| app.job(&id).entries_removed > 0).await;
-    app.jobs.cancel(&id).unwrap();
+    app.jobs.cancel(&id);
     let done = app.end(&id).await;
 
     assert_eq!(done.job.status, CopyStatus::Cancelled);
     assert_eq!(done.outcomes.len(), 0);
     let left = server.names("/srv/site").len();
     assert_eq!(left as u64, 2_000 - done.job.entries_removed);
+}
+
+/// What is asked for with an id.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    Move,
+    Delete,
+    Mode,
+}
+
+const CHANGES: [Change; 3] = [Change::Move, Change::Delete, Change::Mode];
+
+async fn ask_for(app: &App, change: Change, id: &str) -> Result<(), Fault> {
+    let (id, chosen) = (id.to_owned(), vec![on("web/srv/a.txt")]);
+    let files = &app.files;
+    match change {
+        Change::Move => files.move_into(id, chosen, on("web/backup")).await,
+        Change::Delete => files.delete(id, chosen).await,
+        Change::Mode => {
+            let (set, clear) = (0o222, 0);
+            let change = ModeChange { set, clear };
+            files.set_mode(id, chosen, change, false).await
+        }
+    }
+}
+
+/// Before it begins the app asks the server something. That can take long, and
+/// there is no job yet.
+#[tokio::test]
+async fn nothing_begins_that_is_cancelled_while_the_server_is_silent() {
+    for change in CHANGES {
+        let server = server(Login::Open);
+        server.write("/srv/a.txt", "x");
+        server.make_folder("/backup");
+        // A folder has another time when something was in it.
+        let files = || {
+            let mut all = server.disk().all();
+            all.retain(|(_, _, inode)| !inode.is_folder());
+            all
+        };
+        let before = files();
+        let app = App::new([("web", &server)]);
+        let first = match change {
+            Change::Move => "realpath /backup",
+            Change::Delete => "realpath /srv",
+            Change::Mode => "realpath",
+        };
+        server.when(first, 1, |server| server.stall());
+
+        let asked = timeout(Duration::from_secs(10), ask_for(&app, change, "job"));
+        let (asked, ()) = join!(asked, async {
+            until(|| count(&server, first) > 0).await;
+            app.transfers.cancel("job");
+        });
+
+        let asked = asked.expect("an answer, although the server is silent");
+        assert_eq!(code(asked), Cancelled, "{change:?}");
+        server.go_on();
+        app.files
+            .create(&on("web/backup"), "later", NewKind::File)
+            .await
+            .unwrap();
+        assert!(app.jobs.list().is_empty(), "{change:?}");
+        let mut after = files();
+        after.retain(|(path, ..)| path != "/backup/later");
+        assert_eq!(after, before, "{change:?}");
+    }
+}
+
+/// The window asks for both one right after the other.
+#[tokio::test]
+async fn nothing_begins_whose_cancel_arrives_first() {
+    let server = server(Login::Open);
+    server.write("/srv/a.txt", "x");
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+
+    for change in CHANGES {
+        let id = app.new_id();
+        app.transfers.cancel(&id);
+        let asked = ask_for(&app, change, &id).await;
+        assert_eq!(code(asked), Cancelled, "{change:?}");
+    }
+    let id = app.new_id();
+    app.transfers.cancel(&id);
+    let plan = app.up([app.file("b.txt", "x")], "/srv");
+    assert_eq!(code(app.plan_as(id, plan).await), Cancelled);
+
+    assert_eq!(server.connections(), 0);
+    assert!(app.jobs.list().is_empty());
 }
 
 #[tokio::test]

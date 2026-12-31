@@ -1188,18 +1188,29 @@ async fn cancel_at(
         until(|| is_held.load(SeqCst) || has_ended()).await;
         sleep(patience).await;
         let before = all(server, app);
-        let is_cancelled = !has_ended() && app.jobs.cancel(&id).is_ok();
+        let is_cancelled = !has_ended();
+        app.jobs.cancel(&id);
         let sent = server.requests().len();
         server.go_on();
         is_cancelled.then_some((before, sent))
     };
     let ((), cancelled) = join!(begin(id.clone(), &arm), cancel);
-    app.end(&id).await;
+    match app.jobs.get(&id) {
+        Ok(_) => drop(app.end(&id).await),
+        // It has not begun.
+        Err(_) => sleep(Duration::from_millis(50)).await,
+    }
     match cancelled {
         Some((before, sent)) if all(server, app) != before => {
             Err(server.requests().split_off(sent))
         }
         _ => Ok(is_held.load(SeqCst)),
+    }
+}
+
+fn is_begun_or_cancelled(asked: Result<(), Fault>) {
+    if let Err(fault) = asked {
+        assert_eq!(fault.code, Cancelled);
     }
 }
 
@@ -1218,7 +1229,7 @@ async fn cancel_an_upload(options: TestServerOptions) {
     };
     cancel_at_each_request(&server, &app, reset, async |id, arm| {
         let request = app.up([&sources[0], &sources[1]], "/srv");
-        let plan = app.transfers.plan(id, request).await.unwrap();
+        let plan = app.plan_as(id, request).await.unwrap();
         arm();
         app.begin(&plan, Overwrite).unwrap();
     })
@@ -1264,7 +1275,7 @@ async fn folders_that_wait_for_others_are_not_made_after_a_cancel() {
     until(|| count(&server, "mkdir /srv/site/") > 1).await;
     sleep(Duration::from_millis(500)).await;
     let made = count(&server, "mkdir /srv/site/");
-    app.jobs.cancel(&plan.id).unwrap();
+    app.jobs.cancel(&plan.id);
     server.go_on();
     let done = app.end(&plan.id).await;
 
@@ -1290,7 +1301,7 @@ async fn nothing_changes_after_a_copy_on_a_server_is_cancelled() {
     cancel_at_each_request(&server, &app, reset, async |id, arm| {
         let sources = ["web/srv/a.txt", "web/srv/site", "web/srv/latest"];
         let request = app.over(sources, "web/backup");
-        let plan = app.transfers.plan(id, request).await.unwrap();
+        let plan = app.plan_as(id, request).await.unwrap();
         arm();
         app.begin(&plan, Overwrite).unwrap();
     })
@@ -1309,7 +1320,7 @@ async fn nothing_changes_after_a_download_is_cancelled() {
     };
     cancel_at_each_request(&server, &app, reset, async |id, arm| {
         let request = app.down(["/srv/a.bin", "/srv/site"], "down");
-        let plan = app.transfers.plan(id, request).await.unwrap();
+        let plan = app.plan_as(id, request).await.unwrap();
         arm();
         app.begin(&plan, Skip).unwrap();
     })
@@ -1331,7 +1342,7 @@ async fn nothing_changes_after_a_move_is_cancelled() {
             let sources = ["a.txt", "b.txt", "site"].map(|name| on(&format!("web/srv/{name}")));
             arm();
             let moved = app.files.move_into(id, sources.into(), on("web/backup"));
-            moved.await.unwrap();
+            is_begun_or_cancelled(moved.await);
         })
         .await;
     }
@@ -1350,7 +1361,7 @@ async fn nothing_changes_after_a_delete_or_a_change_of_permissions_is_cancelled(
     let site = || vec![on("web/srv/site")];
     cancel_at_each_request(&server, &app, reset, async |id, arm| {
         arm();
-        app.files.delete(id, site()).await.unwrap();
+        is_begun_or_cancelled(app.files.delete(id, site()).await);
     })
     .await;
     let change = ModeChange {
@@ -1359,7 +1370,8 @@ async fn nothing_changes_after_a_delete_or_a_change_of_permissions_is_cancelled(
     };
     cancel_at_each_request(&server, &app, reset, async |id, arm| {
         arm();
-        app.files.set_mode(id, site(), change, true).await.unwrap();
+        let begun = app.files.set_mode(id, site(), change, true).await;
+        is_begun_or_cancelled(begun);
     })
     .await;
 }
@@ -1482,7 +1494,7 @@ async fn a_file_that_was_replaced_is_told_also_after_a_cancel() {
 
     app.begin(&plan, Overwrite).unwrap();
     until(|| count(&server, "posix-rename ") == 1).await;
-    app.jobs.cancel(&plan.id).unwrap();
+    app.jobs.cancel(&plan.id);
     let done = app.end(&plan.id).await;
 
     assert_eq!(server.read("/srv/a.txt"), b"new");

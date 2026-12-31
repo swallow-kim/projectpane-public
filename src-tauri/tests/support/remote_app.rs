@@ -6,6 +6,7 @@
 
 use std::{
     fs::{self, FileTimes},
+    future::ready,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -209,7 +210,15 @@ impl App {
     }
 
     pub async fn plan(&self, request: TransferRequest) -> Result<TransferPlan, Fault> {
-        let plan = self.transfers.plan(self.new_id(), request);
+        self.plan_as(self.new_id(), request).await
+    }
+
+    pub async fn plan_as(
+        &self,
+        id: String,
+        request: TransferRequest,
+    ) -> Result<TransferPlan, Fault> {
+        let plan = self.transfers.plan(id, |_| ready(Ok(request)));
         timeout(SOON, plan).await.expect("a plan soon")
     }
 

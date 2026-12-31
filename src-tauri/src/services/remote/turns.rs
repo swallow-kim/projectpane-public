@@ -15,7 +15,7 @@ use tokio::{
 /// Tells whoever does a job that nobody wants it any more. It is asked right
 /// before every request that changes something.
 #[derive(Clone)]
-pub(super) struct Stop(Option<watch::Receiver<bool>>);
+pub struct Stop(Option<watch::Receiver<bool>>);
 
 impl Stop {
     /// It comes when that becomes true, or when whoever could say it is gone.
@@ -33,7 +33,7 @@ impl Stop {
         stopped.is_some_and(|stopped| *stopped.borrow() || stopped.has_changed().is_err())
     }
 
-    pub(super) fn check(&self) -> Result<(), Fault> {
+    pub fn check(&self) -> Result<(), Fault> {
         match self.has_come() {
             true => Err(Fault::new(FaultCode::Cancelled)),
             false => Ok(()),

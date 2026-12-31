@@ -549,7 +549,13 @@ impl CopyJobs {
         // Durable jobs retain their source manifest; never replay or remove evidence.
         Ok(())
     }
-    pub fn export_paths(&self, id: &str) -> Result<Vec<String>, Fault> {
+    /// The paths in a sealed capture, when they still are what was captured.
+    /// `go_on` is asked before each of them, and an error of it ends this.
+    pub fn export_paths(
+        &self,
+        id: &str,
+        go_on: impl Fn() -> Result<(), Fault>,
+    ) -> Result<Vec<String>, Fault> {
         let capture = self
             .lock()?
             .captures
@@ -561,6 +567,7 @@ impl CopyJobs {
         let mut paths = Vec::new();
         let mut bytes = 0usize;
         for _ in 0..capture.count {
+            go_on()?;
             let source: OperationSource =
                 read_record(&mut reader)?.ok_or_else(|| Fault::new(FaultCode::InvalidState))?;
             if capture_source(&source.path)? != source {

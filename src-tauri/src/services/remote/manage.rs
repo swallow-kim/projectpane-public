@@ -127,6 +127,16 @@ impl RemoteFiles {
         sources: Vec<RemotePath>,
         target: RemotePath,
     ) -> Result<(), Fault> {
+        let asked = self.jobs.ask(&id)?;
+        asked.wait(self.begin_to_move(id, sources, target)).await
+    }
+
+    async fn begin_to_move(
+        &self,
+        id: String,
+        sources: Vec<RemotePath>,
+        target: RemotePath,
+    ) -> Result<(), Fault> {
         let server = one_server(&sources)?;
         if target.server() != server || sources.iter().any(|source| source.name().is_none()) {
             return Err(invalid());
@@ -154,6 +164,11 @@ impl RemoteFiles {
     /// Removes files and folders for good, with everything in them. Of a link
     /// it is only the link.
     pub async fn delete(&self, id: String, paths: Vec<RemotePath>) -> Result<(), Fault> {
+        let asked = self.jobs.ask(&id)?;
+        asked.wait(self.begin_to_delete(id, paths)).await
+    }
+
+    async fn begin_to_delete(&self, id: String, paths: Vec<RemotePath>) -> Result<(), Fault> {
         let protected = || Fault::new(FaultCode::ProtectedFolder);
         let server = one_server(&paths)?;
         let is_top = |path: &RemotePath| {
@@ -205,7 +220,18 @@ impl RemoteFiles {
         change: ModeChange,
         recursive: bool,
     ) -> Result<(), Fault> {
-        if !change.has_sense() {
+        let asked = self.jobs.ask(&id)?;
+        let task = Task::SetMode { change, recursive };
+        asked.wait(self.begin_to_set_mode(id, paths, task)).await
+    }
+
+    async fn begin_to_set_mode(
+        &self,
+        id: String,
+        paths: Vec<RemotePath>,
+        task: Task,
+    ) -> Result<(), Fault> {
+        if matches!(&task, Task::SetMode { change, .. } if !change.has_sense()) {
             return Err(invalid());
         }
         let route = Route::only(Host::new(one_server(&paths)?));
@@ -214,7 +240,6 @@ impl RemoteFiles {
             // It has other ones, and only makes files read-only by these.
             return Err(Fault::new(FaultCode::UnsupportedProvider));
         }
-        let task = Task::SetMode { change, recursive };
         self.walk(id, JobKind::ServerMode, paths, task, links)
     }
 
@@ -1090,7 +1115,7 @@ mod tests {
                 return job;
             }
             if start.elapsed() > patience {
-                let _ = jobs.cancel("job");
+                jobs.cancel("job");
                 assert!(start.elapsed() < patience + Duration::from_secs(5));
             }
             sleep(Duration::from_millis(100)).await;

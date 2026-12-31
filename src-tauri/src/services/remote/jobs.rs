@@ -10,11 +10,14 @@ use crate::{
     services::copy_jobs::{CopyStatus, Counts, JobKind, OutcomeFilter, Snapshot},
 };
 use serde::Serialize;
-use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use tokio::sync::{Notify, watch};
+use tokio::{
+    select,
+    sync::{Notify, watch},
+};
 
 /// As many go on at once.
 const ACTIVE: usize = 8;
@@ -22,6 +25,8 @@ const ACTIVE: usize = 8;
 /// more outcomes than this.
 const ENDED: usize = 64;
 const OUTCOMES: usize = 1_000_000;
+/// So many cancels are remembered that came before what they are about.
+const EARLY: usize = 64;
 
 /// A job as the window shows it, beside those of this PC.
 #[derive(Clone, Debug, Serialize)]
@@ -55,11 +60,20 @@ pub struct RemoteJobs(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
-    /// In the order they began.
-    jobs: Mutex<Vec<Job>>,
-    /// Nothing begins any more. This only changes while the jobs are locked.
-    is_closing: AtomicBool,
+    state: Mutex<State>,
     changed: Notify,
+}
+
+#[derive(Default)]
+struct State {
+    /// In the order they began.
+    jobs: Vec<Job>,
+    /// The ids of what is asked for and has not begun, and what ends it.
+    asked: Vec<(String, watch::Sender<bool>)>,
+    /// The ids of what was cancelled before anybody has heard of it.
+    early: VecDeque<String>,
+    /// Nothing begins any more.
+    is_closing: bool,
 }
 
 struct Job {
@@ -132,9 +146,20 @@ impl Outcome {
     }
 }
 
+impl State {
+    fn job(&mut self, id: &str) -> Option<&mut Job> {
+        self.jobs.iter_mut().find(|job| job.shown.job.id == id)
+    }
+
+    fn asked(&self, id: &str) -> Option<&watch::Sender<bool>> {
+        let (_, stop) = self.asked.iter().find(|(asked, _)| asked == id)?;
+        Some(stop)
+    }
+}
+
 impl RemoteJobs {
-    fn lock(&self) -> MutexGuard<'_, Vec<Job>> {
-        self.0.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Resolves after the next change, or at once after one that nobody has
@@ -144,7 +169,7 @@ impl RemoteJobs {
     }
 
     pub fn list(&self) -> Vec<RemoteJob> {
-        self.lock().iter().map(Job::show).collect()
+        self.lock().jobs.iter().map(Job::show).collect()
     }
 
     pub fn get(&self, id: &str) -> Result<RemoteJob, Fault> {
@@ -152,39 +177,61 @@ impl RemoteJobs {
     }
 
     pub fn is_active(&self) -> bool {
-        self.lock().iter().any(Job::is_active)
+        self.lock().jobs.iter().any(Job::is_active)
     }
 
-    /// Whether there is a job with this id.
-    pub fn has(&self, id: &str) -> bool {
-        self.get(id).is_ok()
-    }
-
-    pub fn cancel(&self, id: &str) -> Result<RemoteJob, Fault> {
-        let job = self.with(id, |job| {
+    /// Nobody wants any more what has this id. That can be a job, something that
+    /// has not begun, or something that is still to come.
+    pub fn cancel(&self, id: &str) {
+        let mut state = self.lock();
+        if let Some(job) = state.job(id) {
             job.cancel();
-            job.show()
-        });
-        self.0.changed.notify_one();
-        job
+            drop(state);
+            self.0.changed.notify_one();
+        } else if let Some(stop) = state.asked(id) {
+            stop.send_replace(true);
+        } else if valid_token(id) {
+            if state.early.len() == EARLY {
+                state.early.pop_front();
+            }
+            state.early.push_back(id.to_owned());
+        }
+    }
+
+    /// Something is asked for that gets this new id. It can be cancelled before
+    /// it begins.
+    pub(super) fn ask(&self, id: &str) -> Result<Asked, Fault> {
+        let mut state = self.lock();
+        if !valid_token(id) || state.job(id).is_some() || state.asked(id).is_some() {
+            return Err(Fault::new(FaultCode::InvalidRequest));
+        }
+        if state.early.iter().any(|early| early == id) {
+            return Err(Fault::new(FaultCode::Cancelled));
+        }
+        let (stop, stopped) = watch::channel(false);
+        state.asked.push((id.to_owned(), stop));
+        Ok(Asked {
+            jobs: self.clone(),
+            id: id.to_owned(),
+            stop: Stop::when(stopped),
+        })
     }
 
     /// The app wants to close, so nothing begins any more. What goes on comes to
     /// its end, or is cancelled as well.
     pub fn close(&self, cancel: bool) {
-        let mut jobs = self.lock();
-        self.0.is_closing.store(true, Ordering::Relaxed);
+        let mut state = self.lock();
+        state.is_closing = true;
         if cancel {
-            jobs.iter_mut().for_each(Job::cancel);
+            state.jobs.iter_mut().for_each(Job::cancel);
         }
-        drop(jobs);
+        drop(state);
         self.0.changed.notify_one();
     }
 
     /// The app does not close after all.
     pub fn keep_open(&self) {
-        let _jobs = self.lock();
-        self.0.is_closing.store(false, Ordering::Relaxed);
+        self.lock().is_closing = false;
     }
 
     /// The outcomes from `offset` on that `filter` keeps, `limit` at most.
@@ -238,25 +285,27 @@ impl RemoteJobs {
     }
 
     fn with<T>(&self, id: &str, work: impl FnOnce(&mut Job) -> T) -> Result<T, Fault> {
-        let mut jobs = self.lock();
-        let job = jobs.iter_mut().find(|job| job.shown.job.id == id);
-        job.map(work).ok_or_else(|| Fault::new(FaultCode::NotFound))
+        let mut state = self.lock();
+        let job = state.job(id).map(work);
+        job.ok_or_else(|| Fault::new(FaultCode::NotFound))
     }
 
     /// Adds a job that has begun. It has ended when the result is dropped.
     pub(super) fn begin(&self, new: NewJob, items: Arc<dyn Items>) -> Result<Work, Fault> {
-        let mut jobs = self.lock();
-        let is_known = jobs.iter().any(|job| job.shown.job.id == new.id);
-        if !valid_token(&new.id) || is_known {
+        let mut state = self.lock();
+        if !valid_token(&new.id) || state.job(&new.id).is_some() {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
-        let is_closing = self.0.is_closing.load(Ordering::Relaxed);
-        if is_closing || jobs.iter().filter(|job| job.is_active()).count() >= ACTIVE {
+        if state.asked(&new.id).is_some_and(|stop| *stop.borrow()) {
+            return Err(Fault::new(FaultCode::Cancelled));
+        }
+        let active = state.jobs.iter().filter(|job| job.is_active()).count();
+        if state.is_closing || active >= ACTIVE {
             return Err(Fault::new(FaultCode::Busy));
         }
         let (stop, stopped) = watch::channel(false);
         let id = new.id.clone();
-        jobs.push(Job {
+        state.jobs.push(Job {
             shown: RemoteJob {
                 job: Snapshot {
                     id: new.id,
@@ -281,7 +330,7 @@ impl RemoteJobs {
             outcomes: Vec::new(),
             items,
         });
-        drop(jobs);
+        drop(state);
         self.0.changed.notify_one();
         Ok(Work {
             jobs: self.clone(),
@@ -303,6 +352,34 @@ impl RemoteJobs {
             let oldest = jobs.iter().position(|job| !job.is_active());
             jobs.remove(oldest.unwrap_or_default());
         }
+    }
+}
+
+/// Something that is asked for. It is over when it has begun as a job, or when
+/// nothing comes of it.
+pub(super) struct Asked {
+    jobs: RemoteJobs,
+    id: String,
+    pub(super) stop: Stop,
+}
+
+impl Asked {
+    /// Does what comes before the beginning, for as long as somebody wants it.
+    pub(super) async fn wait<T>(
+        &self,
+        work: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        select! {
+            biased;
+            fault = self.stop.comes() => Err(fault),
+            done = work => done,
+        }
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.jobs.lock().asked.retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -378,8 +455,8 @@ impl Work {
 impl Drop for Work {
     fn drop(&mut self) {
         let failure = self.failure.take();
-        let mut jobs = self.jobs.lock();
-        if let Some(job) = jobs.iter_mut().find(|job| job.shown.job.id == self.id) {
+        let mut state = self.jobs.lock();
+        if let Some(job) = state.job(&self.id) {
             if let Some(flow) = job.flow.take() {
                 job.shown.job.bytes_copied = flow.copied();
             }
@@ -394,8 +471,8 @@ impl Drop for Work {
                 job.status = CopyStatus::Succeeded;
             }
         }
-        RemoteJobs::forget_old(&mut jobs);
-        drop(jobs);
+        RemoteJobs::forget_old(&mut state.jobs);
+        drop(state);
         self.jobs.0.changed.notify_one();
     }
 }
@@ -428,6 +505,43 @@ mod tests {
 
     fn status(jobs: &RemoteJobs, id: &str) -> CopyStatus {
         jobs.get(id).unwrap().job.status
+    }
+
+    fn has(jobs: &RemoteJobs, id: &str) -> bool {
+        jobs.get(id).is_ok()
+    }
+
+    #[test]
+    fn a_cancel_counts_until_the_very_beginning() {
+        let jobs = RemoteJobs::default();
+        let asked = jobs.ask("first").unwrap();
+        jobs.cancel("first");
+        assert!(asked.stop.has_come());
+        let refused = begin(&jobs, "first").err().unwrap();
+        assert_eq!(refused.code, FaultCode::Cancelled);
+        drop(asked);
+
+        let _asked = jobs.ask("second").unwrap();
+        let work = begin(&jobs, "second").unwrap();
+        jobs.cancel("second");
+        assert!(work.stop().has_come());
+        // Nothing gets the id of something else.
+        assert_eq!(code(jobs.ask("second")), FaultCode::InvalidRequest);
+    }
+
+    #[test]
+    fn only_the_last_early_cancels_are_remembered() {
+        let jobs = RemoteJobs::default();
+        for n in 0..=EARLY {
+            jobs.cancel(&format!("job-{n}"));
+        }
+        assert!(jobs.ask("job-0").is_ok());
+        assert_eq!(code(jobs.ask("job-1")), FaultCode::Cancelled);
+        assert_eq!(jobs.lock().early.len(), EARLY);
+    }
+
+    fn code(asked: Result<Asked, Fault>) -> FaultCode {
+        asked.err().unwrap().code
     }
 
     #[test]
@@ -468,11 +582,11 @@ mod tests {
         for n in 0..=ENDED {
             begin(&jobs, &format!("job-{n}")).unwrap().end(None);
         }
-        assert!(!jobs.has("job-0"));
-        assert!(jobs.has("job-1") && jobs.has("goes-on"));
+        assert!(!has(&jobs, "job-0"));
+        assert!(has(&jobs, "job-1") && has(&jobs, "goes-on"));
         assert_eq!(jobs.list().len(), ENDED + 1);
         work.end(None);
-        assert!(!jobs.has("goes-on"));
+        assert!(!has(&jobs, "goes-on"));
     }
 
     #[test]
@@ -487,12 +601,12 @@ mod tests {
         };
         fill("first", 10);
         fill("second", OUTCOMES - 10);
-        assert!(jobs.has("first"));
+        assert!(has(&jobs, "first"));
         fill("third", 1);
-        assert!(!jobs.has("first") && jobs.has("second"));
+        assert!(!has(&jobs, "first") && has(&jobs, "second"));
         // The last one is there however large it is.
         fill("fourth", OUTCOMES + 1);
         assert_eq!(jobs.list().len(), 1);
-        assert!(jobs.has("fourth"));
+        assert!(has(&jobs, "fourth"));
     }
 }

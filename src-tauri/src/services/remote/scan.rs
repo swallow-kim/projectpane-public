@@ -432,11 +432,17 @@ impl Tree {
     }
 }
 
+/// One after the other, as long as somebody wants them.
+fn wanted<T>(all: impl Iterator<Item = T>, stop: &Stop) -> impl Iterator<Item = Result<T, Fault>> {
+    all.map(|one| stop.check().map(|()| one))
+}
+
 /// Looks at files and folders of this PC that are to be sent to a server.
 fn walk_pc(sources: &[PathBuf], has_windows: bool, stop: &Stop) -> Result<Tree, Fault> {
     let mut tree = Tree::new();
     let mut folders = Vec::new();
-    for source in sources {
+    for source in wanted(sources.iter(), stop) {
+        let source = source?;
         let invalid = || Fault::new(FaultCode::InvalidPath);
         let name = source.file_name().ok_or_else(invalid)?;
         let path = plain(source);
@@ -452,13 +458,13 @@ fn walk_pc(sources: &[PathBuf], has_windows: bool, stop: &Stop) -> Result<Tree, 
     }
     tree.end_level();
     while !folders.is_empty() {
-        for (number, path) in mem::take(&mut folders) {
-            stop.check()?;
+        for folder in wanted(mem::take(&mut folders).into_iter(), stop) {
+            let (number, path) = folder?;
             let mut rules = Rules::new(has_windows);
             let mut read = || -> Result<_, Fault> {
                 let mut inside = Vec::new();
-                for entry in fs::read_dir(&path)? {
-                    let entry = entry?;
+                for entry in wanted(fs::read_dir(&path)?, stop) {
+                    let entry = entry??;
                     inside.push(on_pc(entry.file_name(), entry.metadata(), &mut rules));
                     if inside.len() > MOST {
                         return Err(Fault::new(FaultCode::ResourceLimit));
@@ -468,7 +474,12 @@ fn walk_pc(sources: &[PathBuf], has_windows: bool, stop: &Stop) -> Result<Tree, 
             };
             let inside = match read() {
                 Ok(inside) => inside,
-                Err(fault) if fault.code == FaultCode::ResourceLimit => return Err(fault),
+                Err(
+                    fault @ Fault {
+                        code: FaultCode::ResourceLimit | FaultCode::Cancelled,
+                        ..
+                    },
+                ) => return Err(fault),
                 Err(fault) => {
                     tree.fail(number, &fault);
                     continue;
@@ -1129,6 +1140,22 @@ pub(super) async fn there_at(
 mod tests {
     use super::*;
     use std::io;
+    use tokio::sync::watch;
+
+    #[test]
+    fn nothing_more_is_looked_at_after_a_cancel() {
+        let (cancel, stopped) = watch::channel(false);
+        let entries = (0..5).inspect(|number| {
+            if *number == 2 {
+                cancel.send_replace(true);
+            }
+        });
+
+        let looked: Vec<_> = wanted(entries, &Stop::when(stopped)).take(3).collect();
+
+        assert_eq!(looked[..2], [Ok(0), Ok(1)]);
+        assert_eq!(looked[2], Err(Fault::new(FaultCode::Cancelled)));
+    }
 
     #[test]
     fn a_name_on_this_pc_is_only_free_when_windows_says_so() {

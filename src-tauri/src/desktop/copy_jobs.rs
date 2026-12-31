@@ -257,7 +257,7 @@ pub async fn publish_copy_capture(
     main_window(&window)?;
     let jobs = ready(&state).await?;
     let Publish { id, marker } = request;
-    let paths = blocking(move || jobs.export_paths(&id)).await?;
+    let paths = blocking(move || jobs.export_paths(&id, || Ok(()))).await?;
     blocking(move || explorer::clipboard::publish_copy(paths, &marker)).await
 }
 #[tauri::command]
@@ -268,7 +268,7 @@ pub async fn export_copy_capture(
 ) -> Result<bool, Fault> {
     main_window(&window)?;
     let jobs = ready(&state).await?;
-    let paths = blocking(move || jobs.export_paths(&request.id)).await?;
+    let paths = blocking(move || jobs.export_paths(&request.id, || Ok(()))).await?;
     let ExportAction::Drag = request.action;
     let (tx, rx) = tokio::sync::oneshot::channel();
     window

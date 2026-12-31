@@ -11,6 +11,7 @@ use projectpane_core::{
     services::{
         copy_jobs::{NameLanguage, OutcomeFilter},
         remote::{
+            Stop,
             jobs::{RemoteJob, RemoteJobs, RemoteOutcomes},
             manage::{ModeChange, NewKind},
             transfer::{Choice, TransferPlan, TransferRequest},
@@ -84,27 +85,26 @@ pub async fn plan_transfer(
     target: String,
 ) -> Result<TransferPlan, Fault> {
     main_window(&window)?;
-    let request = match (items, Place::parse(target)?) {
+    let collect = async |stop: Stop| match (items, Place::parse(target)?) {
         (TransferItems::Captured(items), Place::Server(target)) => {
             let copies = ready(&operations).await?;
-            let paths = blocking(move || copies.export_paths(&items.capture)).await?;
+            let collect = move || copies.export_paths(&items.capture, || stop.check());
+            let paths = blocking(collect).await?;
             let sources = paths.into_iter().map(PathBuf::from).collect();
-            TransferRequest::Upload { sources, target }
+            Ok(TransferRequest::Upload { sources, target })
         }
-        (TransferItems::Server(items), Place::Pc(target)) => TransferRequest::Download {
+        (TransferItems::Server(items), Place::Pc(target)) => Ok(TransferRequest::Download {
             sources: items.paths()?,
             target,
-        },
-        (TransferItems::Server(items), Place::Server(target)) => TransferRequest::ServerCopy {
+        }),
+        (TransferItems::Server(items), Place::Server(target)) => Ok(TransferRequest::ServerCopy {
             sources: items.paths()?,
             target,
-        },
-        (TransferItems::Captured(_), Place::Pc(_)) => {
-            return Err(Fault::new(FaultCode::InvalidRequest));
-        }
+        }),
+        (TransferItems::Captured(_), Place::Pc(_)) => Err(Fault::new(FaultCode::InvalidRequest)),
     };
     let transfers = remote.transfers(window.app_handle())?;
-    transfers.plan(id, request).await
+    transfers.plan(id, collect).await
 }
 
 /// Copies what was planned, as a job with the id of the plan.
@@ -123,7 +123,8 @@ pub async fn start_transfer(
     transfers.start(&id, choice, language)
 }
 
-/// Ends a job, or gives up a plan. Neither may be there any more.
+/// Ends a job, gives up a plan, or lets nothing begin that has this id. This can
+/// come before the core has heard of it, or when it is over.
 #[tauri::command]
 pub async fn cancel_transfer(
     window: WebviewWindow,
@@ -131,14 +132,8 @@ pub async fn cancel_transfer(
     id: String,
 ) -> Result<(), Fault> {
     main_window(&window)?;
-    let Some(jobs) = remote.current_jobs() else {
-        return Ok(());
-    };
-    remote.transfers(window.app_handle())?.give_up(&id);
-    match jobs.cancel(&id) {
-        Err(fault) if fault.code != FaultCode::NotFound => Err(fault),
-        _ => Ok(()),
-    }
+    remote.transfers(window.app_handle())?.cancel(&id);
+    Ok(())
 }
 
 /// The jobs of this run, in the order they began.

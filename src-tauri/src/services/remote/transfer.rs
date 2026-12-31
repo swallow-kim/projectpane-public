@@ -22,11 +22,7 @@ use super::{
     turns::Stop,
 };
 use crate::{
-    domain::{
-        Fault, FaultCode,
-        operations::{ItemStatus, valid_token},
-        remote::RemotePath,
-    },
+    domain::{Fault, FaultCode, operations::ItemStatus, remote::RemotePath},
     services::copy_jobs::{JobKind, NameLanguage, Units, new_name},
 };
 use russh_sftp::protocol::FileAttributes;
@@ -40,7 +36,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
-use tokio::{join, sync::watch, task::spawn_blocking, time::timeout};
+use tokio::{join, task::spawn_blocking, time::timeout};
 
 /// As many plans wait for an answer of the person. The oldest one goes first.
 const PLANS: usize = 4;
@@ -114,13 +110,8 @@ struct Shared {
 
 struct Plan {
     id: String,
-    state: State,
-}
-
-enum State {
-    /// Everything is still being looked at. True ends that.
-    Looking(watch::Sender<bool>),
-    Ready(Ready),
+    /// `None` as long as everything is still being looked at.
+    ready: Option<Ready>,
 }
 
 /// Copies nothing yet, and needs no connection.
@@ -142,29 +133,34 @@ impl RemoteTransfers {
     }
 
     /// Looks at everything that would be copied. `id` is new, and the job gets
-    /// it as well.
-    pub async fn plan(&self, id: String, request: TransferRequest) -> Result<TransferPlan, Fault> {
-        let (stop, stopped) = watch::channel(false);
-        let stopped = Stop::when(stopped);
+    /// it as well. `collect` tells what is asked for.
+    pub async fn plan<F>(
+        &self,
+        id: String,
+        collect: impl FnOnce(Stop) -> F,
+    ) -> Result<TransferPlan, Fault>
+    where
+        F: Future<Output = Result<TransferRequest, Fault>>,
+    {
+        let asked = self.0.jobs.ask(&id)?;
         {
             let mut plans = self.lock();
-            let is_known = plans.iter().any(|plan| plan.id == id) || self.0.jobs.has(&id);
-            if !valid_token(&id) || is_known {
+            if plans.iter().any(|plan| plan.id == id) {
                 return Err(Fault::new(FaultCode::InvalidRequest));
             }
             if plans.len() == PLANS {
-                plans.remove(0);
+                self.0.jobs.cancel(&plans.remove(0).id);
             }
             plans.push(Plan {
                 id: id.clone(),
-                state: State::Looking(stop),
+                ready: None,
             });
         }
-        let look = look(&self.0.hub, request, stopped.clone());
-        let ready = tokio::select! {
-            ready = look => ready,
-            fault = stopped.comes() => Err(fault),
+        let look = async {
+            let request = collect(asked.stop.clone()).await?;
+            look(&self.0.hub, request, asked.stop.clone()).await
         };
+        let ready = asked.wait(look).await;
         let mut plans = self.lock();
         let Some(place) = plans.iter().position(|plan| plan.id == id) else {
             return Err(Fault::new(FaultCode::Cancelled));
@@ -172,7 +168,7 @@ impl RemoteTransfers {
         match ready {
             Ok(ready) => {
                 let plan = TransferPlan::of(id, &ready.scan);
-                plans[place].state = State::Ready(ready);
+                plans[place].ready = Some(ready);
                 Ok(plan)
             }
             Err(fault) => {
@@ -182,27 +178,17 @@ impl RemoteTransfers {
         }
     }
 
-    /// Nothing will come of a plan, or of what is still being looked at.
-    pub fn give_up(&self, id: &str) {
-        self.lock().retain(|plan| {
-            if let State::Looking(stop) = &plan.state
-                && plan.id == id
-            {
-                stop.send_replace(true);
-            }
-            plan.id != id
-        });
+    /// Nobody wants any more what has this id, also when it is no copy.
+    pub fn cancel(&self, id: &str) {
+        self.lock().retain(|plan| plan.id != id);
+        self.0.jobs.cancel(id);
     }
 
     /// Copies everything in a plan, which is used up by that.
     pub fn start(&self, id: &str, choice: Choice, language: NameLanguage) -> Result<(), Fault> {
         let mut plans = self.lock();
-        let ready = plans.iter().enumerate().find_map(|(place, plan)| {
-            let State::Ready(ready) = &plan.state else {
-                return None;
-            };
-            (plan.id == id).then(|| (place, ready.clone()))
-        });
+        let place = plans.iter().position(|plan| plan.id == id);
+        let ready = place.and_then(|place| Some((place, plans[place].ready.clone()?)));
         let (place, ready) = ready.ok_or_else(|| Fault::new(FaultCode::StaleRequest))?;
         if ready.route.to.is_none() && choice == Choice::Overwrite {
             return Err(Fault::new(FaultCode::InvalidRequest));
