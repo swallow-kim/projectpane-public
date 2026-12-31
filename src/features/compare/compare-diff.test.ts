@@ -58,6 +58,12 @@ describe('what differs', () => {
     const exact = diffFolders(a, b, { exact: true });
     expect([Object.fromEntries(exact.a), Object.fromEntries(exact.b)]).toEqual([{ 'id:README': 'only', 'id:Makefile': 'size' }, { 'id:readme': 'only', 'id:Makefile': 'size' }]);
   });
+  it('takes names that only look the same for different ones, as their bytes differ', () => {
+    // The first name is not UTF-8 and is shown with an escape. The second has just those letters.
+    const bytes = file(String.raw`a\xFFb`, T, 10, 'r-61ff62'), letters = file(String.raw`a\xFFb`, T, 10, 'r-615c78464662');
+    const both = diffFolders([bytes], [letters], { exact: true });
+    expect([Object.fromEntries(both.a), Object.fromEntries(both.b)]).toEqual([{ 'r-61ff62': 'only' }, { 'r-615c78464662': 'only' }]);
+  });
   it('handles empty folders', () => {
     expect(marks([], [])).toEqual({ a: {}, b: {} });
     expect(marks([file('a')], [])).toEqual({ a: { 'id:a': 'only' }, b: {} });
