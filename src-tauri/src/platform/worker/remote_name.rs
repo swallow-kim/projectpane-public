@@ -7,7 +7,7 @@ use crate::domain::{Fault, FaultCode, MAX_ENTRY_ID};
 use std::{borrow::Cow, fmt::Write};
 
 /// How to show a name, and whether it is locked.
-pub(super) fn show(name: &[u8]) -> (String, bool) {
+pub(crate) fn show(name: &[u8]) -> (String, bool) {
     if let Ok(name) = str::from_utf8(name)
         && !name.contains(|letter: char| letter == '/' || letter.is_control())
     {

@@ -5,11 +5,17 @@
 //! connected again by itself. Otherwise it waits until the person wants it, so
 //! a dialog never comes up on its own.
 mod directory;
+mod fetch;
+mod files;
 #[cfg(test)]
 mod in_memory;
+pub mod jobs;
 pub mod listing;
 pub mod logins;
+pub mod replace;
+mod scan;
 mod sftp;
+pub mod transfer;
 
 use crate::{
     domain::{
@@ -37,6 +43,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    runtime::Handle,
     sync::{Notify, mpsc, oneshot, watch},
     task::{JoinSet, spawn_blocking},
     time::{Instant, sleep_until, timeout},
@@ -143,6 +150,37 @@ impl Drop for ServerHold {
             }
         }
         state.set_clocks();
+    }
+}
+
+/// An answer of the server. When this is dropped before it `has_come`, nobody
+/// waits for it any more, and the server may be stuck with it.
+struct Awaited {
+    hub: RemoteHub,
+    server: ServerName,
+    session: Option<Arc<Session>>,
+}
+
+impl Awaited {
+    fn new(hub: &RemoteHub, server: &ServerName, session: &Arc<Session>) -> Self {
+        Self {
+            hub: hub.clone(),
+            server: server.clone(),
+            session: Some(session.clone()),
+        }
+    }
+
+    fn has_come(mut self) {
+        self.session = None;
+    }
+}
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        if let (Some(session), Ok(runtime)) = (self.session.take(), Handle::try_current()) {
+            let (hub, server) = (self.hub.clone(), self.server.clone());
+            runtime.spawn(async move { hub.revive(&server, &session).await });
+        }
     }
 }
 
@@ -542,7 +580,7 @@ impl RemoteHub {
         }
         let ask = |session: Arc<Session>| async move {
             let answer = session.sftp.realpath(".").await;
-            answer.map_err(|error| sftp::fault(&error))
+            answer.map_err(sftp::fault)
         };
         let home = home_folder(server, &self.with_session(server, ask).await?);
         // The top is always there.
@@ -596,8 +634,13 @@ impl RemoteHub {
         let answer = session.unless_silent(QUICK_ANSWER, answer).await;
         let is_free = answer.is_none() && {
             let state = self.0.lock();
-            let link = state.links.get(&browse(server));
-            let is_typed = matches!(link, Some(Link::Up(live)) if live.entered.typed);
+            let mut links = state.links.values();
+            let is_typed = links.any(|link| match link {
+                Link::Up(Live { entered, .. }) => {
+                    entered.typed && Arc::ptr_eq(&entered.session, session)
+                }
+                _ => false,
+            });
             !is_typed && !state.holds.contains_key(server)
         };
         if is_free {
@@ -605,16 +648,18 @@ impl RemoteHub {
         }
     }
 
-    /// Forgets `session`, if it is still the one for folders.
+    /// Forgets `session`, if it is still in use. What goes on over it fails.
     fn lose(&self, server: &ServerName, session: &Arc<Session>) {
         let mut state = self.0.lock();
-        if let Some(link) = state.links.get_mut(&browse(server))
-            && let Link::Up(live) = &*link
-            && Arc::ptr_eq(&live.entered.session, session)
-        {
-            *link = live.entered.lost();
-            drop(state);
-            self.0.changed.notify_one();
+        for purpose in [Purpose::Browse, Purpose::Transfer] {
+            let server = server.clone();
+            if let Some(link) = state.links.get_mut(&LinkKey { server, purpose })
+                && let Link::Up(live) = &*link
+                && Arc::ptr_eq(&live.entered.session, session)
+            {
+                *link = live.entered.lost();
+                self.0.changed.notify_one();
+            }
         }
     }
 

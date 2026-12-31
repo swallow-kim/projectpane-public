@@ -55,6 +55,26 @@ pub enum FaultCode {
     RemoteDisconnected,
     /// The file on the server is not the one that was read before.
     RemoteChanged,
+    /// A file that was begun under another name is still on the server.
+    PartLeft,
+    /// The file on the server is not the old one any more, and not the new one.
+    PartlyWritten,
+    /// Links on this PC are not followed.
+    LinkSkipped,
+    /// Nothing can be called that where it should go.
+    NameNotAllowed,
+    /// Another name differs only in case, which is the same to Windows.
+    NameCaseConflict,
+    /// The name on the server is not UTF-8.
+    NameNotText,
+    /// The link leads to a folder that it is in.
+    LinkLoop,
+    /// A device, a pipe or a socket.
+    SpecialFile,
+    /// What should be copied and what should be replaced is one file.
+    SameFile,
+    /// A folder should go into itself.
+    IntoItself,
     /// A newer version of the app wrote the file.
     NewerData,
 }
@@ -103,6 +123,16 @@ impl FaultCode {
             Self::RemoteNoise => "remote_noise",
             Self::RemoteDisconnected => "remote_disconnected",
             Self::RemoteChanged => "remote_changed",
+            Self::PartLeft => "part_left",
+            Self::PartlyWritten => "partly_written",
+            Self::LinkSkipped => "link_skipped",
+            Self::NameNotAllowed => "name_not_allowed",
+            Self::NameCaseConflict => "name_case_conflict",
+            Self::NameNotText => "name_not_text",
+            Self::LinkLoop => "link_loop",
+            Self::SpecialFile => "special_file",
+            Self::SameFile => "same_file",
+            Self::IntoItself => "into_itself",
             Self::NewerData => "newer_data",
         }
     }
@@ -168,6 +198,16 @@ mod tests {
             (FaultCode::RemoteNoise, "remote_noise"),
             (FaultCode::RemoteDisconnected, "remote_disconnected"),
             (FaultCode::RemoteChanged, "remote_changed"),
+            (FaultCode::PartLeft, "part_left"),
+            (FaultCode::PartlyWritten, "partly_written"),
+            (FaultCode::LinkSkipped, "link_skipped"),
+            (FaultCode::NameNotAllowed, "name_not_allowed"),
+            (FaultCode::NameCaseConflict, "name_case_conflict"),
+            (FaultCode::NameNotText, "name_not_text"),
+            (FaultCode::LinkLoop, "link_loop"),
+            (FaultCode::SpecialFile, "special_file"),
+            (FaultCode::SameFile, "same_file"),
+            (FaultCode::IntoItself, "into_itself"),
         ] {
             assert_eq!(code.as_str(), name);
             assert_eq!(serde_json::to_value(code).unwrap(), name);

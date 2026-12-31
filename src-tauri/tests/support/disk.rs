@@ -328,7 +328,7 @@ impl Disk {
     /// Everything below a folder.
     fn inside<'a>(&'a self, path: &[u8]) -> impl Iterator<Item = (&'a Vec<u8>, &'a Node)> {
         // `0` is what comes after `/`.
-        let ends = [&path[..], b"/"].concat()..[&path[..], b"0"].concat();
+        let ends = [path, b"/"].concat()..[path, b"0"].concat();
         self.nodes.range(ends)
     }
 

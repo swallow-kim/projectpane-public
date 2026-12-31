@@ -9,7 +9,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-/// The longest file name Windows allows, in UTF-16 units.
+/// The longest name a file can have, in the units that its system counts.
 const NAME_LIMIT: usize = 255;
 /// Numbers tried for one new name before the copy is refused as a conflict.
 const TRIES: u32 = 10_000;
@@ -33,6 +33,25 @@ pub enum NewNameScope {
 pub enum NameLanguage {
     Ko,
     En,
+}
+/// What a system counts in a name to see whether it is too long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Units {
+    /// UTF-16, as Windows does.
+    Windows,
+    /// Bytes, as nearly all others do.
+    Bytes,
+}
+impl Units {
+    fn of(self, char: char) -> usize {
+        match self {
+            Self::Windows => char.len_utf16(),
+            Self::Bytes => char.len_utf8(),
+        }
+    }
+    fn count(self, text: &str) -> usize {
+        text.chars().map(|char| self.of(char)).sum()
+    }
 }
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -58,19 +77,25 @@ fn split(name: &str, folder: bool) -> (&str, &str) {
         _ => (name, ""),
     }
 }
-/// The start of `text` that fits in `limit` UTF-16 units, cut between characters.
-fn cut(text: &str, limit: usize) -> &str {
-    let mut units = 0;
+/// The start of `text` that has no more than `limit` units, cut between characters.
+fn cut(text: &str, units: Units, limit: usize) -> &str {
+    let mut count = 0;
     let end = text.char_indices().find_map(|(at, char)| {
-        units += char.len_utf16();
-        (units > limit).then_some(at)
+        count += units.of(char);
+        (count > limit).then_some(at)
     });
     &text[..end.unwrap_or(text.len())]
 }
 /// The `number`th name, from 1, for a copy of `name`, as Explorer names one:
 /// `report - Copy.txt`, then `report - Copy (2).txt`. A name that would be too
 /// long loses the end of its first part.
-fn copy_name(name: &str, folder: bool, language: NameLanguage, number: u32) -> String {
+fn copy_name(
+    name: &str,
+    folder: bool,
+    language: NameLanguage,
+    units: Units,
+    number: u32,
+) -> String {
     let word = match language {
         NameLanguage::Ko => "복사본",
         NameLanguage::En => "Copy",
@@ -79,13 +104,29 @@ fn copy_name(name: &str, folder: bool, language: NameLanguage, number: u32) -> S
         0 | 1 => format!(" - {word}"),
         _ => format!(" - {word} ({number})"),
     };
-    let room = NAME_LIMIT - suffix.encode_utf16().count();
+    let room = NAME_LIMIT - units.count(&suffix);
     let (stem, extension) = match split(name, folder) {
-        (_, extension) if extension.encode_utf16().count() >= room => (name, ""),
+        (_, extension) if units.count(extension) >= room => (name, ""),
         parts => parts,
     };
-    let stem = cut(stem, room - extension.encode_utf16().count());
+    let stem = cut(stem, units, room - units.count(extension));
     format!("{stem}{suffix}{extension}")
+}
+/// The first new name for a copy of `name` that is not taken.
+pub(crate) fn new_name(
+    name: &str,
+    folder: bool,
+    language: NameLanguage,
+    units: Units,
+    mut is_taken: impl FnMut(&str) -> Result<bool, Fault>,
+) -> Result<String, Fault> {
+    for number in 1..=TRIES {
+        let name = copy_name(name, folder, language, units, number);
+        if !is_taken(&name)? {
+            return Ok(name);
+        }
+    }
+    Err(Fault::new(FaultCode::DestinationExists))
 }
 /// Whether `folder` has an item named `leaf`.
 pub(super) fn occupied(folder: &OperationSource, leaf: &str) -> Result<bool, Fault> {
@@ -178,16 +219,11 @@ impl<'a> Naming<'a> {
                 names.push(root.leaf.clone());
                 continue;
             }
-            let mut free = None;
-            for number in 1..=TRIES {
-                let name = copy_name(&root.leaf, root.folder, self.request.language, number);
-                if !self.used.contains(&name.to_lowercase()) && !occupied(self.destination, &name)?
-                {
-                    free = Some(name);
-                    break;
-                }
-            }
-            let name = free.ok_or_else(|| Fault::new(FaultCode::DestinationExists))?;
+            let language = self.request.language;
+            let is_taken = |name: &str| {
+                Ok(self.used.contains(&name.to_lowercase()) || occupied(self.destination, name)?)
+            };
+            let name = new_name(&root.leaf, root.folder, language, Units::Windows, is_taken)?;
             self.used.insert(name.to_lowercase());
             chosen.insert(index, name.clone());
             names.push(name);
@@ -200,7 +236,10 @@ mod tests {
     use super::*;
     use NameLanguage::{En, Ko};
     fn file(name: &str, number: u32) -> String {
-        copy_name(name, false, Ko, number)
+        copy_name(name, false, Ko, Units::Windows, number)
+    }
+    fn english(name: &str, folder: bool, number: u32) -> String {
+        copy_name(name, folder, En, Units::Windows, number)
     }
     #[test]
     fn a_copy_is_named_like_explorer_names_it() {
@@ -212,11 +251,8 @@ mod tests {
             file("보고서 - 복사본.txt", 1),
             "보고서 - 복사본 - 복사본.txt"
         );
-        assert_eq!(copy_name("report.txt", false, En, 1), "report - Copy.txt");
-        assert_eq!(
-            copy_name("report.txt", false, En, 3),
-            "report - Copy (3).txt"
-        );
+        assert_eq!(english("report.txt", false, 1), "report - Copy.txt");
+        assert_eq!(english("report.txt", false, 3), "report - Copy (3).txt");
     }
     #[test]
     fn the_extension_is_what_the_rename_field_keeps() {
@@ -229,11 +265,8 @@ mod tests {
     }
     #[test]
     fn a_folder_name_has_no_extension() {
-        assert_eq!(copy_name("folder.v1", true, Ko, 1), "folder.v1 - 복사본");
-        assert_eq!(
-            copy_name("folder.v1", true, Ko, 2),
-            "folder.v1 - 복사본 (2)"
-        );
+        assert_eq!(english("folder.v1", true, 1), "folder.v1 - Copy");
+        assert_eq!(english("folder.v1", true, 2), "folder.v1 - Copy (2)");
     }
     #[test]
     fn a_long_name_is_cut_to_what_windows_allows() {
@@ -249,6 +282,17 @@ mod tests {
         let name = file(&format!("a.{}", "x".repeat(253)), 1);
         assert_eq!(name.encode_utf16().count(), 255);
         assert!(name.starts_with("a.xx") && name.ends_with("x - 복사본"));
+    }
+    #[test]
+    fn a_name_on_a_server_is_cut_to_as_many_bytes() {
+        let long = format!("{}.txt", "가".repeat(83));
+        let name = copy_name(&long, false, Ko, Units::Bytes, 1);
+        assert_eq!(name.len(), 253);
+        assert!(name.ends_with("가 - 복사본.txt"), "{name}");
+        assert_eq!(
+            copy_name(&"x".repeat(255), true, En, Units::Bytes, 1),
+            format!("{} - Copy", "x".repeat(248))
+        );
     }
     #[test]
     fn the_request_names_a_scope_and_a_language() {
