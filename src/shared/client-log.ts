@@ -25,7 +25,7 @@ export function failureReason(error: unknown): string {
 export function redactDetail(text: string): string {
   const redacted = text
     .replace(/file:\/\/[^\s"'`)]*/gi, '<path>')
-    .replace(/sftp:\/\/[^"'<>|\n\r\t`]*/gi, '<path>')
+    .replace(/sftp:\/\/[^\n\r]*/gi, '<path>')
     .replace(/(^|[^A-Za-z0-9])[A-Za-z]:[\\/][^"'<>|:\n\r\t`]*/g, '$1<path>')
     .replace(/\\\\[^"'<>|:\n\r\t`]+/g, '<path>')
     .replace(/(["'`])[^"'`\n]*\1/g, '$1…$1')

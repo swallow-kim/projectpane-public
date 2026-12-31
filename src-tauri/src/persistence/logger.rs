@@ -78,17 +78,23 @@ pub const MAX_DETAIL_CHARS: usize = 300;
 /// file names) become `<path>` and `"…"`, control characters become spaces, and
 /// the result is cut to [`MAX_DETAIL_CHARS`].
 pub fn redact_detail(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
+    let mut chars = Vec::new();
+    for line in text.split_inclusive(['\n', '\r']) {
+        // Anything can be in a name on a server, so what follows is not kept.
+        match line.to_ascii_lowercase().find("sftp://") {
+            Some(start) => chars.extend(line[..start].chars().chain("<path>\n".chars())),
+            None => chars.extend(line.chars()),
+        }
+    }
     let mut out = String::new();
     let mut index = 0;
     // A path runs to the next character that cannot follow it in a message.
-    let path_end = |mut at: usize, has_colons: bool| {
+    let path_end = |mut at: usize| {
         while at < chars.len()
             && !matches!(
                 chars[at],
-                '"' | '\'' | '<' | '>' | '|' | '\n' | '\r' | '\t' | '`'
+                '"' | '\'' | '<' | '>' | '|' | ':' | '\n' | '\r' | '\t' | '`'
             )
-            && (has_colons || chars[at] != ':')
         {
             at += 1;
         }
@@ -103,10 +109,7 @@ pub fn redact_detail(text: &str) -> String {
             && (index == 0 || !chars[index - 1].is_alphanumeric());
         if drive {
             out.push_str("<path>");
-            index = path_end(index + 2, false);
-        } else if rest.to_ascii_lowercase().starts_with("sftp://") {
-            out.push_str("<path>");
-            index = path_end(index + 7, true);
+            index = path_end(index + 2);
         } else if rest.to_ascii_lowercase().starts_with("file://") {
             out.push_str("<path>");
             // A URL has no spaces; it ends at the first one.
@@ -119,7 +122,7 @@ pub fn redact_detail(text: &str) -> String {
             }
         } else if c == '\\' && chars.get(index + 1) == Some(&'\\') {
             out.push_str("<path>");
-            index = path_end(index + 2, false);
+            index = path_end(index + 2);
         } else if c == '"' || c == '\'' || c == '`' {
             match chars[index + 1..].iter().position(|other| *other == c) {
                 Some(length) => {
@@ -340,8 +343,8 @@ mod tests {
         assert_eq!(redact_detail("at \\\\server\\share\\a b"), "at <path>");
         // Anything can be in a name on a server.
         assert_eq!(
-            redact_detail("no tab SFTP://web/srv/a b:c"),
-            "no tab <path>"
+            redact_detail("no tab \"SFTP://web/Kim's \"a\"|`<b>` c:d\"\nin a line"),
+            "no tab \"<path> in a line"
         );
         assert_eq!(
             redact_detail("load file:///D:/x/y.js failed"),
