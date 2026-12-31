@@ -42,13 +42,11 @@ pub fn client(home: &Path, helper: PathBuf) -> SshClient {
         .with_options(vec!["-F".into(), config])
 }
 
-pub fn server(login: Login) -> (TempDir, TestServer) {
-    let folder = tempfile::tempdir().unwrap();
-    let options = TestServerOptions {
+pub fn server(login: Login) -> TestServer {
+    TestServer::start(TestServerOptions {
         login,
-        ..TestServerOptions::new(folder.path())
-    };
-    (folder, TestServer::start(options))
+        ..Default::default()
+    })
 }
 
 pub fn host(name: &str, server: &TestServer) -> String {
