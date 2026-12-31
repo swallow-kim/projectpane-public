@@ -49,6 +49,16 @@ pub fn server(login: Login) -> TestServer {
     })
 }
 
+/// One that renames as OpenSSH does, and one that replaces what has the name.
+pub fn both_that_rename() -> [TestServer; 2] {
+    [false, true].map(|rename_replaces| {
+        TestServer::start(TestServerOptions {
+            rename_replaces,
+            ..Default::default()
+        })
+    })
+}
+
 pub fn host(name: &str, server: &TestServer) -> String {
     let port = server.port;
     format!("Host {name}\n  HostName 127.0.0.1\n  Port {port}\n  User tester\n")

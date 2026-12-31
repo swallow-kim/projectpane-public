@@ -66,6 +66,9 @@ pub struct TestServerOptions {
     pub no_sftp: bool,
     pub no_copy_data: bool,
     pub no_posix_rename: bool,
+    /// The usual way to rename a file replaces another one, which OpenSSH
+    /// refuses.
+    pub rename_replaces: bool,
     /// The way there and back together.
     pub latency: Duration,
     /// Bytes per second in each direction, for all connections together.
@@ -83,6 +86,7 @@ impl Default for TestServerOptions {
             no_sftp: false,
             no_copy_data: false,
             no_posix_rename: false,
+            rename_replaces: false,
             latency: Duration::ZERO,
             rate: None,
             home: b"/",
@@ -1230,7 +1234,8 @@ impl russh_sftp::server::Handler for Sftp {
         from: SftpString,
         to: SftpString,
     ) -> Result<Status, StatusCode> {
-        self.rename_to("rename", &from, &to, false)?;
+        let replaces = self.shared.options.rename_replaces;
+        self.rename_to("rename", &from, &to, replaces)?;
         Ok(done(id))
     }
 

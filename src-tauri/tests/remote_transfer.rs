@@ -32,7 +32,7 @@ use projectpane_core::{
     },
 };
 use remote_app::{App, LARGE, count, large, name, set_time, time};
-use ssh_client::{run, server, until};
+use ssh_client::{both_that_rename, run, server, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
 
 const FILE: u32 = 0o100_644;
@@ -347,13 +347,52 @@ async fn a_file_that_changed_since_the_question_is_not_replaced() {
     assert_eq!(server.names("/srv"), ["before", "while"]);
 }
 
+/// There is no way back once it is opened, so it is looked at right before.
+#[tokio::test]
+async fn a_file_that_changes_before_it_is_written_in_place_is_left_alone() {
+    let server = server(Login::Open);
+    server.write("/srv/a.txt", "old");
+    server.change("/srv", |folder| {
+        (folder.mode, folder.uid) = (0o040_755, OTHER);
+    });
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.txt", "new");
+    server.when("open /srv/.projectpane-", 1, |server| {
+        server.write("/srv/a.txt", "of somebody else");
+    });
+
+    let done = app.upload([file], "/srv", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(server.read("/srv/a.txt"), b"of somebody else");
+}
+
 #[tokio::test]
 async fn a_name_that_is_taken_meanwhile_is_not_overwritten() {
+    for server in both_that_rename() {
+        server.make_folder("/srv");
+        let app = App::new([("web", &server)]);
+        let file = app.file("a.txt", "new");
+        server.when("write /srv/.projectpane-", 1, |server| {
+            server.write("/srv/a.txt", "of somebody else");
+        });
+
+        let done = app.upload([file], "/srv", Overwrite).await;
+
+        assert_eq!(done.problems(), [("a.txt", DestinationExists)]);
+        assert_eq!(server.read("/srv/a.txt"), b"of somebody else");
+        assert_eq!(server.names("/srv"), ["a.txt"]);
+    }
+}
+
+/// OpenSSH refuses it then, and that is not the time for the way which replaces.
+#[tokio::test]
+async fn a_name_that_is_taken_in_the_last_moment_is_not_overwritten() {
     let server = server(Login::Open);
     server.make_folder("/srv");
     let app = App::new([("web", &server)]);
     let file = app.file("a.txt", "new");
-    server.when("write /srv/.projectpane-", 1, |server| {
+    server.when("rename /srv/.projectpane-", 1, |server| {
         server.write("/srv/a.txt", "of somebody else");
     });
 
@@ -980,6 +1019,23 @@ async fn a_link_copied_on_one_server_stays_a_link() {
         assert_eq!(link.unwrap(), target.as_bytes(), "{path}");
     }
     assert_eq!(server.names("/backup"), ["round", "site"]);
+}
+
+#[tokio::test]
+async fn a_link_does_not_replace_what_is_new_there() {
+    let server = server(Login::Open);
+    server.link("/srv/latest", "site");
+    server.write("/backup/latest", "a file");
+    let app = App::new([("web", &server)]);
+    server.when("symlink ", 1, |server| {
+        server.write("/backup/latest", "of somebody else");
+    });
+
+    let done = app.copy(["web/srv/latest"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.problems(), [("latest", RemoteChanged)]);
+    assert_eq!(server.read("/backup/latest"), b"of somebody else");
+    assert_eq!(server.names("/backup"), ["latest"]);
 }
 
 #[tokio::test]

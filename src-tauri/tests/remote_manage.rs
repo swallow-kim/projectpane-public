@@ -24,7 +24,7 @@ use projectpane_core::{
 };
 use remote_app::{App, Done, count, on};
 use russh_sftp::protocol::OpenFlags;
-use ssh_client::{server, until};
+use ssh_client::{both_that_rename, server, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
 
 // --------------------------------------------------------------- new entries
@@ -149,32 +149,33 @@ async fn files_folders_and_links_get_other_names() {
 
 #[tokio::test]
 async fn rename_onto_an_existing_name_is_refused() {
-    let server = server(Login::Open);
-    server.write("/srv/a.txt", "a");
-    server.write("/srv/b.txt", "b");
-    server.make_folder("/srv/one");
-    server.make_folder("/srv/two");
-    // OpenSSH takes this one for nothing when a folder is renamed.
-    server.link("/srv/nowhere", "/gone");
-    let app = App::new([("web", &server)]);
-    let before = server.names("/srv");
+    for server in both_that_rename() {
+        server.write("/srv/a.txt", "a");
+        server.write("/srv/b.txt", "b");
+        server.make_folder("/srv/one");
+        server.make_folder("/srv/two");
+        // OpenSSH takes this one for nothing when a folder is renamed.
+        server.link("/srv/nowhere", "/gone");
+        let app = App::new([("web", &server)]);
+        let before = server.names("/srv");
 
-    for (from, to) in [
-        ("web/srv/a.txt", "b.txt"),
-        ("web/srv/a.txt", "one"),
-        ("web/srv/a.txt", "nowhere"),
-        ("web/srv/one", "two"),
-        ("web/srv/one", "b.txt"),
-        ("web/srv/one", "nowhere"),
-        ("web/srv/nowhere", "b.txt"),
-    ] {
-        let renamed = app.files.rename(&on(from), to).await;
-        assert_eq!(code(renamed), DestinationExists, "{from} to {to}");
+        for (from, to) in [
+            ("web/srv/a.txt", "b.txt"),
+            ("web/srv/a.txt", "one"),
+            ("web/srv/a.txt", "nowhere"),
+            ("web/srv/one", "two"),
+            ("web/srv/one", "b.txt"),
+            ("web/srv/one", "nowhere"),
+            ("web/srv/nowhere", "b.txt"),
+        ] {
+            let renamed = app.files.rename(&on(from), to).await;
+            assert_eq!(code(renamed), DestinationExists, "{from} to {to}");
+        }
+
+        assert_eq!(server.names("/srv"), before);
+        assert_eq!(server.read("/srv/b.txt"), b"b");
+        assert_eq!(count(&server, "posix-rename"), 0);
     }
-
-    assert_eq!(server.names("/srv"), before);
-    assert_eq!(server.read("/srv/b.txt"), b"b");
-    assert_eq!(count(&server, "posix-rename"), 0);
 }
 
 // -------------------------------------------------------------------- moving
@@ -215,23 +216,24 @@ async fn what_is_moved_stays_as_it_is() {
 
 #[tokio::test]
 async fn a_name_that_is_taken_is_not_moved_over() {
-    let server = server(Login::Open);
-    for path in ["/srv/a.txt", "/srv/b.txt", "/srv/site/new", "/backup/b.txt"] {
-        server.write(path, path);
+    for server in both_that_rename() {
+        for path in ["/srv/a.txt", "/srv/b.txt", "/srv/site/new", "/backup/b.txt"] {
+            server.write(path, path);
+        }
+        server.make_folder("/backup/site");
+        let app = App::new([("web", &server)]);
+
+        let sources = ["web/srv/a.txt", "web/srv/b.txt", "web/srv/site"];
+        let done = move_into(&app, sources, "web/backup").await.unwrap();
+
+        let taken = [("b.txt", DestinationExists), ("site", DestinationExists)];
+        assert_eq!(done.problems(), taken);
+        assert_eq!(done.job.status, CopyStatus::Failed);
+        assert_eq!(server.names("/srv"), ["b.txt", "site"]);
+        assert_eq!(server.read("/backup/a.txt"), b"/srv/a.txt");
+        assert_eq!(server.read("/backup/b.txt"), b"/backup/b.txt");
+        assert_eq!(server.names("/backup/site"), [""; 0]);
     }
-    server.make_folder("/backup/site");
-    let app = App::new([("web", &server)]);
-
-    let sources = ["web/srv/a.txt", "web/srv/b.txt", "web/srv/site"];
-    let done = move_into(&app, sources, "web/backup").await.unwrap();
-
-    let taken = [("b.txt", DestinationExists), ("site", DestinationExists)];
-    assert_eq!(done.problems(), taken);
-    assert_eq!(done.job.status, CopyStatus::Failed);
-    assert_eq!(server.names("/srv"), ["b.txt", "site"]);
-    assert_eq!(server.read("/backup/a.txt"), b"/srv/a.txt");
-    assert_eq!(server.read("/backup/b.txt"), b"/backup/b.txt");
-    assert_eq!(server.names("/backup/site"), [""; 0]);
 }
 
 #[tokio::test]
