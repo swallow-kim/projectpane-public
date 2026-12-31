@@ -126,6 +126,16 @@ fn main() {
             "answer_login_prompt",
             "outdated_ssh_version",
             "open_optional_features",
+            "plan_transfer",
+            "start_transfer",
+            "cancel_transfer",
+            "list_transfers",
+            "read_transfer_outcomes",
+            "remote_create",
+            "remote_rename",
+            "remote_move",
+            "remote_delete",
+            "remote_set_mode",
         ]),
     ))
     .is_err()

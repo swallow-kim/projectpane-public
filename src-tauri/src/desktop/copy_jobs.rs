@@ -46,17 +46,22 @@ pub struct Export {
     id: String,
     action: ExportAction,
 }
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|_| Fault::new(FaultCode::WorkerUnavailable))?
 }
-async fn ready(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fault> {
+/// Nothing starts any more while the app closes.
+pub(super) fn not_closing(state: &DesktopOperations) -> Result<(), Fault> {
     if state.closing.load(Ordering::Acquire) {
         return Err(Fault::new(FaultCode::Busy));
     }
+    Ok(())
+}
+pub(super) async fn ready(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fault> {
+    not_closing(state)?;
     copies(state).await
 }
 pub(super) async fn copies(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fault> {

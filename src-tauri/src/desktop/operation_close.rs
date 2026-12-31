@@ -1,10 +1,11 @@
 use super::{
     operation_runtime::{DesktopOperations, main_window},
     projects,
+    remote::DesktopRemote,
 };
 use projectpane_core::{
     domain::{Fault, FaultCode},
-    services::operations::OperationCloseState,
+    services::{copy_jobs::CopyJobs, operations::OperationCloseState, remote::jobs::RemoteJobs},
 };
 use serde::{Deserialize, Serialize};
 use std::{sync::atomic::Ordering, time::Duration};
@@ -25,23 +26,81 @@ struct CloseNotice {
     close_state: OperationCloseState,
 }
 
+/// What copies, moves or deletes files as jobs. They end before the app does.
+trait Closing: Sync {
+    fn active(&self) -> bool;
+    /// No job starts any more. With `cancel` those that run are cancelled.
+    fn close(&self, cancel: bool) -> Result<(), Fault>;
+    fn keep_open(&self) -> Result<(), Fault>;
+}
+
+impl Closing for CopyJobs {
+    fn active(&self) -> bool {
+        CopyJobs::active(self)
+    }
+    fn close(&self, cancel: bool) -> Result<(), Fault> {
+        CopyJobs::close(self, cancel)
+    }
+    fn keep_open(&self) -> Result<(), Fault> {
+        CopyJobs::keep_open(self)
+    }
+}
+
+impl Closing for RemoteJobs {
+    fn active(&self) -> bool {
+        self.is_active()
+    }
+    fn close(&self, cancel: bool) -> Result<(), Fault> {
+        RemoteJobs::close(self, cancel);
+        Ok(())
+    }
+    fn keep_open(&self) -> Result<(), Fault> {
+        RemoteJobs::keep_open(self);
+        Ok(())
+    }
+}
+
+/// Those of this PC, and those with servers once one was used.
+struct Jobs<'a>(Vec<&'a dyn Closing>);
+
+impl Jobs<'_> {
+    fn active(&self) -> bool {
+        self.0.iter().any(|jobs| jobs.active())
+    }
+    /// All of them hear it, also when one fails.
+    fn close(&self, cancel: bool) -> Result<(), Fault> {
+        let closed = self.0.iter().map(|jobs| jobs.close(cancel));
+        closed.fold(Ok(()), Result::and)
+    }
+    fn keep_open(&self) -> Result<(), Fault> {
+        let opened = self.0.iter().map(|jobs| jobs.keep_open());
+        opened.fold(Ok(()), Result::and)
+    }
+}
+
+fn jobs(app: &AppHandle) -> Jobs<'_> {
+    let mut all: Vec<&dyn Closing> = Vec::new();
+    if let Some(state) = app.try_state::<DesktopOperations>()
+        && let Some(Ok(copies)) = state.inner().copies.get()
+    {
+        all.push(copies.as_ref());
+    }
+    if let Some(remote) = app.try_state::<DesktopRemote>()
+        && let Some(jobs) = remote.inner().current_jobs()
+    {
+        all.push(jobs);
+    }
+    Jobs(all)
+}
+
 pub fn exit_allowed(app: &AppHandle) -> bool {
-    app.try_state::<DesktopOperations>().is_some_and(|state| {
-        state.exit_allowed.load(Ordering::Acquire)
-            && !state
-                .copies
-                .get()
-                .is_some_and(|r| r.as_ref().is_ok_and(|copies| copies.active()))
-    })
+    app.try_state::<DesktopOperations>()
+        .is_some_and(|state| state.exit_allowed.load(Ordering::Acquire))
+        && !jobs(app).active()
 }
 
 fn finish(app: &AppHandle) {
-    if app
-        .state::<DesktopOperations>()
-        .copies
-        .get()
-        .is_some_and(|r| r.as_ref().is_ok_and(|c| c.active()))
-    {
+    if jobs(app).active() {
         return;
     }
     let state = app.state::<DesktopOperations>();
@@ -145,23 +204,21 @@ pub fn request_close(app: &AppHandle) {
         }
         let _ = state.service().await;
         // Do not stop the legacy lane (which cannot reopen after Stopped) until
-        // copy jobs have settled. The close dialog can cancel or continue meanwhile.
-        if let Some(Ok(copies)) = state.copies.get() {
-            let _ = copies.close(false);
-            if copies.active() {
-                let _ = app.emit_to(
-                    "main",
-                    "projectpane-operation-close",
-                    CloseNotice {
-                        close_state: OperationCloseState::Deciding,
-                    },
-                );
-                while copies.active() && state.closing.load(Ordering::Acquire) {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                if !state.closing.load(Ordering::Acquire) {
-                    return;
-                }
+        // jobs have settled. The close dialog can cancel or continue meanwhile.
+        let _ = jobs(&app).close(false);
+        if jobs(&app).active() {
+            let _ = app.emit_to(
+                "main",
+                "projectpane-operation-close",
+                CloseNotice {
+                    close_state: OperationCloseState::Deciding,
+                },
+            );
+            while jobs(&app).active() && state.closing.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if !state.closing.load(Ordering::Acquire) {
+                return;
             }
         }
         let service = match state.service().await {
@@ -219,51 +276,33 @@ pub async fn operation_close_choice(
     if !state.closing.load(Ordering::Acquire) {
         return Err(Fault::new(FaultCode::InvalidState));
     }
+    let app = window.app_handle();
     let service = match state.service().await {
         Ok(service) => service,
         Err(error) => {
-            if let Some(Ok(copies)) = state.copies.get() {
-                if copy_close_fallback(copies, choice)? {
-                    super::updates::cancel(window.app_handle());
-                    state.closing.store(false, Ordering::Release);
-                }
-                return Ok(());
+            let jobs = jobs(app);
+            if jobs.0.is_empty() {
+                return Err(error);
             }
-            return Err(error);
+            if copy_close_fallback(&jobs, choice)? {
+                super::updates::cancel(app);
+                state.closing.store(false, Ordering::Release);
+            }
+            return Ok(());
         }
     };
     match choice {
-        CloseChoice::Wait => {
-            if let Some(Ok(copies)) = state.copies.get() {
-                copies.close(false)?;
-            }
-            if state
-                .copies
-                .get()
-                .is_some_and(|r| r.as_ref().is_ok_and(|c| c.active()))
-            {
+        CloseChoice::Wait | CloseChoice::Cancel => {
+            let cancel = matches!(choice, CloseChoice::Cancel);
+            jobs(app).close(cancel)?;
+            if jobs(app).active() {
                 return Ok(());
             }
-            service.request_close(false).await?;
-        }
-        CloseChoice::Cancel => {
-            if let Some(Ok(copies)) = state.copies.get() {
-                copies.close(true)?;
-            }
-            if state
-                .copies
-                .get()
-                .is_some_and(|r| r.as_ref().is_ok_and(|c| c.active()))
-            {
-                return Ok(());
-            }
-            service.request_close(true).await?;
+            service.request_close(cancel).await?;
         }
         CloseChoice::Continue => {
-            if let Some(Ok(copies)) = state.copies.get() {
-                copies.keep_open()?;
-            }
-            super::updates::cancel(window.app_handle());
+            jobs(app).keep_open()?;
+            super::updates::cancel(app);
             if !matches!(
                 service.state().await?.close_state,
                 OperationCloseState::Blocked | OperationCloseState::ResultsUnsaved
@@ -273,14 +312,10 @@ pub async fn operation_close_choice(
             state.closing.store(false, Ordering::Release);
         }
         CloseChoice::ExitWithoutResults => {
-            if state
-                .copies
-                .get()
-                .is_some_and(|r| r.as_ref().is_ok_and(|c| c.active()))
-            {
+            if jobs(app).active() {
                 return Err(Fault::new(FaultCode::Busy));
             }
-            if super::updates::pending(window.app_handle()) {
+            if super::updates::pending(app) {
                 return Err(Fault::new(FaultCode::InvalidState));
             }
             service.acknowledge_unsaved_results().await?;
@@ -289,42 +324,107 @@ pub async fn operation_close_choice(
     Ok(())
 }
 
-// Copy jobs remain controllable even if the independent legacy journal is corrupt.
-fn copy_close_fallback(
-    copies: &projectpane_core::services::copy_jobs::CopyJobs,
-    choice: CloseChoice,
-) -> Result<bool, Fault> {
+// Jobs remain controllable even if the independent legacy journal is corrupt.
+fn copy_close_fallback(jobs: &Jobs, choice: CloseChoice) -> Result<bool, Fault> {
     match choice {
         CloseChoice::Wait => {
-            copies.close(false)?;
+            jobs.close(false)?;
             Ok(false)
         }
         CloseChoice::Cancel => {
-            copies.close(true)?;
+            jobs.close(true)?;
             Ok(false)
         }
         CloseChoice::Continue => {
-            copies.keep_open()?;
+            jobs.keep_open()?;
             Ok(true)
         }
-        CloseChoice::ExitWithoutResults if copies.active() => Err(Fault::new(FaultCode::Busy)),
+        CloseChoice::ExitWithoutResults if jobs.active() => Err(Fault::new(FaultCode::Busy)),
         CloseChoice::ExitWithoutResults => Ok(false),
     }
 }
 #[cfg(test)]
 mod copy_close_tests {
     use super::*;
+    use std::sync::{Mutex, atomic::AtomicBool};
+
     #[test]
     fn legacy_failure_fallback_can_cancel_wait_and_continue_copies() {
         let root = tempfile::tempdir().unwrap();
-        let copies =
-            projectpane_core::services::copy_jobs::CopyJobs::open(root.path(), None).unwrap();
-        assert!(!copy_close_fallback(&copies, CloseChoice::Cancel).unwrap());
+        let copies = CopyJobs::open(root.path(), None).unwrap();
+        let jobs = Jobs(vec![copies.as_ref()]);
+        assert!(!copy_close_fallback(&jobs, CloseChoice::Cancel).unwrap());
         assert!(copies.begin_capture().is_err());
-        assert!(copy_close_fallback(&copies, CloseChoice::Continue).unwrap());
+        assert!(copy_close_fallback(&jobs, CloseChoice::Continue).unwrap());
         assert!(copies.begin_capture().is_ok());
-        assert!(!copy_close_fallback(&copies, CloseChoice::Wait).unwrap());
+        assert!(!copy_close_fallback(&jobs, CloseChoice::Wait).unwrap());
         assert!(copies.begin_capture().is_err());
+    }
+
+    /// Remembers what it was asked for.
+    #[derive(Default)]
+    struct Others {
+        are_active: AtomicBool,
+        fail: bool,
+        asked: Mutex<Vec<&'static str>>,
+    }
+
+    impl Others {
+        fn asked(&self, what: &'static str) -> Result<(), Fault> {
+            self.asked.lock().unwrap().push(what);
+            match self.fail {
+                true => Err(Fault::new(FaultCode::IoError)),
+                false => Ok(()),
+            }
+        }
+    }
+
+    impl Closing for Others {
+        fn active(&self) -> bool {
+            self.are_active.load(Ordering::Relaxed)
+        }
+        fn close(&self, cancel: bool) -> Result<(), Fault> {
+            self.asked(if cancel { "cancel" } else { "wait" })
+        }
+        fn keep_open(&self) -> Result<(), Fault> {
+            self.asked("keep open")
+        }
+    }
+
+    #[test]
+    fn jobs_with_servers_hold_the_app_like_those_of_this_pc() {
+        let root = tempfile::tempdir().unwrap();
+        let copies = CopyJobs::open(root.path(), None).unwrap();
+        let servers = Others::default();
+        let jobs = Jobs(vec![copies.as_ref(), &servers]);
+        servers.are_active.store(true, Ordering::Relaxed);
+        assert!(jobs.active());
+        copy_close_fallback(&jobs, CloseChoice::Wait).unwrap();
+        copy_close_fallback(&jobs, CloseChoice::Cancel).unwrap();
+        let refused = copy_close_fallback(&jobs, CloseChoice::ExitWithoutResults);
+        assert_eq!(refused.unwrap_err().code, FaultCode::Busy);
+        assert!(copy_close_fallback(&jobs, CloseChoice::Continue).unwrap());
+        let asked = servers.asked.lock().unwrap().clone();
+        assert_eq!(asked, ["wait", "cancel", "keep open"]);
+        // Those of this PC heard the same.
+        assert!(copies.begin_capture().is_ok());
+
+        servers.are_active.store(false, Ordering::Relaxed);
+        assert!(!jobs.active());
+        assert!(!copy_close_fallback(&jobs, CloseChoice::ExitWithoutResults).unwrap());
+    }
+
+    #[test]
+    fn all_jobs_are_told_also_when_some_do_not_answer() {
+        let failing = Others {
+            fail: true,
+            ..Others::default()
+        };
+        let others = Others::default();
+        let jobs = Jobs(vec![&failing, &others]);
+        assert_eq!(jobs.close(true).unwrap_err().code, FaultCode::IoError);
+        assert_eq!(jobs.keep_open().unwrap_err().code, FaultCode::IoError);
+        assert_eq!(*others.asked.lock().unwrap(), ["cancel", "keep open"]);
     }
 }
 

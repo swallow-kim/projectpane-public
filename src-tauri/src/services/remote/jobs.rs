@@ -10,7 +10,10 @@ use crate::{
     services::copy_jobs::{CopyStatus, Counts, JobKind, OutcomeFilter, Snapshot},
 };
 use serde::Serialize;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::sync::{Notify, watch};
 
 /// As many go on at once.
@@ -54,6 +57,8 @@ pub struct RemoteJobs(Arc<Shared>);
 struct Shared {
     /// In the order they began.
     jobs: Mutex<Vec<Job>>,
+    /// Nothing begins any more. This only changes while the jobs are locked.
+    is_closing: AtomicBool,
     changed: Notify,
 }
 
@@ -163,9 +168,22 @@ impl RemoteJobs {
         job
     }
 
-    pub fn cancel_all(&self) {
-        self.lock().iter_mut().for_each(Job::cancel);
+    /// The app wants to close, so nothing begins any more. What goes on comes to
+    /// its end, or is cancelled as well.
+    pub fn close(&self, cancel: bool) {
+        let mut jobs = self.lock();
+        self.0.is_closing.store(true, Ordering::Relaxed);
+        if cancel {
+            jobs.iter_mut().for_each(Job::cancel);
+        }
+        drop(jobs);
         self.0.changed.notify_one();
+    }
+
+    /// The app does not close after all.
+    pub fn keep_open(&self) {
+        let _jobs = self.lock();
+        self.0.is_closing.store(false, Ordering::Relaxed);
     }
 
     /// The outcomes from `offset` on that `filter` keeps, `limit` at most.
@@ -231,7 +249,8 @@ impl RemoteJobs {
         if !valid_token(&new.id) || is_known {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
-        if jobs.iter().filter(|job| job.is_active()).count() >= ACTIVE {
+        let is_closing = self.0.is_closing.load(Ordering::Relaxed);
+        if is_closing || jobs.iter().filter(|job| job.is_active()).count() >= ACTIVE {
             return Err(Fault::new(FaultCode::Busy));
         }
         let (stop, stopped) = watch::channel(false);
@@ -360,5 +379,67 @@ impl Drop for Work {
         RemoteJobs::forget_old(&mut jobs);
         drop(jobs);
         self.jobs.0.changed.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    impl Items for Nothing {
+        fn source(&self, _: u32) -> String {
+            String::new()
+        }
+        fn destination(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+
+    fn begin(jobs: &RemoteJobs, id: &str) -> Result<Work, Fault> {
+        let new = NewJob {
+            id: id.to_owned(),
+            kind: JobKind::Upload,
+            server: ServerName::parse("test-server").unwrap(),
+            roots: 1,
+            bytes: 0,
+        };
+        jobs.begin(new, Arc::new(Nothing))
+    }
+
+    fn status(jobs: &RemoteJobs, id: &str) -> CopyStatus {
+        jobs.get(id).unwrap().job.status
+    }
+
+    #[test]
+    fn nothing_begins_any_more_while_the_app_closes() {
+        let jobs = RemoteJobs::default();
+        let work = begin(&jobs, "first").unwrap();
+        jobs.close(false);
+        // What goes on already comes to its end.
+        assert_eq!(status(&jobs, "first"), CopyStatus::Running);
+        let refused = begin(&jobs, "second").err().unwrap();
+        assert_eq!(refused.code, FaultCode::Busy);
+        work.end(None);
+        assert!(!jobs.is_active());
+        assert_eq!(status(&jobs, "first"), CopyStatus::Succeeded);
+        assert!(begin(&jobs, "second").is_err());
+
+        jobs.keep_open();
+        assert!(begin(&jobs, "second").is_ok());
+    }
+
+    #[test]
+    fn what_goes_on_can_be_cancelled_by_closing() {
+        let jobs = RemoteJobs::default();
+        let work = begin(&jobs, "first").unwrap();
+        jobs.close(true);
+        assert_eq!(status(&jobs, "first"), CopyStatus::CancelRequested);
+        assert!(*work.stopped().borrow());
+        // It is still there until it has cleaned up.
+        assert!(jobs.is_active());
+        drop(work);
+        assert_eq!(status(&jobs, "first"), CopyStatus::Cancelled);
     }
 }
