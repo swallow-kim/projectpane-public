@@ -10,7 +10,8 @@ export const OWN_CHANGE_UNCONFIRMED_MS = 10_000;
 /** A followed job or operation missing from a list read this long after it started was forgotten: it ended. */
 export const OWN_CHANGE_MISSING_MS = 10_000;
 
-export type OwnChangeSource = 'job' | 'operation';
+/** Each is read as a list of its own: the jobs of this PC, those with servers, and the operations. */
+export type OwnChangeSource = 'job' | 'transfer' | 'operation';
 type Mark = { readonly source: OwnChangeSource; readonly folders: ReadonlySet<string>; readonly startedAt: number; id: string | null; endedAt: number | null };
 
 /** The same folder for any spelling Windows treats as one: case and a trailing separator do not matter. */

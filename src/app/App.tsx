@@ -58,7 +58,8 @@ import { ServerDialog } from '../features/remote/ServerDialog';
 import { version as packageVersion } from '../../package.json';
 import { fileActionNow, warmShellMenu } from '../features/operations/operation-client';
 import { folderKey, ownChanges } from '../features/operations/own-changes';
-import type { CopyJob, StartedCopy } from '../features/operations/copy-job-client';
+import type { StartedCopy } from '../features/operations/copy-job-client';
+import type { Job } from '../features/operations/job-text';
 import { followCreatedEntries } from '../features/operations/created-entries';
 import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
@@ -176,7 +177,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     ({ pane, mark, names, renamed }) => panes.current[pane]?.selectCreated?.(mark, names, renamed),
     () => fileActionOpen.current || refreshBusy.current));
   const operationDone = useCallback((ended: readonly EndedOperation[]) => { created.ended(ended); watchBinding.current?.expedite(); refreshFiles('unwatched'); }, [created, refreshFiles]);
-  const copyJobsDone = useCallback((ended: readonly CopyJob[]) => operationDone(ended.map(job => ({ id: job.id, succeeded: job.status === 'succeeded' }))), [operationDone]);
+  const copyJobsDone = useCallback((ended: readonly Job[]) => operationDone(ended.map(job => ({ id: job.id, succeeded: job.status === 'succeeded' }))), [operationDone]);
   const paneWatchRead = useCallback((pane: number, result: Parameters<NonNullable<typeof watchBinding.current>['track']>[1]) => { watchBinding.current?.track(pane, result); }, []);
   const paneReloaded = useCallback((pane: number) => { watchBinding.current?.reloaded(pane); }, []);
   const changeFileAction = useCallback((draft: FileActionDraft | null) => {

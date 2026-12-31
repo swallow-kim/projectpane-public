@@ -1,5 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import type { Entry } from '../../src/shared/contracts';
+import type { ServerJob, ServerOutcomePage } from '../../src/features/operations/server-job-client';
+import type { TransferItems, TransferPlan } from '../../src/shared/remote-files-ipc';
 import type { ServerRow } from '../../src/shared/remote-ipc';
 import { entryIdForName } from '../../src/features/explorer/navigation';
 
@@ -16,6 +18,7 @@ type RefusedAnswer = { readonly stored: boolean; readonly save: boolean };
 /** What the next login asks, and how it ends: with a fault, or connected. With `late` only when `endLogin` says so. */
 export type RemoteLogin = { readonly asks?: readonly RemoteQuestion[]; readonly fault?: string; readonly notStored?: boolean; readonly late?: boolean };
 export type RemoteCall = readonly [command: string, args?: Record<string, unknown>];
+export type RemoteOutcome = ServerOutcomePage['items'][number];
 export type RemoteWorld = {
   /** The list. What is left out is as for a host of the ssh config that is not connected. */
   readonly list?: readonly (Pick<ServerRow, 'name'> & Partial<ServerRow>)[];
@@ -29,6 +32,8 @@ export type RemoteWorld = {
   readonly starts?: Readonly<Record<string, string>>;
   /** Why a login without the person does not work. It works for the other servers. */
   readonly silent?: Readonly<Record<string, string>>;
+  /** Jobs that go on already. What is left out is as for one that has just begun. */
+  readonly jobs?: readonly (Pick<ServerJob, 'id' | 'kind'> & Partial<ServerJob>)[];
 };
 
 const remoteEntry = (name: string, kind: Entry['kind'], mode: number, more: Partial<NonNullable<Entry['remote']>>): Entry => ({ id: entryIdForName(name, 'sftp://test-server/'), name, kind,
@@ -38,9 +43,10 @@ export const remoteFolder = (name: string, mode = 0o755, more: Partial<NonNullab
 
 export async function installRemote(page: Page, { servers = true, ...world }: { readonly servers?: boolean } & RemoteWorld = {}) {
   if (servers) await page.route('**/src/shared/features.ts', route => route.fulfill({ contentType: 'text/javascript', body: 'export const REMOTE_SERVERS = true;' }));
-  await page.addInitScript(({ list = [], folders = {}, favorites = [], slowList = false, starts = {}, silent = {} }: RemoteWorld) => {
+  await page.addInitScript(({ list = [], folders = {}, favorites = [], slowList = false, starts = {}, silent = {}, jobs = [] }: RemoteWorld) => {
     type Open = { prompt: Record<string, unknown>; answer: (answer: string | null) => void };
     type Row = { -readonly [K in keyof ServerRow]: ServerRow[K] };
+    type Job = { -readonly [K in keyof ServerJob]: ServerJob[K] };
     type Identity = { pane: number; requestId: string };
     type Listing = { identity: Identity; path: string; entries: readonly Entry[]; revision: number };
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
@@ -50,9 +56,11 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const copied: string[] = [];
     const open: Open[] = [];
     const rows: Row[] = list.map(row => ({ saved: null, state: 'idle', fault: null, savedLogin: false, ...row }));
+    const newJob = (job: Pick<ServerJob, 'id' | 'kind'> & Partial<ServerJob>): Job => ({ projectId: null, status: 'running', counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: true, entriesRemoved: 0, server: 'test-server', ...job });
     const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
       rows, folders: { ...folders }, favorites: [...favorites], starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed(), showList: () => { /* Not held. */ },
-      reading: undefined as Promise<void> | undefined };
+      reading: undefined as Promise<void> | undefined,
+      jobs: jobs.map(newJob), outcomes: {} as Record<string, RemoteOutcome[] | undefined>, plan: {} as Partial<TransferPlan>, planning: undefined as Promise<void> | undefined, endJobs: (more: Partial<Job>) => endJobs(more) };
     const held = slowList ? new Promise<void>(resolve => { state.showList = resolve; }) : undefined;
     Object.assign(window, { remote: state });
     // The real clipboard is neither read nor written.
@@ -116,6 +124,84 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
       listings.push(listing);
       return page(listing, 0);
     };
+    // As the core: what takes long is a job under the id that the window gives it, and what it changes is there when it ends.
+    const plans = new Map<string, Job & { done: () => void }>(), ends = new Map<string, () => void>();
+    const tellJobs = () => (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-copy-jobs', null);
+    const beginJob = (job: Job, done: () => void) => {
+      if (state.jobs.some(({ id }) => id === job.id)) throw { code: 'invalid_request' };
+      state.jobs.push(job); ends.set(job.id, done); tellJobs();
+      return null;
+    };
+    const endJobs = (more: Partial<Job>) => {
+      for (const job of state.jobs.filter(({ status }) => status === 'running')) {
+        Object.assign(job, { status: 'succeeded', rootsCompleted: job.rootsTotal, counts: { ...job.counts, changed: job.rootsTotal }, bytesCopied: job.bytesFound }, more);
+        if (job.status === 'succeeded') ends.get(job.id)?.();
+      }
+      tellJobs();
+    };
+    const serverOf = (path: string) => path.slice('sftp://'.length).split('/')[0]!;
+    const isIn = (names: readonly string[]) => ({ name }: Entry) => names.includes(name);
+    const change = (folder: string, entries: (before: readonly Entry[]) => readonly Entry[]) => { if (state.folders[folder]) state.folders[folder] = entries(state.folders[folder]); };
+    const add = (folder: string, added: readonly Entry[]) => change(folder, before => [...before.filter(entry => !isIn(added.map(({ name }) => name))(entry)), ...added]);
+    const planned = async ({ id, items, target }: { id: string; items: TransferItems; target: string }): Promise<TransferPlan> => {
+      const capture = 'capture' in items ? (Reflect.get(window, 'p4CopyCaptures') as Map<string, { count: number; sealed: boolean }> | undefined)?.get(items.capture) : undefined;
+      if ('capture' in items && !capture?.sealed) throw { code: 'stale_request' };
+      const files = capture?.count ?? ('names' in items ? items.names.length : 0), there = target.startsWith('sftp://');
+      const kind = 'capture' in items ? 'upload' : there ? 'server_copy' : 'download', server = serverOf('folder' in items && !there ? items.folder : target);
+      plans.set(id, { ...newJob({ id, kind, server, rootsTotal: files, bytesFound: 12 * files }), done: () => { if ('folder' in items && there) add(target, state.folders[items.folder]?.filter(isIn(items.names)) ?? []); } });
+      await state.planning;
+      if (!plans.has(id)) throw { code: 'cancelled' };
+      return { id, files, folders: 0, bytes: 12 * files, conflictCount: 0, conflicts: [], skippedCount: 0, ...state.plan };
+    };
+    const pathIn = (folder: string, name: string) => `${folder.replace(/\/$/, '')}/${name}`;
+    const isTaken = (folder: string, name: string) => state.folders[folder]?.some(isIn([name])) ?? false;
+    const onFiles = (command: string, args: Record<string, unknown>) => {
+      const { id, folder, name, path, target } = args as Record<string, string>, items = args.items as { folder: string; names: string[] };
+      const job = (kind: ServerJob['kind'], done: () => void) => beginJob(newJob({ id: id!, kind, server: serverOf(items.folder), rootsTotal: items.names.length }), done);
+      switch (command) {
+        case 'plan_transfer': return planned(args as Parameters<typeof planned>[0]);
+        case 'start_transfer': {
+          const plan = plans.get(id!);
+          if (!plan) throw { code: 'stale_request' };
+          plans.delete(id!);
+          const { done, ...job } = plan;
+          return beginJob(job, done);
+        }
+        case 'cancel_transfer':
+          plans.delete(id!);
+          for (const job of state.jobs) if (job.id === id && job.status === 'running') job.status = 'cancelled';
+          tellJobs();
+          return null;
+        case 'list_transfers': return structuredClone(state.jobs);
+        case 'read_transfer_outcomes': {
+          const { offset, limit, filter } = args as { offset: number; limit: number; filter: string }, all = state.outcomes[id!] ?? [];
+          const kept = all.slice(offset).filter(({ status }) => filter === 'all' || status !== 'changed').slice(0, limit);
+          const nextOffset = kept.length === limit ? all.indexOf(kept[limit - 1]!) + 1 : all.length;
+          return { items: kept, nextOffset, done: nextOffset >= all.length };
+        }
+        case 'remote_create': {
+          if (isTaken(folder!, name!)) throw { code: 'destination_exists' };
+          add(folder!, [entry(name!, args.kind as Entry['kind'])]);
+          return pathIn(folder!, name!);
+        }
+        case 'remote_rename': {
+          const folder = path!.slice(0, path!.lastIndexOf('/')) || '/', old = path!.slice(path!.lastIndexOf('/') + 1), at = /^sftp:\/\/[^/]+$/.test(folder) ? `${folder}/` : folder;
+          if (!isTaken(at, old)) throw { code: 'not_found' };
+          if (isTaken(at, name!)) throw { code: 'destination_exists' };
+          change(at, before => before.map(entry => entry.name === old ? { ...entry, name: name!, id: idOf(name!) } : entry));
+          return pathIn(at, name!);
+        }
+        case 'remote_move': return job('server_move', () => { const moved = state.folders[items.folder]?.filter(isIn(items.names)) ?? []; change(items.folder, before => before.filter(entry => !moved.includes(entry))); add(target!, moved); });
+        case 'remote_delete': return job('server_delete', () => change(items.folder, before => before.filter(entry => !isIn(items.names)(entry))));
+        default: {
+          const { set, clear } = args.change as { set: number; clear: number };
+          return job('server_mode', () => change(items.folder, before => before.map(entry => isIn(items.names)(entry) ? { ...entry, remote: { ...entry.remote!, mode: entry.remote!.mode & ~clear | set } } : entry)));
+        }
+      }
+    };
+    const idOf = (name: string) => `r-${[...new TextEncoder().encode(name)].map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
+    const entry = (name: string, kind: Entry['kind']): Entry => ({ id: idOf(name), name, kind, sizeBytes: kind === 'file' ? 0 : null, modifiedAtMs: 0, remote: { mode: kind === 'file' ? 0o644 : 0o755, link: false, locked: false } });
+    const fileCommands = ['plan_transfer', 'start_transfer', 'cancel_transfer', 'list_transfers', 'read_transfer_outcomes', 'remote_create', 'remote_rename', 'remote_move', 'remote_delete', 'remote_set_mode'];
     bridge.invoke = async (command, args = {}) => {
       if (command === 'start_listing' && String(args.path).startsWith('sftp://')) { calls.push([command, structuredClone(args)]); return startListing(args as Parameters<typeof startListing>[0]); }
       const place = listings.findIndex(({ identity }) => identity.requestId === (args.identity as Identity | undefined)?.requestId), shown = listings[place];
@@ -136,7 +222,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         case 'locate_entry': { const index = shown.entries.findIndex(({ id }) => id === args.entryId); return { identity: shown.identity, revision: shown.revision, index: index < 0 ? null : index }; }
         default: refused.push(command); throw { code: 'unsupported_provider' };
       }
-      const own = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_key_file'];
+      const own = [...fileCommands, 'list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_key_file'];
       if (!own.includes(command)) {
         // Neither Windows nor a document of a project knows such an address.
         if (JSON.stringify(args).includes('sftp://')) { refused.push(command); throw { code: 'unsupported_provider' }; }
@@ -144,6 +230,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
       }
       calls.push([command, structuredClone(args)]);
       if (state.faults[command]) throw { code: state.faults[command] };
+      if (fileCommands.includes(command)) return onFiles(command, args);
       switch (command) {
         case 'login_prompts': return open.map(({ prompt }) => prompt);
         case 'answer_login_prompt': {
@@ -212,7 +299,20 @@ export const remoteReads = async (page: Page) => (await remoteCalls(page)).filte
 export const nothingRefused = async ({ page }: { readonly page: Page }) => { expect(await page.evaluate(() => Reflect.get(window, 'remote').refused as string[])).toEqual([]); };
 /** The texts put on the clipboard by the window itself. */
 export const copiedTexts = (page: Page): Promise<string[]> => page.evaluate(() => Reflect.get(window, 'remote').copied as string[]);
-/** The calls of the commands for servers so far, without those that only read the questions. */
-export const remoteCalls = (page: Page): Promise<RemoteCall[]> => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => command !== 'login_prompts' && command !== 'set_server_tabs'));
+/** The calls of the commands for servers so far, without those that only read the questions or the jobs. */
+export const remoteCalls = (page: Page): Promise<RemoteCall[]> => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => !['login_prompts', 'set_server_tabs', 'list_transfers'].includes(command)));
+/** What was asked with one command. */
+export const callsOf = async (page: Page, command: string) => (await remoteCalls(page)).filter(([name]) => name === command).map(([, args]) => args);
+/** Changes what the jobs that go on say of themselves. */
+export const changeJobs = (page: Page, more: Partial<ServerJob>) => page.evaluate(more => { for (const job of Reflect.get(window, 'remote').jobs) if (job.status === 'running') Object.assign(job, more); (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-copy-jobs', null); }, more);
+/** The jobs that go on have done everything, or have ended as `more` says. */
+export const endJobs = (page: Page, more: Partial<ServerJob> = {}) => page.evaluate(more => Reflect.get(window, 'remote').endJobs(more), more);
+/** What became of the items of a job. */
+export const jobOutcomes = (page: Page, id: string, outcomes: readonly RemoteOutcome[]) => page.evaluate(([id, outcomes]) => { Reflect.get(window, 'remote').outcomes[id] = outcomes; }, [id, outcomes] as const);
+/** What the next plans find in the target folder: the names that are taken. */
+export const takenNames = (page: Page, names: readonly string[], folder = false) => page.evaluate(([names, folder]) => { Reflect.get(window, 'remote').plan = { conflictCount: names.length, conflicts: names.slice(0, 100).map(name => ({ name, folder })) }; }, [names, folder] as const);
+/** Plans wait from now on until `endPlanning`. */
+export const holdPlanning = (page: Page) => page.evaluate(() => { const remote = Reflect.get(window, 'remote'); remote.planning = new Promise<void>(resolve => { remote.endPlanning = resolve; }); });
+export const endPlanning = (page: Page) => page.evaluate(() => { const remote = Reflect.get(window, 'remote'); remote.planning = undefined; remote.endPlanning(); });
 /** What the core was told about the servers in tabs: those of the project on the screen, and of the other ones. */
 export const serversInUse = (page: Page) => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => command === 'set_server_tabs').map(([, args]) => [args!.active, args!.parked]));

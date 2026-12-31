@@ -21,8 +21,14 @@ use FaultCode::*;
 use projectpane_core::{
     domain::{Fault, FaultCode, operations::ItemStatus},
     services::{
-        copy_jobs::{CopyStatus, JobKind, OutcomeFilter},
-        remote::transfer::Choice::{NewName, Overwrite, Skip},
+        copy_jobs::{Counts, CopyStatus, JobKind, OutcomeFilter, Snapshot},
+        remote::{
+            jobs::{RemoteJob, RemoteOutcome, RemoteOutcomes},
+            transfer::{
+                Choice::{NewName, Overwrite, Skip},
+                Conflict, TransferPlan,
+            },
+        },
     },
 };
 use remote_app::{App, LARGE, count, large, name, set_time, time};
@@ -30,6 +36,99 @@ use ssh_client::{run, server, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
 
 const FILE: u32 = 0o100_644;
+
+// ---------------------------------------------------------- for the window
+
+/// `server-job-client.test.ts` reads the same file.
+#[test]
+fn the_window_reads_what_it_gets() {
+    let replies = include_str!("../../tests/fixtures/remote-replies.json");
+    let replies: serde_json::Value = serde_json::from_str(replies).unwrap();
+    let taken = |name: &str, folder| Conflict {
+        name: name.into(),
+        folder,
+    };
+    let plan = TransferPlan {
+        id: "plan-1".into(),
+        files: 3,
+        folders: 1,
+        bytes: 4096,
+        conflict_count: 2,
+        conflicts: vec![taken("site", true), taken("site/index.html", false)],
+        skipped_count: 1,
+    };
+    assert_eq!(serde_json::to_value(plan).unwrap(), replies["plan"]);
+
+    let running = Snapshot {
+        id: "job-1".into(),
+        project_id: None,
+        status: CopyStatus::Running,
+        counts: Counts {
+            changed: 1,
+            ..Counts::default()
+        },
+        roots_total: 2,
+        roots_completed: 1,
+        outcome_count: 1,
+        journal_saved: true,
+        failure: None,
+        bytes_copied: 1024,
+        bytes_found: 4096,
+        scan_complete: true,
+        kind: JobKind::Upload,
+        entries_removed: 0,
+    };
+    let failed = Snapshot {
+        id: "job-2".into(),
+        status: CopyStatus::Failed,
+        counts: Counts {
+            skipped: 1,
+            failed: 1,
+            ..Counts::default()
+        },
+        roots_completed: 2,
+        outcome_count: 2,
+        failure: Some(Fault::new(RemoteDisconnected)),
+        bytes_copied: 0,
+        bytes_found: 0,
+        kind: JobKind::ServerDelete,
+        entries_removed: 7,
+        ..running.clone()
+    };
+    let jobs = [running, failed].map(|job| RemoteJob {
+        job,
+        server: name("test-server"),
+    });
+    assert_eq!(serde_json::to_value(jobs).unwrap(), replies["jobs"]);
+    let kinds = [
+        JobKind::Upload,
+        JobKind::Download,
+        JobKind::ServerCopy,
+        JobKind::ServerMove,
+        JobKind::ServerDelete,
+        JobKind::ServerMode,
+    ];
+    assert_eq!(serde_json::to_value(kinds).unwrap(), replies["kinds"]);
+
+    let sent = RemoteOutcome {
+        source: r"C:\work\a.txt".into(),
+        destination: Some("sftp://test-server/srv/a.txt".into()),
+        status: ItemStatus::Changed,
+        reason: None,
+    };
+    let refused = RemoteOutcome {
+        source: "sftp://test-server/srv/b.txt".into(),
+        destination: None,
+        status: ItemStatus::Failed,
+        reason: Some(AccessDenied),
+    };
+    let outcomes = RemoteOutcomes {
+        items: vec![sent, refused],
+        next_offset: 2,
+        done: true,
+    };
+    assert_eq!(serde_json::to_value(outcomes).unwrap(), replies["outcomes"]);
+}
 
 // ---------------------------------------------------- replacing a file there
 
