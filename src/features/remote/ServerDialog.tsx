@@ -10,7 +10,7 @@ import { tryLogin } from './remote-client';
 import { RemoteFault } from './RemoteFault';
 import { draftOf, draftProblems, EMPTY_DRAFT, keyFileOf, serverOf, suggestedName, type ServerDraft } from './server-draft';
 
-type Result = { readonly kind: 'connected'; readonly notStored: boolean } | { readonly kind: 'forgotten' } | { readonly kind: 'fault'; readonly code: FaultCode };
+type Result = { readonly kind: 'connected'; readonly notStored: boolean } | { readonly kind: 'unanswered' | 'forgotten' } | { readonly kind: 'fault'; readonly code: FaultCode };
 
 /** Adds a server, or shows what is known about the one of `row` and changes it. */
 export function ServerDialog({ row = null, close }: { readonly row?: ServerRow | null; readonly close: () => void }) {
@@ -19,17 +19,18 @@ export function ServerDialog({ row = null, close }: { readonly row?: ServerRow |
   const dialog = useRef<HTMLDialogElement>(null);
   useModal(dialog);
   const closing = useRef<HTMLButtonElement>(null);
+  const tryButton = useRef<HTMLButtonElement>(null);
   const editable = !row || row.saved !== null;
   // Without a field the first button would get the focus, and that one removes the password.
   useEffect(() => { if (!editable) closing.current?.focus(); }, []);
   const [draft, setDraft] = useState<ServerDraft>(() => row?.saved ? draftOf(row.saved) : EMPTY_DRAFT);
   const [work, setWork] = useState<'trying' | 'saving' | 'forgetting' | null>(null);
   const [result, setResult] = useState<Result | null>(null);
-  /** Counts the trials, so that one that was stopped says nothing any more. */
+  /** Counts the trials, so that one that was stopped does and says nothing any more. */
   const trials = useRef(0);
   const ime = useImeDialog(close);
   // The connection of a trial stays only for a server that has been added.
-  useEffect(() => () => { if (trials.current) void endServerTrial().catch(() => undefined); }, []);
+  useEffect(() => () => { if (trials.current) endTrial(); }, []);
 
   const server = serverOf(draft);
   const problems = draftProblems(draft);
@@ -47,26 +48,30 @@ export function ServerDialog({ row = null, close }: { readonly row?: ServerRow |
   const startTrial = async () => {
     if (!server || work) return;
     const trial = ++trials.current;
+    const isWanted = () => trials.current === trial;
     setWork('trying'); setResult(null);
     let next: Result | null;
-    try { next = { kind: 'connected', ...await tryLogin(server) }; } catch (error) {
+    try { next = { kind: 'connected', ...await tryLogin(server, isWanted) }; } catch (error) {
       const code = toFaultCode(error);
-      // The person closed the question.
-      next = code === 'cancelled' ? null : { kind: 'fault', code };
+      // The person closed the question, or did not answer it in time.
+      next = code === 'cancelled' ? null : code === 'login_needed' ? { kind: 'unanswered' } : { kind: 'fault', code };
     }
-    if (trials.current !== trial) return;
+    if (!isWanted()) return;
     setWork(null); setResult(next);
   };
-  const stopTrial = () => { trials.current++; setWork(null); void endServerTrial().catch(() => undefined); };
+  const endTrial = () => { trials.current++; void endServerTrial().catch(() => undefined); };
+  const stopTrial = () => { endTrial(); setWork(null); tryButton.current?.focus(); };
 
   const trying = work === 'trying';
-  const hasPassword = row?.savedLogin === true && result?.kind !== 'forgotten';
+  const hasSecret = row?.savedLogin === true && result?.kind !== 'forgotten';
+  // Without a password login it can also be the passphrase of a key file.
+  const byPassword = row?.saved?.auth.kind === 'password';
   return createPortal(<dialog ref={dialog} className="operation-dialog server-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`} {...ime.props}>
     <form onSubmit={event => { event.preventDefault(); submit(); }}>
       <h2 id={`${id}-title`}>{row ? t('서버 정보', 'Server details') : t('서버 추가', 'Add a server')}</h2>
       {row && <p className="project-editor__target" title={row.name}>{row.name}</p>}
-      <p id={`${id}-hint`} className="server-dialog__note">{!row ? t('~/.ssh/config에 있는 서버는 추가하지 않아도 목록에 나옵니다.', 'Servers in ~/.ssh/config are in the list without being added.')
-        : editable ? t('이름은 탭과 즐겨찾기가 쓰므로 바꿀 수 없습니다.', 'Tabs and favorites use the name, so it cannot be changed.')
+      <p id={`${id}-hint`} className="server-dialog__note">{!row ? t('~/.ssh/config에 있는 서버는 추가하지 않아도 목록에 나옵니다. 이름에 영문, 숫자, . _ - 가 아닌 글자가 있으면 나오지 않습니다.', 'Servers in ~/.ssh/config are in the list without being added, unless their name has something else than letters, digits, dots, underscores and hyphens.')
+        : editable ? t('탭과 즐겨찾기에서 쓰는 이름이라 바꿀 수 없습니다.', 'Tabs and favorites use the name, so it cannot be changed.')
         : t('~/.ssh/config에 있는 서버입니다. 주소와 사용자는 그 파일에서 바꾸세요.', 'This server is in ~/.ssh/config. Change its address and user in that file.')}</p>
       {editable && <fieldset className="server-dialog__fields" disabled={trying}>
         <Field className="server-dialog__host" label={t('주소', 'Address')} value={draft.host} change={host => change({ host })} problem={problems.host} required />
@@ -79,20 +84,22 @@ export function ServerDialog({ row = null, close }: { readonly row?: ServerRow |
           {logins().map(({ login, name, note }) => <label key={login}>
             <input type="radio" name={`${id}-login`} checked={draft.login === login} onChange={() => change({ login })} />{name}<span className="server-dialog__note">{note}</span></label>)}
         </div>
-        {draft.login === 'key_file' && <Field className="server-dialog__wide" label={t('키 파일의 위치', 'Location of the key file')} value={draft.keyFile} change={keyFile => change({ keyFile })} problem={problems.keyFile} required placeholder="C:\keys\id_ed25519">
+        {draft.login === 'key_file' && <Field className="server-dialog__wide" label={t('키 파일의 위치', 'Location of the key file')} value={draft.keyFile} change={keyFile => change({ keyFile })} problem={problems.keyFile} required placeholder={t('C:\\Users\\내 이름\\.ssh\\id_ed25519', 'C:\\Users\\me\\.ssh\\id_ed25519')}>
           <BrowseKeyFileButton start={keyFileOf(draft)} choose={keyFile => change({ keyFile })} disabled={trying} /></Field>}
       </fieldset>}
-      {hasPassword && <div className="server-dialog__stored"><span>{t('이 서버의 비밀번호가 Windows에 저장되어 있습니다.', 'Windows keeps a password for this server.')}</span>
-        <button type="button" onClick={forget}>{t('저장한 비밀번호 지우기', 'Remove the stored password')}</button></div>}
+      {hasSecret && <div className="server-dialog__line">
+        <span>{byPassword ? t('이 서버의 비밀번호가 Windows에 저장되어 있습니다.', 'Windows keeps the password of this server.') : t('이 서버에 로그인할 때 쓰는 암호가 Windows에 저장되어 있습니다.', 'Windows keeps a password or passphrase for this server.')}</span>
+        <button type="button" onClick={forget}>{byPassword ? t('저장한 비밀번호 지우기', 'Remove the stored password') : t('저장한 암호 지우기', 'Remove what is stored')}</button></div>}
       <div className="server-dialog__result">
-        {trying && <p role="status">{t('접속하는 중…', 'Connecting…')}</p>}
-        {result?.kind === 'connected' && <p role="status">{result.notStored ? t('접속했습니다. Windows가 비밀번호를 저장하지 못해 다음에 다시 묻습니다.', 'The connection works. Windows could not store the password, so you will be asked again.') : t('접속했습니다.', 'The connection works.')}</p>}
-        {result?.kind === 'forgotten' && <p role="status">{t('저장한 비밀번호를 지웠습니다. 다음에 접속할 때 묻습니다.', 'The stored password is removed. You will be asked the next time.')}</p>}
+        {trying && <div className="server-dialog__line"><p role="status">{t('접속하는 중…', 'Connecting…')}</p><button type="button" onClick={stopTrial}>{t('시험 멈추기', 'Stop trying')}</button></div>}
+        {result?.kind === 'connected' && <p role="status">{result.notStored ? t('접속했습니다. 입력한 내용을 저장하지 못해 다음에 다시 묻습니다.', 'The connection works. What you entered could not be stored, so you will be asked again.') : t('접속했습니다.', 'The connection works.')}</p>}
+        {result?.kind === 'unanswered' && <p role="alert">{t('답이 없어 접속을 멈췄습니다. 다시 시험하세요.', 'Nobody answered, so the login was stopped. Try again.')}</p>}
+        {result?.kind === 'forgotten' && <p role="status">{byPassword ? t('저장한 비밀번호를 지웠습니다. 다음에 접속할 때 묻습니다.', 'The stored password is removed. You will be asked the next time.') : t('저장한 암호를 지웠습니다. 이 암호를 쓰던 서버는 다음에 접속할 때 묻습니다.', 'It is removed. The servers that used it will ask the next time.')}</p>}
         {result?.kind === 'fault' && <RemoteFault code={result.code} />}
       </div>
       <div className="operation-dialog__actions">
-        {!row && (trying ? <button type="button" onClick={stopTrial}>{t('시험 멈추기', 'Stop trying')}</button>
-          : <button type="button" disabled={!server} onClick={() => void startTrial()}>{t('접속 시험', 'Try to connect')}</button>)}
+        {/* It keeps the focus during a trial, so one more Enter or click does nothing. */}
+        {!row && <button type="button" ref={tryButton} disabled={!server} aria-disabled={trying || undefined} onClick={() => void startTrial()}>{t('접속 시험', 'Try to connect')}</button>}
         {editable && <button type="submit" className="primary" disabled={!server || trying}>{row ? t('저장', 'Save') : t('추가', 'Add')}</button>}
         <button type="button" ref={closing} onClick={close}>{editable ? t('취소', 'Cancel') : t('닫기', 'Close')}</button>
       </div>

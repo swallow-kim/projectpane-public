@@ -7,8 +7,8 @@ import type { Page } from '@playwright/test';
 export type RemoteQuestion = { readonly kind: 'host_key'; readonly host: string; readonly algorithm: string; readonly fingerprint: string }
   | { readonly kind: 'password' | 'other'; readonly refused?: boolean; readonly text?: string }
   | { readonly kind: 'passphrase'; readonly file: string; readonly refused?: boolean };
-/** What the next login asks, and how it ends: with a fault, or connected. */
-export type RemoteLogin = { readonly asks?: readonly RemoteQuestion[]; readonly fault?: string; readonly notStored?: boolean };
+/** What the next login asks, and how it ends: with a fault, or connected. With `late` only when `endLogin` says so. */
+export type RemoteLogin = { readonly asks?: readonly RemoteQuestion[]; readonly fault?: string; readonly notStored?: boolean; readonly late?: boolean };
 export type RemoteCall = readonly [command: string, args?: Record<string, unknown>];
 
 export async function installRemote(page: Page, { servers = true }: { readonly servers?: boolean } = {}) {
@@ -19,13 +19,13 @@ export async function installRemote(page: Page, { servers = true }: { readonly s
     const previous = bridge.invoke;
     const calls: [string, Record<string, unknown>?][] = [];
     const open: Open[] = [];
-    const state = { calls, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean }, faults: {} as Record<string, string | undefined> };
+    const state = { calls, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ } };
     Object.assign(window, { remote: state });
     let ids = 0;
     const changed = () => (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-remote', null);
     const end = () => { while (open.length) open.shift()!.answer(null); changed(); };
     const logIn = async (server: { name: string; user: string; host: string }) => {
-      const { asks = [], fault, notStored = false } = state.login;
+      const { asks = [], late } = state.login;
       for (const ask of asks) {
         const answer = await new Promise<string | null>(resolve => {
           open.push({ answer: resolve, prompt: { id: `question-${++ids}`, server: server.name, address: `${server.user}@${server.host}`, text: 'Password: ', ...(ask.kind === 'host_key' ? {} : { refused: false }), ...ask } });
@@ -33,6 +33,8 @@ export async function installRemote(page: Page, { servers = true }: { readonly s
         });
         if (answer === null) throw { code: 'cancelled' };
       }
+      if (late) await new Promise<void>(resolve => { state.end = resolve; });
+      const { fault, notStored = false } = state.login;
       if (fault) throw { code: fault };
       return { notStored };
     };
@@ -62,6 +64,8 @@ export async function installRemote(page: Page, { servers = true }: { readonly s
 
 /** What the next logins ask and how they end. */
 export const nextLogin = (page: Page, login: RemoteLogin) => page.evaluate(login => { Reflect.get(window, 'remote').login = login; }, login);
+/** The login that is `late` ends now. */
+export const endLogin = (page: Page, login: Pick<RemoteLogin, 'fault' | 'notStored'> = {}) => page.evaluate(login => { const remote = Reflect.get(window, 'remote'); remote.login = login; remote.end(); }, login);
 /** The command fails with this code from now on, or works again. */
 export const remoteFault = (page: Page, command: string, code?: string) => page.evaluate(([command, code]) => { Reflect.get(window, 'remote').faults[command!] = code; }, [command, code]);
 /** The calls of the commands for servers so far, without those that only read the questions. */

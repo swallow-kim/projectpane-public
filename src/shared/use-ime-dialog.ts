@@ -2,8 +2,8 @@ import { useRef, type KeyboardEvent, type SyntheticEvent } from 'react';
 
 /**
  * For a dialog with text fields: Enter and Escape that end an IME composition
- * neither submit nor close it. `props` go on the dialog; ask `busy` before
- * submitting.
+ * neither submit nor close it, and while they are held down they act once.
+ * `props` go on the dialog; ask `busy` before submitting.
  */
 export function useImeDialog(close: () => void) {
   const composing = useRef(false);
@@ -16,7 +16,7 @@ export function useImeDialog(close: () => void) {
     onKeyDown: (event: KeyboardEvent) => {
       event.stopPropagation();
       const commits = event.key === 'Enter' || event.key === 'Escape';
-      if (commits && (busy() || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) { event.preventDefault(); return; }
+      if (commits && (event.repeat || busy() || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) { event.preventDefault(); return; }
       if (!commits) settling.current = false;
       if (event.key === 'Escape') { event.preventDefault(); close(); }
     },

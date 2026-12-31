@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { REMOTE_EVENT } from '../../shared/push-events';
+import { IpcFault } from '../../shared/fault';
 import { answerLoginPrompt, connectServer, loginPrompts, tryServer, type ConnectHow, type LoginPrompt, type SavedServer } from '../../shared/remote-ipc';
 
 export interface LoginService {
@@ -84,7 +85,9 @@ export async function connect(name: string, how: ConnectHow) {
 }
 
 /** Logs in to a server that is not in the list yet, to see whether that works. */
-export async function tryLogin(server: SavedServer) {
+export async function tryLogin(server: SavedServer, isWanted: () => boolean) {
   await loginQuestions.start();
+  // Nobody would end one that begins after it was stopped.
+  if (!isWanted()) throw new IpcFault('cancelled');
   return tryServer(server);
 }

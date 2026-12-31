@@ -2,7 +2,7 @@ import { t } from './i18n';
 import { z } from 'zod';
 import type { ItemProgram } from './contracts';
 
-export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed'] as const;
+export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'newer_data'] as const;
 export const nativeFaultSchema = z.strictObject({ code: z.enum(nativeFaultCodes) });
 export type FaultCode = typeof nativeFaultCodes[number] | 'ipc_error';
 
@@ -37,7 +37,7 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   login_needed: t('로그인이 필요합니다. 연결을 눌러 로그인하세요.', 'You need to log in. Choose Connect to log in.'),
   auth_failed: t('서버가 로그인을 받아들이지 않았습니다. 사용자 이름, 비밀번호, 키를 확인하세요.', 'The server did not accept the login. Check the user name, the password and the key.'),
   key_file_missing: t('키 파일이 없습니다. 서버 정보에 적은 키 파일의 위치를 확인하세요.', 'The key file is missing. Check its location in the server’s settings.'),
-  key_file_exposed: t('이 PC의 다른 사용자도 키 파일을 읽을 수 있어 OpenSSH가 쓰지 않았습니다. 키 파일의 속성에서 ‘보안’ 탭을 열어 본인만 남기세요.', 'OpenSSH did not use the key file because other users of this PC can read it. Open the “Security” tab in the file’s properties and leave only yourself.'),
+  key_file_exposed: t('이 PC의 다른 사용자도 키 파일을 읽을 수 있어 OpenSSH가 쓰지 않았습니다. 키 파일을 내 사용자 폴더의 .ssh 폴더로 복사해서 그 파일을 쓰세요.', 'OpenSSH did not use the key file because other users of this PC can read it. Copy it to the .ssh folder in your user folder and use that copy.'),
   host_key_changed: t('서버의 지문이 전에 확인한 것과 다릅니다. 다른 컴퓨터가 이 서버인 척할 수 있어 연결하지 않았습니다. 서버 관리자에게 키가 바뀐 것이 맞는지 확인한 뒤 known_hosts 파일에서 이 서버의 줄을 지우세요.', 'The server’s fingerprint is not the one that was confirmed before. Another computer may be posing as this server, so no connection was made. Ask the server’s administrator whether its key has changed, then remove this server’s line from the known_hosts file.'),
   host_key_rejected: t('서버의 지문을 확인하지 않아 연결하지 않았습니다.', 'No connection was made because the server’s fingerprint was not confirmed.'),
   host_not_found: t('서버의 주소를 찾을 수 없습니다. 주소와 네트워크 연결을 확인하세요.', 'The server’s address was not found. Check the address and your network connection.'),
@@ -47,6 +47,7 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   remote_noise: t('서버가 로그인할 때 글자를 출력해 SFTP를 열 수 없습니다. 서버의 .bashrc 같은 시작 파일에서 글자를 출력하는 줄을 지우거나 터미널에서만 실행되게 하세요.', 'The server prints text at login, so SFTP cannot be opened. In the server’s startup files, such as .bashrc, remove the lines that print text or run them only in a terminal.'),
   remote_disconnected: t('서버와 연결이 끊어졌습니다.', 'The connection to the server was lost.'),
   remote_changed: t('서버에 있는 파일이 그사이 바뀌었습니다.', 'The file on the server has changed in the meantime.'),
+  newer_data: t('저장한 서버 목록은 더 새로운 ProjectPane이 만든 것이라 이 버전에서는 읽을 수 없습니다. ProjectPane을 업데이트하세요.', 'A newer ProjectPane wrote the list of saved servers, so this version cannot read it. Update ProjectPane.'),
   ipc_error: t("앱과 연결하지 못했습니다. 다시 시도하세요.", "Could not connect to the app. Try again."),
 });
 
@@ -58,16 +59,17 @@ export function serverFaultMessage(code: FaultCode): string {
     case 'destination_exists': return t('같은 이름의 서버가 이미 있습니다. 다른 이름을 쓰세요. 대소문자는 구분하지 않습니다.', 'There is already a server with this name. Use another one; upper and lower case count as the same.');
     case 'invalid_request':
     case 'invalid_path': return t('입력한 값 중에 쓸 수 없는 것이 있습니다. 주소, 포트, 사용자, 경로를 확인하세요.', 'Something you entered cannot be used. Check the address, the port, the user and the paths.');
-    case 'invalid_state': return t('저장한 서버 목록 파일이 손상되어 읽을 수 없습니다. 앱 데이터 폴더의 servers-v1에서 servers.json.bak을 servers.json으로 바꾸면 직전 목록으로 돌아갑니다.', 'The file with the saved servers is damaged and cannot be read. In the servers-v1 folder of the app’s data, rename servers.json.bak to servers.json to go back to the previous list.');
+    case 'invalid_state': return t('저장한 서버 목록 파일이 손상되어 읽을 수 없습니다. {folder} 폴더의 servers.json을 다른 곳으로 옮긴 뒤, servers.json.bak이 있으면 이름을 servers.json으로 바꾸세요. 그러면 직전 목록으로 돌아갑니다.', 'The file with the saved servers is damaged and cannot be read. In the folder {folder}, move servers.json somewhere else. If there is a servers.json.bak, rename it to servers.json to go back to the previous list.', { folder: '%LOCALAPPDATA%\\com.swallowkim.projectpane\\foundation\\servers-v1' });
     case 'not_found': return t('이 서버가 목록에 없습니다.', 'This server is no longer in the list.');
     case 'timeout': return t('서버가 제한 시간 안에 응답하지 않았습니다.', 'The server did not answer within the time limit.');
     case 'worker_unavailable': return t('서버에 연결하는 프로그램을 시작하지 못했습니다. 앱을 다시 실행해 보세요.', 'The program that connects to servers could not be started. Try restarting the app.');
+    case 'payload_limit': return t('서버와 즐겨찾기는 각각 128개까지 저장할 수 있습니다. 쓰지 않는 것을 지운 뒤 다시 시도하세요.', 'Up to 128 servers and 128 favorites can be saved. Remove some that you do not use, then try again.');
+    // Neither of these comes from the server.
     case 'io_error':
-    case 'access_denied':
+    case 'access_denied': return t('이 PC에서 문제가 생겨 처리하지 못했습니다. 디스크에 빈 공간이 있는지 확인하고 다시 시도하세요.', 'This could not be done because something went wrong on this PC. Check that the disk has free space, then try again.');
     case 'busy':
     case 'stale_request':
-    case 'payload_limit':
-    case 'protocol_error': return t('서버 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.', 'The server request could not be processed. Try again shortly.');
+    case 'protocol_error': return t('요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.', 'The request could not be processed. Try again shortly.');
     default: return faultMessage(code);
   }
 }

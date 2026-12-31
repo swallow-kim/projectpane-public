@@ -4,7 +4,7 @@ import { IpcFault } from './fault';
 // list of servers, then an absolute path taken as it is, without % codes.
 // `domain::remote` in Rust follows the same rules and the same test table.
 const PREFIX = 'sftp://';
-const SERVER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
+const SERVER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,254}$/;
 const MAX_PATH_BYTES = 32_768;
 const bytes = new TextEncoder();
 

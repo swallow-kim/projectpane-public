@@ -13,9 +13,9 @@ describe('paths on a server', () => {
     expect(text(parseRemotePath(input))).toBe(out === 'local' ? null : out);
   });
 
-  it('takes a server name of 64 characters and a path of 32768 bytes, and no more', () => {
-    expect(parseRemotePath(`sftp://${'a'.repeat(64)}/`)?.server).toHaveLength(64);
-    expect(parseRemotePath(`sftp://${'a'.repeat(65)}/`)).toBeNull();
+  it('takes a server name of 255 characters and a path of 32768 bytes, and no more', () => {
+    expect(parseRemotePath(`sftp://${'a'.repeat(255)}/`)?.server).toHaveLength(255);
+    expect(parseRemotePath(`sftp://${'a'.repeat(256)}/`)).toBeNull();
     expect(parseRemotePath(`sftp://web/${'한'.repeat(10_922)}`)?.path).toHaveLength(10_923);
     expect(parseRemotePath(`sftp://web/${'한'.repeat(10_923)}`)).toBeNull();
   });

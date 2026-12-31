@@ -27,7 +27,11 @@ function Question({ prompt, answer }: Asked<LoginPrompt>) {
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => { (field.current ?? cancel.current)?.focus(); }, []);
   return createPortal(<dialog ref={dialog} className="operation-dialog login-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`}
-    onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); answer(null, false); }}>
+    onKeyDown={event => {
+      event.stopPropagation();
+      // The next question can be there before the key is up.
+      if (event.repeat && (event.key === 'Enter' || event.key === 'Escape')) event.preventDefault();
+    }} onCancel={event => { event.preventDefault(); answer(null, false); }}>
     {prompt.kind === 'host_key' ? <HostKey id={id} prompt={prompt} answer={answer} first={cancel} /> : <Secret id={id} prompt={prompt} answer={answer} first={field} />}
   </dialog>, document.body);
 }
@@ -75,7 +79,7 @@ function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind:
       <label className="login-dialog__save"><input type="checkbox" checked={save} onChange={event => setSave(event.currentTarget.checked)} />
         {prompt.kind === 'password' ? t('이 PC에 비밀번호 저장', 'Save the password on this PC') : t('이 PC에 암호 저장', 'Save the passphrase on this PC')}</label>
       <p className="login-dialog__note">{t('Windows 자격 증명 관리자에 보관합니다. 다음부터는 묻지 않고 접속합니다.', 'It is kept in Windows Credential Manager, and you are not asked again.')}</p>
-    </div> : <p className="login-dialog__note">{t('서버가 보낸 질문입니다. 입력한 내용은 저장하지 않습니다.', 'The server asks this. What you enter is not stored.')}</p>}
+    </div> : <p className="login-dialog__note">{t('입력한 내용은 저장하지 않습니다.', 'What you enter is not stored.')}</p>}
     <div className="operation-dialog__actions">
       {/* Some servers only want Enter here. */}
       <button type="submit" className="primary" disabled={empty && storable}>{t('접속', 'Connect')}</button>
@@ -96,6 +100,7 @@ function refusal(kind: 'password' | 'passphrase' | 'other'): string {
   switch (kind) {
     case 'password': return t('서버가 비밀번호를 받아들이지 않았습니다. 다시 입력하세요.', 'The server did not accept the password. Enter it again.');
     case 'passphrase': return t('암호가 키 파일과 맞지 않습니다. 다시 입력하세요.', 'The passphrase does not open the key file. Enter it again.');
-    case 'other': return t('서버가 답을 받아들이지 않았습니다. 다시 입력하세요.', 'The server did not accept the answer. Enter it again.');
+    // Not only servers ask here, also ssh.exe about a key file with a long path.
+    case 'other': return t('앞의 답으로는 접속하지 못했습니다. 다시 입력하세요.', 'The last answer did not work. Enter it again.');
   }
 }

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { installRemote, nextLogin, remoteCalls, remoteFault } from './remote-fixture';
+import { endLogin, installRemote, nextLogin, remoteCalls, remoteFault } from './remote-fixture';
 
 const added = { name: 'web-01', host: 'web-01.example.com', port: 22, user: 'deploy', startPath: '', auth: { kind: 'auto' } };
 const dialog = (page: Page) => page.getByRole('dialog', { name: '서버 추가', exact: true });
@@ -21,6 +21,9 @@ async function fill(page: Page) {
   await page.keyboard.type('web-01.example.com');
   await dialog(page).getByLabel('사용자').fill('deploy');
 }
+const names = async (page: Page) => (await remoteCalls(page)).map(([command]) => command);
+/** Lets everything that has happened reach the screen. */
+const settle = (page: Page) => page.evaluate(() => new Promise<void>(resolve => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
 /** Every text the page holds, for looking whether a password is still somewhere. */
 const holds = (page: Page, text: string) => page.evaluate(text => document.documentElement.outerHTML.includes(text) || [...document.querySelectorAll('input')].some(input => input.value.includes(text)), text);
 
@@ -47,6 +50,8 @@ test('every field is saved, and a wrong one says what is wrong', async ({ page }
   await field('처음 열 폴더').fill('/var/www/한글');
   await dialog(page).getByRole('radio', { name: /다른 키 파일/ }).check();
   await expect(button(page, '추가')).toBeDisabled();
+  // A copy anywhere else can often be read by others, and OpenSSH does not use such a file.
+  await expect(field('키 파일의 위치')).toHaveAttribute('placeholder', /^C:\\Users\\.*\\\.ssh\\/);
   await field('키 파일의 위치').fill('"D:\\id"');
   await expect(button(page, '추가')).toBeEnabled();
   await button(page, '찾아보기…').click();
@@ -113,7 +118,7 @@ test('the box for storing a password starts off and remembers the last choice', 
   await box.check();
   await login(page).getByLabel('비밀번호', { exact: true }).fill('one');
   await login(page).getByRole('button', { name: '접속', exact: true }).click();
-  await expect(dialog(page).getByRole('status')).toContainText('Windows가 비밀번호를 저장하지 못해 다음에 다시 묻습니다.');
+  await expect(dialog(page).getByRole('status')).toHaveText('접속했습니다. 입력한 내용을 저장하지 못해 다음에 다시 묻습니다.');
   await button(page, '접속 시험').click();
   await expect(box).toBeChecked();
   await page.keyboard.press('Escape');
@@ -130,10 +135,12 @@ test('a code cannot be stored, and shows what the server asks', async ({ page })
   await expect(login(page)).toContainText('Two-factor login');
   await expect(login(page).getByRole('checkbox')).toHaveCount(0);
   await expect(login(page)).toContainText('입력한 내용은 저장하지 않습니다.');
+  // ssh.exe asks here as well, so nothing is said about who does.
+  await expect(login(page)).not.toContainText('서버가');
   await login(page).getByLabel('답').fill('123456');
   await page.keyboard.press('Enter');
   // The next question starts empty.
-  await expect(login(page).getByRole('alert')).toHaveText('서버가 답을 받아들이지 않았습니다. 다시 입력하세요.');
+  await expect(login(page).getByRole('alert')).toHaveText('앞의 답으로는 접속하지 못했습니다. 다시 입력하세요.');
   await expect(login(page).getByLabel('답')).toHaveValue('');
   // Some servers go on after an empty answer.
   await page.keyboard.press('Enter');
@@ -156,29 +163,112 @@ test('the passphrase of a key says which file it is for', async ({ page }) => {
 test('a trial that is stopped says nothing later, and closing ends its connection', async ({ page }) => {
   await openDialog(page);
   await fill(page);
-  await nextLogin(page, { asks: [{ kind: 'password' }] });
-  await button(page, '접속 시험').click();
-  await login(page).getByRole('button', { name: '취소' }).click();
-  await expect(button(page, '접속 시험')).toBeFocused();
-  // Here the login waits without a question.
-  await page.evaluate(() => {
-    const bridge = Reflect.get(window, '__TAURI_INTERNALS__'), previous = bridge.invoke;
-    let fail = (_error: unknown) => { /* Set below. */ };
-    bridge.invoke = (command: string, args: unknown) => {
-      if (command === 'try_server') return new Promise((_, reject) => { fail = reject; });
-      if (command === 'end_server_trial') fail({ code: 'cancelled' });
-      return previous(command, args);
-    };
-  });
-  await button(page, '접속 시험').click();
-  await expect(dialog(page).getByRole('status')).toHaveText('접속하는 중…');
-  await expect(dialog(page).getByLabel('주소')).toBeDisabled();
-  await page.keyboard.press('Enter');
-  await expect(dialog(page).getByRole('status')).toHaveCount(0);
-  await expect(dialog(page).getByLabel('주소')).toBeEnabled();
+  for (const late of [{}, { fault: 'auth_failed' }, { fault: 'cancelled' }]) {
+    await nextLogin(page, { late: true });
+    await button(page, '접속 시험').click();
+    await expect(dialog(page).getByRole('status')).toHaveText('접속하는 중…');
+    await expect(dialog(page).getByLabel('주소')).toBeDisabled();
+    await button(page, '시험 멈추기').click();
+    await expect(dialog(page).getByRole('status')).toHaveCount(0);
+    await expect(dialog(page).getByLabel('주소')).toBeEnabled();
+    await expect(button(page, '접속 시험')).toBeFocused();
+    // Its answer was on the way already.
+    await endLogin(page, late);
+    await settle(page);
+    await expect(dialog(page).getByRole('status')).toHaveCount(0);
+    await expect(dialog(page).getByRole('alert')).toHaveCount(0);
+  }
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toBeHidden();
-  expect((await remoteCalls(page)).map(([command]) => command)).toEqual(['try_server', 'answer_login_prompt', 'end_server_trial', 'end_server_trial']);
+  expect(await names(page)).toEqual([...Array<string[]>(3).fill(['try_server', 'end_server_trial']).flat(), 'end_server_trial']);
+});
+
+for (const [how, leave] of [
+  ['stopped', (page: Page) => button(page, '시험 멈추기').click()],
+  ['left with the dialog', (page: Page) => page.keyboard.press('Escape')],
+] as const) {
+  test(`a trial that is ${how} in its first moment never begins`, async ({ page }) => {
+    await openDialog(page);
+    await fill(page);
+    // The first trial of all waits until questions can be noticed.
+    await page.evaluate(() => {
+      const bridge = Reflect.get(window, '__TAURI_INTERNALS__'), previous = bridge.invoke;
+      const ready = new Promise<void>(resolve => { Reflect.set(window, 'noticed', resolve); });
+      bridge.invoke = async (command: string, args: unknown) => { if (command === 'login_prompts') await ready; return previous(command, args); };
+    });
+    await button(page, '접속 시험').click();
+    await expect(dialog(page).getByRole('status')).toHaveText('접속하는 중…');
+    await leave(page);
+    await page.evaluate(() => { Reflect.get(window, 'noticed')(); });
+    await settle(page);
+    expect(await names(page)).toEqual(['end_server_trial']);
+  });
+}
+
+test('pressing or clicking once more does not stop a trial', async ({ page }) => {
+  await openDialog(page);
+  await fill(page);
+  await nextLogin(page, { late: true });
+  await button(page, '접속 시험').dblclick();
+  await expect(dialog(page).getByRole('status')).toHaveText('접속하는 중…');
+  await page.keyboard.press('Enter');
+  await settle(page);
+  expect(await names(page)).toEqual(['try_server']);
+  // The dialog of a question gives the focus back to a button that does nothing now.
+  await button(page, '시험 멈추기').click();
+  await nextLogin(page, { asks: [{ kind: 'password' }], late: true });
+  await page.keyboard.press('Enter');
+  await login(page).getByLabel('비밀번호', { exact: true }).fill('one');
+  await page.keyboard.press('Enter');
+  await expect(login(page)).toBeHidden();
+  await page.keyboard.press('Enter');
+  await settle(page);
+  await expect(dialog(page).getByRole('status')).toHaveText('접속하는 중…');
+  await endLogin(page);
+  await expect(dialog(page).getByRole('status')).toHaveText('접속했습니다.');
+  await expect(button(page, '접속 시험')).toBeFocused();
+  expect(await names(page)).toEqual(['try_server', 'end_server_trial', 'try_server', 'answer_login_prompt']);
+});
+
+test('a key that is held down answers one question only', async ({ page }) => {
+  await openDialog(page);
+  await fill(page);
+  const hold = async (key: string) => { for (let n = 0; n < 3; n++) { await page.keyboard.down(key); await settle(page); } };
+  await nextLogin(page, { asks: [{ kind: 'password' }, { kind: 'other' }, { kind: 'host_key', host: 'web-01.example.com', algorithm: 'ED25519', fingerprint: 'SHA256:EXAMPLE' }] });
+  await button(page, '접속 시험').click();
+  await login(page).getByLabel('비밀번호', { exact: true }).fill('one');
+  await hold('Enter');
+  // An empty answer could be sent here.
+  await expect(login(page).getByLabel('답')).toBeFocused();
+  await page.keyboard.up('Enter');
+  await hold('Enter');
+  const unknown = page.getByRole('dialog', { name: '처음 접속하는 서버입니다', exact: true });
+  await expect(unknown.getByRole('button', { name: '취소' })).toBeFocused();
+  await page.keyboard.up('Enter');
+  await hold('Escape');
+  await expect(unknown).toBeHidden();
+  await expect(dialog(page)).toBeVisible();
+  await page.keyboard.up('Escape');
+  const answers = (await remoteCalls(page)).filter(([command]) => command === 'answer_login_prompt').map(([, args]) => args?.answer);
+  expect(answers).toEqual(['one', '', null]);
+  // And in the dialog itself.
+  await nextLogin(page, { late: true });
+  await expect(button(page, '접속 시험')).toBeFocused();
+  await hold('Enter');
+  await expect(dialog(page).getByRole('status')).toHaveText('접속하는 중…');
+  await page.keyboard.up('Enter');
+  await button(page, '시험 멈추기').focus();
+  await hold('Enter');
+  await expect(dialog(page).getByRole('status')).toHaveCount(0);
+  expect((await names(page)).slice(-2)).toEqual(['try_server', 'end_server_trial']);
+});
+
+test('a question that nobody has answered is told', async ({ page }) => {
+  await openDialog(page);
+  await fill(page);
+  await nextLogin(page, { fault: 'login_needed' });
+  await button(page, '접속 시험').click();
+  await expect(dialog(page).getByRole('alert')).toHaveText('답이 없어 접속을 멈췄습니다. 다시 시험하세요.');
 });
 
 test('without ssh.exe the way to add it is shown', async ({ page }) => {
@@ -195,7 +285,7 @@ test('without ssh.exe the way to add it is shown', async ({ page }) => {
 });
 
 /** The dialog of a server that is in the list already. */
-async function openDetails(page: Page, row: { readonly saved: typeof added | null; readonly savedLogin: boolean }) {
+async function openDetails(page: Page, row: { readonly saved: Omit<typeof added, 'auth'> & { readonly auth: { readonly kind: string; readonly path?: string } } | null; readonly savedLogin: boolean }) {
   await installProjects(page);
   await installRemote(page);
   await page.addInitScript(row => Reflect.set(window, 'serverRow', row), { name: 'web-01', state: 'idle', fault: null, ...row });
@@ -231,10 +321,17 @@ test('a stored password is removed in the details of its server', async ({ page 
   await expect(details.getByRole('alert')).toBeVisible();
   await remoteFault(page, 'forget_server_login');
   await button(page, '저장한 비밀번호 지우기').click();
-  await expect(details.getByRole('status')).toContainText('저장한 비밀번호를 지웠습니다.');
+  await expect(details.getByRole('status')).toHaveText('저장한 비밀번호를 지웠습니다. 다음에 접속할 때 묻습니다.');
   await expect(button(page, '저장한 비밀번호 지우기')).toHaveCount(0);
   const forget = ['forget_server_login', { name: 'web-01' }];
   expect(await remoteCalls(page)).toEqual([forget, forget]);
+});
+
+test('what opens a key file is not called the password of the server', async ({ page }) => {
+  const details = await openDetails(page, { saved: { ...added, auth: { kind: 'key_file', path: 'C:\\keys\\id_ed25519' } }, savedLogin: true });
+  await expect(details).toContainText('이 서버에 로그인할 때 쓰는 암호가 Windows에 저장되어 있습니다.');
+  await button(page, '저장한 암호 지우기').click();
+  await expect(details.getByRole('status')).toHaveText('저장한 암호를 지웠습니다. 이 암호를 쓰던 서버는 다음에 접속할 때 묻습니다.');
 });
 
 test('a server of the ssh config says where it is changed', async ({ page }) => {
@@ -244,7 +341,7 @@ test('a server of the ssh config says where it is changed', async ({ page }) => 
   await expect(button(page, '저장')).toHaveCount(0);
   // Enter by habit removes nothing.
   await expect(details.getByRole('button', { name: '닫기' })).toBeFocused();
-  await expect(button(page, '저장한 비밀번호 지우기')).toBeVisible();
+  await expect(button(page, '저장한 암호 지우기')).toBeVisible();
   await page.keyboard.press('Enter');
   await expect(details).toBeHidden();
   expect(await remoteCalls(page)).toEqual([]);

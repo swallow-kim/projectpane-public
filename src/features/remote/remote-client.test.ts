@@ -50,14 +50,18 @@ describe('the questions of logins', () => {
   it('does not show an answered question again because of an older reading', async () => {
     const { questions, service, shown } = desk(question('a'));
     await questions.start();
-    let arrive = (_prompts: LoginPrompt[]) => { /* Set below. */ };
-    service.prompts.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve; }));
+    const arrive: ((prompts: readonly LoginPrompt[]) => void)[] = [];
+    const slow = () => new Promise<readonly LoginPrompt[]>(resolve => { arrive.push(resolve); });
+    service.prompts.mockImplementationOnce(slow).mockImplementationOnce(slow);
     void questions.read();
     const sending = questions.answer('a', 'secret', false);
     await settle();
-    arrive([question('a')]);
+    arrive[0]([question('a')]);
     await settle();
+    // The older reading is here, and the one after the answer is still on its way.
+    expect(arrive).toHaveLength(2);
     expect(shown()).toBeNull();
+    arrive[1]([]);
     await sending;
     expect(shown()).toBeNull();
   });
