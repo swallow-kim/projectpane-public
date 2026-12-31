@@ -42,9 +42,7 @@ impl Listing {
         Ok(PrefixMatch {
             revision: self.revision.max(1),
             index,
-            entry_id: index.map(|position| {
-                super::native_id::encode(&self.entries[self.visible[position]].name)
-            }),
+            entry_id: index.map(|position| self.entries[self.visible[position]].id()),
         })
     }
 
@@ -78,6 +76,11 @@ pub(super) fn compare(a: &StoredEntry, b: &StoredEntry, view: &ListingView) -> O
     }
     let order = match view.sort {
         SortColumn::Name => natural_ignore_case(&a.name, &b.name),
+        // The column shows the permissions for a server.
+        SortColumn::Type if let (Some(a_there), Some(b_there)) = (a.remote, b.remote) => a_there
+            .mode
+            .cmp(&b_there.mode)
+            .then_with(|| natural_ignore_case(&a.name, &b.name)),
         SortColumn::Type => kind_rank(a.kind).cmp(&kind_rank(b.kind)).then_with(|| {
             let a = Path::new(&a.name).extension().unwrap_or_default();
             let b = Path::new(&b.name).extension().unwrap_or_default();

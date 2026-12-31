@@ -6,6 +6,7 @@ use std::{
 
 fn row(name: &str, kind: EntryKind, size: u64, date: i64) -> StoredEntry {
     StoredEntry {
+        remote: None,
         name: OsStr::new(name).into(),
         kind,
         size_bytes: size,
@@ -140,6 +141,7 @@ fn lossy_native_names_have_distinct_ids_and_cannot_activate() {
     for name in &names {
         listing
             .retain(StoredEntry {
+                remote: None,
                 name: name.clone().into_boxed_os_str(),
                 kind: EntryKind::File,
                 size_bytes: 0,

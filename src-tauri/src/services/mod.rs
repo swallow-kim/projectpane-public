@@ -5,8 +5,12 @@ mod name_search;
 pub use broker::Broker;
 pub use folder_trees::{FolderTrees, TREE_WORKER_IDLE};
 pub use name_search::NameSearch;
+#[cfg(windows)]
+mod listings;
 pub mod operations;
 pub mod projects;
+#[cfg(windows)]
+pub use listings::Listings;
 #[cfg(windows)]
 pub mod remote;
 #[cfg(windows)]

@@ -17,6 +17,7 @@ use projectpane_core::{
     },
     services::remote::{
         ConnectHow, LoginNote, RemoteHub, ServerList,
+        listing::RemoteListings,
         logins::{LoginAnswer, Prompt},
     },
 };
@@ -34,20 +35,25 @@ const CLOSING: Duration = Duration::from_secs(2);
 pub struct DesktopRemote {
     /// `projectpane-read-worker.exe`, which ssh.exe starts to ask something.
     helper: PathBuf,
-    hub: OnceLock<Result<RemoteHub, Fault>>,
+    servers: OnceLock<Result<Servers, Fault>>,
+}
+
+struct Servers {
+    hub: RemoteHub,
+    listings: RemoteListings,
 }
 
 impl DesktopRemote {
     pub fn new(helper: PathBuf) -> Self {
         Self {
             helper,
-            hub: OnceLock::new(),
+            servers: OnceLock::new(),
         }
     }
 
     /// Made at its first use.
-    fn hub(&self, app: &AppHandle) -> Result<&RemoteHub, Fault> {
-        let hub = self.hub.get_or_init(|| {
+    fn servers(&self, app: &AppHandle) -> Result<&Servers, Fault> {
+        let servers = self.servers.get_or_init(|| {
             let hub = open(app, self.helper.clone())?;
             let (changes, app) = (hub.clone(), app.clone());
             tauri::async_runtime::spawn(async move {
@@ -56,16 +62,34 @@ impl DesktopRemote {
                     let _ = app.emit_to("main", REMOTE_EVENT, ());
                 }
             });
-            Ok(hub)
+            Ok(Servers {
+                listings: RemoteListings::new(hub.clone()),
+                hub,
+            })
         });
-        hub.as_ref().map_err(Clone::clone)
+        servers.as_ref().map_err(Clone::clone)
+    }
+
+    fn hub(&self, app: &AppHandle) -> Result<&RemoteHub, Fault> {
+        Ok(&self.servers(app)?.hub)
+    }
+
+    /// For a folder on a server.
+    pub fn listings(&self, app: &AppHandle) -> Result<&RemoteListings, Fault> {
+        Ok(&self.servers(app)?.listings)
+    }
+
+    /// `None` as long as no server is used.
+    pub fn current_listings(&self) -> Option<&RemoteListings> {
+        Some(&self.servers.get()?.as_ref().ok()?.listings)
     }
 
     /// The hub if servers were used in this run. If not, none is made any more:
     /// an update is about to replace the helper.
     pub fn last(&self) -> Option<&RemoteHub> {
         let closed = || Err(Fault::new(FaultCode::WorkerUnavailable));
-        self.hub.get_or_init(closed).as_ref().ok()
+        let servers = self.servers.get_or_init(closed);
+        Some(&servers.as_ref().ok()?.hub)
     }
 
     /// The app is about to end. Windows would end ssh.exe with it, but would

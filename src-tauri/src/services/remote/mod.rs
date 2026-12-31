@@ -5,7 +5,9 @@
 //! connected again by itself. Otherwise it waits until the person wants it, so
 //! a dialog never comes up on its own.
 mod directory;
+pub mod listing;
 pub mod logins;
+mod sftp;
 
 use crate::{
     domain::{
@@ -466,6 +468,26 @@ impl RemoteHub {
             .enter(browse(server), ConnectHow::Silent, false)
             .await?;
         Ok(entered.session)
+    }
+
+    /// The connection for folders after `gone` has turned out to have ended.
+    pub async fn renew(
+        &self,
+        server: &ServerName,
+        gone: &Arc<Session>,
+    ) -> Result<Arc<Session>, Fault> {
+        {
+            let mut state = self.0.lock();
+            if let Some(link) = state.links.get_mut(&browse(server))
+                && matches!(link, Link::Up(live) if Arc::ptr_eq(&live.entered.session, gone))
+            {
+                *link = Link::Down {
+                    lost: true,
+                    fault: None,
+                };
+            }
+        }
+        self.browse(server).await
     }
 
     /// A connection to transfer files over: a second one if it can be had

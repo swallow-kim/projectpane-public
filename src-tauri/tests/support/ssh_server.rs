@@ -84,6 +84,44 @@ impl TestServerOptions {
     }
 }
 
+/// An entry that need not be on the disk: one that Windows cannot hold, or one
+/// of very many.
+#[derive(Clone)]
+pub struct Shown {
+    name: Vec<u8>,
+    /// With the bits for the type.
+    mode: u32,
+    /// For a link the mode of what it leads to, if there is something.
+    target: Option<u32>,
+}
+
+impl Shown {
+    pub fn new(name: impl AsRef<[u8]>, mode: u32) -> Self {
+        Self {
+            name: name.as_ref().to_vec(),
+            mode,
+            target: Some(mode),
+        }
+    }
+
+    pub fn link(name: &str, target: Option<u32>) -> Self {
+        Self {
+            target,
+            ..Self::new(name, 0o120_777)
+        }
+    }
+}
+
+fn with_mode(mode: u32) -> FileAttributes {
+    FileAttributes {
+        size: Some(0),
+        permissions: Some(mode),
+        mtime: Some(1_700_000_000),
+        atime: Some(1_700_000_000),
+        ..FileAttributes::empty()
+    }
+}
+
 pub struct TestServer {
     pub port: u16,
     /// Of the first host key, the way ssh.exe shows it.
@@ -114,6 +152,7 @@ impl TestServer {
             lines: Mutex::default(),
             up: Throttle::new(options.rate),
             down: Throttle::new(options.rate),
+            shown: Mutex::default(),
             requests: Mutex::default(),
             passwords: AtomicUsize::new(0),
             next_password: Mutex::default(),
@@ -185,6 +224,12 @@ impl TestServer {
         *self.shared.next_password.lock().unwrap() = Some(Turn::Wait);
     }
 
+    /// Shows these too in the folder. It need not be on the disk itself then.
+    pub fn show(&self, folder: &str, entries: Vec<Shown>) {
+        let mut shown = self.shared.shown.lock().unwrap();
+        shown.insert(folder.to_owned(), entries.into());
+    }
+
     /// The SFTP requests so far, as `<operation> <path>`. An operation on an
     /// open file or folder has the path it was opened with.
     pub fn requests(&self) -> Vec<String> {
@@ -235,6 +280,8 @@ struct Shared {
     lines: Mutex<Vec<watch::Sender<Line>>>,
     up: Throttle,
     down: Throttle,
+    /// By the path of the folder.
+    shown: Mutex<HashMap<String, Arc<[Shown]>>>,
     requests: Mutex<Vec<String>>,
     passwords: AtomicUsize,
     next_password: Mutex<Option<Turn>>,
@@ -261,6 +308,10 @@ impl Shared {
             .lock()
             .unwrap()
             .push(format!("{operation} {path}"));
+    }
+
+    fn shown_in(&self, folder: &str) -> Option<Arc<[Shown]>> {
+        self.shown.lock().unwrap().get(folder).cloned()
     }
 }
 
@@ -674,6 +725,26 @@ impl Sftp {
         Ok(self.local(&path))
     }
 
+    fn attributes(
+        &self,
+        operation: &str,
+        path: &[u8],
+        follow: bool,
+    ) -> Result<FileAttributes, StatusCode> {
+        let path = absolute(path)?;
+        self.shared.log(operation, &path);
+        let (folder, name) = path.rsplit_once('/').unwrap();
+        let shown = self
+            .shared
+            .shown_in(if folder.is_empty() { "/" } else { folder });
+        let mut shown = shown.iter().flat_map(|shown| shown.iter());
+        match shown.find(|shown| shown.name == name.as_bytes()) {
+            Some(shown) if follow => shown.target.map(with_mode).ok_or(StatusCode::NoSuchFile),
+            Some(shown) => Ok(with_mode(shown.mode)),
+            None => attributes(&self.local(&path), follow),
+        }
+    }
+
     fn local(&self, path: &str) -> PathBuf {
         self.shared.options.root.join(path[1..].replace('/', r"\"))
     }
@@ -851,17 +922,13 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
-        Ok(Attrs {
-            id,
-            attrs: attributes(&self.find("stat", &path)?, true)?,
-        })
+        let attrs = self.attributes("stat", &path, true)?;
+        Ok(Attrs { id, attrs })
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
-        Ok(Attrs {
-            id,
-            attrs: attributes(&self.find("lstat", &path)?, false)?,
-        })
+        let attrs = self.attributes("lstat", &path, false)?;
+        Ok(Attrs { id, attrs })
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, StatusCode> {
@@ -879,17 +946,23 @@ impl russh_sftp::server::Handler for Sftp {
         let path = absolute(&path)?;
         self.shared.log("opendir", &path);
         let folder = self.local(&path);
+        let shown = self.shared.shown_in(&path);
         let mut files = Vec::new();
         for name in [".", ".."] {
-            files.push(File::new(name, attributes(&folder, true)?));
+            files.push(File::new(name, with_mode(0o040_755)));
         }
-        for entry in fs::read_dir(&folder).map_err(code)? {
-            let entry = entry.map_err(code)?;
-            let metadata = entry.metadata().map_err(code)?;
-            files.push(File::new(
-                entry.file_name().to_string_lossy().into_owned(),
-                (&metadata).into(),
-            ));
+        if shown.is_none() || folder.exists() {
+            for entry in fs::read_dir(&folder).map_err(code)? {
+                let entry = entry.map_err(code)?;
+                let metadata = entry.metadata().map_err(code)?;
+                files.push(File::new(
+                    entry.file_name().to_string_lossy().into_owned(),
+                    (&metadata).into(),
+                ));
+            }
+        }
+        for shown in shown.iter().flat_map(|shown| shown.iter()) {
+            files.push(File::new(shown.name.clone(), with_mode(shown.mode)));
         }
         let handle = self.handle();
         self.folders

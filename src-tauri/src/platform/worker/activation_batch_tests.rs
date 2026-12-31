@@ -109,6 +109,7 @@ fn benchmark_activation_batch() {
             ids.push(native_id::encode(OsStr::new(&name)));
         }
         listing.entries.push(StoredEntry {
+            remote: None,
             name: OsStr::new(&name).into(),
             kind: EntryKind::File,
             modified_at_ms: 0,

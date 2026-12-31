@@ -1,4 +1,5 @@
 use super::{
+    remote::DesktopRemote,
     runtime::DesktopState,
     startup::{StartupResponse, StartupState},
 };
@@ -6,11 +7,21 @@ use projectpane_core::{
     domain::{
         ActivationReply, CancelNameSearch, Fault, FoundEntry, Identity, LaunchVerb, ListingView,
         LocateReply, ReadNameSearch, ReadTreeFolder, Reply, SearchReply, StartNameSearch,
-        SyncReply, TreeFolderReply, TreeIdentity,
+        SyncReply, TreeFolderReply, TreeIdentity, remote::RemotePath,
     },
     persistence::{EventKind, LogEvent},
-    services::{Broker, FolderTrees, NameSearch},
+    services::{Broker, FolderTrees, Listings, NameSearch},
 };
+use tauri::Manager;
+
+/// The listings of the panes. Without the use of a server this is the broker
+/// alone.
+fn listings<'a>(broker: &'a Broker, remote: &'a DesktopRemote) -> Listings<'a> {
+    Listings {
+        broker,
+        remote: remote.current_listings(),
+    }
+}
 
 #[tauri::command]
 pub async fn startup_config(
@@ -92,16 +103,20 @@ pub async fn show_window_menu(
 
 #[tauri::command]
 pub async fn start_listing(
-    broker: tauri::State<'_, Broker>,
-    desktop: tauri::State<'_, DesktopState>,
+    app: tauri::AppHandle,
     identity: Identity,
     path: String,
     view: Option<ListingView>,
     track_changes: Option<bool>,
 ) -> Result<Reply, Fault> {
+    let (broker, remote) = (app.state::<Broker>(), app.state::<DesktopRemote>());
     let pane = identity.pane;
-    let result = broker
-        .start_visible_view(
+    if RemotePath::parse(&path).is_some() {
+        // From here on the listings of servers are there.
+        remote.listings(&app)?;
+    }
+    let result = listings(&broker, &remote)
+        .start(
             identity,
             path,
             view.unwrap_or_default(),
@@ -109,7 +124,7 @@ pub async fn start_listing(
         )
         .await;
     log_result(
-        &desktop,
+        &app.state::<DesktopState>(),
         pane,
         EventKind::ListingStarted,
         EventKind::ListingFailed,
@@ -121,52 +136,59 @@ pub async fn start_listing(
 #[tauri::command]
 pub async fn set_listing_view(
     broker: tauri::State<'_, Broker>,
+    remote: tauri::State<'_, DesktopRemote>,
     identity: Identity,
     view: ListingView,
 ) -> Result<Reply, Fault> {
-    broker.set_view(identity, view).await
+    listings(&broker, &remote).set_view(identity, view).await
 }
 
 /// Applies the recorded folder changes to the listing of `identity`.
 #[tauri::command]
 pub async fn sync_listing(
     broker: tauri::State<'_, Broker>,
+    remote: tauri::State<'_, DesktopRemote>,
     identity: Identity,
 ) -> Result<SyncReply, Fault> {
-    broker.sync(identity).await
+    listings(&broker, &remote).sync(identity).await
 }
 
 #[tauri::command]
 pub async fn locate_entry(
     broker: tauri::State<'_, Broker>,
+    remote: tauri::State<'_, DesktopRemote>,
     identity: Identity,
     entry_id: String,
 ) -> Result<LocateReply, Fault> {
-    broker.locate(identity, entry_id).await
+    listings(&broker, &remote).locate(identity, entry_id).await
 }
 
 /// Finds the next entry of the shown view whose name starts with `prefix`.
 #[tauri::command]
 pub async fn find_entry(
     broker: tauri::State<'_, Broker>,
+    remote: tauri::State<'_, DesktopRemote>,
     identity: Identity,
     prefix: String,
     after: Option<usize>,
 ) -> Result<FoundEntry, Fault> {
-    broker.find(identity, prefix, after).await
+    listings(&broker, &remote)
+        .find(identity, prefix, after)
+        .await
 }
 
 #[tauri::command]
 pub async fn activate_entry(
     window: tauri::WebviewWindow,
     broker: tauri::State<'_, Broker>,
+    remote: tauri::State<'_, DesktopRemote>,
     identity: Identity,
     entry_id: String,
     verb: Option<LaunchVerb>,
 ) -> Result<ActivationReply, Fault> {
     // The window owns any prompt Windows shows while opening the file.
     let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
-    broker
+    listings(&broker, &remote)
         .activate(identity, entry_id, verb.unwrap_or_default(), owner)
         .await
 }
@@ -174,15 +196,13 @@ pub async fn activate_entry(
 #[tauri::command]
 pub async fn read_listing(
     broker: tauri::State<'_, Broker>,
+    remote: tauri::State<'_, DesktopRemote>,
     desktop: tauri::State<'_, DesktopState>,
     identity: Identity,
     offset: Option<usize>,
 ) -> Result<Reply, Fault> {
     let pane = identity.pane;
-    let result = match offset {
-        Some(offset) => broker.read_visible(identity, offset).await,
-        None => broker.progress(identity).await,
-    };
+    let result = listings(&broker, &remote).read(identity, offset).await;
     if result.is_err() {
         log_result(
             &desktop,
@@ -198,10 +218,11 @@ pub async fn read_listing(
 #[tauri::command]
 pub async fn cancel_listing(
     broker: tauri::State<'_, Broker>,
+    remote: tauri::State<'_, DesktopRemote>,
     desktop: tauri::State<'_, DesktopState>,
     identity: Identity,
 ) -> Result<(), Fault> {
-    let result = broker.cancel(&identity).await;
+    let result = listings(&broker, &remote).cancel(&identity).await;
     if let Err(error) = &result
         && let Some(logger) = &desktop.logger
     {
