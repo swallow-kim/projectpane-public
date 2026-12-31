@@ -199,4 +199,6 @@ export const refusedCalls = (page: Page): Promise<string[]> => page.evaluate(() 
 /** The texts put on the clipboard by the window itself. */
 export const copiedTexts = (page: Page): Promise<string[]> => page.evaluate(() => Reflect.get(window, 'remote').copied as string[]);
 /** The calls of the commands for servers so far, without those that only read the questions. */
-export const remoteCalls = (page: Page): Promise<RemoteCall[]> => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => command !== 'login_prompts'));
+export const remoteCalls = (page: Page): Promise<RemoteCall[]> => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => command !== 'login_prompts' && command !== 'set_server_tabs'));
+/** What the core was told about the servers in tabs: those of the project on the screen, and of the other ones. */
+export const serversInUse = (page: Page) => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => command === 'set_server_tabs').map(([, args]) => [args!.active, args!.parked]));

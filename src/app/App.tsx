@@ -13,7 +13,7 @@ import { projectActionAllowed, projectPresetMissing, selectedProject, type Proje
 import { useProjectWorkspace } from '../features/projects/use-project-workspace';
 import { captureWorkspace, restoreWorkspace } from '../features/projects/workspace-adapter';
 import { PROJECT_SWITCH_WAIT_MS, waitAtMost } from '../features/projects/switch-hold';
-import type { PaneState } from '../features/explorer/navigation';
+import { currentLocation, type PaneState } from '../features/explorer/navigation';
 import type { TallSide } from '../shared/projects';
 import { OperationCloseDialog } from '../features/operations/OperationCloseDialog';
 import { FileActionDialog } from '../features/operations/FileActionDialog';
@@ -53,6 +53,7 @@ import { knownMenuPrograms } from '../features/explorer/menu-programs';
 import { REMOTE_SERVERS } from '../shared/features';
 import { LoginDialog } from '../features/remote/LoginDialog';
 import { loadRemoteTabs } from '../features/remote/remote-tabs';
+import { ServerUse } from '../features/remote/server-use';
 import { ServerDialog } from '../features/remote/ServerDialog';
 import { version as packageVersion } from '../../package.json';
 import { fileActionNow, warmShellMenu } from '../features/operations/operation-client';
@@ -207,7 +208,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   // What panes, the tree and searches take as the project's root folder; none for a project rooted at "This PC".
   const uiRoot = projects.homeRoot ? undefined : projects.rootPath;
   // A pane's folder or tab changed, so its watch target may have too.
-  const workspaceChanged = useCallback(() => { capture(); watchBinding.current?.check(); }, [capture]);
+  const projectId = useRef(projects.toolbar.selectedId); projectId.current = projects.toolbar.selectedId;
+  const serverUse = useRef<ServerUse>(null); serverUse.current ??= new ServerUse();
+  const workspaceChanged = useCallback(() => {
+    capture(); watchBinding.current?.check();
+    if (desktop && REMOTE_SERVERS) serverUse.current?.show(projectId.current, panes.current.flatMap(pane => pane?.snapshot().tabs.map(tab => currentLocation(tab).path) ?? []));
+  }, [capture]);
   const transferTarget = useCallback((x: number, y: number) => {
     if (document.querySelector('dialog[open]') || composing.current || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     const list = document.elementFromPoint(x, y)?.closest('.file-list');
