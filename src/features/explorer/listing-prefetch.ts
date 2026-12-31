@@ -1,6 +1,7 @@
 import { PAGE_SIZE, sameRequest, type Identity, type Reply, type Transport } from '../../shared/contracts';
 import type { ListingView } from '../../shared/listing-view';
 import { IpcFault } from '../../shared/fault';
+import { isRemotePath } from '../../shared/remote-path';
 import { PageCache } from './page-cache';
 
 /** The rows a pane will show first: its saved scroll index and the rows below it that fill the list. */
@@ -10,6 +11,11 @@ export type PrefetchTarget = Readonly<{ first: number; last: number }>;
 type Owner = Readonly<{ reply: (reply: Reply, cache: boolean) => void; fail: (error: unknown) => void;
   /** False once the pane has gone on to another folder. */
   wanted: () => boolean }>;
+
+export type ListingStart = Readonly<{ identity: Identity; path: string; view: ListingView; trackChanges: boolean; again: boolean }>;
+/** `again` is said only where it means something, so a folder of this PC is asked for as ever. */
+export const startListing = (api: Transport, { identity, path, view, trackChanges, again }: ListingStart): Promise<Reply> =>
+  again && isRemotePath(path) ? api.start(identity, path, view, trackChanges, true) : api.start(identity, path, view, trackChanges);
 
 /**
  * A listing started for the folder a pane is about to show, while the pane
@@ -93,7 +99,7 @@ export class ListingPrefetch {
       if (this.closed) return;
       // The pane went on to another folder before this one could start: do not read it at all.
       if (this.owner && !this.owner.wanted()) return;
-      this.take(await this.api.start(this.identity, this.path, this.view, this.trackChanges), true);
+      this.take(await startListing(this.api, { identity: this.identity, path: this.path, view: this.view, trackChanges: this.trackChanges, again: true }), true);
       // Cancelled while the start was on its way: its listing exists now, so end it.
       if (this.closed) { void this.api.cancel(this.identity).catch(() => undefined); return; }
       while (!this.closed && !this.owner) {

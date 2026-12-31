@@ -1,4 +1,5 @@
-use crate::domain::{Entry, EntryKind};
+use super::{RemoteRow, RemoteStat, native_id, remote_name};
+use crate::domain::{Entry, EntryKind, RemoteEntry};
 use std::{
     ffi::OsStr,
     fs::{DirEntry, FileType, Metadata},
@@ -10,6 +11,7 @@ const JS_DATE_LIMIT_MS: i64 = 8_640_000_000_000_000;
 // Outside the JS Date range; keeps unknown timestamps in one i64 without
 // sacrificing epoch zero or pre-epoch values, or allocating an Option tag.
 pub(super) const UNKNOWN_MODIFIED_AT_MS: i64 = i64::MIN;
+const MAX_SIZE: u64 = 9_007_199_254_740_991;
 
 // One native component per entry; the listing retains the root only once.
 pub(super) struct StoredEntry {
@@ -17,6 +19,8 @@ pub(super) struct StoredEntry {
     pub(super) kind: EntryKind,
     pub(super) modified_at_ms: i64,
     pub(super) size_bytes: u64,
+    /// Fits into what is left of the 40 bytes.
+    pub(super) remote: Option<RemoteEntry>,
 }
 impl StoredEntry {
     pub(super) fn from_dir_entry(item: &DirEntry) -> Self {
@@ -81,11 +85,12 @@ impl StoredEntry {
             name: name.into(),
             kind,
             modified_at_ms: modified.unwrap_or(UNKNOWN_MODIFIED_AT_MS),
-            size_bytes: if kind == EntryKind::File && size <= 9_007_199_254_740_991 {
+            size_bytes: if kind == EntryKind::File && size <= MAX_SIZE {
                 size
             } else {
                 u64::MAX
             },
+            remote: None,
         }
     }
 
@@ -103,7 +108,7 @@ impl StoredEntry {
         let size_bytes = metadata
             .filter(|m| kind == EntryKind::File && m.is_file())
             .map(Metadata::len)
-            .filter(|size| *size <= 9_007_199_254_740_991)
+            .filter(|size| *size <= MAX_SIZE)
             .unwrap_or(u64::MAX);
         Self {
             name,
@@ -112,18 +117,57 @@ impl StoredEntry {
                 .and_then(|m| modified_at_ms(m.modified()))
                 .unwrap_or(UNKNOWN_MODIFIED_AT_MS),
             size_bytes,
+            remote: None,
+        }
+    }
+
+    pub(super) fn from_server(row: RemoteRow) -> Self {
+        let (name, locked) = remote_name::show(&row.name);
+        let mut entry = Self {
+            name: OsStr::new(&name).into(),
+            kind: row.stat.kind,
+            modified_at_ms: UNKNOWN_MODIFIED_AT_MS,
+            size_bytes: u64::MAX,
+            remote: Some(RemoteEntry {
+                mode: 0,
+                link: row.stat.kind == EntryKind::Link,
+                locked,
+            }),
+        };
+        entry.describe(row.stat);
+        entry
+    }
+
+    /// Says something else about the entry than before: for a link what it
+    /// leads to.
+    pub(super) fn describe(&mut self, stat: RemoteStat) {
+        let size = stat.size.filter(|_| stat.kind == EntryKind::File);
+        let modified = stat.modified.map(|seconds| i64::from(seconds) * 1000);
+        self.kind = stat.kind;
+        self.modified_at_ms = modified.unwrap_or(UNKNOWN_MODIFIED_AT_MS);
+        self.size_bytes = size.filter(|size| *size <= MAX_SIZE).unwrap_or(u64::MAX);
+        if let Some(told) = &mut self.remote {
+            told.mode = (stat.mode & 0o7777) as u16;
+        }
+    }
+
+    pub(super) fn id(&self) -> String {
+        match self.remote {
+            None => native_id::encode(&self.name),
+            Some(told) => remote_name::encode(&self.name.to_string_lossy(), told.locked),
         }
     }
 
     pub(super) fn display(&self) -> Entry {
         Entry {
-            id: super::native_id::encode(&self.name),
+            id: self.id(),
             name: self.name.to_string_lossy().into_owned(),
             kind: self.kind,
             modified_at_ms: (self.modified_at_ms != UNKNOWN_MODIFIED_AT_MS)
                 .then_some(self.modified_at_ms),
-            size_bytes: (self.kind == EntryKind::File && self.size_bytes <= 9_007_199_254_740_991)
+            size_bytes: (self.kind == EntryKind::File && self.size_bytes <= MAX_SIZE)
                 .then_some(self.size_bytes),
+            remote: self.remote,
         }
     }
 }
@@ -195,6 +239,7 @@ mod tests {
             name: OsStr::new("unknown").into(),
             kind: EntryKind::File,
             modified_at_ms: UNKNOWN_MODIFIED_AT_MS,
+            remote: None,
         };
         let wire = serde_json::to_value(stored.display()).unwrap();
         assert_eq!(wire.get("modifiedAtMs"), Some(&serde_json::Value::Null));

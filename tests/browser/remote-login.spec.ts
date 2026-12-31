@@ -11,6 +11,9 @@ async function openDialog(page: Page) {
   await installProjects(page);
   await installRemote(page);
   await page.goto('/');
+  await addServer(page);
+}
+async function addServer(page: Page) {
   await page.getByRole('button', { name: /프로젝트, 폴더, 명령 찾기/ }).click();
   await page.keyboard.type('서버 추가');
   await page.keyboard.press('Enter');
@@ -21,7 +24,9 @@ async function fill(page: Page) {
   await page.keyboard.type('web-01.example.com');
   await dialog(page).getByLabel('사용자').fill('deploy');
 }
-const names = async (page: Page) => (await remoteCalls(page)).map(([command]) => command);
+/** Without those for the list of servers, which the palette asks for because of the favorites on them. */
+const asked = async (page: Page) => (await remoteCalls(page)).filter(([command]) => command !== 'list_servers');
+const names = async (page: Page) => (await asked(page)).map(([command]) => command);
 /** Lets everything that has happened reach the screen. */
 const settle = (page: Page) => page.evaluate(() => new Promise<void>(resolve => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
 /** Every text the page holds, for looking whether a password is still somewhere. */
@@ -35,7 +40,7 @@ test('a server is added with the name of its address', async ({ page }) => {
   await expect(dialog(page).getByLabel('표시 이름')).toHaveValue('web-01');
   await page.keyboard.press('Enter');
   await expect(dialog(page)).toBeHidden();
-  expect(await remoteCalls(page)).toEqual([['save_server', { server: added, replace: false }]]);
+  expect(await asked(page)).toEqual([['save_server', { server: added, replace: false }]]);
 });
 
 test('every field is saved, and a wrong one says what is wrong', async ({ page }) => {
@@ -59,7 +64,7 @@ test('every field is saved, and a wrong one says what is wrong', async ({ page }
   await expect(field('키 파일의 위치')).toHaveValue('C:\\keys\\id_ed25519');
   await button(page, '추가').click();
   await expect(dialog(page)).toBeHidden();
-  expect(await remoteCalls(page)).toEqual([['pick_key_file', { start: 'D:\\id', title: '키 파일 선택' }], ['save_server', { replace: false,
+  expect(await asked(page)).toEqual([['pick_key_file', { start: 'D:\\id', title: '키 파일 선택' }], ['save_server', { replace: false,
     server: { ...added, name: 'shop', port: 2222, startPath: '/var/www/한글', auth: { kind: 'key_file', path: 'C:\\keys\\id_ed25519' } } }]]);
 });
 
@@ -74,7 +79,7 @@ test('a name that is taken can be changed without typing the rest again', async 
   await expect(dialog(page).getByRole('alert')).toHaveCount(0);
   await page.keyboard.press('Enter');
   await expect(dialog(page)).toBeHidden();
-  expect((await remoteCalls(page)).at(-1)).toEqual(['save_server', { server: { ...added, name: 'web-02' }, replace: false }]);
+  expect((await asked(page)).at(-1)).toEqual(['save_server', { server: { ...added, name: 'web-02' }, replace: false }]);
 });
 
 test('trying asks for the fingerprint first, then for the password', async ({ page }) => {
@@ -171,7 +176,7 @@ test('an answer that OpenSSH would cut off is not sent', async ({ page }) => {
   await expect(login(page).getByRole('alert')).toHaveText('서버가 비밀번호를 받아들이지 않았습니다. 다시 입력하세요.');
   await page.keyboard.press('Enter');
   await expect(dialog(page).getByRole('status')).toHaveText('접속했습니다.');
-  expect((await remoteCalls(page)).at(-1)).toEqual(['answer_login_prompt', { id: 'question-1', answer: longest, save: false }]);
+  expect((await asked(page)).at(-1)).toEqual(['answer_login_prompt', { id: 'question-1', answer: longest, save: false }]);
 });
 
 test('a code cannot be stored, and shows what the server asks', async ({ page }) => {
@@ -330,7 +335,7 @@ test('without ssh.exe the way to add it is shown', async ({ page }) => {
   await button(page, '접속 시험').click();
   await expect(dialog(page).getByRole('alert')).toContainText('OpenSSH 클라이언트');
   await button(page, '‘선택적 기능’ 설정 열기').click();
-  expect((await remoteCalls(page)).at(-1)).toEqual(['open_optional_features', {}]);
+  expect((await asked(page)).at(-1)).toEqual(['open_optional_features', {}]);
   await remoteFault(page, 'open_optional_features', 'launch_failed');
   await button(page, '‘선택적 기능’ 설정 열기').click();
   await expect(dialog(page).getByRole('alert').last()).toContainText('Windows 설정을 열지 못했습니다.');
@@ -377,7 +382,7 @@ test('a server that was added can be changed, but not its name', async ({ page }
   await button(page, '저장').click();
   await expect(details).toBeHidden();
   const changed = { ...added, host: 'new.example.com', port: 2222, startPath: '/srv' };
-  expect((await remoteCalls(page)).at(-1)).toEqual(['save_server', { server: changed, replace: true }]);
+  expect((await asked(page)).at(-1)).toEqual(['save_server', { server: changed, replace: true }]);
 });
 
 test('a stored password is removed in the details of its server', async ({ page }) => {
@@ -425,13 +430,22 @@ test('servers stay hidden without the setting, and nothing asks for them', async
   expect(await remoteCalls(page)).toEqual([]);
 });
 
-test('with the setting on, nothing about servers runs before one is used', async ({ page }) => {
-  await openDialog(page);
+test('with the setting on, nothing about servers runs before something shows them', async ({ page }) => {
+  await installProjects(page);
+  await installRemote(page);
+  await page.goto('/');
   const listening = () => page.evaluate(() => (Reflect.get(window, 'p3Calls') as { args?: { event?: string } }[]).filter(({ args }) => args?.event === 'projectpane-remote').length);
-  expect(await listening()).toBe(0);
-  expect(await page.evaluate(() => Reflect.get(window, 'remote').calls)).toEqual([]);
+  const calls = () => page.evaluate(() => Reflect.get(window, 'remote').calls);
+  // The tab on the screen shows a folder of this PC that is gone.
+  await expect(page.getByRole('region', { name: '패널 1' }).getByRole('alert')).toBeVisible();
+  await settle(page);
+  expect([await calls(), await listening()]).toEqual([[], 0]);
+  // The palette shows the favorites on servers.
+  await addServer(page);
+  expect([await calls(), await listening()]).toEqual([[['list_servers', {}]], 1]);
   await fill(page);
   await button(page, '접속 시험').click();
   await expect(dialog(page).getByRole('status')).toHaveText('접속했습니다.');
-  expect(await listening()).toBe(1);
+  // Now the questions of a login are waited for too.
+  expect(await listening()).toBe(2);
 });

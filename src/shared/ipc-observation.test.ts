@@ -242,3 +242,14 @@ it('sends trackChanges to start_listing only when it is on', async () => {
   expect('trackChanges' in args[1]!).toBe(false);
   expect(args[2]!.trackChanges).toBe(true);
 });
+
+it('sends again to start_listing only when it is on', async () => {
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockResolvedValue(fixture.validReply);
+  await transport.start(identity, 'sftp://test-server/');
+  await transport.start(identity, 'sftp://test-server/', DEFAULT_VIEW, true, false);
+  await transport.start(identity, 'sftp://test-server/', DEFAULT_VIEW, true, true);
+  const args = vi.mocked(invoke).mock.calls.map(call => call[1] as Record<string, unknown>);
+  expect(args.map(sent => ['again' in sent, 'trackChanges' in sent])).toEqual([[false, false], [false, true], [true, true]]);
+  expect(args[2]!.again).toBe(true);
+});

@@ -335,7 +335,7 @@ export class FolderTreeModel {
   private accept(node: TreeNode, reply: TreeFolders) {
     const known = new Map(node.children?.map(child => [child.name, child]));
     // A name Windows would read as something else has no path to open it by.
-    node.children = reply.folders.filter(isPlainName).map(name => known.get(name) ?? folder(name, childPath(node.path, name), node));
+    node.children = reply.folders.filter(name => isPlainName(name, node.path)).map(name => known.get(name) ?? folder(name, childPath(node.path, name), node));
     node.capped = reply.capped; node.error = null; node.retryAt = 0;
     if (!node.children.length) node.expanded = false;
     const kept = new Set(node.children);

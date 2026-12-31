@@ -12,6 +12,8 @@ mod changes;
 mod entry;
 mod folders;
 mod native_id;
+mod remote;
+mod remote_name;
 mod search;
 #[cfg(windows)]
 mod tracker;
@@ -19,6 +21,8 @@ mod view;
 mod wire;
 use changes::{ChangeSource, recheck_name};
 use entry::StoredEntry;
+use remote::RemoteFolder;
+pub use remote::{Pushed, RemoteRow, RemoteStat, RemoteTarget};
 pub(crate) use view::compare_names;
 
 #[cfg(test)]
@@ -35,6 +39,8 @@ const VIEW_SCRATCH_BYTES: usize = 24 * 1024;
 pub struct Listing {
     iterator: Option<ReadDir>,
     root: Option<Box<Path>>,
+    /// In place of `iterator` and `root` for a folder on a server.
+    remote: Option<RemoteFolder>,
     entries: Vec<StoredEntry>,
     visible: Vec<usize>,
     view: ListingView,
@@ -162,9 +168,19 @@ impl Listing {
             + self.entries.capacity() * size_of::<StoredEntry>()
             + self.visible.capacity() * size_of::<usize>()
             + self.view.filter.capacity()
-            + self.root.as_ref().map_or(0, |root| {
-                root.as_os_str().len() + ALLOCATION_OVERHEAD + VIEW_SCRATCH_BYTES
+            + self.root_length().map_or(0, |length| {
+                length + ALLOCATION_OVERHEAD + VIEW_SCRATCH_BYTES
             })
+    }
+
+    fn root_length(&self) -> Option<usize> {
+        let on_server = self.remote.as_ref().map(|folder| folder.path.path().len());
+        on_server.or_else(|| Some(self.root.as_ref()?.as_os_str().len()))
+    }
+
+    fn is_read(&self) -> bool {
+        let folder = self.remote.as_ref();
+        self.iterator.is_none() && folder.is_none_or(|folder| folder.reading.is_none())
     }
 
     /// Whether one entry stays within the per-row id and wire budget.
@@ -275,15 +291,17 @@ impl Listing {
             bytes += size;
             entries.push(entry);
         }
+        let complete = self.is_read();
+        let cap_reason = self.cap_reason.filter(|_| complete);
         let result = Batch {
             revision: self.revision.max(1),
             offset,
             entries,
             total: self.visible.len(),
-            complete: self.iterator.is_none(),
-            capped: self.cap_reason.is_some(),
+            complete,
+            capped: cap_reason.is_some(),
             snapshot_bytes: self.snapshot_bytes(),
-            cap_reason: self.cap_reason.map(str::to_owned),
+            cap_reason: cap_reason.map(str::to_owned),
         };
         if serde_json::to_vec(&result)
             .map_err(|_| Fault::new(FaultCode::ProtocolError))?

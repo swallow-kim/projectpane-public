@@ -1,16 +1,44 @@
-use super::{Listing, entry::StoredEntry, native_id};
+use super::{Listing, entry::StoredEntry, native_id, remote_name};
 use crate::domain::*;
-use std::{collections::HashMap, ffi::OsStr, fs, path::PathBuf};
+use std::{
+    collections::HashMap,
+    ffi::{OsStr, OsString},
+    fs,
+    path::PathBuf,
+};
+
+/// The entry that an id stands for.
+struct Wanted {
+    name: OsString,
+    /// Two names on a server can look the same when one of them is locked.
+    locked: bool,
+}
+
+impl Wanted {
+    fn is(&self, entry: &StoredEntry) -> bool {
+        *entry.name == self.name && entry.remote.is_some_and(|told| told.locked) == self.locked
+    }
+}
 
 impl Listing {
+    fn wanted(&self, entry_id: &str) -> Result<Wanted, Fault> {
+        let (name, locked) = if self.remote.is_some() {
+            let (shown, locked) = remote_name::show(&remote_name::decode(entry_id)?);
+            (shown.into(), locked)
+        } else {
+            (native_id::decode(entry_id)?, false)
+        };
+        Ok(Wanted { name, locked })
+    }
+
     pub fn locate(&self, entry_id: &str) -> Result<LocatedEntry, Fault> {
-        let name = native_id::decode(entry_id)?;
+        let wanted = self.wanted(entry_id)?;
         Ok(LocatedEntry {
             revision: self.revision.max(1),
             index: self
                 .visible
                 .iter()
-                .position(|i| *self.entries[*i].name == name),
+                .position(|i| wanted.is(&self.entries[*i])),
         })
     }
 
@@ -47,11 +75,11 @@ impl Listing {
         Ok(ActivationTarget { kind, path: text })
     }
 
-    fn stored(&self, entry_id: &str) -> Result<&StoredEntry, Fault> {
-        let name = native_id::decode(entry_id)?;
+    pub(super) fn stored(&self, entry_id: &str) -> Result<&StoredEntry, Fault> {
+        let wanted = self.wanted(entry_id)?;
         self.entries
             .iter()
-            .find(|entry| *entry.name == name)
+            .find(|entry| wanted.is(entry))
             .ok_or_else(|| Fault::new(FaultCode::NotFound))
     }
 

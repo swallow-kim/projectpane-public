@@ -50,6 +50,22 @@ pub struct Entry {
     pub modified_at_ms: Option<i64>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub size_bytes: Option<u64>,
+    /// Only for an entry on a server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteEntry>,
+}
+
+/// What a server tells beyond what every entry has.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteEntry {
+    /// The permissions, without the bits for the type.
+    pub mode: u16,
+    /// `kind` and everything else is that of what it leads to, or `kind` is
+    /// `link` if that is not there.
+    pub link: bool,
+    /// Its name cannot be written in a path, so it can only be looked at.
+    pub locked: bool,
 }
 
 impl Entry {

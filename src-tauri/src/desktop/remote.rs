@@ -8,16 +8,20 @@ use super::operation_runtime::main_window;
 use projectpane_core::{
     domain::{
         Fault, FaultCode,
-        remote::{SavedServer, ServerName},
+        remote::{RemoteFavorite, RemotePath, SavedServer, ServerName},
     },
     persistence::{resolve_data_root, servers::ServerStore},
     platform::{
         credentials::{Secret, WindowsCredentials},
-        ssh::{installed, launch::SshClient},
+        ssh::{installed, launch::SshClient, terminal},
     },
-    services::remote::{
-        ConnectHow, LoginNote, RemoteHub, ServerList,
-        logins::{LoginAnswer, Prompt},
+    services::{
+        Broker,
+        remote::{
+            ConnectHow, LoginNote, RemoteHub, ServerList,
+            listing::RemoteListings,
+            logins::{LoginAnswer, Prompt},
+        },
     },
 };
 use std::{
@@ -34,20 +38,25 @@ const CLOSING: Duration = Duration::from_secs(2);
 pub struct DesktopRemote {
     /// `projectpane-read-worker.exe`, which ssh.exe starts to ask something.
     helper: PathBuf,
-    hub: OnceLock<Result<RemoteHub, Fault>>,
+    servers: OnceLock<Result<Servers, Fault>>,
+}
+
+struct Servers {
+    hub: RemoteHub,
+    listings: RemoteListings,
 }
 
 impl DesktopRemote {
     pub fn new(helper: PathBuf) -> Self {
         Self {
             helper,
-            hub: OnceLock::new(),
+            servers: OnceLock::new(),
         }
     }
 
     /// Made at its first use.
-    fn hub(&self, app: &AppHandle) -> Result<&RemoteHub, Fault> {
-        let hub = self.hub.get_or_init(|| {
+    fn servers(&self, app: &AppHandle) -> Result<&Servers, Fault> {
+        let servers = self.servers.get_or_init(|| {
             let hub = open(app, self.helper.clone())?;
             let (changes, app) = (hub.clone(), app.clone());
             tauri::async_runtime::spawn(async move {
@@ -56,16 +65,34 @@ impl DesktopRemote {
                     let _ = app.emit_to("main", REMOTE_EVENT, ());
                 }
             });
-            Ok(hub)
+            Ok(Servers {
+                listings: RemoteListings::new(hub.clone()),
+                hub,
+            })
         });
-        hub.as_ref().map_err(Clone::clone)
+        servers.as_ref().map_err(Clone::clone)
+    }
+
+    fn hub(&self, app: &AppHandle) -> Result<&RemoteHub, Fault> {
+        Ok(&self.servers(app)?.hub)
+    }
+
+    /// For a folder on a server.
+    pub fn listings(&self, app: &AppHandle) -> Result<&RemoteListings, Fault> {
+        Ok(&self.servers(app)?.listings)
+    }
+
+    /// `None` as long as no server is used.
+    pub fn current_listings(&self) -> Option<&RemoteListings> {
+        Some(&self.servers.get()?.as_ref().ok()?.listings)
     }
 
     /// The hub if servers were used in this run. If not, none is made any more:
     /// an update is about to replace the helper.
     pub fn last(&self) -> Option<&RemoteHub> {
         let closed = || Err(Fault::new(FaultCode::WorkerUnavailable));
-        self.hub.get_or_init(closed).as_ref().ok()
+        let servers = self.servers.get_or_init(closed);
+        Some(&servers.as_ref().ok()?.hub)
     }
 
     /// The app is about to end. Windows would end ssh.exe with it, but would
@@ -152,6 +179,63 @@ pub async fn disconnect_server(
     main_window(&window)?;
     remote.hub(window.app_handle())?.disconnect(&name);
     Ok(())
+}
+
+/// Where a server opens. It has to be connected, or open without the person.
+#[tauri::command]
+pub async fn server_start_folder(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    name: ServerName,
+) -> Result<RemotePath, Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.start_folder(&name).await
+}
+
+/// Adds a favorite folder on a server or, with `replaces`, changes the one of
+/// that path.
+#[tauri::command]
+pub async fn save_server_favorite(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    favorite: RemoteFavorite,
+    replaces: Option<RemotePath>,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    let hub = remote.hub(window.app_handle())?;
+    hub.save_favorite(favorite, replaces).await
+}
+
+#[tauri::command]
+pub async fn remove_server_favorite(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    path: RemotePath,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    remote
+        .hub(window.app_handle())?
+        .remove_favorite(&path)
+        .await
+}
+
+/// Opens a terminal of Windows in a folder on a server. ssh.exe logs in there by
+/// itself, so the server does not have to be connected.
+#[tauri::command]
+pub async fn open_server_terminal(
+    window: WebviewWindow,
+    broker: State<'_, Broker>,
+    remote: State<'_, DesktopRemote>,
+    path: RemotePath,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    let hub = remote.hub(window.app_handle())?;
+    let target = hub.target(path.server()).await?;
+    let folder = (!hub.has_windows(&path).await).then_some(path);
+    let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
+    broker
+        .launch_unlisted(move || terminal::open(&target, folder.as_ref(), owner))
+        .await
 }
 
 /// `active` are the servers in the tabs of the project on the screen, `parked`

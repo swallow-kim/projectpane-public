@@ -13,7 +13,7 @@ use std::{
 
 use projectpane_core::platform::ssh::launch::SshClient;
 use tempfile::TempDir;
-use tokio::time::{sleep, timeout};
+use tokio::time::{self, advance, sleep, timeout};
 
 use crate::ssh_server::{Login, TestServer, TestServerOptions};
 
@@ -83,6 +83,18 @@ pub fn keygen() -> PathBuf {
 pub fn run(command: &mut Command) {
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
+}
+
+/// Lets the time go by for the app. Everything outside does not notice.
+pub async fn time_goes_by(time: Duration) {
+    // Whoever is about to wait begins with that.
+    sleep(Duration::from_millis(100)).await;
+    for _ in 0..time.as_secs() {
+        time::pause();
+        advance(Duration::from_secs(1)).await;
+        time::resume();
+        sleep(Duration::from_millis(5)).await;
+    }
 }
 
 pub async fn until(mut done: impl FnMut() -> bool) {

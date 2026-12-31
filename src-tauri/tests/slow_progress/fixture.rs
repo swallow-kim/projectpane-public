@@ -6,6 +6,7 @@ pub const TOTAL: usize = 70 * BATCH_SIZE + 17;
 
 pub fn entry(index: usize) -> Entry {
     Entry {
+        remote: None,
         size_bytes: None,
         id: format!("entry-{index}"),
         name: format!("{index:06}-한글.txt"),

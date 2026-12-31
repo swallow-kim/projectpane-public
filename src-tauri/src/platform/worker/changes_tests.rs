@@ -11,6 +11,7 @@ impl Listing {
 
 fn file(name: &str, size: u64) -> StoredEntry {
     StoredEntry {
+        remote: None,
         name: OsStr::new(name).into(),
         kind: EntryKind::File,
         modified_at_ms: 1_700_000_000_000,
@@ -645,6 +646,7 @@ const POOL: &[&str] = &[
 
 fn row_entry(name: &str, row: Row) -> StoredEntry {
     StoredEntry {
+        remote: None,
         name: OsStr::new(name).into(),
         kind: row.kind,
         modified_at_ms: row.modified,

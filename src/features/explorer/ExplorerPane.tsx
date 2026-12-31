@@ -1,7 +1,7 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
 import { desktop, listExtensionItems, listStaticVerbs, openFolderIn, openItemsIn, runStaticVerb } from '../../shared/ipc';
-import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, remoteLaunchFaultMessage, terminalFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { HOME, homeLabel } from '../places/places';
@@ -33,6 +33,10 @@ import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
 import type { CompareSource } from '../compare/compare-runner';
 import { MAX_COMPARE_ENTRIES } from '../compare/compare-diff';
 import type { TreeTarget } from '../tree/tree-targets';
+import { openServerTerminal } from '../../shared/remote-ipc';
+import { RemoteBanner } from '../remote/RemoteBanner';
+import { serverStatus, useServerTab } from '../remote/use-server-tab';
+import { serverPaths } from '../remote/server-paths';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
@@ -140,12 +144,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const [verbError, setVerbError] = useState<FaultCode | null>(null);
   const [folderError, setFolderError] = useState<FaultCode | null>(null);
   const [itemsError, setItemsError] = useState<{ readonly code: FaultCode; readonly program: ItemProgram } | null>(null);
+  const [terminalError, setTerminalError] = useState<{ readonly code: FaultCode; readonly path: string } | null>(null);
   // The back and forward buttons' history menu, and the button that opened it.
   const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
   const historyOpener = useRef<HTMLButtonElement | null>(null);
   const closeHistory = useCallback(() => { setHistoryMenu(null); historyOpener.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => { setTabNotice(null); setHistoryMenu(null); }, [tab.id, nav.generation]);
-  useEffect(() => { setVerbError(null); setFolderError(null); setItemsError(null); }, [tab.id, nav.generation, location.path]);
+  useEffect(() => { setVerbError(null); setFolderError(null); setItemsError(null); setTerminalError(null); }, [tab.id, nav.generation, location.path]);
   useEffect(() => {
     if (!tabNotice) return;
     const timer = setTimeout(() => setTabNotice(null), STATUS_NOTICE_MS);
@@ -169,7 +174,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   // A watch change: item by item when the setting is on, else a full read. The answer goes to the watch
   // binding (`refreshFiles` returns it, `onWatchRead` takes it), which tries again later when the listing was busy.
   const watchRead = (): ReturnType<NonNullable<WatchPane['refreshFiles']>> => {
-    if (!incrementalWatch) { nav.reload(); return; }
+    if (!incrementalWatch || server) { nav.reload(); return; }
     return nav.sync() || undefined;
   };
   useEffect(() => {
@@ -187,7 +192,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const [placesCount, setPlacesCount] = useState(0);
   const reload = () => {
     if (atHome) { setPlacesRefresh(value => value + 1); return; }
-    if (!nav.reload()) return;
+    if (!nav.reload(true)) return;
     pendingRefresh.current = null;
     onReload?.(pane);
   };
@@ -216,12 +221,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   }, [visible, listFocusRequest, tab.id, location.path]);
   // Each folder, tab and project draws a new list. When the list that is replaced held the keyboard
   // focus, the new one takes it, so arrow keys, Enter and Backspace keep working without a click.
+  // So does the list when the banner about a server goes away with the focus.
   const listLeftFocused = useRef(false);
   useLayoutEffect(() => {
     if (!listLeftFocused.current) return;
     listLeftFocused.current = false;
     if (visible && (!document.activeElement || document.activeElement === document.body)) focusList();
-  }, [visible, nav.generation, tab.id, location.path]);
+  });
   // Changes the shown folder's selection, focus and scroll place; a change made for a folder or tab already left is dropped.
   const changePosition = (change: PositionUpdate) => nav.setState(state => {
     if (!visible || state.activeId !== tab.id) return state;
@@ -233,19 +239,23 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   });
   // Compare two panes: tell the comparison whenever what this pane lists may have changed.
   const listingShown = listing.path === location.path && listing.tabId === tab.id;
+  const notStored = () => setTabNotice(["접속했습니다. 입력한 비밀번호를 저장하지 못해 다음에 다시 묻습니다.", "Connected. The password could not be stored, so you will be asked again."]);
+  const server = useServerTab(tab.source === 'real' ? location.path : HOME, listingShown ? listing.state : null, nav.reload, notStored);
   const compareReady = listingShown && !listing.state.viewPending && !listing.state.refreshing && ['complete', 'capped'].includes(listing.state.status);
   const compareFolder = JSON.stringify([tab.id, location.path, tab.view.filter]);
   const compareKey = JSON.stringify([listing.requestId ?? null, listing.state.revision, compareFolder]);
   const compared = compare !== undefined;
   const compareChanged = compare?.changed;
   const compareError = listingShown && listing.state.status === 'error';
-  const compareTooMany = listingShown && listing.state.total > MAX_COMPARE_ENTRIES;
+  const compareCut = listingShown && listing.state.status === 'capped';
+  const compareTooMany = compareCut || (listingShown && listing.state.total > MAX_COMPARE_ENTRIES);
   useEffect(() => { if (compared) compareChanged?.(); }, [compared, compareChanged, compareKey, compareReady, compareError, compareTooMany, visible, tab.source]);
-  const treePath = tab.source === 'real' && location.path ? location.path : null;
+  const treePath = tab.source === 'real' && location.path && !server ? location.path : null;
   const treeListed = treePath && compareReady ? `${listing.requestId}/${listing.syncs}` : null;
   useEffect(() => { onTreeTarget?.(pane, { path: treePath, listed: treeListed }); }, [onTreeTarget, pane, treePath, treeListed]);
   // A narrow pane shortens this with an ellipsis; its tooltip keeps the whole text.
   const selectionText = t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) });
+  const itemCount = t('{count}개', '{count} items', { count: (tab.source === 'synthetic' ? 100_000 : atHome ? placesCount : listing.state.total).toLocaleString(locale()) });
   const selectDiffering = () => {
     if (compare?.status !== 'ready') return;
     const selected = new Set(compare.marks.keys());
@@ -260,7 +270,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const focusAddress = () => { address.current?.focus(); address.current?.select(); };
   const cancelLoading = () => {
     if (tab.source !== 'real' || listing.state.status !== 'loading') return false;
-    listing.stop(); return true;
+    listing.cancel(); return true;
   };
   const showFolder = (path: string): boolean => {
     if (tab.source === 'synthetic') {
@@ -315,7 +325,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     if (!unchanged || !names.length || tab.view.filter || menuOpen || menuWait || selectionPendingRef.current || composition.current || (renaming && !renamed)) return;
     nav.scroll.current?.flush();
     if (renaming || !listing.refresh(location.path, tab.id, tab.view)) { createdWait.current = [mark, names, renamed]; return; }
-    const ids = names.map(entryIdForName), first = ids[0]!;
+    const ids = names.map(name => entryIdForName(name, location.path)), first = ids[0]!;
     revealEntry.current = first;
     changePosition(current => ({ ...current, selected: new Set(ids), focusedId: first, anchorId: first }));
   };
@@ -331,7 +341,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         nav.add(path);
       } else {
         // The same place the pane goes to when it moves up: the entry is selected, focused and scrolled to.
-        const id = entryIdForName(name);
+        const id = entryIdForName(name, path);
         const shown: ListPosition = { ...location.position, selected: new Set([id]), focusedId: id, anchorId: id, scrollId: id };
         if (path === location.path) {
           // Already here: read the folder again without its name filter, which may hide the entry, and place the list on it.
@@ -347,7 +357,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       ? { tabId: tab.id, path: location.path, selected: location.position.selected, focusedId: location.position.focusedId } : null,
     selectCreated,
     compareSource: () => !desktop || !visible || tab.source !== 'real' || !location.path || compareError ? null
-      : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, readAll: signal => listing.readAll(signal) },
+      : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, server: server !== null, cut: compareCut, readAll: signal => listing.readAll(signal) },
     protectTab: nav.protect,
     transferTarget: () => visible && filesReady && !composition.current ? location.path : null,
     folder: () => tab.source === 'real' ? location.path : '',
@@ -384,11 +394,16 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   }));
   const synthetic = tab.source === 'synthetic';
   const canNavigate = desktop && !synthetic;
-  const filesReady = canNavigate && fileActionsAvailable && !composing && !selectionPending && !listing.state.viewPending && ['complete', 'capped'].includes(listing.state.status);
+  const serverBanner = server && (server.connecting || server.fault) ? <RemoteBanner server={server} alone={listing.rowCount === 0} retry={reload}
+    onLeaveFocused={() => { listLeftFocused.current = true; }} /> : null;
+  const rowsReady = canNavigate && !composing && !selectionPending && !listing.state.viewPending && ['complete', 'capped'].includes(listing.state.status);
   // Menu items stay enabled over retained rows; FileList runs the chosen item
   // after the swap, and the actions themselves still check filesReady.
-  const filesSteady = canNavigate && fileActionsAvailable && !composing && !selectionPending && !listing.state.viewPending
+  const rowsSteady = canNavigate && !composing && !selectionPending && !listing.state.viewPending
     && (['complete', 'capped'].includes(listing.state.status) || listing.state.refreshing === true);
+  // What works with files, and all that Windows and its programs do, is for folders of this PC.
+  const filesReady = rowsReady && !server && fileActionsAvailable;
+  const filesSteady = rowsSteady && !server && fileActionsAvailable;
   // Right after a refresh the focused index can still point at a neighbour;
   // only the row that carries the focused id describes the focused entry.
   const indexedEntry = listing.cache.row(location.position.focusedIndex);
@@ -412,6 +427,15 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     if (!filesReady || composition.current) return;
     const selection = captureSelection();
     if (selection) transfer?.exportNative(selection, action, action === 'relative_path' ? projectRoot ?? location.path : null);
+  };
+  const copyServerPaths = () => {
+    const { selected } = location.position;
+    if (!rowsReady || composition.current || !selected.size) return;
+    if (selected.size > MAX_ITEMS_AT_ONCE) { setTabNotice(["경로는 한 번에 128개까지 복사합니다. 선택을 줄여 다시 시도하세요.", "Up to 128 paths can be copied at a time. Select fewer items and try again."]); return; }
+    const copied = serverPaths(location.path, [...selected], focusedEntry);
+    if (!copied) { setTabNotice(["경로로 쓸 수 없는 이름이 있어 복사하지 않았습니다. 그 항목을 빼고 다시 시도하세요.", "Nothing was copied, because one of the names cannot be part of a path. Leave that item out and try again."]); return; }
+    if ('name' in copied) transfer?.copyText(copied.name, () => t("이름을 텍스트로 복사했습니다", "Copied the name as text"));
+    else transfer?.copyText(copied.paths, () => t('서버 경로 {count}개를 텍스트로 복사했습니다', 'Copied {count} server paths as text', { count: selected.size }));
   };
   const openNativeMenu = (at: { x: number; y: number }, entryId?: string) => {
     if (!filesReady || composition.current || transfer?.busy) return false;
@@ -445,6 +469,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       if (code !== 'cancelled' && code !== 'stale_request') setFolderError(code);
     });
   };
+  const openTerminal = () => {
+    const { path } = location;
+    setTerminalError(null);
+    void openServerTerminal(path).catch((error: unknown) => { setTerminalError({ code: toFaultCode(error), path }); });
+  };
   const openItems = (program: ItemProgram) => {
     const selection = captureSelection();
     if (!selection) return;
@@ -470,7 +499,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   if (focusedEntry) lastFocused.current = { path: location.path, entry: focusedEntry };
   const known = lastFocused.current;
   const menuFocus = focusedEntry ?? (known?.path === location.path && known.entry.id === location.position.focusedId ? known.entry : undefined);
-  const menuEntry: PaneMenuEntry | undefined = menuFocus && { name: menuFocus.name, kind: menuFocus.kind, selected: location.position.selected.has(menuFocus.id) };
+  const menuEntry: PaneMenuEntry | undefined = menuFocus && { name: menuFocus.name, kind: menuFocus.kind, selected: location.position.selected.has(menuFocus.id), locked: menuFocus.remote?.locked };
   const verbKey = canNavigate ? staticVerbKey(location.position.selected.size, menuEntry) : null;
   // The entry a registered command applies to; none for the folder's empty space.
   const verbTarget = (key: string): { readonly identity: Identity; readonly entryId: string | null } | null => {
@@ -593,13 +622,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     <button type="button" className="notice-close" aria-label={t("알림 닫기", "Dismiss")} title={t("알림 닫기", "Dismiss")} onClick={close}><CloseIcon /></button></div>;
   const notices = [
     nav.actionError && alertNotice(faultMessage(nav.actionError), nav.dismissActionError),
-    nav.launchError && alertNotice(launchFaultMessage(nav.launchError), nav.dismissLaunchError),
+    nav.launchError && alertNotice((server ? remoteLaunchFaultMessage : launchFaultMessage)(nav.launchError), nav.dismissLaunchError),
     verbError && alertNotice(verbError === 'invalid_request'
       ? t("이 명령은 더 이상 Windows에 등록되어 있지 않습니다. 메뉴를 다시 여세요.", "This command is no longer registered in Windows. Open the menu again.")
       : launchFaultMessage(verbError), () => setVerbError(null)),
     folderError && alertNotice(folderLaunchFaultMessage(folderError), () => setFolderError(null)),
     renameRefusal && alertNotice(renameRefusal(), () => setRenameRefusal(null)),
     itemsError && alertNotice(itemsLaunchFaultMessage(itemsError.code, itemsError.program), () => setItemsError(null)),
+    terminalError?.path === location.path && alertNotice(terminalFaultMessage(terminalError.code), () => setTerminalError(null)),
     nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
       ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
       : nav.keptDropped === 'elsewhere' ? t("다른 곳을 사용하는 중이라 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "Something else was in use, so the requested action was not run. Try again.")
@@ -610,7 +640,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     nav.state.selectionLimited && alertNotice(t("선택 상태 한도에 도달했습니다. 기존 선택을 해제하거나 탭을 닫은 뒤 다시 시도하세요.", "The selection state limit has been reached. Clear an existing selection or close a tab, then try again."),
       () => nav.setState(value => ({ ...value, selectionLimited: false }))),
   ].filter(Boolean);
-  const unwatched = !synthetic && location.path && (!watchablePath(location.path) || unavailableWatch === watchKey)
+  const unwatched = !synthetic && location.path && !server && (!watchablePath(location.path) || unavailableWatch === watchKey)
     ? t("이 폴더는 자동 갱신 없이 표시됩니다. F5 또는 앱으로 돌아와 목록을 갱신하세요.", "This folder does not refresh automatically. Press F5 or return to the app to refresh the list.") : null;
   const focusedRowPoint = () => {
     const list = content.current?.querySelector<HTMLElement>('[role="listbox"]');
@@ -661,7 +691,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         <AddressBar pane={pane} input={address} path={location.path} draft={tab.draft} changeDraft={draft => nav.update(value => ({ ...value, draft }))}
           projectRoot={projectRoot} projectName={projectName} homeRoot={homeRoot} atHome={atHome} navigate={path => { if (composition.current) return; if (path === HOME) nav.home(); else nav.navigate(path); }} canNavigate={canNavigate} composing={() => composition.current} busy={composing} />
         <button type="button" aria-label={t("새로 고침", "Refresh")} title={t("새로 고침 (F5)", "Refresh (F5)")} disabled={!canNavigate || (!location.path && !atHome)} onClick={reload}><RefreshIcon /></button>
-        {!synthetic && listing.state.status === 'loading' && <button type="button" className="text-button" onClick={() => listing.stop()}>{t("취소", "Cancel")}</button>}
+        {!synthetic && listing.state.status === 'loading' && <button type="button" className="text-button" onClick={() => listing.cancel()}>{t("취소", "Cancel")}</button>}
         {!synthetic && <FavoriteButtons path={location.path} canNewTab={nav.state.tabs.length < 32} disabled={!canNavigate || composing} open={(path, newTab) => { if (newTab) nav.add(path); else nav.navigate(path); }} />}
       </form>
       <NameFilter ref={nameFilter} key={`${nav.generation}/view/${tab.id}/${location.path}`} pane={pane} view={tab.view} disabled={!canNavigate || atHome} change={nav.changeView}
@@ -670,9 +700,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     <div ref={content} className="pane-content" id={`pane-content-${pane}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
       {/* Notices are drawn over the list so they never move its rows. */}
       <div className="pane-list">
-      {!synthetic && !atHome && <ListingFeedback state={listing.state} retry={reload} />}
+      {!synthetic && !atHome && !serverBanner && <ListingFeedback state={listing.state} retry={reload} />}
       {atHome ? <PlacesList key={`${nav.generation}/${tab.id}/home`} pane={pane} visible={visible} position={location.position} onPosition={changePosition}
-        open={path => nav.navigate(path)} onBack={() => nav.travel(-1)} onLeaveFocused={() => { listLeftFocused.current = true; }} onCount={setPlacesCount}
+        open={path => nav.navigate(path)} notStored={notStored} onBack={() => nav.travel(-1)} onLeaveFocused={() => { listLeftFocused.current = true; }} onCount={setPlacesCount}
         refresh={placesRefresh} composing={() => composition.current} /> : <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         scrollHandle={nav.scroll} revealEntry={revealEntry} folderMenuHandle={folderMenu}
         rename={renaming && renamedEntry ? { entry: renamedEntry, apply: name => applyRename(renaming, name), close: () => setRenaming(null), refused: refusal => setRenameRefusal(() => refusal) } : undefined}
@@ -680,15 +710,16 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         toggleFoldersFirst={canNavigate ? () => nav.changeView({ ...tab.view, foldersFirst: !tab.view.foldersFirst }) : undefined}
         typeFilter={key => nameFilter.current?.typeFilter(key) ?? false} eraseFilter={() => nameFilter.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({
-          selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
+          selected: location.position.selected.size, focused: menuEntry, steady: server ? rowsSteady : filesSteady, server: server !== null, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           commands,
           more: !moreShown ? undefined : more !== null && more.target === menuTarget ? more.found : 'waiting',
           programs: shownPrograms,
           run: {
-            open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, ...(verb ? { verb } : {}) }); },
-            native: (action: NativeMenuAction) => nativeAction(action),
+            open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, locked: focusedEntry?.remote?.locked, ...(verb ? { verb } : {}) }); },
+            native: (action: NativeMenuAction) => { if (server) copyServerPaths(); else nativeAction(action); },
             windowsMenu: at => { if (location.position.selected.size) openNativeMenu(at ?? focusedRowPoint()); else openFolderMenu(at ?? focusedRowPoint()); },
+            terminal: openTerminal,
             openFolderIn: openFolder,
             openItemsIn: openItems,
             transfer: transferAction,
@@ -702,7 +733,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         cancelTransfer={transfer?.clear}
         transfer={filesReady ? transferAction : undefined}
         transferBusy={Boolean(transfer?.busy)} waits={transfer} pasteWaits={transfer?.awaiting.some(other => other !== pane)}
-        nativeTransfer={filesReady ? nativeAction : undefined}
+        nativeTransfer={server ? copyServerPaths : filesReady ? nativeAction : undefined}
         beginPointerDrag={(event, id, started) => { const selection = captureSelection(id); if (selection) transfer?.beginPointerDrag(selection, event, started); }}
         beginDrag={() => { const selection = captureSelection(); return selection ? transfer?.beginDrag(selection) ?? null : null; }}
         canDrop={() => filesReady && !composition.current && (transfer?.canDrop() ?? false)} endDrag={() => transfer?.endDrag()}
@@ -714,6 +745,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       </div>
     </div>
     {historyMenu && <FileContextMenu x={historyMenu.x} y={historyMenu.y} label={t("탐색 기록", "History")} actions={historyActions} close={closeHistory} />}
+    {serverBanner}
     {compare && <CompareStrip pane={pane} compare={compare} selectDiffering={selectDiffering} />}
     {/* The bottom row: what the list holds on the left, the file actions on the right.
         It is always in view, so a right-click on it opens the folder's menu like the list's empty space. */}
@@ -721,7 +753,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       if (!folderMenu.current) return;
       event.preventDefault();
       folderMenu.current({ x: event.clientX, y: event.clientY });
-    }}><div className="pane-status"><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : atHome ? homeLabel() : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : atHome ? placesCount : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
+    }}><div className="pane-status">{server ? <span role="status" className="server-status"><span title={serverStatus(server, listing.state)}>{serverStatus(server, listing.state)}</span><span title={t('서버 폴더는 자동으로 갱신되지 않습니다. F5를 누르거나 앱으로 돌아오면 다시 읽습니다.', 'Folders on servers do not refresh automatically. They are read again when you press F5 or return to the app.')}> · {t('자동 갱신 없음(F5)', 'No automatic refresh (F5)')}</span><span> · {itemCount}</span></span>
+        : <span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : atHome ? homeLabel() : listingStatus(listing.state)} · {itemCount}</span>}{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
         : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined} title={selectionText}>{selectionText}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}

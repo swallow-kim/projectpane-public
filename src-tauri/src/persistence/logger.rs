@@ -78,7 +78,14 @@ pub const MAX_DETAIL_CHARS: usize = 300;
 /// file names) become `<path>` and `"…"`, control characters become spaces, and
 /// the result is cut to [`MAX_DETAIL_CHARS`].
 pub fn redact_detail(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
+    let mut chars = Vec::new();
+    for line in text.split_inclusive(['\n', '\r']) {
+        // Anything can be in a name on a server, so what follows is not kept.
+        match line.to_ascii_lowercase().find("sftp://") {
+            Some(start) => chars.extend(line[..start].chars().chain("<path>\n".chars())),
+            None => chars.extend(line.chars()),
+        }
+    }
     let mut out = String::new();
     let mut index = 0;
     // A path runs to the next character that cannot follow it in a message.
@@ -334,6 +341,11 @@ mod tests {
             "TypeError: cannot read <path>: denied"
         );
         assert_eq!(redact_detail("at \\\\server\\share\\a b"), "at <path>");
+        // Anything can be in a name on a server.
+        assert_eq!(
+            redact_detail("no tab \"SFTP://web/Kim's \"a\"|`<b>` c:d\"\nin a line"),
+            "no tab \"<path> in a line"
+        );
         assert_eq!(
             redact_detail("load file:///D:/x/y.js failed"),
             "load <path> failed"

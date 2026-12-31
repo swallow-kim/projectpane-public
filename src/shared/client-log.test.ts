@@ -16,6 +16,9 @@ describe('client log', () => {
     expect(redactDetail('TypeError: cannot read C:\\Users\\Kim Min\\보고서.docx: denied')).toBe('TypeError: cannot read <path>: denied');
     expect(redactDetail('at \\\\server\\share\\a b')).toBe('at <path>');
     expect(redactDetail('load file:///D:/x/y.js failed')).toBe('load <path> failed');
+    // Anything can be in a name on a server.
+    expect(redactDetail('Error: no such tab sftp://web/srv/a b:c')).toBe('Error: no such tab <path>');
+    expect(redactDetail('Error: no such tab "SFTP://web/Kim\'s "a"|`<b>` c"\nin a line')).toBe('Error: no such tab "<path> in a line');
     expect(redactDetail('open "한글.txt" or \'a.txt\'')).toBe('open "…" or \'…\'');
     expect(Array.from(redactDetail('가'.repeat(400)))).toHaveLength(301);
   });

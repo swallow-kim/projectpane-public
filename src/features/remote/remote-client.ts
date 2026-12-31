@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { REMOTE_EVENT } from '../../shared/push-events';
 import { IpcFault } from '../../shared/fault';
 import { answerLoginPrompt, connectServer, loginPrompts, tryServer, type ConnectHow, type LoginPrompt, type SavedServer } from '../../shared/remote-ipc';
+import { Followed } from './followed';
 
 export interface LoginService {
   listen(changed: () => void): Promise<unknown>;
@@ -20,11 +21,11 @@ export class LoginQuestions {
   /** Answered here, but maybe still in a list that is on its way. */
   private readonly answered = new Set<string>();
   private readonly listeners = new Set<() => void>();
-  private started: Promise<void> | null = null;
-  private reading: Promise<void> | null = null;
-  private next: Promise<void> | null = null;
+  private readonly followed: Followed<readonly LoginPrompt[]>;
 
-  constructor(private readonly service: LoginService) {}
+  constructor(private readonly service: LoginService) {
+    this.followed = new Followed({ listen: changed => service.listen(changed), read: () => service.prompts() }, open => { this.open = open; this.show(); });
+  }
 
   readonly current = (): LoginPrompt | null => this.shown;
 
@@ -34,24 +35,10 @@ export class LoginQuestions {
   };
 
   /** Resolves once questions are noticed. */
-  start(): Promise<void> {
-    this.started ??= this.service.listen(() => { void this.read(); }).then(() => this.read(), error => {
-      this.started = null;
-      throw error;
-    });
-    return this.started;
-  }
+  start(): Promise<void> { return this.followed.start(); }
 
   /** Resolves after a reading that has begun after this call. */
-  read(): Promise<void> {
-    if (this.reading) {
-      this.next ??= this.reading.then(() => { this.next = null; return this.read(); });
-      return this.next;
-    }
-    this.reading = this.service.prompts().then(open => { this.open = open; }, () => { /* The next change reads again. */ })
-      .then(() => { this.reading = null; this.show(); });
-    return this.reading;
-  }
+  read(): Promise<void> { return this.followed.read(); }
 
   /** `null` cancels the login. The next question is shown at once. */
   async answer(id: string, answer: string | null, save: boolean): Promise<void> {

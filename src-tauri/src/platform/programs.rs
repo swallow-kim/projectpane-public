@@ -193,6 +193,11 @@ pub(crate) fn powershell7() -> Option<PathBuf> {
     find("pwsh.exe", &[("ProgramFiles", r"PowerShell\7")])
 }
 
+/// Windows Terminal where the Microsoft Store registered it.
+pub(crate) fn windows_terminal() -> Option<PathBuf> {
+    find("wt.exe", &[("LOCALAPPDATA", r"Microsoft\WindowsApps")])
+}
+
 /// Visual Studio Code where its installer registered it, for this user or for
 /// every user, then in its default folders.
 pub(crate) fn vscode() -> Option<PathBuf> {

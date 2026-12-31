@@ -27,8 +27,10 @@ const rowSchema = z.strictObject({
   /** Windows keeps a password for it. */
   savedLogin: z.boolean(),
 });
-/** `fault` says why the saved servers are missing; those of the ssh config are there all the same. */
-const listSchema = z.strictObject({ servers: z.array(rowSchema), fault: faultSchema });
+/** A favorite folder on a server. */
+const favoriteSchema = z.strictObject({ name: z.string(), path: z.string() });
+/** `fault` says why the saved servers and the favorites are missing; the servers of the ssh config are there all the same. */
+const listSchema = z.strictObject({ servers: z.array(rowSchema), favorites: z.array(favoriteSchema), fault: faultSchema });
 /** `notStored`: Windows did not take the password that should have been stored. */
 const noteSchema = z.strictObject({ notStored: z.boolean() });
 
@@ -50,6 +52,7 @@ const promptSchema = z.discriminatedUnion('kind', [
 
 export type SavedServer = z.infer<typeof savedServerSchema>;
 export type ServerRow = z.infer<typeof rowSchema>;
+export type ServerFavorite = z.infer<typeof favoriteSchema>;
 export type ServerList = z.infer<typeof listSchema>;
 export type LoginNote = z.infer<typeof noteSchema>;
 export type LoginPrompt = z.infer<typeof promptSchema>;
@@ -72,6 +75,13 @@ export const removeServer = (name: string) => run('remove_server', { name });
 /** Ends when the login has worked or failed; with `ask` it waits for the person. */
 export const connectServer = (name: string, how: ConnectHow) => call(noteSchema, 'connect_server', { name, how });
 export const disconnectServer = (name: string) => run('disconnect_server', { name });
+/** The folder a server opens with, such as `sftp://name/var/www`. */
+export const serverStartFolder = (name: string) => call(z.string(), 'server_start_folder', { name });
+/** Opens a terminal of Windows in this folder. The person logs in there by themselves. */
+export const openServerTerminal = (path: string) => run('open_server_terminal', { path });
+/** Adds a favorite folder or, with `replaces`, changes the one of that path. */
+export const saveServerFavorite = (favorite: ServerFavorite, replaces: string | null) => run('save_server_favorite', { favorite, replaces });
+export const removeServerFavorite = (path: string) => run('remove_server_favorite', { path });
 /** The servers in the tabs of this project, and in those of the other projects that were open in this run. */
 export const setServerTabs = (active: readonly string[], parked: readonly string[]) => run('set_server_tabs', { active, parked });
 /** Removes the stored password. */

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-server-start-folder"
+description = "Enables the server_start_folder command without any pre-configured scope."
+commands.allow = ["server_start_folder"]
+
+[[permission]]
+identifier = "deny-server-start-folder"
+description = "Denies the server_start_folder command without any pre-configured scope."
+commands.deny = ["server_start_folder"]

@@ -20,11 +20,11 @@ async function request(command: IpcCommand | 'find_entry', args: Readonly<Record
 }
 
 export const transport: Transport = {
-  async start(identity, path, view = DEFAULT_VIEW, trackChanges = false) {
+  async start(identity, path, view = DEFAULT_VIEW, trackChanges = false, again = false) {
     const expected = parseIdentity(identity);
-    // Left out unless on, as before change tracking existed.
-    const args = { identity: expected, path: parsePath(path), view: parseView(view) };
-    return parseReply(await request('start_listing', trackChanges ? { ...args, trackChanges: true } : args), expected);
+    // Left out unless on, as before change tracking and servers existed.
+    const args = { identity: expected, path: parsePath(path), view: parseView(view), ...(trackChanges ? { trackChanges } : {}), ...(again ? { again } : {}) };
+    return parseReply(await request('start_listing', args), expected);
   },
   async sync(identity) {
     const expected = parseIdentity(identity);

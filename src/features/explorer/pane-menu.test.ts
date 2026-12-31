@@ -136,6 +136,47 @@ describe('pane menu', () => {
     });
   });
 
+  describe('on a server', () => {
+    const server = (overrides: Partial<PaneMenuContext> = {}) => context({ path: 'sftp://test-server/var/www', server: true, transfer: { available: false, busy: false },
+      run: { ...context().run, terminal: vi.fn() }, ...overrides });
+    const folder = { name: 'shop', kind: 'folder', selected: true } as const;
+
+    it('has what works there, and nothing of Windows or its programs', () => {
+      const windows = { programs: new Set(['vscode', 'visual_studio', 'powershell', 'verb:git']), more: 'waiting', projectRoot: 'C:\\Work',
+        commands: [{ id: 'folder|git', label: 'git', program: 'verb:git' }, { id: 'background|git', label: 'git', program: 'verb:git' }] } as const;
+      const shown = (overrides: Partial<PaneMenuContext>) => labels(buildPaneMenu(server({ ...windows, ...overrides })));
+      expect(shown({ focused: folder })).toEqual(['열기', '여기서 SSH 터미널 열기', '서버 경로 복사', '새로 고침']);
+      expect(shown({ selected: 0, focused: undefined })).toEqual(['여기서 SSH 터미널 열기', '새로 고침']);
+      // Nothing opens a file yet, nor a link that leads nowhere.
+      for (const overrides of [{}, { focused: { name: 'old', kind: 'link', selected: true } }, { selected: 2 }] as const) {
+        expect(shown(overrides)).toEqual(['여기서 SSH 터미널 열기', '서버 경로 복사', '새로 고침']);
+      }
+    });
+    it('opens the terminal in the shown folder, whatever is selected', () => {
+      const menu = server({ focused: folder });
+      const terminal = item(buildPaneMenu(menu), '여기서 SSH 터미널 열기');
+      expect(terminal?.onFolder).toBe(true);
+      terminal?.run();
+      expect(menu.run.terminal).toHaveBeenCalledTimes(1);
+      expect(menu.run.open).not.toHaveBeenCalled();
+    });
+    it('copies paths with the shortcut of the PC', () => {
+      const menu = server({ selected: 128 });
+      const copy = item(buildPaneMenu(menu), '서버 경로 복사');
+      expect([copy?.shortcut, copy?.id, copy?.disabled]).toEqual(['Ctrl+Shift+C', 'absolute-path', false]);
+      copy?.run();
+      expect(menu.run.native).toHaveBeenCalledWith('absolute_path');
+      expect(item(buildPaneMenu(server({ selected: 129 })), '서버 경로 복사')?.disabled).toBe(true);
+      expect(item(buildPaneMenu(server({ steady: false })), '서버 경로 복사')?.disabled).toBe(true);
+    });
+    it('only copies a name that no path can hold', () => {
+      const locked = { name: 'a\\xFFb', kind: 'folder', selected: true, locked: true } as const;
+      expect(labels(buildPaneMenu(server({ focused: locked })))).toEqual(['여기서 SSH 터미널 열기', '이름 복사', '새로 고침']);
+      // The others of the selection may have good names.
+      expect(labels(buildPaneMenu(server({ focused: locked, selected: 2 })))).toEqual(['여기서 SSH 터미널 열기', '서버 경로 복사', '새로 고침']);
+    });
+  });
+
   it('shortcuts keep their actions', () => {
     const menu = context();
     const actions = buildPaneMenu(menu);

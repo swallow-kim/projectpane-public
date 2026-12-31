@@ -6,6 +6,7 @@
       { "name": "by-agent", "saved": { "name": "by-agent", "host": "2001:db8::1", "port": 22, "user": "deploy", "startPath": "", "auth": { "kind": "auto" } }, "state": "connected", "fault": null, "savedLogin": false },
       { "name": "from-config", "saved": null, "state": "idle", "fault": null, "savedLogin": false }
     ],
+    "favorites": [{ "name": "Web", "path": "sftp://by-key-file/var/www" }],
     "fault": "invalid_state"
   },
   "note": { "notStored": true },

@@ -1,10 +1,11 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { Entry } from '../../shared/contracts';
+import { isRemotePath } from '../../shared/remote-path';
 import { SETTLE_WAIT_MS, type ListingController } from './listing';
 import type { ListPosition, PositionUpdate, TabView } from './navigation';
 import { syntheticRow } from './synthetic';
-import { formatModifiedAt, formatSize, typeLabel } from './metadata';
+import { formatModifiedAt, formatSize, permissionsText, typeLabel } from './metadata';
 import { useFixedList } from './use-fixed-list';
 import { useSelection } from './use-selection';
 import { useListPosition, type ScrollHandle } from './use-list-position';
@@ -340,7 +341,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const [opening, setOpening] = useState(0);
   const activate = (id: string, entry?: Entry, inTurn = false) => {
     if (synthetic || composing() || selection.pending) return;
-    const opened = onActivate(id, entry && { name: entry.name, kind: entry.kind });
+    const opened = onActivate(id, entry && { name: entry.name, kind: entry.kind, locked: entry.remote?.locked });
     if (!opened || (settled && !inTurn) || (entry?.kind === 'file' && !/\.lnk$/i.test(entry.name))) return;
     setOpening(count => count + 1);
     void opened.then(success => {
@@ -458,7 +459,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   }, [waitsForRows]);
 
   return <><div className="listing-table" style={columns.style}>
-    <ColumnHeading widths={columns.widths} change={columns.change} view={view} sort={key => sort?.(key)} disabled={!sort} toggleFoldersFirst={toggleFoldersFirst} />
+    <ColumnHeading widths={columns.widths} change={columns.change} view={view} sort={key => sort?.(key)} disabled={!sort} toggleFoldersFirst={toggleFoldersFirst} permissions={isRemotePath(path)} />
     <div ref={scroller} className="file-list marquee-list" data-marquee={marquee.active} role="listbox" aria-label={t('패널 {number} 파일 목록', 'Pane {number} file list', { number: pane + 1 })}
       onBlur={() => marquee.cancel()}
       onPointerMove={marquee.move} onPointerUp={marquee.up} onPointerCancel={() => marquee.cancel()} onLostPointerCapture={() => marquee.cancel()}
@@ -547,9 +548,9 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           if (action) { event.preventDefault(); event.stopPropagation(); if (!event.repeat && !action.disabled) action.run(); return; }
         }
         if (event.altKey) return;
-        if (!synthetic && transfer && !selection.pending && event.ctrlKey && event.shiftKey && !event.metaKey && ['c', 'v'].includes(event.key.toLowerCase())) {
+        if (!synthetic && (transfer || nativeTransfer) && !selection.pending && event.ctrlKey && event.shiftKey && !event.metaKey && ['c', 'v'].includes(event.key.toLowerCase())) {
           event.preventDefault(); event.stopPropagation();
-          if (!event.repeat) { if (event.key.toLowerCase() === 'v') transfer('paste_legacy'); else nativeTransfer?.('absolute_path'); }
+          if (!event.repeat) { if (event.key.toLowerCase() === 'v') transfer?.('paste_legacy'); else nativeTransfer?.('absolute_path'); }
           return;
         }
         if (event.key === 'Escape' && selection.pending) { event.preventDefault(); event.stopPropagation(); selection.cancel(); return; }
@@ -632,7 +633,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
               {entry && <EntryIcon kind={entry.kind} name={entry.name} />}
               {entry ? <EntryName kind={entry.kind} name={entry.name} /> : (listing.state.viewPending ? t("정렬·필터 적용 중…", "Applying sort and filter…") : listing.state.status === 'error' ? t("항목을 불러오지 못했습니다", "Could not load this item") : t("불러오는 중…", "Loading…"))}
             </span>}
-            <span className="kind" title={type}>{type}</span>
+            {entry?.remote ? <span className="kind permissions" title={`${permissionsText(entry.remote.mode)} (${entry.remote.mode.toString(8).padStart(3, '0')})`}>{permissionsText(entry.remote.mode)}</span>
+              : <span className="kind" title={type}>{type}</span>}
             <span className="size" title={entry?.sizeBytes === null ? t("폴더 또는 확인할 수 없는 크기", "Folder or unavailable size") : entry?.sizeBytes !== undefined ? `${entry.sizeBytes.toLocaleString(locale())} bytes` : undefined}>{size}</span>
             <span className="modified" title={modified === '—' ? t("수정한 날짜를 확인할 수 없습니다", "Date modified is unavailable") : modified ? t('{date} (PC 현지 시간)', '{date} (PC local time)', { date: modified }) : undefined}>{modified}</span>
           </div>;

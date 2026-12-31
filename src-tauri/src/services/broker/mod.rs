@@ -322,6 +322,31 @@ impl Broker {
         Ok(())
     }
 
+    /// Ends what the pane shows, as something newer that is not a folder on this
+    /// PC takes its place.
+    pub async fn leave(&self, identity: &Identity) -> Result<(), Fault> {
+        identity.validate()?;
+        let shown = {
+            let mut slots = self
+                .slots
+                .lock()
+                .map_err(|_| Fault::new(FaultCode::InvalidState))?;
+            let slot = &mut slots[identity.pane];
+            if identity.generation <= slot.generation {
+                return Err(Fault::new(FaultCode::StaleRequest));
+            }
+            slot.generation = identity.generation;
+            if let Some(start) = &mut slot.starting {
+                start.cancelled = true;
+            }
+            slot.session.as_ref().and_then(|session| session.identity())
+        };
+        match shown {
+            Some(shown) => self.cancel(&shown).await,
+            None => Ok(()),
+        }
+    }
+
     fn retire_later(&self, pane: usize, session: &Arc<Session>, parked: u64) {
         // Weak references: a dropped broker must not keep a parked worker alive.
         let slots = Arc::downgrade(&self.slots);

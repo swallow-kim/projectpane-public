@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => tauri);
 import replies from '../../tests/fixtures/remote-replies.json';
 import { resetClientLogForTest } from './client-log';
 import { IpcFault } from './fault';
-import { answerLoginPrompt, connectServer, disconnectServer, endServerTrial, forgetServerLogin, listServers, loginPrompts, openOptionalFeatures, outdatedSshVersion, removeServer, saveServer, setServerTabs, tryServer, type SavedServer } from './remote-ipc';
+import { answerLoginPrompt, connectServer, disconnectServer, endServerTrial, forgetServerLogin, listServers, loginPrompts, openOptionalFeatures, outdatedSshVersion, removeServer, saveServer, openServerTerminal, removeServerFavorite, saveServerFavorite, serverStartFolder, setServerTabs, tryServer, type SavedServer } from './remote-ipc';
 
 const server: SavedServer = { name: 'test-server', host: 'web.example.com', port: 22, user: 'deploy', startPath: '/var/www', auth: { kind: 'key_file', path: 'C:\\keys\\id' } };
 const question = { id: 'q-1', server: 'test-server', address: 'deploy@web.example.com', text: 'Password: ' };
@@ -51,6 +51,31 @@ describe('the commands for servers', () => {
     expect(await connectServer('test-server', 'ask')).toEqual(replies.note);
     tauri.invoke.mockResolvedValueOnce(replies.prompts);
     expect(await loginPrompts()).toEqual(replies.prompts);
+  });
+
+  it('reads the folder a server opens with', async () => {
+    tauri.invoke.mockResolvedValueOnce('sftp://test-server/var/www');
+    expect(await serverStartFolder('test-server')).toBe('sftp://test-server/var/www');
+    expect(tauri.invoke.mock.calls).toEqual([['server_start_folder', { name: 'test-server' }]]);
+  });
+
+  it('adds, changes and removes a favorite', async () => {
+    tauri.invoke.mockResolvedValue(null);
+    const favorite = { name: 'Web', path: 'sftp://test-server/var/www' };
+    await saveServerFavorite(favorite, null);
+    await saveServerFavorite(favorite, 'sftp://test-server/var');
+    await removeServerFavorite('sftp://test-server/var/www');
+    expect(tauri.invoke.mock.calls).toEqual([
+      ['save_server_favorite', { favorite, replaces: null }],
+      ['save_server_favorite', { favorite, replaces: 'sftp://test-server/var' }],
+      ['remove_server_favorite', { path: 'sftp://test-server/var/www' }],
+    ]);
+  });
+
+  it('opens a terminal in a folder', async () => {
+    tauri.invoke.mockResolvedValueOnce(null);
+    await openServerTerminal('sftp://test-server/var/www');
+    expect(tauri.invoke.mock.calls).toEqual([['open_server_terminal', { path: 'sftp://test-server/var/www' }]]);
   });
 
   it('reads the version of an old OpenSSH, which can be unknown', async () => {

@@ -91,6 +91,16 @@ export function launchFaultMessage(code: FaultCode): string {
     default: return faultMessage(code);
   }
 }
+/** Why something in a folder on a server did not open. */
+export function remoteLaunchFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'unsupported_provider': return t('서버에 있는 파일은 아직 열 수 없습니다. 폴더만 열 수 있습니다.', 'Files on a server cannot be opened yet, only folders.');
+    case 'invalid_path': return t('경로로 쓸 수 없는 이름이라 열 수 없습니다.', 'This cannot be opened, because its name cannot be part of a path.');
+    case 'timeout':
+    case 'worker_unavailable': return serverFaultMessage(code);
+    default: return launchFaultMessage(code);
+  }
+}
 /** Why the current folder did not open in the chosen program. */
 export function folderLaunchFaultMessage(code: FaultCode): string {
   switch (code) {
@@ -100,6 +110,21 @@ export function folderLaunchFaultMessage(code: FaultCode): string {
     case 'not_found': return t("폴더나 실행할 프로그램을 찾을 수 없습니다. 목록을 새로 고쳐 폴더가 있는지 확인하세요.", "The folder or the program was not found. Refresh the list to check that the folder still exists.");
     case 'access_denied': return t("이 폴더를 열 권한이 없거나 프로그램 실행이 차단되었습니다.", "You do not have permission to open this folder, or the program is blocked.");
     default: return t("이 폴더를 열지 못했습니다.", "This folder could not be opened.");
+  }
+}
+/** Why a terminal for a server did not open. */
+export function terminalFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'launch_cancelled':
+    case 'busy':
+    case 'timeout': return launchFaultMessage(code);
+    case 'not_found':
+    case 'ssh_missing':
+    case 'ssh_outdated':
+    case 'newer_data':
+    case 'invalid_state': return serverFaultMessage(code);
+    case 'resource_limit': return t('폴더의 경로가 너무 길어 터미널을 열 수 없습니다.', 'The path of the folder is too long to open a terminal in it.');
+    default: return t('터미널을 열지 못했습니다.', 'The terminal could not be opened.');
   }
 }
 /** Why the selected items did not open in `program`. */
@@ -116,6 +141,11 @@ export function itemsLaunchFaultMessage(code: FaultCode, program: ItemProgram): 
     default: return t("선택한 항목을 열지 못했습니다.", "The selected items could not be opened.");
   }
 }
+const CONNECTION_FAULTS: ReadonlySet<FaultCode> = new Set(['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed',
+  'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'worker_unavailable', 'timeout', 'cancelled']);
+/** For a folder on a server: nobody has looked at it, so it says nothing about the folder. */
+export const isConnectionFault = (code: FaultCode): boolean => CONNECTION_FAULTS.has(code);
+
 export function isRetryable(code: FaultCode): boolean {
   return code !== 'invalid_request' && code !== 'invalid_path' && code !== 'cancelled' && code !== 'stale_request';
 }

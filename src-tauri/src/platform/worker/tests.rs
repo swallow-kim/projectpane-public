@@ -10,6 +10,7 @@ fn with_root(root: &str) -> Listing {
 }
 fn entry(name: String) -> StoredEntry {
     StoredEntry {
+        remote: None,
         size_bytes: u64::MAX,
         name: std::ffi::OsString::from(name).into_boxed_os_str(),
         kind: EntryKind::File,
@@ -71,6 +72,7 @@ fn native_names_are_retained_even_when_display_is_lossy() {
     assert!(
         listing
             .retain(StoredEntry {
+                remote: None,
                 size_bytes: u64::MAX,
                 name: name.clone().into_boxed_os_str(),
                 kind: EntryKind::File,

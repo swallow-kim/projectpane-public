@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from './i18n';
-import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, serverFaultMessage, type FaultCode } from './fault';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
 
 const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
@@ -90,6 +90,22 @@ describe('launch fault messages', () => {
   it('says that the user declined to run the program', () => {
     expect(folderLaunchFaultMessage('launch_cancelled')).toBe('실행을 취소했습니다.');
     expect(itemsLaunchFaultMessage('launch_cancelled', 'vscode')).toBe('실행을 취소했습니다.');
+  });
+
+  it('says why something on a server did not open', () => {
+    const texts = (['unsupported_provider', 'invalid_path', 'timeout', 'worker_unavailable', 'not_found', 'access_denied', 'login_needed'] as const).map(remoteLaunchFaultMessage);
+    expect(texts).toEqual(['서버에 있는 파일은 아직 열 수 없습니다. 폴더만 열 수 있습니다.', '경로로 쓸 수 없는 이름이라 열 수 없습니다.', serverFaultMessage('timeout'), serverFaultMessage('worker_unavailable'),
+      launchFaultMessage('not_found'), launchFaultMessage('access_denied'), faultMessage('login_needed')]);
+    setLanguage('en');
+    expect(remoteLaunchFaultMessage('unsupported_provider')).toBe('Files on a server cannot be opened yet, only folders.');
+    expect(remoteLaunchFaultMessage('invalid_path')).toBe('This cannot be opened, because its name cannot be part of a path.');
+  });
+
+  it('says why a terminal for a server did not open', () => {
+    const texts = (['not_found', 'resource_limit', 'ssh_missing', 'launch_cancelled', 'launch_failed', 'io_error'] as const).map(terminalFaultMessage);
+    expect(texts).toEqual(['이 서버가 목록에 없습니다.', '폴더의 경로가 너무 길어 터미널을 열 수 없습니다.', faultMessage('ssh_missing'), '실행을 취소했습니다.', '터미널을 열지 못했습니다.', '터미널을 열지 못했습니다.']);
+    setLanguage('en');
+    expect(terminalFaultMessage('launch_failed')).toBe('The terminal could not be opened.');
   });
 
   it('falls back to the general message for codes without a launch message', () => {

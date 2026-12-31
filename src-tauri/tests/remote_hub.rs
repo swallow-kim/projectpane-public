@@ -27,7 +27,10 @@ use projectpane_core::{
         },
     },
     persistence::servers::{ServerStore, ServersChange, ServersDocument},
-    platform::credentials::{CredentialStore, Secret},
+    platform::{
+        credentials::{CredentialStore, Secret},
+        ssh::launch::SshTarget,
+    },
     services::remote::{
         ConnectHow::{self, Ask, Silent},
         IDLE_CLOSE, LoginNote, RemoteHub, ServerList, ServerRow, ServerState, ServerUse,
@@ -35,8 +38,10 @@ use projectpane_core::{
         logins::{LoginAnswer, Prompt, PromptKind, Refused},
     },
 };
-use ssh_client::{HELPER, SOON, careful_host, home, host, key_file, server, tester_at, until};
-use ssh_server::{Login, TestServer};
+use ssh_client::{
+    HELPER, SOON, careful_host, home, host, key_file, server, tester_at, time_goes_by, until,
+};
+use ssh_server::{Login, TestServer, TestServerOptions};
 use tempfile::TempDir;
 use tokio::{
     task::JoinHandle,
@@ -646,6 +651,9 @@ async fn a_password_that_windows_does_not_take_is_reported() {
     let note = ended(person).await.unwrap();
     assert!(note.not_stored);
     assert!(!app.row(&web()).await.saved_login);
+    // Once is enough.
+    let later = ended(app.connect(&web(), Ask)).await.unwrap();
+    assert!(!later.not_stored);
 }
 
 #[tokio::test]
@@ -820,6 +828,148 @@ async fn every_change_is_told() {
     while app.state(&web()).await != ServerState::Lost {
         told().await;
     }
+}
+
+#[tokio::test]
+async fn a_server_opens_at_its_first_folder() {
+    let homes: [&'static [u8]; 3] = [b"/home/tester", b"/home/\xFF", b"nowhere"];
+    let servers = homes.map(|home| {
+        let root = tempfile::tempdir().unwrap();
+        let options = TestServerOptions {
+            home,
+            ..TestServerOptions::new(root.path())
+        };
+        (TestServer::start(options), root)
+    });
+    let hosts = ["web", "odd", "broken"].iter().zip(&servers);
+    let hosts: String = hosts.map(|(name, server)| host(name, &server.0)).collect();
+    let app = App::new(&hosts);
+    let wanted = SavedServer {
+        start_path: "/srv/www".into(),
+        ..saved("own", &servers[0].0)
+    };
+    app.hub.save_server(wanted, false).await.unwrap();
+    let start = async |server| {
+        let folder = app.hub.start_folder(&name(server)).await;
+        folder.map(String::from).map_err(|fault| fault.code)
+    };
+
+    assert_eq!(start("web").await, Ok("sftp://web/home/tester".into()));
+    // No path can say where these are.
+    assert_eq!(start("odd").await, Ok("sftp://odd/".into()));
+    assert_eq!(start("broken").await, Ok("sftp://broken/".into()));
+    // Where the person wants, and that takes no connection.
+    assert_eq!(start("own").await, Ok("sftp://own/srv/www".into()));
+    assert_eq!(app.state(&name("own")).await, ServerState::Idle);
+    assert_eq!(start("gone").await, Err(FaultCode::NotFound));
+}
+
+#[tokio::test]
+async fn a_server_is_connected_again_to_find_its_first_folder() {
+    let (_folder, server) = server(Login::Open);
+    let app = App::new(&host("web", &server));
+    app.hub.browse(&web()).await.unwrap();
+
+    // The app has not noticed it yet.
+    server.drop_connections();
+    let folder = app.hub.start_folder(&web()).await;
+
+    assert_eq!(folder.map(String::from), Ok("sftp://web/".into()));
+    assert_eq!(server.visits(), 2);
+}
+
+#[tokio::test]
+async fn a_server_with_windows_is_known_by_its_drives() {
+    let homes: [&'static [u8]; 3] = [b"/C:/Users/tester", b"/home/tester", b"/home/\xFF"];
+    let servers = homes.map(|home| {
+        let root = tempfile::tempdir().unwrap();
+        let options = TestServerOptions {
+            home,
+            ..TestServerOptions::new(root.path())
+        };
+        (TestServer::start(options), root)
+    });
+    let names = ["windows", "linux", "odd"].map(name);
+    let hosts = names.iter().zip(&servers);
+    let hosts = hosts.map(|(name, server)| host(&name.to_string(), &server.0));
+    let app = App::new(&hosts.collect::<String>());
+    let has_windows = async |server: &ServerName, path| {
+        let folder = RemotePath::new(server.clone(), path).unwrap();
+        app.hub.has_windows(&folder).await
+    };
+
+    for (server, wanted) in names.iter().zip([true, false, false]) {
+        assert!(has_windows(server, "/c:/Users").await);
+        assert!(!has_windows(server, "/c:x").await);
+        // At the top it takes a connection, but it is not worth one.
+        assert!(!has_windows(server, "/").await);
+        assert_eq!(app.state(server).await, ServerState::Idle);
+        app.hub.browse(server).await.unwrap();
+        assert_eq!(has_windows(server, "/").await, wanted, "{server}");
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_can_ask_where_a_server_is_without_a_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let server = TestServer::start(TestServerOptions::new(root.path()));
+    let app = App::new(&host("web", &server));
+    let own = saved("own", &server);
+    app.hub.save_server(own.clone(), false).await.unwrap();
+
+    let target = async |server| app.hub.target(&name(server)).await;
+    assert_eq!(target("web").await, Ok(SshTarget::ConfigHost(web())));
+    assert_eq!(target("own").await, Ok(SshTarget::Saved(own)));
+    let gone = target("gone").await.unwrap_err();
+    assert_eq!(gone.code, FaultCode::NotFound);
+    for server in ["web", "own"] {
+        assert_eq!(app.state(&name(server)).await, ServerState::Idle);
+    }
+}
+
+#[tokio::test]
+async fn favorites_are_added_changed_and_removed_one_by_one() {
+    let app = App::new("Host web\n");
+    let shown = async || app.hub.servers().await.favorites;
+    let save = async |favorite: &RemoteFavorite, replaces: Option<&RemoteFavorite>| {
+        let replaces = replaces.map(|old| old.path.clone());
+        let saved = app.hub.save_favorite(favorite.clone(), replaces).await;
+        saved.map_err(|fault| fault.code)
+    };
+    let (www, logs) = (
+        named("Web", "sftp://web/var/www"),
+        named("로그", "sftp://web/var/log"),
+    );
+    // Upper and lower case are two folders on a server.
+    let other = named("Web", "sftp://web/var/WWW");
+    assert_eq!(shown().await, []);
+
+    for favorite in [&www, &logs, &other] {
+        assert_eq!(save(favorite, None).await, Ok(()));
+    }
+    let told = timeout(SOON, app.hub.changed()).await;
+    assert!(told.is_ok(), "the window is told");
+    assert_eq!(shown().await, [&www, &logs, &other].map(Clone::clone));
+
+    let again = named("Again", "sftp://web/var/www");
+    assert_eq!(save(&again, None).await, Err(FaultCode::DestinationExists));
+    assert_eq!(
+        save(&again, Some(&logs)).await,
+        Err(FaultCode::DestinationExists)
+    );
+    let moved = named("Logs", "sftp://db/var/log");
+    assert_eq!(save(&moved, Some(&logs)).await, Ok(()));
+    assert_eq!(save(&again, Some(&www)).await, Ok(()));
+    assert_eq!(save(&logs, Some(&logs)).await, Err(FaultCode::NotFound));
+    let bad = named("  ", "sftp://web/srv");
+    assert_eq!(save(&bad, None).await, Err(FaultCode::InvalidRequest));
+    assert_eq!(shown().await, [&again, &moved, &other].map(Clone::clone));
+
+    app.hub.remove_favorite(&moved.path).await.unwrap();
+    // It is not there any more, and that is what was asked for.
+    app.hub.remove_favorite(&moved.path).await.unwrap();
+    assert_eq!(shown().await, [&again, &other].map(Clone::clone));
+    assert_eq!(app.restart().hub.servers().await.favorites, [again, other]);
 }
 
 // ---------------------------------------------------- how long it stays open
@@ -1022,6 +1172,95 @@ async fn a_failed_reconnect_waits_for_the_person() {
 
     app.log_in(&web(), "right", false).await;
     app.hub.browse(&web()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_lost_connection_is_not_tried_silently_when_that_cannot_work() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.log_in(&web(), "right", false).await;
+    let session = app.hub.browse(&web()).await.unwrap();
+
+    server.drop_connections();
+    app.becomes(ServerState::Lost).await;
+
+    // The window can say so before anybody opens a folder.
+    let row = app.row(&web()).await;
+    assert_eq!(row.fault, Some(FaultCode::LoginNeeded));
+    let next = app.hub.browse(&web()).await;
+    assert_eq!(code(next), FaultCode::LoginNeeded);
+    assert_eq!(server.visits(), 1);
+
+    // The same when a folder is the first to notice.
+    app.log_in(&web(), "right", false).await;
+    assert_eq!(server.visits(), 2);
+    let renewed = app.hub.renew(&web(), &session).await;
+    assert!(renewed.is_ok(), "it was about another connection");
+    let session = app.hub.browse(&web()).await.unwrap();
+    while timeout(Duration::from_millis(50), app.hub.changed())
+        .await
+        .is_ok()
+    {}
+    let renewed = app.hub.renew(&web(), &session).await;
+    assert_eq!(code(renewed), FaultCode::LoginNeeded);
+    assert_eq!(server.visits(), 2);
+    let told = timeout(SOON, app.hub.changed()).await;
+    told.expect("the window can offer to log in");
+}
+
+#[tokio::test]
+async fn a_server_that_is_stuck_is_connected_again_if_that_costs_nothing() {
+    let (free, by_password) = (server(Login::Open), server(Login::Password("right")));
+    let app = App::new(&(host("free", &free.1) + &host("typed", &by_password.1)));
+    let (web, typed) = (name("free"), name("typed"));
+    app.log_in(&typed, "right", false).await;
+    let revive = async |server: &ServerName| {
+        let session = app.hub.browse(server).await.unwrap();
+        let time = time_goes_by(Duration::from_secs(5));
+        tokio::join!(app.hub.revive(server, &session), time);
+        assert_eq!(app.state(server).await, ServerState::Connected);
+    };
+
+    // There was something else about the one question.
+    let session = app.hub.browse(&web).await.unwrap();
+    app.hub.revive(&web, &session).await;
+    assert_eq!(free.1.visits(), 1);
+
+    free.1.stall();
+    by_password.1.stall();
+    let hold = app.hub.hold(&web);
+    revive(&web).await;
+    assert_eq!(free.1.visits(), 1);
+    drop(hold);
+    revive(&web).await;
+    assert_eq!(free.1.visits(), 2);
+    // Another login would ask the person.
+    revive(&typed).await;
+    assert_eq!(by_password.1.visits(), 1);
+}
+
+#[tokio::test]
+async fn a_question_without_an_answer_ends_the_connection() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.log_in(&web(), "right", false).await;
+    server.stall();
+    let ask = async || {
+        let (web, time) = (web(), time_goes_by(Duration::from_secs(60)));
+        let (folder, ()) = tokio::join!(app.hub.start_folder(&web), time);
+        assert_eq!(code(folder), FaultCode::Timeout);
+    };
+
+    // Not while something else goes on there.
+    let hold = app.hub.hold(&web());
+    ask().await;
+    assert_eq!(app.state(&web()).await, ServerState::Connected);
+    drop(hold);
+    ask().await;
+
+    let row = app.row(&web()).await;
+    let wanted = (ServerState::Lost, Some(FaultCode::LoginNeeded));
+    assert_eq!((row.state, row.fault), wanted);
 }
 
 #[tokio::test]
@@ -1412,6 +1651,7 @@ fn the_window_reads_what_it_gets() {
             row("by-agent", Some(by_agent), ServerState::Connected),
             row("from-config", None, ServerState::Idle),
         ],
+        favorites: vec![named("Web", "sftp://by-key-file/var/www")],
         fault: Some(FaultCode::InvalidState),
     };
     assert_eq!(serde_json::to_value(&list).unwrap(), replies["list"]);
@@ -1656,8 +1896,12 @@ fn opens_with(server: &ServerName, key: CredentialKey) -> SavedLogin {
 }
 
 fn favorite(path: &str) -> RemoteFavorite {
+    named("폴더", path)
+}
+
+fn named(name: &str, path: &str) -> RemoteFavorite {
     RemoteFavorite {
-        name: "폴더".into(),
+        name: name.into(),
         path: RemotePath::parse(path).unwrap().unwrap(),
     }
 }

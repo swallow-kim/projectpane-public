@@ -13,7 +13,7 @@ import { projectActionAllowed, projectPresetMissing, selectedProject, type Proje
 import { useProjectWorkspace } from '../features/projects/use-project-workspace';
 import { captureWorkspace, restoreWorkspace } from '../features/projects/workspace-adapter';
 import { PROJECT_SWITCH_WAIT_MS, waitAtMost } from '../features/projects/switch-hold';
-import type { PaneState } from '../features/explorer/navigation';
+import { currentLocation, type PaneState } from '../features/explorer/navigation';
 import type { TallSide } from '../shared/projects';
 import { OperationCloseDialog } from '../features/operations/OperationCloseDialog';
 import { FileActionDialog } from '../features/operations/FileActionDialog';
@@ -31,6 +31,7 @@ import { bindWatchRefresh, WATCH_SYNC_BUSY_MS } from '../features/explorer/watch
 import { pollWatch } from '../shared/watch-ipc';
 import { listen } from '@tauri-apps/api/event';
 import type { PushListen } from '../shared/push-events';
+import type { Favorite } from '../features/favorites/favorites';
 import { FavoritesContext, useFavoritesStore } from '../features/favorites/use-favorites';
 import { FavoritesDialog } from '../features/favorites/FavoritesDialog';
 import { PreferencesDialog } from './PreferencesDialog';
@@ -51,6 +52,8 @@ import type { FileMenuAction } from '../features/explorer/FileContextMenu';
 import { knownMenuPrograms } from '../features/explorer/menu-programs';
 import { REMOTE_SERVERS } from '../shared/features';
 import { LoginDialog } from '../features/remote/LoginDialog';
+import { loadRemoteTabs } from '../features/remote/remote-tabs';
+import { ServerUse } from '../features/remote/server-use';
 import { ServerDialog } from '../features/remote/ServerDialog';
 import { version as packageVersion } from '../../package.json';
 import { fileActionNow, warmShellMenu } from '../features/operations/operation-client';
@@ -123,7 +126,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const shellMenuWarmed = useRef(false);
   const [listed, setListed] = useState(false);
   const listingComplete = useCallback(() => setListed(true), []);
-  const [palette, setPalette] = useState<{ readonly items: readonly PaletteItem[]; readonly mode: PaletteMode } | null>(null);
+  const [palette, setPalette] = useState<{ readonly items: (onServers: readonly Favorite[]) => readonly PaletteItem[]; readonly mode: PaletteMode } | null>(null);
   const panes = useRef<Array<PaneHandle | null>>([]);
   const active = useRef<number | null>(null);
   // The pane that was active before the active one; "compare two panes" pairs the two.
@@ -188,14 +191,14 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
     { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
     if (!loaded) return;
-    const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
+    const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
     setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide); folderTrees.restore(loaded.project.id, loaded.workspace.trees);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
   }, favorites.flush, {
     // The panes the next project shows read their saved rows while this one stays on screen.
     prepare: async loaded => {
-      const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
+      const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
       const waits = next.panes.slice(0, next.layout).map((state, index) => panes.current[index]?.prepare?.(state) ?? Promise.resolve());
       await waitAtMost(waits, PROJECT_SWITCH_WAIT_MS);
     },
@@ -205,7 +208,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   // What panes, the tree and searches take as the project's root folder; none for a project rooted at "This PC".
   const uiRoot = projects.homeRoot ? undefined : projects.rootPath;
   // A pane's folder or tab changed, so its watch target may have too.
-  const workspaceChanged = useCallback(() => { capture(); watchBinding.current?.check(); }, [capture]);
+  const projectId = useRef(projects.toolbar.selectedId); projectId.current = projects.toolbar.selectedId;
+  const serverUse = useRef<ServerUse>(null); serverUse.current ??= new ServerUse();
+  const workspaceChanged = useCallback(() => {
+    capture(); watchBinding.current?.check();
+    if (desktop && REMOTE_SERVERS) serverUse.current?.show(projectId.current, panes.current.flatMap(pane => pane?.snapshot().tabs.map(tab => currentLocation(tab).path) ?? []));
+  }, [capture]);
   const transferTarget = useCallback((x: number, y: number) => {
     if (document.querySelector('dialog[open]') || composing.current || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     const list = document.elementFromPoint(x, y)?.closest('.file-list');
@@ -303,7 +311,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const closing = operations.state !== null && operations.state.closeState !== 'open';
   const openPalette = (mode: PaletteMode = 'go') => {
     if (!projects.ready || projects.busy || closing || composing.current || document.querySelector('dialog[open]')) return;
-    setPalette({ mode, items: paletteItems(projects.toolbar.projects, panes.current.map(pane => pane?.snapshot()), favorites.folders, Math.min(active.current ?? 0, layout - 1), layout,
+    const now = panes.current.map(pane => pane?.snapshot()), activeNow = Math.min(active.current ?? 0, layout - 1);
+    setPalette({ mode, items: onServers => paletteItems(projects.toolbar.projects, now, [...favorites.here, ...onServers], activeNow, layout,
       { on: compare !== null, available: layout >= 2 }, desktop ? { on: treeShown } : undefined, desktop && REMOTE_SERVERS) });
   };
   const paletteOpen = useRef(openPalette); paletteOpen.current = openPalette;

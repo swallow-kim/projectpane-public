@@ -108,6 +108,13 @@ impl RemotePath {
         &self.path
     }
 
+    /// Whether it begins with a drive, as OpenSSH for Windows writes it:
+    /// `/C:/Users`.
+    pub fn has_drive(&self) -> bool {
+        let first = self.path.split('/').nth(1).unwrap_or_default();
+        matches!(first.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
+    }
+
     /// The last part, or `None` at the top.
     pub fn name(&self) -> Option<&str> {
         self.path.rsplit('/').next().filter(|name| !name.is_empty())

@@ -5,12 +5,16 @@
 //! connected again by itself. Otherwise it waits until the person wants it, so
 //! a dialog never comes up on its own.
 mod directory;
+#[cfg(test)]
+mod in_memory;
+pub mod listing;
 pub mod logins;
+mod sftp;
 
 use crate::{
     domain::{
         Fault, FaultCode,
-        remote::{SavedLogin, SavedServer, ServerAuth, ServerName},
+        remote::{RemoteFavorite, RemotePath, SavedLogin, SavedServer, ServerAuth, ServerName},
     },
     persistence::servers::ServerStore,
     platform::{
@@ -21,8 +25,9 @@ use crate::{
         },
     },
 };
-use directory::Directory;
+use directory::{Directory, Listing};
 use logins::{Connection, Failure, LoginAnswer, LoginPrompt, Logins, Prompt, Session};
+use russh_sftp::protocol::Name;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -34,11 +39,13 @@ use std::{
 use tokio::{
     sync::{Notify, mpsc, oneshot, watch},
     task::{JoinSet, spawn_blocking},
-    time::{Instant, sleep_until},
+    time::{Instant, sleep_until, timeout},
 };
 
 /// How long a connection stays when nothing needs it.
 pub const IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
+/// How long a server may take for the easiest question.
+const QUICK_ANSWER: Duration = Duration::from_secs(5);
 
 /// What needs the connection to a server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,7 +101,9 @@ pub struct ServerRow {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct ServerList {
     pub servers: Vec<ServerRow>,
-    /// Why the saved servers are missing.
+    /// The favorite folders on servers.
+    pub favorites: Vec<RemoteFavorite>,
+    /// Why the saved servers and the favorites are missing.
     pub fault: Option<FaultCode>,
 }
 
@@ -216,6 +225,15 @@ struct Entered {
     note: LoginNote,
 }
 
+impl Entered {
+    /// What is left when the connection ends by itself. A silent login cannot
+    /// work where the person had to type, so none is tried.
+    fn lost(&self) -> Link {
+        let fault = self.typed.then(|| Fault::new(FaultCode::LoginNeeded));
+        Link::Down { lost: true, fault }
+    }
+}
+
 impl State {
     /// Starts and stops the clocks after a change of what needs a server. One
     /// that runs already goes on.
@@ -300,9 +318,12 @@ impl RemoteHub {
 
     pub async fn servers(&self) -> ServerList {
         let list = self.directory(Directory::list).await;
-        let (listed, fault) = list.unwrap_or_else(|fault| (Vec::new(), Some(fault.code)));
+        let list = list.unwrap_or_else(|fault| Listing {
+            fault: Some(fault.code),
+            ..Listing::default()
+        });
         let state = self.0.lock();
-        let rows = listed.into_iter().map(|listed| {
+        let rows = list.servers.into_iter().map(|listed| {
             let (state, fault) = match state.links.get(&browse(&listed.name)) {
                 None => (ServerState::Idle, None),
                 Some(Link::Down { lost: false, fault }) => (ServerState::Idle, fault.as_ref()),
@@ -320,8 +341,29 @@ impl RemoteHub {
         });
         ServerList {
             servers: rows.collect(),
-            fault,
+            favorites: list.favorites,
+            fault: list.fault,
         }
+    }
+
+    /// Adds a favorite folder or, with `replaces`, changes the one of that path.
+    pub async fn save_favorite(
+        &self,
+        favorite: RemoteFavorite,
+        replaces: Option<RemotePath>,
+    ) -> Result<(), Fault> {
+        self.directory(move |list| list.save_favorite(favorite, replaces.as_ref()))
+            .await??;
+        self.0.changed.notify_one();
+        Ok(())
+    }
+
+    pub async fn remove_favorite(&self, path: &RemotePath) -> Result<(), Fault> {
+        let path = path.clone();
+        self.directory(move |list| list.remove_favorite(&path))
+            .await??;
+        self.0.changed.notify_one();
+        Ok(())
     }
 
     /// Adds a server or, with `replace`, changes the one of this name.
@@ -468,6 +510,114 @@ impl RemoteHub {
         Ok(entered.session)
     }
 
+    /// Where a server is, for a program that logs in there by itself.
+    pub async fn target(&self, server: &ServerName) -> Result<SshTarget, Fault> {
+        let name = server.clone();
+        let found = self.directory(move |directory| directory.find(&name));
+        Ok(found.await??.0)
+    }
+
+    /// Whether the server of a folder has Windows. Only the top does not say it
+    /// by itself, and then no is the answer as long as nobody knows.
+    pub async fn has_windows(&self, folder: &RemotePath) -> bool {
+        if folder.path() != "/" {
+            return folder.has_drive();
+        }
+        let session = match self.0.lock().links.get(&browse(folder.server())) {
+            Some(Link::Up(live)) => live.entered.session.clone(),
+            _ => return false,
+        };
+        let answer = timeout(QUICK_ANSWER, session.sftp.realpath(".")).await;
+        let home = answer.ok().and_then(Result::ok);
+        let home = home.and_then(|home| home_folder(folder.server(), &home));
+        home.is_some_and(|home| home.has_drive())
+    }
+
+    /// Where a server opens. Nobody is asked anything for it.
+    pub async fn start_folder(&self, server: &ServerName) -> Result<RemotePath, Fault> {
+        let name = server.clone();
+        let wanted = self.directory(move |directory| directory.first_folder(&name));
+        if let Some(wanted) = wanted.await? {
+            return Ok(wanted);
+        }
+        let ask = |session: Arc<Session>| async move {
+            let answer = session.sftp.realpath(".").await;
+            answer.map_err(|error| sftp::fault(&error))
+        };
+        let home = home_folder(server, &self.with_session(server, ask).await?);
+        // The top is always there.
+        home.map_or_else(|| RemotePath::new(server.clone(), "/"), Ok)
+    }
+
+    /// Does something quick on a server. A connection that turns out to have
+    /// ended is made again, once and if nobody has to be asked.
+    async fn with_session<T, F: Future<Output = Result<T, Fault>>>(
+        &self,
+        server: &ServerName,
+        work: impl Fn(Arc<Session>) -> F,
+    ) -> Result<T, Fault> {
+        let mut session = self.browse(server).await?;
+        let mut done = work(session.clone()).await;
+        if is(&done, FaultCode::RemoteDisconnected) {
+            session = self.renew(server, &session).await?;
+            done = work(session.clone()).await;
+        }
+        if is(&done, FaultCode::Timeout) {
+            self.give_up(server, &session);
+        }
+        done
+    }
+
+    /// The connection for folders after `gone` has turned out to have ended.
+    pub async fn renew(
+        &self,
+        server: &ServerName,
+        gone: &Arc<Session>,
+    ) -> Result<Arc<Session>, Fault> {
+        self.lose(server, gone);
+        self.browse(server).await
+    }
+
+    /// The server has not answered in time. What comes next needs another
+    /// connection, unless something goes on over this one.
+    fn give_up(&self, server: &ServerName, silent: &Arc<Session>) {
+        let is_held = self.0.lock().holds.contains_key(server);
+        if !is_held {
+            self.lose(server, silent);
+        }
+    }
+
+    /// Nobody waits any more for something that was asked over `session`. If
+    /// the server is stuck with it, all that comes after it would wait too, so
+    /// the server is connected again: as long as that needs nobody and disturbs
+    /// nothing.
+    pub async fn revive(&self, server: &ServerName, session: &Arc<Session>) {
+        let answer = session.sftp.realpath(".");
+        let answer = session.unless_silent(QUICK_ANSWER, answer).await;
+        let is_free = answer.is_none() && {
+            let state = self.0.lock();
+            let link = state.links.get(&browse(server));
+            let is_typed = matches!(link, Some(Link::Up(live)) if live.entered.typed);
+            !is_typed && !state.holds.contains_key(server)
+        };
+        if is_free {
+            let _ = self.renew(server, session).await;
+        }
+    }
+
+    /// Forgets `session`, if it is still the one for folders.
+    fn lose(&self, server: &ServerName, session: &Arc<Session>) {
+        let mut state = self.0.lock();
+        if let Some(link) = state.links.get_mut(&browse(server))
+            && let Link::Up(live) = &*link
+            && Arc::ptr_eq(&live.entered.session, session)
+        {
+            *link = live.entered.lost();
+            drop(state);
+            self.0.changed.notify_one();
+        }
+    }
+
     /// A connection to transfer files over: a second one if it can be had
     /// without the person.
     pub async fn transfer(&self, server: &ServerName) -> Result<TransferLink, Fault> {
@@ -567,7 +717,10 @@ impl RemoteHub {
                             *clock = clock.map(|_| Instant::now() + IDLE_CLOSE);
                             clock.is_some()
                         });
-                        return Ok(live.entered.clone());
+                        // Only those who waited for the login are told about it.
+                        let note = LoginNote::default();
+                        let entered = live.entered.clone();
+                        return Ok(Entered { note, ..entered });
                     }
                     Some(Link::Connecting { result, how, .. }) => (result.clone(), *how),
                     Some(Link::Down {
@@ -786,6 +939,16 @@ impl RemoteHub {
     }
 }
 
+/// Where a login begins, unless no path can say it.
+fn home_folder(server: &ServerName, answer: &Name) -> Option<RemotePath> {
+    let home = answer.files.first()?.filename.as_bytes();
+    RemotePath::new(server.clone(), str::from_utf8(home).ok()?).ok()
+}
+
+fn is<T>(done: &Result<T, Fault>, code: FaultCode) -> bool {
+    done.as_ref().is_err_and(|fault| fault.code == code)
+}
+
 fn browse(server: &ServerName) -> LinkKey {
     LinkKey {
         server: server.clone(),
@@ -829,9 +992,9 @@ async fn watch_over(
             // The link is another one by now.
             Err(_) => return,
         }
-        state.links.remove(&key);
-        if lost {
-            state.links.insert(key, Link::Down { lost, fault: None });
+        let ended = state.links.remove(&key);
+        if lost && let Some(Link::Up(live)) = ended {
+            state.links.insert(key, live.entered.lost());
         }
         drop(state);
         hub.changed.notify_one();

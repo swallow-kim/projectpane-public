@@ -28,7 +28,10 @@ use std::{
     collections::HashMap,
     io, mem,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -128,6 +131,47 @@ pub struct Session {
     pub limits: Limits,
     /// What the server can do beyond the basics.
     pub extensions: HashMap<String, String>,
+    heard: Arc<Heard>,
+}
+
+impl Session {
+    /// `None` when the server says nothing at all for `time`. One that is slow
+    /// answers what others have asked before, and is not stuck.
+    pub(super) async fn unless_silent<T>(
+        &self,
+        time: Duration,
+        answer: impl Future<Output = T>,
+    ) -> Option<T> {
+        let heard = || self.heard.bytes.load(Ordering::Relaxed);
+        tokio::pin!(answer);
+        loop {
+            let before = heard();
+            match timeout(time, &mut answer).await {
+                Ok(answer) => return Some(answer),
+                Err(_) if heard() == before => return None,
+                Err(_) => {}
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn over(stream: tokio::io::DuplexStream) -> Self {
+        let heard = Arc::<Heard>::default();
+        let (reader, writer) = tokio::io::split(stream);
+        let reader = Hearing {
+            inner: reader,
+            heard: heard.clone(),
+        };
+        let sftp = RawSftpSession::new(tokio::io::join(reader, writer));
+        let version = sftp.init().await.unwrap();
+        sftp.set_timeout(REQUEST.as_secs());
+        Self {
+            sftp,
+            limits: Limits::default(),
+            extensions: version.extensions,
+            heard,
+        }
+    }
 }
 
 pub struct Connection {
@@ -387,10 +431,10 @@ impl Login<'_> {
         mut stream: SshStream,
         mut questions: mpsc::Receiver<Question>,
     ) -> Result<Connection, Fault> {
-        let first = Arc::new(OnceLock::new());
-        let reader = FirstByte {
+        let heard = Arc::<Heard>::default();
+        let reader = Hearing {
             inner: stream.reader,
-            first: first.clone(),
+            heard: heard.clone(),
         };
         let mut sftp = RawSftpSession::new_with_config(
             tokio::io::join(reader, stream.writer),
@@ -425,7 +469,7 @@ impl Login<'_> {
         };
         let Ok(version) = answered else {
             // An SFTP answer begins with its length, so with a zero.
-            if first.get().is_some_and(|byte| *byte != 0) {
+            if heard.first.get().is_some_and(|byte| *byte != 0) {
                 return Err(Fault::new(FaultCode::RemoteNoise));
             }
             return Err(Fault::new(stream.end.reason().await));
@@ -448,6 +492,7 @@ impl Login<'_> {
                 sftp,
                 limits,
                 extensions: version.extensions,
+                heard,
             },
             end: stream.end,
             login: record,
@@ -686,12 +731,18 @@ pub fn credential_for(
 }
 
 /// Remembers the first byte of a stream.
-struct FirstByte<R> {
+struct Hearing<R> {
     inner: R,
-    first: Arc<OnceLock<u8>>,
+    heard: Arc<Heard>,
 }
 
-impl<R: AsyncRead + Unpin> AsyncRead for FirstByte<R> {
+#[derive(Default)]
+struct Heard {
+    first: OnceLock<u8>,
+    bytes: AtomicUsize,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Hearing<R> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
@@ -699,8 +750,10 @@ impl<R: AsyncRead + Unpin> AsyncRead for FirstByte<R> {
     ) -> Poll<io::Result<()>> {
         let before = buffer.filled().len();
         let result = Pin::new(&mut self.inner).poll_read(context, buffer);
-        if let Some(byte) = buffer.filled().get(before) {
-            let _ = self.first.set(*byte);
+        let new = &buffer.filled()[before..];
+        if let Some(byte) = new.first() {
+            let _ = self.heard.first.set(*byte);
+            self.heard.bytes.fetch_add(new.len(), Ordering::Relaxed);
         }
         result
     }

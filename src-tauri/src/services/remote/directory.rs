@@ -6,7 +6,7 @@ use super::logins::{LoginRecord, Logins};
 use crate::{
     domain::{
         Fault, FaultCode,
-        remote::{CredentialKey, SavedLogin, SavedServer, ServerName},
+        remote::{CredentialKey, RemoteFavorite, RemotePath, SavedLogin, SavedServer, ServerName},
     },
     persistence::servers::{ServerStore, ServersChange},
     platform::ssh::{config::config_hosts, launch::SshTarget},
@@ -24,6 +24,14 @@ pub struct Directory {
     logins: Arc<Logins>,
     /// Held from reading the file until it is written.
     editing: Mutex<()>,
+}
+
+/// What the window shows of the file, and why that is not there.
+#[derive(Default)]
+pub struct Listing {
+    pub servers: Vec<Listed>,
+    pub favorites: Vec<RemoteFavorite>,
+    pub fault: Option<FaultCode>,
 }
 
 pub struct Listed {
@@ -45,11 +53,14 @@ impl Directory {
 
     /// All servers, the saved ones first. When those cannot be read the others
     /// are still there.
-    pub fn list(&self) -> (Vec<Listed>, Option<FaultCode>) {
-        let (saved, logins, fault) = match self.store.load() {
-            Ok(document) => (document.servers, document.logins, None),
-            Err(fault) => (Vec::new(), Vec::new(), Some(fault.code)),
+    pub fn list(&self) -> Listing {
+        let (saved, fault) = match self.store.load() {
+            Ok(document) => (Some(document), None),
+            Err(fault) => (None, Some(fault.code)),
         };
+        let (saved, logins, favorites) = saved.map_or_else(Default::default, |document| {
+            (document.servers, document.logins, document.favorites)
+        });
         let mut hosts = config_hosts(&self.home);
         hosts.retain(|host| saved.iter().all(|server| &server.name != host));
         let own = saved
@@ -65,7 +76,11 @@ impl Directory {
                 saved,
             })
             .collect();
-        (servers, fault)
+        Listing {
+            servers,
+            favorites,
+            fault,
+        }
     }
 
     /// Where a server is, and what is known about its login.
@@ -80,6 +95,13 @@ impl Directory {
             return Err(document.err().unwrap_or(Fault::new(FaultCode::NotFound)));
         };
         Ok((target, self.login(server)))
+    }
+
+    /// The folder the person wants to see first. `None` when the server says.
+    pub fn first_folder(&self, server: &ServerName) -> Option<RemotePath> {
+        let saved = self.store.load().ok()?.servers;
+        let saved = saved.into_iter().find(|saved| &saved.name == server)?;
+        RemotePath::new(saved.name, &saved.start_path).ok()
     }
 
     /// What is known about the login to a server.
@@ -136,6 +158,42 @@ impl Directory {
                 .retain(|favorite| favorite.path.server() != server);
             self.take_login(next, server)?;
             Ok(true)
+        })
+    }
+
+    /// Adds a favorite folder at the end or, with `replaces`, puts it in the
+    /// place of the one with that path.
+    pub fn save_favorite(
+        &self,
+        favorite: RemoteFavorite,
+        replaces: Option<&RemotePath>,
+    ) -> Result<(), Fault> {
+        self.edit(|next| {
+            let mut paths = next.favorites.iter().map(|known| &known.path);
+            let taken = paths.clone().position(|path| path == &favorite.path);
+            let old = match replaces {
+                None => None,
+                Some(old) => {
+                    let place = paths.position(|path| path == old);
+                    Some(place.ok_or(Fault::new(FaultCode::NotFound))?)
+                }
+            };
+            if taken.is_some() && taken != old {
+                return Err(Fault::new(FaultCode::DestinationExists));
+            }
+            match old {
+                Some(place) => next.favorites[place] = favorite,
+                None => next.favorites.push(favorite),
+            }
+            Ok(true)
+        })
+    }
+
+    pub fn remove_favorite(&self, path: &RemotePath) -> Result<(), Fault> {
+        self.edit(|next| {
+            let before = next.favorites.len();
+            next.favorites.retain(|favorite| &favorite.path != path);
+            Ok(next.favorites.len() < before)
         })
     }
 

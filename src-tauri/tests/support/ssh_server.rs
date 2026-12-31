@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -66,6 +66,8 @@ pub struct TestServerOptions {
     pub latency: Duration,
     /// Bytes per second in each direction, for all connections together.
     pub rate: Option<u64>,
+    /// Where a login starts.
+    pub home: &'static [u8],
     pub root: PathBuf,
 }
 
@@ -79,8 +81,47 @@ impl TestServerOptions {
             no_copy_data: false,
             latency: Duration::ZERO,
             rate: None,
+            home: b"/",
             root: root.into(),
         }
+    }
+}
+
+/// An entry that need not be on the disk: one that Windows cannot hold, or one
+/// of very many.
+#[derive(Clone)]
+pub struct Shown {
+    name: Vec<u8>,
+    /// With the bits for the type.
+    mode: u32,
+    /// For a link the mode of what it leads to, if there is something.
+    target: Option<u32>,
+}
+
+impl Shown {
+    pub fn new(name: impl AsRef<[u8]>, mode: u32) -> Self {
+        Self {
+            name: name.as_ref().to_vec(),
+            mode,
+            target: Some(mode),
+        }
+    }
+
+    pub fn link(name: &str, target: Option<u32>) -> Self {
+        Self {
+            target,
+            ..Self::new(name, 0o120_777)
+        }
+    }
+}
+
+fn with_mode(mode: u32) -> FileAttributes {
+    FileAttributes {
+        size: Some(0),
+        permissions: Some(mode),
+        mtime: Some(1_700_000_000),
+        atime: Some(1_700_000_000),
+        ..FileAttributes::empty()
     }
 }
 
@@ -112,8 +153,12 @@ impl TestServer {
             key,
             host_key: Mutex::new(host_key),
             lines: Mutex::default(),
+            visits: AtomicUsize::new(0),
             up: Throttle::new(options.rate),
             down: Throttle::new(options.rate),
+            shown: Mutex::default(),
+            hangs_at: Mutex::default(),
+            fails_after_the_end: AtomicBool::new(false),
             requests: Mutex::default(),
             passwords: AtomicUsize::new(0),
             next_password: Mutex::default(),
@@ -185,6 +230,27 @@ impl TestServer {
         *self.shared.next_password.lock().unwrap() = Some(Turn::Wait);
     }
 
+    /// Shows these too in the folder. It need not be on the disk itself then.
+    pub fn show(&self, folder: &str, entries: Vec<Shown>) {
+        let mut shown = self.shared.shown.lock().unwrap();
+        shown.insert(folder.to_owned(), entries.into());
+    }
+
+    /// Whoever asks what is at `path`, or for the folder there, waits for ever,
+    /// as behind a mount whose own server is gone. So does all that is asked
+    /// after it on the same connection.
+    pub fn hang_at(&self, path: &str) {
+        *self.shared.hangs_at.lock().unwrap() = path.to_owned();
+    }
+
+    /// Fails when it is asked for more names after it has said that a folder
+    /// has no more.
+    pub fn fail_after_the_end(&self) {
+        self.shared
+            .fails_after_the_end
+            .store(true, Ordering::SeqCst);
+    }
+
     /// The SFTP requests so far, as `<operation> <path>`. An operation on an
     /// open file or folder has the path it was opened with.
     pub fn requests(&self) -> Vec<String> {
@@ -206,6 +272,11 @@ impl TestServer {
     pub fn connections(&self) -> usize {
         let lines = self.shared.lines.lock().unwrap();
         lines.iter().filter(|line| !line.is_closed()).count()
+    }
+
+    /// How many clients have connected so far.
+    pub fn visits(&self) -> usize {
+        self.shared.visits.load(Ordering::SeqCst)
     }
 
     /// The most bytes a client sent in one piece.
@@ -233,8 +304,13 @@ struct Shared {
     key: Option<PublicKey>,
     host_key: Mutex<PrivateKey>,
     lines: Mutex<Vec<watch::Sender<Line>>>,
+    visits: AtomicUsize,
     up: Throttle,
     down: Throttle,
+    /// By the path of the folder.
+    shown: Mutex<HashMap<String, Arc<[Shown]>>>,
+    hangs_at: Mutex<String>,
+    fails_after_the_end: AtomicBool,
     requests: Mutex<Vec<String>>,
     passwords: AtomicUsize,
     next_password: Mutex<Option<Turn>>,
@@ -262,6 +338,10 @@ impl Shared {
             .unwrap()
             .push(format!("{operation} {path}"));
     }
+
+    fn shown_in(&self, folder: &str) -> Option<Arc<[Shown]>> {
+        self.shown.lock().unwrap().get(folder).cloned()
+    }
 }
 
 // ----------------------------------------------------------------- the line
@@ -283,6 +363,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             let mut lines = shared.lines.lock().unwrap();
             lines.retain(|line| !line.is_closed());
             lines.push(line);
+            shared.visits.fetch_add(1, Ordering::SeqCst);
         }
         let (near, far) = tokio::io::duplex(1 << 20);
         tokio::spawn(relay(client, near, state, shared.clone()));
@@ -663,7 +744,8 @@ struct Sftp {
     shared: Arc<Shared>,
     handles: u64,
     files: HashMap<Vec<u8>, (String, fs::File)>,
-    folders: HashMap<Vec<u8>, (String, vec::IntoIter<File>)>,
+    /// `None` in place of the names when it must not be asked for more.
+    folders: HashMap<Vec<u8>, (String, Option<vec::IntoIter<File>>)>,
 }
 
 impl Sftp {
@@ -672,6 +754,26 @@ impl Sftp {
         let path = absolute(path)?;
         self.shared.log(operation, &path);
         Ok(self.local(&path))
+    }
+
+    fn attributes(
+        &self,
+        operation: &str,
+        path: &[u8],
+        follow: bool,
+    ) -> Result<FileAttributes, StatusCode> {
+        let path = absolute(path)?;
+        self.shared.log(operation, &path);
+        let (folder, name) = path.rsplit_once('/').unwrap();
+        let shown = self
+            .shared
+            .shown_in(if folder.is_empty() { "/" } else { folder });
+        let mut shown = shown.iter().flat_map(|shown| shown.iter());
+        match shown.find(|shown| shown.name == name.as_bytes()) {
+            Some(shown) if follow => shown.target.map(with_mode).ok_or(StatusCode::NoSuchFile),
+            Some(shown) => Ok(with_mode(shown.mode)),
+            None => attributes(&self.local(&path), follow),
+        }
     }
 
     fn local(&self, path: &str) -> PathBuf {
@@ -687,6 +789,13 @@ impl Sftp {
         let (path, file) = self.files.get(handle).ok_or(StatusCode::Failure)?;
         self.shared.log(operation, path);
         Ok(file)
+    }
+
+    async fn hang(&self, path: &str) {
+        let hangs = *self.shared.hangs_at.lock().unwrap() == path;
+        if hangs {
+            pending::<()>().await;
+        }
     }
 
     /// Follows OpenSSH 9.0 to 10.6, where a success promises the least. A file
@@ -842,8 +951,11 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
-        let path = absolute(&path)?;
-        self.shared.log("realpath", &path);
+        let path = match path.as_bytes() {
+            b"." => self.shared.options.home.to_vec(),
+            path => absolute(path)?.into_bytes(),
+        };
+        self.shared.log("realpath", &String::from_utf8_lossy(&path));
         Ok(Name {
             id,
             files: vec![File::dummy(path)],
@@ -851,17 +963,14 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
-        Ok(Attrs {
-            id,
-            attrs: attributes(&self.find("stat", &path)?, true)?,
-        })
+        let attrs = self.attributes("stat", &path, true)?;
+        self.hang(&absolute(&path)?).await;
+        Ok(Attrs { id, attrs })
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
-        Ok(Attrs {
-            id,
-            attrs: attributes(&self.find("lstat", &path)?, false)?,
-        })
+        let attrs = self.attributes("lstat", &path, false)?;
+        Ok(Attrs { id, attrs })
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, StatusCode> {
@@ -878,22 +987,29 @@ impl russh_sftp::server::Handler for Sftp {
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
         let path = absolute(&path)?;
         self.shared.log("opendir", &path);
+        self.hang(&path).await;
         let folder = self.local(&path);
+        let shown = self.shared.shown_in(&path);
         let mut files = Vec::new();
         for name in [".", ".."] {
-            files.push(File::new(name, attributes(&folder, true)?));
+            files.push(File::new(name, with_mode(0o040_755)));
         }
-        for entry in fs::read_dir(&folder).map_err(code)? {
-            let entry = entry.map_err(code)?;
-            let metadata = entry.metadata().map_err(code)?;
-            files.push(File::new(
-                entry.file_name().to_string_lossy().into_owned(),
-                (&metadata).into(),
-            ));
+        if shown.is_none() || folder.exists() {
+            for entry in fs::read_dir(&folder).map_err(code)? {
+                let entry = entry.map_err(code)?;
+                let metadata = entry.metadata().map_err(code)?;
+                files.push(File::new(
+                    entry.file_name().to_string_lossy().into_owned(),
+                    (&metadata).into(),
+                ));
+            }
+        }
+        for shown in shown.iter().flat_map(|shown| shown.iter()) {
+            files.push(File::new(shown.name.clone(), with_mode(shown.mode)));
         }
         let handle = self.handle();
         self.folders
-            .insert(handle.clone(), (path, files.into_iter()));
+            .insert(handle.clone(), (path, Some(files.into_iter())));
         Ok(Handle {
             id,
             handle: handle.into(),
@@ -906,12 +1022,15 @@ impl russh_sftp::server::Handler for Sftp {
             .get_mut(handle.as_bytes())
             .ok_or(StatusCode::Failure)?;
         self.shared.log("readdir", path);
-        let files: Vec<File> = folder.take(NAMES_PER_REPLY).collect();
-        if files.is_empty() {
-            Err(StatusCode::Eof)
-        } else {
-            Ok(Name { id, files })
+        let names = folder.as_mut().ok_or(StatusCode::Failure)?;
+        let files: Vec<File> = names.take(NAMES_PER_REPLY).collect();
+        if !files.is_empty() {
+            return Ok(Name { id, files });
         }
+        if self.shared.fails_after_the_end.load(Ordering::SeqCst) {
+            *folder = None;
+        }
+        Err(StatusCode::Eof)
     }
 
     async fn open(

@@ -3,6 +3,7 @@ use std::ffi::OsString;
 
 fn row(name: String) -> StoredEntry {
     StoredEntry {
+        remote: None,
         name: OsString::from(name).into_boxed_os_str(),
         kind: EntryKind::File,
         modified_at_ms: 0,

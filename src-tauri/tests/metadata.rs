@@ -100,6 +100,7 @@ fn entry_serialization_preserves_zero_negative_and_null() {
     use projectpane_core::domain::Entry;
     for millis in [Some(0), Some(-1234), None] {
         let entry = Entry {
+            remote: None,
             size_bytes: None,
             id: "entry-0".into(),
             name: "file".into(),

@@ -110,6 +110,19 @@ test('F5 reads the places again and a double click opens one', async ({ page }) 
   await expect(files(page).getByTitle('Item-0', { exact: true })).toBeVisible();
 });
 
+test('the first place takes the keyboard from one that is gone', async ({ page }) => {
+  await install(page);
+  await openDrive(page, 'E:\\');
+  await up(page).click();
+  await expect(place(page, /\(E:\)/)).toHaveAttribute('aria-selected', 'true');
+  await home(page).press('ArrowUp');
+  await expect(place(page, /\(D:\)/)).toHaveAttribute('aria-selected', 'true');
+  await page.evaluate(() => { (Reflect.get(window, 'placeList') as unknown[]).splice(1, 1); });
+  await page.keyboard.press('F5');
+  await expect(place(page, /\(D:\)/)).toHaveCount(0);
+  await expect(place(page, /\(C:\)/)).toHaveAttribute('aria-selected', 'true');
+});
+
 test('a project can take This PC as its root, and the project file still names a drive', async ({ page }) => {
   await install(page);
   await projectAction(page, '새 프로젝트');

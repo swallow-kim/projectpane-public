@@ -131,6 +131,7 @@ fn unknown_entries_still_cannot_be_opened() {
     };
     listing
         .retain(StoredEntry {
+            remote: None,
             name: OsStr::new("odd").into(),
             kind: EntryKind::Unknown,
             modified_at_ms: 0,

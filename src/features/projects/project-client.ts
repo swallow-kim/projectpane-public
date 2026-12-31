@@ -10,6 +10,8 @@ export type ProjectCreateOptions = {
 export type LoadedProject = {
   readonly project: ProjectMetadata;
   readonly workspace: Workspace;
+  /** Where `workspace` comes from: a project that has no session yet opens as its preset. */
+  readonly source?: 'session' | 'preset';
   readonly sessionRevision: number;
   readonly readOnly: boolean;
   readonly warnings: readonly string[];

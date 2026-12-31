@@ -48,6 +48,27 @@ describe('the comparison of two panes', () => {
     compare.check();
     expect(results.at(-1)!.marks[0].size + results.at(-1)!.marks[1].size).toBe(0);
   });
+  it('tells names apart by case only between two servers', async () => {
+    const compared = async (first: boolean, second: boolean) => {
+      const a = side(['README']), b = side(['readme']);
+      a.source = { ...a.source!, server: first }; b.source = { ...b.source!, server: second };
+      const { compare, results } = runner(a, b);
+      compare.check(); await settle();
+      expect(results.at(-1)?.status).toBe('ready');
+      return results.at(-1)!.marks.map(marks => marks.size);
+    };
+    expect(await compared(true, true)).toEqual([1, 1]);
+    expect(await compared(true, false)).toEqual([0, 0]);
+    expect(await compared(false, false)).toEqual([0, 0]);
+  });
+  it('does not compare a list that was cut short, however few of it a filter leaves', async () => {
+    const a = side(['x']), b = side(['x']);
+    b.source = { ...b.source!, cut: true };
+    const { compare, results } = runner(a, b);
+    compare.check(); await settle();
+    expect(results.at(-1)).toMatchObject({ status: 'too_many' });
+    expect([a.reads, b.reads]).toEqual([0, 0]);
+  });
   it('does not read a folder with more than 20,000 entries, and says so', async () => {
     const a = side(['x']), b = side(['x']);
     b.source = { ...b.source!, total: MAX_COMPARE_ENTRIES + 1 };

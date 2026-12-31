@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createPane, currentLocation, navigateTab, rememberPosition, type PaneState } from '../explorer/navigation';
 import { captureWorkspace, restoreWorkspace } from './workspace-adapter';
 import { workspaceSchema } from '../../shared/projects-schema';
@@ -14,13 +14,13 @@ it('captures committed real tabs through pane handles without drafts, history or
   const tab = { ...rememberPosition(navigateTab(real, 'C:\\Root\\child'), {
     ...currentLocation(real).position, selected: new Set(['secret-selection']), scrollId: 'entry-4', scrollIndex: 4, scrollTop: 4 * 26 + 7,
   }), draft: 'unfinished input' };
-  const workspace = captureWorkspace('C:\\Root', geometry, [handle({ tabs: [initial.tabs[0], tab], activeId: initial.tabs[0].id }), ...[0, 1, 2].map(() => handle(createPane()))]);
+  const workspace = captureWorkspace('C:\\Root', geometry, [handle({ tabs: [initial.tabs[0], tab], activeId: initial.tabs[0].id }), ...[0, 1, 2].map(() => handle(createPane()))])?.workspace;
   expect(workspace?.panes[0].tabs).toEqual([{ id: tab.id, path: { kind: 'relative', value: 'child' }, view: tab.view,
     scroll: { entryId: 'entry-4', index: 4, intraRowOffset: 7 } }]);
   expect(workspace?.panes[0].activeTabId).toBe(tab.id);
 });
 it('restores missing paths unchanged through the shared conversion', () => {
-  const workspace = captureWorkspace('C:\\Root', geometry, [0, 1, 2, 3].map(() => handle(createPane('C:\\Root\\missing'))));
+  const workspace = captureWorkspace('C:\\Root', geometry, [0, 1, 2, 3].map(() => handle(createPane('C:\\Root\\missing'))))?.workspace;
   if (!workspace) throw new Error('Missing fixture workspace');
   const restored = restoreWorkspace('D:\\Moved', workspace);
   expect(restored.panes[0].tabs[0].draft).toBe('D:\\Moved\\missing');
@@ -31,7 +31,7 @@ it('does not capture a partially mounted workspace', () => {
   expect(captureWorkspace('C:\\Root', geometry, [handle(createPane()), null, null, null])).toBe(null);
 });
 it('keeps the same row when an older 30px session has a now-too-large intra-row offset', () => {
-  const workspace = captureWorkspace('C:\\Root', geometry, [0, 1, 2, 3].map(() => handle(createPane('C:\\Root'))));
+  const workspace = captureWorkspace('C:\\Root', geometry, [0, 1, 2, 3].map(() => handle(createPane('C:\\Root'))))?.workspace;
   if (!workspace) throw new Error('Missing fixture workspace');
   const legacy = workspaceSchema.parse({ ...workspace, panes: workspace.panes.map((pane, index) => index === 0
     ? { ...pane, tabs: pane.tabs.map((tab, index) => index === 0 ? { ...tab, scroll: { entryId: 'entry-4', index: 4, intraRowOffset: 29 } } : tab) } : pane) });
@@ -39,4 +39,31 @@ it('keeps the same row when an older 30px session has a now-too-large intra-row 
   const position = currentLocation(restored.panes[0].tabs[0]).position;
   expect(position.scrollIndex).toBe(4);
   expect(position.scrollTop).toBe(4 * 26 + 25);
+});
+describe('a tab on a server', () => {
+  const shown = 'sftp://test-server/var/www';
+  const [synthetic, tab] = createPane(shown).tabs;
+  const scrolled = rememberPosition(tab, { ...currentLocation(tab).position, focusedId: 'r-6c6f67', scrollId: 'r-6c6962', scrollIndex: 4, scrollTop: 4 * 26 + 7 });
+  const captured = captureWorkspace('C:\\Root', geometry, [handle({ tabs: [synthetic, scrolled], activeId: tab.id }), ...[0, 1, 2].map(() => handle(createPane('C:\\Root\\child')))]);
+  if (!captured) throw new Error('Missing fixture workspace');
+
+  it('is an empty tab in the document, as every version reads it', () => {
+    expect(captured.workspace.panes[0].tabs).toEqual([{ id: tab.id, path: { kind: 'empty', value: '' }, view: tab.view,
+      scroll: { entryId: 'r-6c6962', index: 4, intraRowOffset: 7, focusId: 'r-6c6f67' } }]);
+    expect(captured.remoteTabs).toEqual({ [tab.id]: shown });
+    expect(captureWorkspace('C:\\Root', geometry, [0, 1, 2, 3].map(() => handle(createPane('C:\\Root'))))?.remoteTabs).toEqual({});
+  });
+  it('comes back at its folder and place', () => {
+    const restored = restoreWorkspace('C:\\Root', captured.workspace, captured.remoteTabs).panes[0].tabs[0];
+    expect([restored.draft, currentLocation(restored).path]).toEqual([shown, shown]);
+    expect(currentLocation(restored).position).toMatchObject({ focusedId: 'r-6c6f67', scrollId: 'r-6c6962', scrollIndex: 4, scrollTop: 4 * 26 + 7 });
+  });
+  it('shows This PC when its folder is not known', () => {
+    expect(currentLocation(restoreWorkspace('C:\\Root', captured.workspace).panes[0].tabs[0]).path).toBe('');
+  });
+  it('shows the folder of the document when an older version has gone on in it', () => {
+    const [first, ...rest] = captured.workspace.panes;
+    const later = workspaceSchema.parse({ ...captured.workspace, panes: [{ ...first, tabs: [{ ...first.tabs[0], path: { kind: 'relative', value: 'child' } }] }, ...rest] });
+    expect(currentLocation(restoreWorkspace('C:\\Root', later, captured.remoteTabs).panes[0].tabs[0]).path).toBe('C:\\Root\\child');
+  });
 });
