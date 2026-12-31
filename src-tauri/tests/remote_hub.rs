@@ -1222,7 +1222,8 @@ async fn a_server_that_is_stuck_is_connected_again_if_that_costs_nothing() {
     };
 
     // There was something else about the one question.
-    revive(&web).await;
+    let session = app.hub.browse(&web).await.unwrap();
+    app.hub.revive(&web, &session).await;
     assert_eq!(free.1.visits(), 1);
 
     free.1.stall();

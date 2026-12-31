@@ -2,7 +2,7 @@
 //! the folders of this PC, but the app reads these itself: a request that gets
 //! no answer blocks nothing, and it can be given up.
 use super::{
-    ConnectHow, RemoteHub,
+    ConnectHow, QUICK_ANSWER, RemoteHub,
     logins::Session,
     sftp::{self, OpenFolder},
 };
@@ -20,21 +20,24 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Mutex as AsyncMutex, mpsc, watch},
+    runtime::Handle,
+    sync::{Mutex as AsyncMutex, watch},
     task::{JoinSet, spawn_blocking},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
-/// How many times at once a folder is asked for more names.
+/// How many times at once a folder is asked for more names, and how many links
+/// are followed at first.
 const AT_ONCE: usize = 8;
 /// A folder whose server has said nothing new this many times has no end.
 const IN_VAIN: usize = 16;
-/// How many links are followed at once.
+/// How many links are followed at once by a server that is quick.
 const LINKS_AT_ONCE: usize = 256;
 /// As long as a folder waits for the next link to be followed.
 const LINK: Duration = Duration::from_secs(3);
-/// After this time without an answer about a link something is wrong.
-const SILENCE: Duration = Duration::from_secs(5);
+/// As long as it waits for all of them. The others stay links until they are
+/// opened.
+const LINKS: Duration = Duration::from_secs(10);
 /// As long as an answer to the window waits for a folder to be complete.
 const SLICE: Duration = Duration::from_millis(50);
 
@@ -217,11 +220,7 @@ impl RemoteListings {
         let RemoteTarget { path, mut kind, .. } = self.target(&identity, &entry_id).await?;
         if kind == EntryKind::Link {
             // What it leads to was not there, or did not answer in time.
-            let session = self.hub.browse(path.server()).await?;
-            let link = vec![(0, path.path().into())];
-            let mut answers = follow(&self.hub, path.server(), &session, link);
-            let answer = answers.recv().await.map(|(_, target)| target);
-            kind = answer.unwrap_or(Err(Fault::new(FaultCode::Timeout)))?.kind;
+            kind = self.follow(&path).await?.kind;
         }
         if kind != EntryKind::Folder {
             return Err(Fault::new(FaultCode::UnsupportedProvider));
@@ -231,6 +230,21 @@ impl RemoteListings {
             kind: ActivationKind::Folder,
             path: Some(path.to_string()),
         })
+    }
+
+    async fn follow(&self, link: &RemotePath) -> Result<RemoteStat, Fault> {
+        let ask = |session: Arc<Session>| async move {
+            let awaited = Awaited::new(&self.hub, link.server(), &session);
+            let target = session.sftp.stat(link.path());
+            let Some(target) = session.unless_silent(QUICK_ANSWER, target).await else {
+                return Ok(None);
+            };
+            awaited.has_come();
+            let target = target.map_err(|error| sftp::fault(&error))?;
+            Ok(Some(stat(&target.attrs)))
+        };
+        let target = self.hub.with_session(link.server(), ask).await?;
+        target.ok_or_else(|| Fault::new(FaultCode::Timeout))
     }
 
     /// Also when `start` has not come yet, as something else in the pane is
@@ -323,16 +337,54 @@ async fn read_folder(source: Source, rows: Rows, progress: watch::Sender<Progres
     progress.send_modify(|now| now.end = Some(end));
 }
 
+/// An answer of the server. When this is dropped before it `has_come`, nobody
+/// waits for it any more, and the server may be stuck with it.
+struct Awaited {
+    hub: RemoteHub,
+    server: ServerName,
+    session: Option<Arc<Session>>,
+}
+
+impl Awaited {
+    fn new(hub: &RemoteHub, server: &ServerName, session: &Arc<Session>) -> Self {
+        Self {
+            hub: hub.clone(),
+            server: server.clone(),
+            session: Some(session.clone()),
+        }
+    }
+
+    fn has_come(mut self) {
+        self.session = None;
+    }
+}
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        if let (Some(session), Ok(runtime)) = (self.session.take(), Handle::try_current()) {
+            let (hub, server) = (self.hub.clone(), self.server.clone());
+            runtime.spawn(async move { hub.revive(&server, &session).await });
+        }
+    }
+}
+
 impl Source {
     async fn read(&self, rows: &Rows, progress: &watch::Sender<Progress>) -> Result<(), Fault> {
         let (hub, server) = (&self.hub, self.folder.server());
         if self.again {
             hub.connect(server, ConnectHow::Silent).await?;
         }
-        let open = |session| OpenFolder::open(session, self.folder.path());
+        let open = |session| async move {
+            let awaited = Awaited::new(hub, server, &session);
+            let folder = OpenFolder::open(session, self.folder.path()).await;
+            awaited.has_come();
+            folder
+        };
         let folder = hub.with_session(server, open).await?;
         let session = folder.session.clone();
+        let awaited = Awaited::new(hub, server, &session);
         let names = read_names(folder, rows, progress).await;
+        awaited.has_come();
         if let Err(Fault {
             code: FaultCode::Timeout,
         }) = names
@@ -350,19 +402,35 @@ impl Source {
 
     /// What the links lead to, as far as the server tells it soon.
     async fn follow_links(&self, session: &Arc<Session>, rows: &Rows) -> Vec<(usize, RemoteStat)> {
-        let links = rows.lock().await.remote_links();
-        if links.is_empty() {
-            return Vec::new();
-        }
+        let mut links = rows.lock().await.remote_links().into_iter();
         let folder = SftpString::from(self.folder.path());
-        let links = links.into_iter();
-        let links = links.map(|(place, name)| (place, folder.join(name)));
-        let mut answers = follow(&self.hub, self.folder.server(), session, links.collect());
-        let mut targets = Vec::new();
-        while let Ok(Some((place, target))) = timeout(LINK, answers.recv()).await {
-            targets.extend(target.ok().map(|target| (place, target)));
+        let end = Instant::now() + LINKS;
+        let awaited = Awaited::new(&self.hub, self.folder.server(), session);
+        let (mut asked, mut at_once, mut targets) = (JoinSet::new(), AT_ONCE, Vec::new());
+        loop {
+            // A slow server is not asked for much more than it can tell by the
+            // end, as what is asked next has to wait for the rest.
+            while asked.len() < at_once
+                && let Some((place, name)) = links.next()
+            {
+                let (session, link) = (session.clone(), folder.join(name));
+                asked.spawn(async move { (place, session.sftp.stat(link).await) });
+            }
+            let next = end.min(Instant::now() + LINK);
+            match timeout_at(next, asked.join_next()).await {
+                Ok(Some(target)) => {
+                    at_once = LINKS_AT_ONCE.min(at_once + 1);
+                    if let Ok((place, Ok(target))) = target {
+                        targets.push((place, stat(&target.attrs)));
+                    }
+                }
+                Ok(None) => {
+                    awaited.has_come();
+                    return targets;
+                }
+                Err(_) => return targets,
+            }
         }
-        targets
     }
 }
 
@@ -427,49 +495,6 @@ fn is_about_all(fault: &Fault) -> bool {
     )
 }
 
-type Answer = (usize, Result<RemoteStat, Fault>);
-
-/// Asks what links lead to. The answers come one by one, with the number of the
-/// link, and end early when the server says nothing more.
-///
-/// The rest of what has been asked is waited for also when nobody wants the
-/// answers any more: a link to a place that never answers holds up everything
-/// that is asked after it.
-fn follow(
-    hub: &RemoteHub,
-    server: &ServerName,
-    session: &Arc<Session>,
-    links: Vec<(usize, SftpString)>,
-) -> mpsc::UnboundedReceiver<Answer> {
-    let (hub, server, session) = (hub.clone(), server.clone(), session.clone());
-    let (tell, answers) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut links = links.into_iter();
-        let mut asked = JoinSet::new();
-        loop {
-            while asked.len() < LINKS_AT_ONCE
-                && !tell.is_closed()
-                && let Some((number, link)) = links.next()
-            {
-                let session = session.clone();
-                asked.spawn(async move { (number, session.sftp.stat(link).await) });
-            }
-            match timeout(SILENCE, asked.join_next()).await {
-                Ok(Some(Ok((number, target)))) => {
-                    let target = target.map(|target| stat(&target.attrs));
-                    let _ = tell.send((number, target.map_err(|error| sftp::fault(&error))));
-                }
-                Ok(Some(Err(_))) => {}
-                Ok(None) => return,
-                Err(_) => break,
-            }
-        }
-        drop(tell);
-        hub.revive(&server, &session).await;
-    });
-    answers
-}
-
 fn row(file: File) -> RemoteRow {
     let mut stat = stat(&file.attrs);
     if file.attrs.permissions.unwrap_or_default() & TYPE == 0 {
@@ -511,8 +536,14 @@ fn kind(mode: u32) -> EntryKind {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{persistence::servers::ServerStore, platform::credentials::WindowsCredentials};
+    use super::{
+        super::in_memory::{Slow, hub},
+        *,
+    };
+
+    fn folder() -> RemotePath {
+        RemotePath::parse("sftp://web/").unwrap().unwrap()
+    }
 
     fn identity(generation: u64) -> Identity {
         Identity {
@@ -525,7 +556,7 @@ mod tests {
 
     /// A reading that has all rows, but has not said yet that it is over.
     fn open(generation: u64) -> (Open, watch::Sender<Progress>) {
-        let folder = RemotePath::parse("sftp://web/").unwrap().unwrap();
+        let folder = folder();
         let mut rows = Listing::on_server(folder.clone(), ListingView::default()).unwrap();
         rows.end_remote(Vec::new());
         let (tell, progress) = watch::channel(Progress::default());
@@ -540,15 +571,75 @@ mod tests {
         (open, tell)
     }
 
+    async fn start(listings: &RemoteListings, generation: u64) {
+        let start = listings.start(
+            identity(generation),
+            folder(),
+            ListingView::default(),
+            false,
+        );
+        start.await.unwrap();
+    }
+
+    /// Reads to the end as the window does.
+    async fn end(listings: &RemoteListings, generation: u64) -> Result<Batch, Fault> {
+        loop {
+            let batch = listings.read(identity(generation), None).await?.batch;
+            if batch.complete {
+                return Ok(batch);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_with_slow_links_is_complete_after_a_while() {
+        let server = Slow {
+            entries: 2_000,
+            mode: 0o120_777,
+            names: (100, Duration::ZERO),
+            link: Duration::from_secs(1),
+        };
+        let (hub, _data) = hub(folder().server(), server).await;
+        let listings = RemoteListings::new(hub);
+        let began = Instant::now();
+
+        start(&listings, 1).await;
+        let batch = end(&listings, 1).await.unwrap();
+
+        assert_eq!(batch.total, 2_000);
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(11), "{took:?}");
+        // Neither does what is still asked then hold up the next folder for long.
+        start(&listings, 2).await;
+        let took = began.elapsed() - took;
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_folder_is_read_on_when_something_else_gets_no_answer() {
+        let server = Slow {
+            entries: 30,
+            mode: 0o100_644,
+            names: (1, Duration::from_secs(1)),
+            ..Slow::default()
+        };
+        let (hub, _data) = hub(folder().server(), server).await;
+        let session = hub.browse(folder().server()).await.unwrap();
+        let listings = RemoteListings::new(hub.clone());
+        start(&listings, 1).await;
+
+        // In another pane it was a link.
+        hub.revive(folder().server(), &session).await;
+
+        assert_eq!(end(&listings, 1).await.unwrap().total, 30);
+        let after = hub.browse(folder().server()).await;
+        assert!(after.is_ok_and(|after| Arc::ptr_eq(&after, &session)));
+    }
+
     #[tokio::test]
     async fn the_answer_that_completes_a_list_ends_the_one_before() {
-        let root = tempfile::tempdir().unwrap();
-        let listings = RemoteListings::new(RemoteHub::new(
-            || panic!("no server is needed"),
-            root.path().into(),
-            ServerStore::open(root.path()),
-            Arc::new(WindowsCredentials),
-        ));
+        let (hub, _data) = hub(folder().server(), Slow::default()).await;
+        let listings = RemoteListings::new(hub);
         let ((before, _), (new, _tell)) = (open(1), open(2));
         {
             let pane = &mut listings.lock()[0];

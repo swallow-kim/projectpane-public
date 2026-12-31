@@ -9,12 +9,7 @@ mod ssh_client;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
-use std::{
-    fs,
-    path::Path,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use credentials::MemoryCredentials;
 use projectpane_core::{
@@ -29,7 +24,10 @@ use projectpane_core::{
 use ssh_client::{HELPER, SOON, home, host, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions};
 use tempfile::TempDir;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
 
 const FILE: u32 = 0o100_644;
 const FOLDER: u32 = 0o040_755;
@@ -160,14 +158,12 @@ async fn a_small_folder_takes_one_question_for_its_names() {
     let (_folder, server) = distant_server();
     server.show("/", files(50));
     let app = App::new(&server);
-    app.hub.browse(path("sftp://web/").server()).await.unwrap();
-    let began = Instant::now();
+    let id = identity(0, 1);
 
-    let folder = app.start(&identity(0, 1), "sftp://web/").await.unwrap();
+    app.start(&id, "sftp://web/").await.unwrap();
 
-    // One round trip to open the folder and one for the names, which are asked
-    // for eight times at once.
-    assert!(folder.batch.complete, "{:?}", began.elapsed());
+    // They are asked for eight times at once, and nothing is asked after that.
+    app.end(&id).await.unwrap();
     assert_eq!(count(&server, "readdir /"), 8);
 }
 
@@ -251,18 +247,44 @@ async fn closing_the_tab_ends_a_start_that_waits_for_the_server() {
     server.stall();
 
     let next = identity(0, 2);
-    let waiting = {
-        let (listings, id) = (app.listings.clone(), next.clone());
-        let folder = path("sftp://web/");
-        let view = ListingView::default();
-        tokio::spawn(async move { listings.start(id, folder, view, false).await })
-    };
+    let waiting = app.start_apart(&next, "sftp://web/");
     until(|| count(&server, "opendir /") == 2).await;
     app.listings.cancel(&next);
 
     let ended = timeout(Duration::from_secs(5), waiting).await;
     let ended = ended.expect("at once").unwrap();
     assert_eq!(ended.unwrap_err().code, FaultCode::Cancelled);
+}
+
+#[tokio::test]
+async fn a_folder_that_hangs_and_is_given_up_holds_up_nothing() {
+    let (_folder, server) = server(Login::Open);
+    server.show("/docs", files(3));
+    server.hang_at("/nas");
+    let app = App::new(&server);
+    let hanging = identity(0, 1);
+    let opening = app.start_apart(&hanging, "sftp://web/nas");
+    until(|| count(&server, "opendir /nas") == 1).await;
+
+    app.listings.cancel(&hanging);
+
+    assert!(opening.await.unwrap().is_err());
+    app.next_folder_opens_soon(&server).await;
+}
+
+#[tokio::test]
+async fn a_folder_that_gets_stuck_and_is_given_up_holds_up_nothing() {
+    let (_folder, server) = distant_server();
+    server.show("/", files(50_000));
+    server.show("/docs", files(3));
+    let app = App::new(&server);
+    let id = identity(0, 1);
+    assert!(!app.start(&id, "sftp://web/").await.unwrap().batch.complete);
+    server.stall();
+
+    app.listings.cancel(&id);
+
+    app.next_folder_opens_soon(&server).await;
 }
 
 #[tokio::test]
@@ -544,12 +566,7 @@ async fn what_is_asked_after_a_dead_link_gets_a_connection_of_its_own() {
     until(|| count(&server, "stat /nas") == 1).await;
 
     // The person does not wait for the rest.
-    let next = {
-        let (listings, id) = (app.listings.clone(), identity(0, 2));
-        let folder = path("sftp://web/docs");
-        let view = ListingView::default();
-        tokio::spawn(async move { listings.start(id, folder, view, false).await })
-    };
+    let next = app.start_apart(&identity(0, 2), "sftp://web/docs");
     sleep(Duration::from_millis(100)).await;
     assert_eq!(count(&server, "opendir /docs"), 0);
     time_goes_by(Duration::from_secs(10)).await;
@@ -576,6 +593,8 @@ async fn a_link_is_followed_again_when_it_is_opened() {
     server.hang_at("");
     let entered = open().await.unwrap();
     assert_eq!(entered.path.as_deref(), Some("sftp://web/nas"));
+    server.drop_connections();
+    assert!(open().await.is_ok());
 }
 
 // --------------------------------------------------------------- odd names
@@ -806,6 +825,26 @@ impl App {
         let view = ListingView::default();
         let start = self.listings.start(id.clone(), path(folder), view, false);
         start.await
+    }
+
+    /// Without waiting for it.
+    fn start_apart(&self, id: &Identity, folder: &str) -> JoinHandle<Result<Reply, Fault>> {
+        let (listings, id, folder) = (self.listings.clone(), id.clone(), path(folder));
+        tokio::spawn(async move {
+            listings
+                .start(id, folder, ListingView::default(), false)
+                .await
+        })
+    }
+
+    /// The connection there was gives no answer any more.
+    async fn next_folder_opens_soon(&self, server: &TestServer) {
+        assert_eq!(server.visits(), 1);
+        let next = self.start_apart(&identity(0, 100), "sftp://web/docs");
+        time_goes_by(Duration::from_secs(5)).await;
+        let next = timeout(SOON, next).await.expect("soon").unwrap();
+        assert_eq!(next.unwrap().batch.total, 3);
+        assert_eq!(server.visits(), 2);
     }
 
     async fn is_stale(&self, id: &Identity) -> bool {

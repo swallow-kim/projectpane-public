@@ -236,9 +236,9 @@ impl TestServer {
         shown.insert(folder.to_owned(), entries.into());
     }
 
-    /// Whoever asks what is at `path` waits for ever, as behind a mount whose
-    /// own server is gone. So does all that is asked after it on the same
-    /// connection.
+    /// Whoever asks what is at `path`, or for the folder there, waits for ever,
+    /// as behind a mount whose own server is gone. So does all that is asked
+    /// after it on the same connection.
     pub fn hang_at(&self, path: &str) {
         *self.shared.hangs_at.lock().unwrap() = path.to_owned();
     }
@@ -791,6 +791,13 @@ impl Sftp {
         Ok(file)
     }
 
+    async fn hang(&self, path: &str) {
+        let hangs = *self.shared.hangs_at.lock().unwrap() == path;
+        if hangs {
+            pending::<()>().await;
+        }
+    }
+
     /// Follows OpenSSH 9.0 to 10.6, where a success promises the least. A file
     /// is not copied onto itself, and a length of 0 stands for everything up to
     /// the end.
@@ -957,10 +964,7 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
         let attrs = self.attributes("stat", &path, true)?;
-        let hangs = *self.shared.hangs_at.lock().unwrap() == absolute(&path)?;
-        if hangs {
-            pending::<()>().await;
-        }
+        self.hang(&absolute(&path)?).await;
         Ok(Attrs { id, attrs })
     }
 
@@ -983,6 +987,7 @@ impl russh_sftp::server::Handler for Sftp {
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
         let path = absolute(&path)?;
         self.shared.log("opendir", &path);
+        self.hang(&path).await;
         let folder = self.local(&path);
         let shown = self.shared.shown_in(&path);
         let mut files = Vec::new();

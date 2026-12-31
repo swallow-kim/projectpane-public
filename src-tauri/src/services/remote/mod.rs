@@ -5,6 +5,8 @@
 //! connected again by itself. Otherwise it waits until the person wants it, so
 //! a dialog never comes up on its own.
 mod directory;
+#[cfg(test)]
+mod in_memory;
 pub mod listing;
 pub mod logins;
 mod sftp;
@@ -585,12 +587,14 @@ impl RemoteHub {
         }
     }
 
-    /// Something asked over `session` gets no answer. If nothing else does
-    /// either, all that comes after it would wait too, so the server is
-    /// connected again: as long as that needs nobody and disturbs nothing.
+    /// Nobody waits any more for something that was asked over `session`. If
+    /// the server is stuck with it, all that comes after it would wait too, so
+    /// the server is connected again: as long as that needs nobody and disturbs
+    /// nothing.
     pub async fn revive(&self, server: &ServerName, session: &Arc<Session>) {
-        let answer = timeout(QUICK_ANSWER, session.sftp.realpath(".")).await;
-        let is_free = answer.is_err() && {
+        let answer = session.sftp.realpath(".");
+        let answer = session.unless_silent(QUICK_ANSWER, answer).await;
+        let is_free = answer.is_none() && {
             let state = self.0.lock();
             let link = state.links.get(&browse(server));
             let is_typed = matches!(link, Some(Link::Up(live)) if live.entered.typed);
