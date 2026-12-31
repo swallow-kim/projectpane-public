@@ -30,11 +30,16 @@ const MAX_LINE_UNITS: usize = 8_000;
 /// with `-f` its name stays in one piece.
 const STAY_IN: &str = "set -f && IFS= && cd $(printf $1) && exec $SHELL -l || exec $SHELL -l";
 
-/// Opens a terminal in the folder `path`. `owner` is the window that owns what
-/// Windows may ask.
-pub fn open(target: &SshTarget, path: &RemotePath, owner: Option<isize>) -> Result<(), Fault> {
+/// Opens a terminal in `folder`, or without one where the login begins. A server
+/// with Windows has no `sh` that could go there. `owner` is the window that owns
+/// what Windows may ask.
+pub fn open(
+    target: &SshTarget,
+    folder: Option<&RemotePath>,
+    owner: Option<isize>,
+) -> Result<(), Fault> {
     let ssh = find_ssh()?;
-    let arguments = terminal_arguments(target, path.path());
+    let arguments = terminal_arguments(target, folder.map(RemotePath::path));
     let (program, line) = match windows_terminal() {
         Some(program) => (program, windows_terminal_line(&ssh, &arguments)?),
         None => (
@@ -60,22 +65,15 @@ pub fn open(target: &SshTarget, path: &RemotePath, owner: Option<isize>) -> Resu
 
 /// The arguments of ssh.exe for a person at a terminal. What the ssh config says
 /// counts as if they had typed it, except for a command of its own.
-fn terminal_arguments(target: &SshTarget, path: &str) -> Vec<String> {
+fn terminal_arguments(target: &SshTarget, folder: Option<&str>) -> Vec<String> {
     let (own, host) = own_arguments(target);
     let mut arguments: Vec<String> = ["-t", "-o", "RemoteCommand=none"].map(Into::into).into();
     arguments.extend(own);
     arguments.extend(["--".into(), host.into()]);
-    // A server with Windows has no `sh`. Its prompt says where it is.
-    if !has_drive(path) {
-        arguments.push(format!("sh -c '{STAY_IN}' sh '{}'", in_octal(path)));
+    if let Some(folder) = folder {
+        arguments.push(format!("sh -c '{STAY_IN}' sh '{}'", in_octal(folder)));
     }
     arguments
-}
-
-/// `/C:/Users`, as OpenSSH for Windows writes it.
-fn has_drive(path: &str) -> bool {
-    let first = path.split('/').nth(1).unwrap_or_default();
-    matches!(first.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
 }
 
 /// `path` for `printf`, without anything that means something else to any
@@ -160,7 +158,8 @@ mod tests {
 
     /// The last argument of ssh.exe, which the server gives to the login shell.
     fn remote_command(path: &str) -> String {
-        terminal_arguments(&config_host(), path).pop().unwrap()
+        let mut arguments = terminal_arguments(&config_host(), Some(path));
+        arguments.pop().unwrap()
     }
 
     /// Where a login shell ends up, and what it says on the way. `login` reads
@@ -244,7 +243,7 @@ mod tests {
     #[test]
     fn ssh_goes_where_the_server_of_the_tab_is() {
         let arguments = |target: &SshTarget| {
-            let mut arguments = terminal_arguments(target, "/srv");
+            let mut arguments = terminal_arguments(target, Some("/srv"));
             assert!(arguments.pop().unwrap().starts_with("sh -c "));
             arguments.join(" ")
         };
@@ -269,13 +268,9 @@ mod tests {
     }
 
     #[test]
-    fn a_server_with_windows_opens_its_own_shell() {
-        // There is no `sh`. The prompt says where it is.
-        for path in ["/C:/Users/deploy", "/d:"] {
-            let arguments = terminal_arguments(&config_host(), path);
-            assert_eq!(arguments.last().unwrap(), "test-server", "{path}");
-        }
-        assert!(remote_command("/C:x").starts_with("sh -c "));
+    fn without_a_folder_the_server_opens_its_own_shell() {
+        let arguments = terminal_arguments(&config_host(), None);
+        assert_eq!(arguments.last().unwrap(), "test-server");
     }
 
     /// Takes a command line apart as Windows does when no quote is escaped.
@@ -368,8 +363,10 @@ mod tests {
 
     #[test]
     fn a_path_that_does_not_fit_in_a_command_line_is_refused() {
-        let arguments =
-            |length| terminal_arguments(&config_host(), &format!("/{}", "x".repeat(length)));
+        let arguments = |length| {
+            let path = format!("/{}", "x".repeat(length));
+            terminal_arguments(&config_host(), Some(&path))
+        };
         for line in [windows_terminal_line, console_line] {
             assert!(line(Path::new(SSH), &arguments(4_096)).is_ok());
             let refused = line(Path::new(SSH), &arguments(9_000)).unwrap_err();

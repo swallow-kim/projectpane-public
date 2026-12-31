@@ -25,6 +25,7 @@ use crate::{
 };
 use directory::{Directory, Listing};
 use logins::{Connection, Failure, LoginAnswer, LoginPrompt, Logins, Prompt, Session};
+use russh_sftp::protocol::Name;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -514,6 +515,22 @@ impl RemoteHub {
         Ok(found.await??.0)
     }
 
+    /// Whether the server of a folder has Windows. Only the top does not say it
+    /// by itself, and then no is the answer as long as nobody knows.
+    pub async fn has_windows(&self, folder: &RemotePath) -> bool {
+        if folder.path() != "/" {
+            return folder.has_drive();
+        }
+        let session = match self.0.lock().links.get(&browse(folder.server())) {
+            Some(Link::Up(live)) => live.entered.session.clone(),
+            _ => return false,
+        };
+        let answer = timeout(QUICK_ANSWER, session.sftp.realpath(".")).await;
+        let home = answer.ok().and_then(Result::ok);
+        let home = home.and_then(|home| home_folder(folder.server(), &home));
+        home.is_some_and(|home| home.has_drive())
+    }
+
     /// Where a server opens. Nobody is asked anything for it.
     pub async fn start_folder(&self, server: &ServerName) -> Result<RemotePath, Fault> {
         let name = server.clone();
@@ -525,12 +542,9 @@ impl RemoteHub {
             let answer = session.sftp.realpath(".").await;
             answer.map_err(|error| sftp::fault(&error))
         };
-        let names = self.with_session(server, ask).await?.files;
-        let home = names.first().map(|home| home.filename.as_bytes());
-        let home = home.and_then(|home| str::from_utf8(home).ok());
-        // The top is always there, also when no path can say where this is.
-        RemotePath::new(server.clone(), home.unwrap_or("/"))
-            .or_else(|_| RemotePath::new(server.clone(), "/"))
+        let home = home_folder(server, &self.with_session(server, ask).await?);
+        // The top is always there.
+        home.map_or_else(|| RemotePath::new(server.clone(), "/"), Ok)
     }
 
     /// Does something quick on a server. A connection that turns out to have
@@ -916,6 +930,12 @@ impl RemoteHub {
         self.0.changed.notify_one();
         Ok(())
     }
+}
+
+/// Where a login begins, unless no path can say it.
+fn home_folder(server: &ServerName, answer: &Name) -> Option<RemotePath> {
+    let home = answer.files.first()?.filename.as_bytes();
+    RemotePath::new(server.clone(), str::from_utf8(home).ok()?).ok()
 }
 
 fn is<T>(done: &Result<T, Fault>, code: FaultCode) -> bool {

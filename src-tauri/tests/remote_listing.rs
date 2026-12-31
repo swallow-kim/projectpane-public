@@ -265,6 +265,25 @@ async fn closing_the_tab_ends_a_start_that_waits_for_the_server() {
     assert_eq!(ended.unwrap_err().code, FaultCode::Cancelled);
 }
 
+#[tokio::test]
+async fn a_folder_that_was_given_up_before_it_began_is_not_read() {
+    let (_folder, server) = server(Login::Open);
+    let app = App::new(&server);
+    let (old, given_up, new) = (identity(0, 2), identity(0, 3), identity(0, 4));
+
+    // Something else in the pane can still be ending, and the start waits for it.
+    app.listings.cancel(&given_up);
+
+    let late = app.start(&given_up, "sftp://web/").await;
+    assert_eq!(late.unwrap_err().code, FaultCode::StaleRequest);
+    assert_eq!(server.visits(), 0);
+    app.start(&new, "sftp://web/").await.unwrap();
+    app.listings.cancel(&old);
+    app.listings.cancel(&given_up);
+    app.listings.cancel(&identity(9, 9));
+    assert!(!app.is_stale(&new).await);
+}
+
 // --------------------------------------------------- one listing per pane
 
 #[tokio::test]

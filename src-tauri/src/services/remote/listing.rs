@@ -233,9 +233,11 @@ impl RemoteListings {
         })
     }
 
+    /// Also when `start` has not come yet, as something else in the pane is
+    /// still ending.
     pub fn cancel(&self, identity: &Identity) {
-        let mut panes = self.lock();
-        for pane in panes.iter_mut() {
+        if let Some(pane) = self.lock().get_mut(identity.pane) {
+            pane.generation = pane.generation.max(identity.generation);
             pane.open.take_if(|open| open.identity == *identity);
             pane.before.take_if(|before| before.identity == *identity);
         }
