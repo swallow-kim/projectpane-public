@@ -18,7 +18,7 @@ use projectpane_core::{
     domain::{
         Fault, FaultCode,
         operations::ItemStatus,
-        remote::{RemotePath, ServerName},
+        remote::{RemotePath, SavedServer, ServerAuth, ServerName},
     },
     persistence::servers::ServerStore,
     platform::credentials::Secret,
@@ -77,21 +77,33 @@ impl Done {
 
     /// The names of all that did not work, in order, and why.
     pub fn problems(&self) -> Vec<(&str, FaultCode)> {
-        let wrong = self
-            .outcomes
-            .iter()
-            .filter(|it| it.2 != ItemStatus::Changed);
-        let mut wrong: Vec<_> = wrong
+        let why = self.reasons(|status| status != ItemStatus::Changed);
+        let why = why.into_iter();
+        why.map(|(name, reason)| (name, reason.expect("a reason")))
+            .collect()
+    }
+
+    /// The names of all that have worked, but not in every way, and what is
+    /// amiss.
+    pub fn notes(&self) -> Vec<(&str, FaultCode)> {
+        let why = self.reasons(|status| status == ItemStatus::Changed);
+        let why = why.into_iter();
+        why.filter_map(|(name, reason)| Some((name, reason?)))
+            .collect()
+    }
+
+    fn reasons(&self, which: impl Fn(ItemStatus) -> bool) -> Vec<(&str, Option<FaultCode>)> {
+        let those = self.outcomes.iter().filter(|it| which(it.2));
+        let mut those: Vec<_> = those
             .map(|(source, _, _, reason)| {
                 // On a server a name can have a backslash.
                 let is_remote = source.starts_with("sftp://");
                 let slash = if is_remote { '/' } else { '\\' };
-                let name = source.rsplit(slash).next().unwrap();
-                (name, reason.expect("a reason"))
+                (source.rsplit(slash).next().unwrap(), *reason)
             })
             .collect();
-        wrong.sort_by_key(|(name, _)| *name);
-        wrong
+        those.sort_by_key(|(name, _)| *name);
+        those
     }
 }
 
@@ -324,6 +336,18 @@ pub fn names(folder: &Path) -> Vec<String> {
     let mut names: Vec<_> = names.collect();
     names.sort();
     names
+}
+
+/// An entry of the list with this name.
+pub fn saved(name: &str, server: &TestServer) -> SavedServer {
+    SavedServer {
+        name: self::name(name),
+        host: "127.0.0.1".into(),
+        port: server.port,
+        user: "tester".into(),
+        start_path: String::new(),
+        auth: ServerAuth::Auto,
+    }
 }
 
 pub fn name(server: &str) -> ServerName {

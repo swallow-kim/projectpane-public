@@ -9,22 +9,23 @@ use super::{
     files::Flow,
     jobs::{About, Items, NewJob, RemoteJobs, Work},
     links::{
-        self, Crew, Links, Route,
+        self, Crew, Host, Links, Route,
         Work::{Change, Look},
     },
     logins::Session,
     names::{Left, Unheard, WriteError, refusal},
     paths::ServerPath,
-    replace::{Source, put, put_link},
+    replace::{put, put_link},
     scan::{Item, Kind, Scan, Sources, Target, There, folded, scan, there_at},
     sftp::{Opened, all_names, fault, is_about_all, room},
+    source::Source,
     turns::Stop,
 };
 use crate::{
     domain::{
         Fault, FaultCode,
         operations::{ItemStatus, valid_token},
-        remote::{RemotePath, ServerName},
+        remote::RemotePath,
     },
     services::copy_jobs::{JobKind, NameLanguage, Units, new_name},
 };
@@ -39,7 +40,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
-use tokio::{sync::watch, task::spawn_blocking, time::timeout};
+use tokio::{join, sync::watch, task::spawn_blocking, time::timeout};
 
 /// As many plans wait for an answer of the person. The oldest one goes first.
 const PLANS: usize = 4;
@@ -209,13 +210,12 @@ impl RemoteTransfers {
         let scan = &ready.scan;
         let out = scan.left_out(|item| choice.action(scan, item) == Action::Refuse);
         let Route { from, to } = &ready.route;
-        let server = to.as_ref().or(from.as_ref());
+        let host = to.as_ref().or(from.as_ref());
+        let host = host.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
         let new = NewJob {
             id: id.to_owned(),
             kind: ready.kind,
-            server: server
-                .cloned()
-                .ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?,
+            server: host.name.clone(),
             roots: scan.roots.len(),
             bytes: total(scan, &out),
         };
@@ -288,7 +288,7 @@ async fn look(hub: &RemoteHub, request: TransferRequest, stop: Stop) -> Result<R
     let server_of = |paths: &[RemotePath]| {
         let server = paths.first().map(RemotePath::server);
         let is_one = paths.iter().all(|path| Some(path.server()) == server);
-        let server = server.filter(|_| is_one).cloned();
+        let server = server.filter(|_| is_one).map(Host::new);
         server.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
     };
     let (kind, from, to) = match &request {
@@ -296,7 +296,7 @@ async fn look(hub: &RemoteHub, request: TransferRequest, stop: Stop) -> Result<R
             if sources.is_empty() {
                 return Err(Fault::new(FaultCode::InvalidRequest));
             }
-            (JobKind::Upload, None, Some(target.server().clone()))
+            (JobKind::Upload, None, Some(Host::new(target.server())))
         }
         TransferRequest::Download { sources, .. } => {
             (JobKind::Download, Some(server_of(sources)?), None)
@@ -304,11 +304,10 @@ async fn look(hub: &RemoteHub, request: TransferRequest, stop: Stop) -> Result<R
         TransferRequest::ServerCopy { sources, target } => (
             JobKind::ServerCopy,
             Some(server_of(sources)?),
-            Some(target.server().clone()),
+            Some(Host::new(target.server())),
         ),
     };
-    let route = Route { from, to };
-    let mut links = Links::to_work(hub, &route).await?;
+    let mut links = Links::to_work(hub, &Route { from, to }).await?;
     let (sources, target) = match request {
         TransferRequest::Upload { sources, target } => (
             Sources::Pc(sources),
@@ -324,7 +323,7 @@ async fn look(hub: &RemoteHub, request: TransferRequest, stop: Stop) -> Result<R
         ),
     };
     let scan = links.answer(hub, scan(sources, target, stop)).await?;
-    let scan = Arc::new(scan);
+    let (route, scan) = (links.route(), Arc::new(scan));
     Ok(Ready { kind, route, scan })
 }
 
@@ -490,8 +489,22 @@ impl Copy {
     }
 }
 
-/// The number of an item, and whether it is new there.
-type Done = (u32, Result<bool, WriteError>);
+/// The number of an item, and what has come of it.
+type Done = (u32, Result<Made, WriteError>);
+
+/// An item that is there now.
+struct Made {
+    is_new: bool,
+    /// What is amiss with it.
+    note: Option<FaultCode>,
+}
+
+impl Made {
+    fn new() -> Self {
+        let (is_new, note) = (true, None);
+        Self { is_new, note }
+    }
+}
 
 /// An item of which nobody has heard whether it was done.
 struct Unclear {
@@ -510,8 +523,8 @@ struct Copying<'a> {
     work: &'a Work,
     /// The items that are not copied, so that nothing in them is.
     is_out: Vec<bool>,
-    /// The folders that are new.
-    is_new: Vec<bool>,
+    /// The numbers of the outcomes of the folders that are new.
+    made: Vec<Option<usize>>,
     /// How many items of each chosen one are left.
     left: Vec<usize>,
     unclear: Vec<Unclear>,
@@ -531,7 +544,7 @@ impl<'a> Copying<'a> {
             flow,
             work,
             is_out: vec![false; copy.items().len()],
-            is_new: vec![false; copy.items().len()],
+            made: vec![None; copy.items().len()],
             left,
             unclear: Vec::new(),
             is_lost: false,
@@ -554,10 +567,13 @@ impl<'a> Copying<'a> {
     }
 
     fn record(&mut self, (item, done): Done) {
-        let Err(WriteError { fault, left }) = done else {
-            self.work
-                .record(About::Item(item), ItemStatus::Changed, None);
-            return self.finish(item);
+        let WriteError { fault, left } = match done {
+            Ok(Made { note, .. }) => {
+                self.work
+                    .record(About::Item(item), ItemStatus::Changed, note);
+                return self.finish(item);
+            }
+            Err(error) => error,
         };
         self.crew.failed(&fault);
         let is_partly = match left {
@@ -605,7 +621,7 @@ impl<'a> Copying<'a> {
         };
         let mut unclear = mem::take(&mut self.unclear);
         if !flow.parts().is_empty() {
-            let look = look_after(&self.copy.hub, server, flow, &mut unclear);
+            let look = look_after(&self.copy.hub, server.clone(), flow, &mut unclear);
             let _ = timeout(CLEAN_UP, look).await;
         }
         for Unclear {
@@ -620,7 +636,7 @@ impl<'a> Copying<'a> {
                 flow.parts().remove(&file.part);
             }
             match has_worked {
-                Some(true) => self.record((item, Ok(true))),
+                Some(true) => self.record((item, Ok(Made::new()))),
                 Some(false) => self.record((item, Err(fault.into()))),
                 None => {
                     self.is_lost = true;
@@ -632,7 +648,7 @@ impl<'a> Copying<'a> {
         let mut left: Vec<_> = flow.parts().iter().cloned().collect();
         left.sort_unstable();
         for part in left {
-            let address = format!("sftp://{server}{}", part.show());
+            let address = format!("sftp://{}{}", server.name, part.show());
             self.work.record(
                 About::Other(address),
                 ItemStatus::Failed,
@@ -705,9 +721,15 @@ impl<'a> Copying<'a> {
         files
     }
 
-    fn folder_done(&mut self, done: Done) {
-        self.is_new[done.0 as usize] = matches!(done.1, Ok(true));
-        self.record(done);
+    fn folder_done(&mut self, (item, done): Done) {
+        if let Ok(Made { is_new: true, .. }) = done {
+            let made = self
+                .work
+                .record(About::Item(item), ItemStatus::Changed, None);
+            self.made[item as usize] = Some(made);
+            return self.finish(item);
+        }
+        self.record((item, done));
     }
 
     /// Fails when a folder that others go into is another one than the person
@@ -715,16 +737,17 @@ impl<'a> Copying<'a> {
     fn look_again(
         &self,
         item: u32,
-    ) -> impl Future<Output = Result<bool, WriteError>> + Send + use<> {
+    ) -> impl Future<Output = Result<Made, WriteError>> + Send + use<> {
         let named = self.copy.named.clone();
         let session = self.crew.links.to().cloned();
         async move {
             let path = named.target_on_server(item)?;
             let there = there_at(&*session?, &path, false).await?;
-            match there == named.scan.items[item as usize].there {
-                true => Ok(false),
-                false => Err(Fault::new(FaultCode::RemoteChanged).into()),
+            if there != named.scan.items[item as usize].there {
+                return Err(Fault::new(FaultCode::RemoteChanged).into());
             }
+            let (is_new, note) = (false, None);
+            Ok(Made { is_new, note })
         }
     }
 
@@ -732,14 +755,15 @@ impl<'a> Copying<'a> {
     fn make_folder(
         &self,
         item: u32,
-    ) -> impl Future<Output = Result<bool, WriteError>> + Send + use<> {
+    ) -> impl Future<Output = Result<Made, WriteError>> + Send + use<> {
         let named = self.copy.named.clone();
         let stop = self.flow.stop().clone();
         let session = self.crew.links.to().ok().cloned();
         // Whoever makes a folder has to write into it, whatever is allowed in
         // the end.
-        let mode = named.scan.items[item as usize].mode & 0o777 | 0o700;
-        let mode = self.keeps_modes().then_some(mode);
+        let mode = named.scan.items[item as usize].mode;
+        let mode = mode.filter(|_| self.keeps_modes());
+        let mode = mode.map(|mode| mode & 0o777 | 0o700);
         async move {
             let Some(session) = session else {
                 let path = named.target_on_pc(item)?;
@@ -752,7 +776,7 @@ impl<'a> Copying<'a> {
                 };
                 let made = spawn_blocking(make).await;
                 made.map_err(|_| Fault::new(FaultCode::IoError))??;
-                return Ok(true);
+                return Ok(Made::new());
             };
             let path = named.target_on_server(item)?;
             let attributes = FileAttributes {
@@ -761,7 +785,7 @@ impl<'a> Copying<'a> {
             };
             stop.check()?;
             match session.sftp.mkdir(&path, attributes).await {
-                Ok(_) => Ok(true),
+                Ok(_) => Ok(Made::new()),
                 Err(error) => Err(WriteError::after(refusal(&session, &path, error).await)),
             }
         }
@@ -824,11 +848,13 @@ impl<'a> Copying<'a> {
                 };
                 let target = named.target_on_server(number)?;
                 if let (Kind::Link, Source::Server { path, .. }) = (item.kind, &source) {
-                    return put_link(&flow, &to, path, &target, there).await;
+                    let link = put_link(&flow, &to, path, &target, there).await;
+                    return link.map(|()| None);
                 }
                 put(&flow, &source, &to, &target, there).await
             };
-            (number, copy.await.map(|()| action == Action::Make))
+            let is_new = action == Action::Make;
+            (number, copy.await.map(|note| Made { is_new, note }))
         }
     }
 
@@ -842,7 +868,7 @@ impl<'a> Copying<'a> {
 
     /// Gives the new folders on a server the permissions of those they are
     /// copies of. Those inside come before those above, which can be closed
-    /// after that. It is not worth a failure.
+    /// after that. It is not worth a failure, but it is told.
     async fn set_modes(&mut self) {
         let Some(to) = self
             .crew
@@ -855,38 +881,67 @@ impl<'a> Copying<'a> {
             return;
         };
         if !self.crew.goes_on() {
-            self.is_lost |= self.is_new.contains(&true);
+            self.is_lost |= self.made.iter().any(Option::is_some);
             return;
         }
         for level in self.copy.named.scan.levels.iter().rev() {
             for item in level.clone() {
-                if !self.is_new[item] {
-                    continue;
-                }
-                let mode = self.copy.items()[item].mode & 0o777;
-                let Ok(path) = self.copy.named.target_on_server(item as u32) else {
+                let Some(made) = self.made[item] else {
                     continue;
                 };
-                let attributes = FileAttributes {
-                    permissions: Some(mode),
-                    ..FileAttributes::empty()
+                let path = self.copy.named.target_on_server(item as u32);
+                let mode = self.copy.items()[item].mode;
+                let Some((path, mode)) = path.ok().zip(mode) else {
+                    self.work.note(made, FaultCode::NotAllKept);
+                    continue;
                 };
                 while !self.crew.has_room(Change) {
-                    if self.crew.next().await.is_none() {
+                    let Some(done) = self.crew.next().await else {
                         return;
-                    }
+                    };
+                    self.mode_set(done);
                 }
                 let (session, stop) = (to.clone(), self.flow.stop().clone());
                 self.crew.begin(Change, async move {
-                    if !stop.has_come() {
-                        let _ = session.sftp.setstat(&path, attributes).await;
-                    }
-                    (item as u32, Ok(true))
+                    // Nobody takes the folder for a whole copy after a cancel.
+                    let is_set = stop.has_come() || set_mode(&session, &path, mode & 0o777).await;
+                    let note = (!is_set).then_some(FaultCode::NotAllKept);
+                    (item as u32, Ok(Made { is_new: true, note }))
                 });
             }
-            while self.crew.next().await.is_some() {}
+            while let Some(done) = self.crew.next().await {
+                self.mode_set(done);
+            }
         }
     }
+
+    fn mode_set(&self, (item, done): Done) {
+        if let (
+            Some(made),
+            Ok(Made {
+                note: Some(note), ..
+            }),
+        ) = (self.made[item as usize], done)
+        {
+            self.work.note(made, note);
+        }
+    }
+}
+
+/// Tells whether the folder has these permissions after that, as far as the
+/// server tells it.
+async fn set_mode(session: &Session, path: &ServerPath, mode: u32) -> bool {
+    let attributes = FileAttributes {
+        permissions: Some(mode),
+        ..FileAttributes::empty()
+    };
+    let set = session.sftp.setstat(path, attributes);
+    if !session.answers_in_order() {
+        return set.await.is_ok();
+    }
+    let (set, there) = join!(biased; set, session.sftp.lstat(path));
+    let there = there.ok().and_then(|there| there.attrs.permissions);
+    set.is_ok() && there.is_none_or(|there| there & 0o777 == mode)
 }
 
 /// Removes the files that did not become whole and are still there, and finds
@@ -894,7 +949,7 @@ impl<'a> Copying<'a> {
 /// new connection if that needs nobody.
 async fn look_after(
     hub: &RemoteHub,
-    server: &ServerName,
+    server: Host,
     flow: &Flow,
     unclear: &mut [Unclear],
 ) -> Result<(), Fault> {

@@ -79,6 +79,13 @@ pub enum FaultCode {
     ProtectedFolder,
     /// Something in the folder could not be removed.
     FolderKept,
+    /// It has been copied up to where it ended at first.
+    SourceGrew,
+    /// It has been copied without its permissions or without its time.
+    NotAllKept,
+    /// The name stands for another server, or for another user of it, since the
+    /// work was prepared.
+    ServerChanged,
     /// A newer version of the app wrote the file.
     NewerData,
 }
@@ -139,6 +146,9 @@ impl FaultCode {
             Self::IntoItself => "into_itself",
             Self::ProtectedFolder => "protected_folder",
             Self::FolderKept => "folder_kept",
+            Self::SourceGrew => "source_grew",
+            Self::NotAllKept => "not_all_kept",
+            Self::ServerChanged => "server_changed",
             Self::NewerData => "newer_data",
         }
     }
@@ -216,6 +226,9 @@ mod tests {
             (FaultCode::IntoItself, "into_itself"),
             (FaultCode::ProtectedFolder, "protected_folder"),
             (FaultCode::FolderKept, "folder_kept"),
+            (FaultCode::SourceGrew, "source_grew"),
+            (FaultCode::NotAllKept, "not_all_kept"),
+            (FaultCode::ServerChanged, "server_changed"),
         ] {
             assert_eq!(code.as_str(), name);
             assert_eq!(serde_json::to_value(code).unwrap(), name);

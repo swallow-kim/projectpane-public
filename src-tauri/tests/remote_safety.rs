@@ -13,6 +13,7 @@ mod ssh_client;
 mod ssh_server;
 
 use std::{
+    io::Write as _,
     path::PathBuf,
     sync::{
         Arc,
@@ -36,10 +37,10 @@ use projectpane_core::{
         },
     },
 };
-use remote_app::{App, Done, LARGE, count, move_into, on};
+use remote_app::{App, Done, LARGE, count, delete, move_into, on, saved, set_mode, set_time};
 use ssh_client::{both_that_rename, server, until};
 use ssh_server::{
-    Login, TestServer, TestServerOptions,
+    Changes, Login, TestServer, TestServerOptions,
     disk::{Inode, OTHER},
 };
 use tokio::{join, time::sleep};
@@ -48,7 +49,7 @@ use tokio::{join, time::sleep};
 const BEFORE: u32 = 1_600_000_000;
 
 /// A file that looks like every other one with a content of the same size.
-fn write(server: &ssh_server::Shared, path: &str, content: &str) {
+fn write(server: &ssh_server::Shared, path: &str, content: impl AsRef<[u8]>) {
     server.write(path, content);
     server.change(path, |file| file.time = BEFORE);
 }
@@ -540,6 +541,572 @@ async fn a_server_that_takes_a_new_link_for_its_target_gets_none() {
     assert_eq!(server.names("/backup"), ["there"]);
     let there = server.inode("/backup/there").unwrap();
     assert_eq!(there.target().unwrap(), b"/old");
+}
+
+// --------------------------------------------- what is copied changes meanwhile
+
+/// Everything that is copied from this one goes through the app.
+fn that_copies_nothing_itself(options: TestServerOptions) -> TestServer {
+    TestServer::start(TestServerOptions {
+        no_copy_data: true,
+        ..options
+    })
+}
+
+/// It ends in the middle of a piece, or a whole piece is missing.
+#[tokio::test]
+async fn a_file_that_ends_before_it_should_replaces_nothing() {
+    for no_end in [false, true] {
+        let web = that_copies_nothing_itself(TestServerOptions {
+            no_end,
+            ..Default::default()
+        });
+        let db = server(Login::Open);
+        for (name, size, missing) in [("large", LARGE, 300_000), ("small", 4_096, 4_096)] {
+            write(&web, &format!("/srv/{name}"), vec![1; size]);
+            web.change(&format!("/srv/{name}"), |file| {
+                file.says = Some((size + missing) as u64);
+            });
+            for server in [&web, &db] {
+                write(server, &format!("/backup/{name}"), "old");
+            }
+        }
+        let app = App::new([("web", &web), ("db", &db)]);
+        let sources = ["web/srv/large", "web/srv/small"];
+
+        let there = app.copy(sources, "web/backup", Overwrite).await;
+        let over = app.copy(sources, "db/backup", Overwrite).await;
+        let down = app.download(["/srv/large", "/srv/small"], "down", Skip);
+
+        let why = [("large", RemoteChanged), ("small", RemoteChanged)];
+        for done in [there, over, down.await] {
+            assert_eq!(done.problems(), why, "{no_end}");
+        }
+        for server in [&web, &db] {
+            assert_eq!(server.names("/backup"), ["large", "small"]);
+            for name in ["large", "small"] {
+                assert_eq!(server.read(&format!("/backup/{name}")), b"old");
+            }
+        }
+        assert_eq!(app.names("down"), [""; 0]);
+    }
+}
+
+/// Another way to copy a file, and what is copied there. The app is only at the
+/// third piece of it when `change` is called.
+struct Way<'a> {
+    app: &'a App,
+    /// Has the source, unless that is on this PC.
+    server: &'a TestServer,
+    request: &'static str,
+    source: &'static str,
+    target: &'static str,
+    size: usize,
+}
+
+/// More than the server copies with one request.
+const VERY_LARGE: usize = 18_000_000;
+
+impl Way<'_> {
+    /// Copies `a.bin` to where another one is, or none.
+    async fn copy(&self, is_there: bool, change: fn(&mut Vec<u8>)) -> (Done, Vec<u8>) {
+        let Self {
+            app,
+            server,
+            request,
+            source,
+            target,
+            size,
+        } = self;
+        for (folder, is_here) in [("/srv", true), ("/backup", is_there)] {
+            let path = format!("{folder}/a.bin");
+            let _ = server.disk().remove(path.as_bytes(), false);
+            server.make_folder(folder);
+            if is_here {
+                let content = if folder == "/srv" { *size } else { 3 };
+                write(server, &path, vec![1; content]);
+            }
+        }
+        let _ = std::fs::remove_dir_all(app.pc("down"));
+        let here = app.file("a.bin", vec![1; *size]);
+        let number = if request.starts_with("copy-data") {
+            2
+        } else {
+            3
+        };
+        let changed = here.clone();
+        server.when(request, number, move |server| {
+            server.change("/srv/a.bin", |file| {
+                change(&mut file.data);
+                file.time = BEFORE + 1;
+            });
+            // Never without all that was there, as if it were emptied first.
+            let mut content = std::fs::read(&changed).unwrap();
+            change(&mut content);
+            let mut file = std::fs::File::options().write(true).open(&changed);
+            let file = file.as_mut().unwrap();
+            file.write_all(&content).unwrap();
+            file.set_len(content.len() as u64).unwrap();
+        });
+        let request = match (source.is_empty(), target.is_empty()) {
+            (true, _) => app.up([here], target),
+            (_, true) => app.down([*source], "down"),
+            _ => app.over([&*format!("web{source}")], &format!("web{target}")),
+        };
+        let choice = if target.is_empty() { Skip } else { Overwrite };
+        let done = app.run(request, choice).await;
+        let copy = match target.is_empty() {
+            true => std::fs::read(app.pc("down/a.bin")).unwrap_or_default(),
+            false => {
+                let copy = server.inode(&format!("{target}/a.bin"));
+                copy.map(|file| file.data).unwrap_or_default()
+            }
+        };
+        (done, copy)
+    }
+}
+
+/// All ways to copy a file, with why it fails when the file has changed.
+async fn in_all_ways(check: impl AsyncFn(&Way<'_>, FaultCode)) {
+    let streams = that_copies_nothing_itself(TestServerOptions::default());
+    let copies = server(Login::Open);
+    let through = App::new([("web", &streams)]);
+    let there = App::new([("web", &copies)]);
+    let read = Way {
+        app: &through,
+        server: &streams,
+        request: "read /srv/a.bin",
+        source: "/srv/a.bin",
+        target: "/backup",
+        size: LARGE,
+    };
+    check(&read, RemoteChanged).await;
+    let down = Way { target: "", ..read };
+    check(&down, RemoteChanged).await;
+    let up = Way {
+        request: "write /backup/.projectpane-",
+        source: "",
+        target: "/backup",
+        ..down
+    };
+    check(&up, StaleRequest).await;
+    let by_itself = Way {
+        app: &there,
+        server: &copies,
+        request: "copy-data /srv/a.bin",
+        source: "/srv/a.bin",
+        size: VERY_LARGE,
+        ..up
+    };
+    check(&by_itself, RemoteChanged).await;
+}
+
+/// Some of the pieces would be of the old content, and some of the new one.
+#[tokio::test]
+async fn a_file_that_is_rewritten_between_two_pieces_is_not_copied() {
+    in_all_ways(async |way, why| {
+        for is_there in [true, false] {
+            let (done, copy) = way.copy(is_there, |data| data.fill(2)).await;
+
+            assert_eq!(done.problems(), [("a.bin", why)], "{}", way.request);
+            let old = if is_there && !way.target.is_empty() {
+                3
+            } else {
+                0
+            };
+            assert_eq!(copy, vec![1; old], "{}", way.request);
+            assert_eq!(way.server.names("/backup").len(), usize::from(is_there));
+        }
+    })
+    .await;
+}
+
+/// Such as a log. Nobody can say of it when it is whole.
+#[tokio::test]
+async fn a_new_copy_of_a_file_that_grows_meanwhile_ends_where_that_ended_at_first() {
+    in_all_ways(async |way, _| {
+        let (done, copy) = way.copy(false, |data| data.extend(vec![2; 5_000])).await;
+
+        assert_eq!(done.problems(), [], "{}", way.request);
+        assert_eq!(done.notes(), [("a.bin", SourceGrew)], "{}", way.request);
+        assert!(copy == vec![1; way.size], "{}: {}", way.request, copy.len());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_that_grows_while_it_is_copied_replaces_nothing() {
+    in_all_ways(async |way, why| {
+        if way.target.is_empty() {
+            return;
+        }
+        let (done, copy) = way.copy(true, |data| data.extend(vec![2; 5_000])).await;
+
+        assert_eq!(done.problems(), [("a.bin", why)], "{}", way.request);
+        assert_eq!(copy, [1; 3], "{}", way.request);
+        assert_eq!(way.server.names("/backup"), ["a.bin"]);
+    })
+    .await;
+}
+
+/// It has grown each time it is looked at again.
+#[tokio::test]
+async fn a_small_file_that_never_stops_growing_is_copied_up_to_one_of_its_ends() {
+    let server = server(Login::Open);
+    write(&server, "/srv/log", "one ");
+    let app = App::new([("web", &server)]);
+    for (number, more) in [(1, "two "), (2, "three")] {
+        server.when("read /srv/log", number, move |server| {
+            server.change("/srv/log", |file| {
+                file.data.extend(more.as_bytes());
+                file.time += 1;
+            });
+        });
+    }
+
+    let done = app.download(["/srv/log"], "down", Skip).await;
+
+    assert_eq!(done.problems(), []);
+    assert_eq!(done.notes(), [("log", SourceGrew)]);
+    assert_eq!(app.read("down/log"), b"one two ");
+}
+
+/// There is no way back once something is written into the old file.
+#[tokio::test]
+async fn a_file_that_is_written_in_place_stays_as_it_was_when_the_new_one_ends_too_early() {
+    let web = that_writes_in_place();
+    let db = server(Login::Open);
+    write(&web, "/srv/a.txt", "old");
+    write(&db, "/srv/a.txt", "a new one");
+    db.change("/srv/a.txt", |file| file.says = Some(500));
+    let app = App::new([("web", &web), ("db", &db)]);
+
+    let done = app.copy(["db/srv/a.txt"], "web/srv", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(web.read("/srv/a.txt"), b"old");
+}
+
+#[tokio::test]
+async fn a_file_that_is_written_in_place_is_told_as_partial_when_the_new_one_changes() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/a.bin", "old");
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.bin", vec![1; LARGE]);
+    let changed = file.clone();
+    server.when("write /srv/a.bin", 3, move |_| {
+        std::fs::write(&changed, vec![2; LARGE]).unwrap();
+    });
+
+    let done = app.upload([file], "/srv", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.bin", PartlyWritten)]);
+}
+
+/// What was looked at for the question is no measure for that.
+#[tokio::test]
+async fn a_file_that_has_changed_since_the_question_is_copied_as_it_is_now() {
+    let server = server(Login::Open);
+    let sizes = [
+        ("emptied", 10, 0),
+        ("filled", 0, 10),
+        ("grown", 10, 2_000),
+        ("into-large", 10, LARGE),
+        ("into-small", LARGE, 10),
+        ("large", LARGE, LARGE + 1),
+        ("rewritten", 10, 10),
+        ("shrunk", 2_000, 10),
+    ];
+    for (name, size, _) in sizes {
+        write(&server, &format!("/srv/site/{name}"), vec![1; size]);
+    }
+    let app = App::new([("web", &server)]);
+    for (name, size, _) in sizes {
+        app.file(&format!("site/{name}"), vec![1; size]);
+    }
+    let up = app.up([app.pc("site")], "/up");
+    server.make_folder("/up");
+    server.make_folder("/backup");
+    let down = app.down(["/srv/site"], "down");
+    let there = app.over(["web/srv/site"], "web/backup");
+    let plans = [
+        app.plan(up).await.unwrap(),
+        app.plan(down).await.unwrap(),
+        app.plan(there).await.unwrap(),
+    ];
+
+    for (name, _, size) in sizes {
+        server.change(&format!("/srv/site/{name}"), |file| {
+            (file.data, file.time) = (vec![2; size], BEFORE + 1);
+        });
+        app.file(&format!("site/{name}"), vec![2; size]);
+    }
+    for plan in &plans {
+        let done = app.start(plan, Skip).await;
+        assert_eq!((done.problems(), done.notes()), (vec![], vec![]));
+    }
+
+    for (name, _, size) in sizes {
+        let new = vec![2; size];
+        assert!(server.read(&format!("/up/site/{name}")) == new, "{name}");
+        assert!(
+            server.read(&format!("/backup/site/{name}")) == new,
+            "{name}"
+        );
+        assert!(app.read(&format!("down/site/{name}")) == new, "{name}");
+    }
+}
+
+/// Such as those that Linux makes up when somebody reads them.
+#[tokio::test]
+async fn a_file_that_does_not_say_how_large_it_is_is_copied_up_to_its_end() {
+    for hides in [&[][..], &["size"]] {
+        let server = TestServer::start(TestServerOptions {
+            hides,
+            ..Default::default()
+        });
+        for (name, size) in [("large", LARGE), ("nothing", 0), ("small", 5_000)] {
+            write(&server, &format!("/srv/{name}"), vec![1; size]);
+            server.change(&format!("/srv/{name}"), |file| file.says = Some(0));
+        }
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+
+        let sources = ["web/srv/large", "web/srv/nothing", "web/srv/small"];
+        let there = app.copy(sources, "web/backup", Overwrite).await;
+        let sources = ["/srv/large", "/srv/nothing", "/srv/small"];
+        let down = app.download(sources, "down", Skip).await;
+
+        for done in [there, down] {
+            assert_eq!(done.problems(), [], "{hides:?}");
+        }
+        for (name, size) in [("large", LARGE), ("nothing", 0), ("small", 5_000)] {
+            let whole = vec![1; size];
+            assert!(server.read(&format!("/backup/{name}")) == whole, "{name}");
+            assert!(app.read(&format!("down/{name}")) == whole, "{name}");
+        }
+    }
+}
+
+/// An answer with nothing in it does not say that this is the end.
+#[tokio::test]
+async fn an_empty_answer_is_only_an_end_where_one_is_expected() {
+    let server = that_copies_nothing_itself(TestServerOptions {
+        no_end: true,
+        ..Default::default()
+    });
+    for (name, size) in [("nothing", 0), ("small", 10), ("unknown", 5_000)] {
+        write(&server, &format!("/srv/{name}"), vec![1; size]);
+    }
+    server.change("/srv/unknown", |file| file.says = Some(0));
+    let app = App::new([("web", &server)]);
+
+    let sources = ["/srv/nothing", "/srv/small", "/srv/unknown"];
+    let done = app.download(sources, "down", Skip).await;
+
+    assert_eq!(done.problems(), [("unknown", ProtocolError)]);
+    assert_eq!(app.names("down"), ["nothing", "small"]);
+    assert_eq!(app.read("down/small"), [1; 10]);
+}
+
+/// The disk was full, and the server only finds that out now.
+#[tokio::test]
+async fn a_file_that_is_shorter_once_it_is_closed_replaces_nothing() {
+    let server = server(Login::Open);
+    write(&server, "/srv/a.txt", "old");
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.txt", "a new one");
+    server.when("close /srv/.projectpane-", 1, |server| {
+        let part = server.names("/srv").remove(0);
+        server.change(&format!("/srv/{part}"), |file| file.data.truncate(4));
+    });
+
+    let done = app.upload([file], "/srv", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", IoError)]);
+    assert_eq!(server.read("/srv/a.txt"), b"old");
+    assert_eq!(server.names("/srv"), ["a.txt"]);
+}
+
+/// The names before that and after it are there.
+#[tokio::test]
+async fn a_folder_is_not_whole_when_the_server_fails_to_tell_some_of_its_names() {
+    let server = server(Login::Open);
+    let site = || {
+        for n in 0..250 {
+            write(&server, &format!("/srv/site/{n}"), "x");
+        }
+    };
+    site();
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    let why = [("site", IoError)];
+
+    server.leave_out_names(2);
+    let copied = app.copy(["web/srv/site"], "web/backup", Overwrite).await;
+    server.leave_out_names(2);
+    let fetched = app.download(["/srv/site"], "down", Skip).await;
+    server.leave_out_names(2);
+    let changed = set_mode(&app, ["web/srv/site"], 0o020, 0, true).await;
+    server.leave_out_names(2);
+    let deleted = delete(&app, ["web/srv/site"]).await;
+
+    assert_eq!(copied.problems(), why);
+    assert_eq!(fetched.problems(), why);
+    assert_eq!(changed.unwrap().problems(), why);
+    assert_eq!(deleted.unwrap().problems(), why);
+    assert_eq!(server.names("/backup"), [""; 0]);
+    assert_eq!(app.names("down"), [""; 0]);
+    assert!(server.names("/srv/site").len() >= 100);
+}
+
+// -------------------------------------------- permissions, times and addresses
+
+/// It refuses to change them, or says that it has and does nothing.
+#[tokio::test]
+async fn what_a_copy_loses_besides_its_content_is_told() {
+    for changes in [Changes::Refused, Changes::Ignored] {
+        let server = TestServer::start(TestServerOptions {
+            changes,
+            ..Default::default()
+        });
+        write(&server, "/srv/site/run.sh", "#!/bin/sh");
+        server.change("/srv/site", |folder| folder.mode = 0o040_550);
+        write(&server, "/srv/there", "new");
+        write(&server, "/backup/there", "old");
+        server.make_folder("/up");
+        let app = App::new([("web", &server)]);
+        let file = app.file("a.txt", "x");
+        set_time(&file, BEFORE.into());
+
+        let sources = ["web/srv/site", "web/srv/there"];
+        let there = app.copy(sources, "web/backup", Overwrite).await;
+        let up = app.upload([file], "/up", Overwrite).await;
+
+        assert_eq!(there.job.status, CopyStatus::Succeeded);
+        let lost = [
+            ("run.sh", NotAllKept),
+            ("site", NotAllKept),
+            ("there", NotAllKept),
+        ];
+        assert_eq!(there.notes(), lost, "{changes:?}");
+        assert_eq!(up.notes(), [("a.txt", NotAllKept)], "{changes:?}");
+        assert_eq!(server.read("/backup/there"), b"new");
+        assert_eq!(server.read("/backup/site/run.sh"), b"#!/bin/sh");
+    }
+}
+
+/// `000` would be made up, and nobody could go into the folder.
+#[tokio::test]
+async fn permissions_that_nobody_tells_are_not_made_up() {
+    let web = TestServer::start(TestServerOptions {
+        bare_lists: true,
+        ..Default::default()
+    });
+    let hides = web.beside(TestServerOptions {
+        hides: &["mode"],
+        ..Default::default()
+    });
+    let db = server(Login::Open);
+    write(&web, "/srv/site/deep/a.txt", "x");
+    web.change("/srv/site", |folder| folder.mode = 0o040_750);
+    web.change("/srv/site/deep", |folder| folder.mode = 0o040_700);
+    web.change("/srv/site/deep/a.txt", |file| file.mode = 0o100_640);
+    write(&web, "/srv/b.txt", "x");
+    db.make_folder("/backup");
+    let app = App::new([("web", &web), ("hides", &hides), ("db", &db)]);
+
+    let site = app.copy(["web/srv/site"], "db/backup", Overwrite).await;
+    let file = app.copy(["hides/srv/b.txt"], "db/backup", Overwrite).await;
+
+    assert_eq!((site.problems(), file.problems()), (vec![], vec![]));
+    assert_eq!(site.notes(), [("deep", NotAllKept)]);
+    assert_eq!(file.notes(), [("b.txt", NotAllKept)]);
+    let mode = |path| db.inode(path).unwrap().mode;
+    assert_eq!(mode("/backup/site"), 0o040_750);
+    assert_eq!(mode("/backup/site/deep"), 0o040_755);
+    // That is told by the time that it is opened.
+    assert_eq!(mode("/backup/site/deep/a.txt"), 0o100_640);
+    assert_eq!(mode("/backup/b.txt"), 0o100_644);
+}
+
+#[tokio::test]
+async fn a_time_that_nobody_tells_is_not_made_up() {
+    let server = TestServer::start(TestServerOptions {
+        hides: &["time"],
+        ..Default::default()
+    });
+    write(&server, "/srv/a.txt", "x");
+    let app = App::new([("web", &server)]);
+
+    let done = app.download(["/srv/a.txt"], "down", Skip).await;
+
+    assert_eq!(done.problems(), []);
+    assert_eq!(done.notes(), [("a.txt", NotAllKept)]);
+}
+
+/// Somebody has edited its address since the person was asked.
+#[tokio::test]
+async fn a_plan_is_not_carried_out_on_another_server_that_has_got_the_name() {
+    let (old, new) = (server(Login::Open), server(Login::Open));
+    for server in [&old, &new] {
+        write(server, "/srv/a.txt", "there");
+        server.make_folder("/backup");
+    }
+    let app = App::new([]);
+    app.hub
+        .save_server(saved("web", &old), false)
+        .await
+        .unwrap();
+    let requests = [
+        app.up([app.file("b.txt", "here")], "/srv"),
+        app.down(["/srv/a.txt"], "down"),
+        app.over(["web/srv/a.txt"], "web/backup"),
+    ];
+    let mut plans = Vec::new();
+    for request in requests {
+        plans.push(app.plan(request).await.unwrap());
+    }
+    app.hub.save_server(saved("web", &new), true).await.unwrap();
+    let before = new.disk().all();
+
+    for plan in &plans {
+        let done = app.start(plan, Skip).await;
+        assert_eq!(done.job.failure, Some(Fault::new(ServerChanged)));
+        assert_eq!(done.job.status, CopyStatus::Failed);
+        assert_eq!(done.outcomes, []);
+    }
+    assert_eq!(new.disk().all(), before);
+    assert_eq!(app.names("down"), [""; 0]);
+}
+
+/// A file of that name belongs to somebody else there.
+#[tokio::test]
+async fn nothing_is_cleaned_up_on_another_server_that_has_got_the_name() {
+    let (old, new) = (server(Login::Open), server(Login::Open));
+    for server in [&old, &new] {
+        server.make_folder("/srv");
+    }
+    let app = App::new([]);
+    app.hub
+        .save_server(saved("web", &old), false)
+        .await
+        .unwrap();
+    let request = app.up([app.file("a.bin", vec![1; LARGE])], "/srv");
+    let plan = app.plan(request).await.unwrap();
+    old.when("write /srv/.projectpane-", 3, |server| server.stall());
+
+    app.begin(&plan, Overwrite).unwrap();
+    until(|| count(&old, "write /srv/.projectpane-") >= 3).await;
+    app.hub.save_server(saved("web", &new), true).await.unwrap();
+    old.go_on();
+    let done = app.end(&plan.id).await;
+
+    let part = old.names("/srv").remove(0);
+    let why = [(&*part, PartLeft), ("a.bin", RemoteDisconnected)];
+    assert_eq!(done.problems(), why);
+    let requests = new.requests();
+    assert!(!requests.iter().any(|it| it.contains(".projectpane-")));
 }
 
 // ---------------------------------------------------------- after a cancel

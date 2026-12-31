@@ -3,7 +3,7 @@
 use super::{
     RemoteHub,
     jobs::{About, Items, NewJob, RemoteJobs, Work},
-    links::{self, Crew, Links, Route},
+    links::{self, Crew, Host, Links, Route},
     logins::Session,
     names::{Left, WriteError, put_at, refusal},
     paths::{ServerPath, show_all},
@@ -131,7 +131,7 @@ impl RemoteFiles {
         if target.server() != server || sources.iter().any(|source| source.name().is_none()) {
             return Err(invalid());
         }
-        let mut links = Links::to_work(&self.hub, &Route::only(server)).await?;
+        let mut links = Links::to_work(&self.hub, &Route::only(Host::new(server))).await?;
         let session = links.to()?.clone();
         // Nothing goes over a link that somebody could change meanwhile.
         let find = async {
@@ -163,7 +163,7 @@ impl RemoteFiles {
         if paths.iter().any(is_top) {
             return Err(protected());
         }
-        let mut links = Links::to_work(&self.hub, &Route::only(server)).await?;
+        let mut links = Links::to_work(&self.hub, &Route::only(Host::new(server))).await?;
         let session = links.to()?.clone();
         let find = async {
             let home = session.sftp.realpath(".").await.map_err(fault)?;
@@ -208,7 +208,8 @@ impl RemoteFiles {
         if !change.has_sense() {
             return Err(invalid());
         }
-        let links = Links::to_work(&self.hub, &Route::only(one_server(&paths)?)).await?;
+        let route = Route::only(Host::new(one_server(&paths)?));
+        let links = Links::to_work(&self.hub, &route).await?;
         if links.to()?.has_windows {
             // It has other ones, and only makes files read-only by these.
             return Err(Fault::new(FaultCode::UnsupportedProvider));
@@ -589,16 +590,14 @@ impl Walk<'_> {
             Task::Remove { windows, .. } => Request::Remove {
                 path,
                 kind: entry.told.kind,
-                mode: windows.as_ref().map(|_| entry.told.mode),
+                mode: entry.told.mode.filter(|_| windows.is_some()),
                 home: windows.as_ref().and_then(|windows| windows.home.clone()),
             },
-            // Those that are to stay as they are would be lost.
-            Task::SetMode { .. } if entry.told.mode == 0 => {
-                Request::Refused(FaultCode::UnsupportedProvider)
-            }
-            Task::SetMode { change, .. } => match change.of(entry.told.mode) {
-                mode if mode == entry.told.mode & 0o7_777 => Request::Nothing,
-                mode => Request::SetMode(path, mode),
+            Task::SetMode { change, .. } => match entry.told.mode {
+                // Those that are to stay as they are would be lost.
+                None => Request::Refused(FaultCode::UnsupportedProvider),
+                Some(mode) if change.of(mode) == mode & 0o7_777 => Request::Nothing,
+                Some(mode) => Request::SetMode(path, change.of(mode)),
             },
         }
     }
@@ -823,7 +822,7 @@ impl Walk<'_> {
                     Task::Remove { .. } => false,
                     Task::SetMode { change, .. } => {
                         let mode = folder.entry.told.mode;
-                        change.of(mode) != mode & 0o7_777
+                        mode.is_some_and(|mode| change.of(mode) != mode & 0o7_777)
                     }
                 };
                 if fault.code == FaultCode::AccessDenied && may_help && !folder.is_changed {

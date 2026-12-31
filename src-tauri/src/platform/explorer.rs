@@ -417,13 +417,41 @@ fn read_file_paths(object: &IDataObject) -> Result<Vec<String>, Fault> {
 
 /// Stream native CF_HDROP names into a bounded capture manifest.
 /// A move preference is accepted only when the caller vouches for its own cut.
+/// With the number that the clipboard had when the caller decided to take the
+/// files, it fails once there is something else on it. What was visited until
+/// then is not to be used.
 pub fn visit_clipboard_paths(
     accept_cut: bool,
+    sequence: Option<u32>,
     visit: impl FnMut(String) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
     let _ole = OleApartment::new()?;
-    let object = get_clipboard_object()?;
-    visit_object_paths(&object, accept_cut, visit)
+    // SAFETY: reading the sequence number has no preconditions.
+    let current = || unsafe { GetClipboardSequenceNumber() };
+    visit_chosen_paths(get_clipboard_object, current, accept_cut, sequence, visit)
+}
+
+fn visit_chosen_paths(
+    object: impl FnOnce() -> Result<IDataObject, Fault>,
+    current: impl Fn() -> u32,
+    accept_cut: bool,
+    chosen: Option<u32>,
+    visit: impl FnMut(String) -> Result<(), Fault>,
+) -> Result<(), Fault> {
+    let is_chosen = || match chosen {
+        Some(chosen) if !same_clipboard_sequence(chosen, current()) => {
+            Err(Fault::new(FaultCode::StaleRequest))
+        }
+        _ => Ok(()),
+    };
+    is_chosen()?;
+    let object = object()?;
+    is_chosen()?;
+    let visited = visit_object_paths(&object, accept_cut, visit);
+    // An object can also give what has come to the clipboard after it was taken,
+    // or nothing any more.
+    is_chosen()?;
+    visited
 }
 
 fn visit_object_paths(

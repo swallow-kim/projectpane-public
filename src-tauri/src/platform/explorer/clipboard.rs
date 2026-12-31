@@ -238,17 +238,54 @@ pub fn publish_cut_marker(marker: &str) -> Result<u32, Fault> {
     publish(&[], marker, DropIntent::Unspecified)
 }
 
-// Reads the marker, the effect and whether files are offered; never the file list.
+// Reads the marker, the effect and whether files are offered. The file list is
+// asked for, but not looked at.
 pub fn read_state() -> Result<ClipboardState, Fault> {
-    let sequence = current_sequence()?;
     let _ole = OleApartment::new()?;
-    let object = get_clipboard_object()?;
+    let read = || {
+        let object = get_clipboard_object()?;
+        let files = offers(&object, CF_HDROP);
+        if files {
+            have_made(&object, CF_HDROP);
+        }
+        Ok((read_marker(&object)?, files, read_intent(&object)?))
+    };
+    let (sequence, (marker, files, intent)) = read_settled(current_sequence, read)?;
     Ok(ClipboardState {
         sequence,
-        marker: read_marker(&object)?,
-        files: offers(&object, CF_HDROP),
-        intent: read_intent(&object)?,
+        marker,
+        files,
+        intent,
     })
+}
+
+/// What `read` finds on the clipboard, with the number that belongs to it. Some
+/// programs only make their data when somebody asks for it, and the number
+/// changes by that. So it is read again until the number stays.
+fn read_settled<T>(
+    current: impl Fn() -> Result<u32, Fault>,
+    mut read: impl FnMut() -> Result<T, Fault>,
+) -> Result<(u32, T), Fault> {
+    let mut before = current()?;
+    for _ in 0..4 {
+        let found = read()?;
+        let after = current()?;
+        if after == before {
+            return Ok((after, found));
+        }
+        before = after;
+    }
+    Err(Fault::new(FaultCode::Busy))
+}
+
+/// Has the program make its data now, if it has not done so yet. Whether that
+/// works is seen when somebody needs it.
+fn have_made(object: &IDataObject, format_id: u16) {
+    // SAFETY: the object is alive and the FORMATETC is fully initialized.
+    if let Ok(mut medium) = unsafe { object.GetData(&format(format_id)) } {
+        // SAFETY: the medium was returned by GetData and is released exactly once.
+        unsafe { ReleaseStgMedium(&mut medium) };
+    }
 }
 
 // Shell data objects answer S_FALSE for formats they lack, so only S_OK means offered.
@@ -395,8 +432,8 @@ mod tests {
         }
     }
 
-    // Runs the paste path over one real file; returns how many paths it accepted.
-    fn paste(effect: Option<HRESULT>) -> Result<usize, FaultCode> {
+    // Offers one real file, which goes away with the directory.
+    fn one_file(effect: Option<HRESULT>) -> (IDataObject, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.txt");
         std::fs::write(&file, b"x").unwrap();
@@ -408,7 +445,12 @@ mod tests {
         for unit in file.to_str().unwrap().encode_utf16().chain([0, 0]) {
             drop.extend(unit.to_le_bytes());
         }
-        let object: IDataObject = EffectSource { effect, drop }.into();
+        (EffectSource { effect, drop }.into(), dir)
+    }
+
+    // Runs the paste path over one real file; returns how many paths it accepted.
+    fn paste(effect: Option<HRESULT>) -> Result<usize, FaultCode> {
+        let (object, _dir) = one_file(effect);
         let mut count = 0;
         crate::platform::explorer::visit_object_paths(&object, true, |_| {
             count += 1;
@@ -432,6 +474,68 @@ mod tests {
     fn paste_refuses_an_effect_that_fails_with_tymed_or_clipformat() {
         assert_eq!(paste(Some(DV_E_TYMED)), Err(FaultCode::IoError));
         assert_eq!(paste(Some(DV_E_CLIPFORMAT)), Err(FaultCode::IoError));
+    }
+
+    /// Takes the files that were there when the number was 12, while the clipboard
+    /// changes at one of the moments.
+    fn paste_chosen(changes_at: Option<&str>, chosen: Option<u32>) -> Result<(), FaultCode> {
+        let (object, _dir) = one_file(Some(DV_E_FORMATETC));
+        let number = Cell::new(12);
+        let at = |moment| {
+            if changes_at == Some(moment) {
+                number.set(13);
+            }
+        };
+        at("before the object is taken");
+        let take = || {
+            at("while the object is taken");
+            Ok(object)
+        };
+        let visit = |_| {
+            at("while the list is read");
+            Ok(())
+        };
+        crate::platform::explorer::visit_chosen_paths(take, || number.get(), true, chosen, visit)
+            .map_err(|fault| fault.code)
+    }
+
+    #[test]
+    fn a_paste_never_takes_what_came_to_the_clipboard_after_the_choice() {
+        assert_eq!(paste_chosen(None, Some(12)), Ok(()));
+        for moment in [
+            "before the object is taken",
+            "while the object is taken",
+            "while the list is read",
+        ] {
+            let stale = Err(FaultCode::StaleRequest);
+            assert_eq!(paste_chosen(Some(moment), Some(12)), stale, "{moment}");
+            // Nobody has chosen anything by a number.
+            assert_eq!(paste_chosen(Some(moment), None), Ok(()), "{moment}");
+        }
+    }
+
+    /// Some programs only make their data when somebody asks for it, and the number
+    /// changes by that.
+    #[test]
+    fn the_state_has_the_number_that_stays_after_it_was_read() {
+        let number = Cell::new(7);
+        let reads = Cell::new(0);
+        let read = |changes: u32| {
+            reads.set(reads.get() + 1);
+            if reads.get() <= changes {
+                number.set(number.get() + 1);
+            }
+            Ok(reads.get())
+        };
+        let current = || Ok(number.get());
+
+        assert_eq!(read_settled(current, || read(0)).unwrap(), (7, 1));
+        reads.set(0);
+        assert_eq!(read_settled(current, || read(1)).unwrap(), (8, 2));
+        reads.set(0);
+        let never = read_settled(current, || read(u32::MAX));
+        assert_eq!(never.unwrap_err().code, FaultCode::Busy);
+        assert!(reads.get() < 10);
     }
 
     #[test]

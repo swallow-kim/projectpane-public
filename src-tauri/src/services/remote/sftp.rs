@@ -11,11 +11,14 @@ use russh_sftp::{
     },
 };
 use std::{
+    future::poll_fn,
     mem,
+    pin::pin,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
+    task::Poll,
 };
 use tokio::{
     runtime,
@@ -28,7 +31,8 @@ use tokio::{
 pub(super) const COPY_DATA: &str = "copy-data";
 pub(super) const POSIX_RENAME: &str = "posix-rename@openssh.com";
 pub(super) const HARDLINK: &str = "hardlink@openssh.com";
-/// Servers with this one never replace a file by the usual way to rename one.
+/// Servers with this one do one thing after the other, and never replace a file
+/// by the usual way to rename one.
 pub(super) const FSYNC: &str = "fsync@openssh.com";
 
 /// As many files and folders fit into a job at once.
@@ -92,10 +96,10 @@ pub(super) fn row(file: File) -> RemoteRow {
 }
 
 pub(super) fn stat(attributes: &FileAttributes) -> RemoteStat {
-    let mode = attributes.permissions.unwrap_or_default();
     RemoteStat {
-        kind: kind(mode),
-        mode,
+        kind: kind(attributes.permissions.unwrap_or_default()),
+        // There is always a bit for what it is, so this one says nothing.
+        mode: attributes.permissions.filter(|mode| *mode != 0),
         size: attributes.size,
         modified: attributes.mtime,
     }
@@ -183,11 +187,12 @@ impl Opened {
         opening.await.map_err(gone)?
     }
 
-    /// The next names in a folder, in no order. There are none at the end.
-    pub(super) async fn names(&self) -> Result<Vec<File>, Fault> {
+    /// The next names in a folder, in no order, or `None` at the end. Some
+    /// servers tell that by an answer without any.
+    async fn names(&self) -> SomeNames {
         match self.session.sftp.readdir(self.handle.clone()).await {
-            Ok(names) => Ok(names.files),
-            Err(error) if is_end(&error) => Ok(Vec::new()),
+            Ok(names) => Ok(Some(names.files).filter(|files| !files.is_empty())),
+            Err(error) if is_end(&error) => Ok(None),
             Err(error) => Err(fault(error)),
         }
     }
@@ -203,16 +208,16 @@ impl Opened {
         }
     }
 
-    /// Up to `length` bytes of a file, from `at` on. There are none at the end,
-    /// and some servers give fewer than there are.
-    pub(super) async fn read(&self, at: u64, length: u64) -> Result<Vec<u8>, Fault> {
+    /// Up to `length` bytes of a file, from `at` on, or `None` at the end. Some
+    /// servers give fewer than there are.
+    pub(super) async fn read(&self, at: u64, length: u64) -> Result<Option<Vec<u8>>, Fault> {
         let handle = self.handle.clone();
         match self.session.sftp.read(handle, at, length as u32).await {
             Ok(data) if data.data.len() as u64 > length => {
                 Err(Fault::new(FaultCode::ProtocolError))
             }
-            Ok(data) => Ok(data.data),
-            Err(error) if is_end(&error) => Ok(Vec::new()),
+            Ok(data) => Ok(Some(data.data)),
+            Err(error) if is_end(&error) => Ok(None),
             Err(error) => Err(fault(error)),
         }
     }
@@ -226,8 +231,7 @@ impl Opened {
     }
 
     /// The server itself writes `length` bytes from `at` on to the same place
-    /// in `to`. 0 stands for all up to the end. That it has worked does not say
-    /// that all of them are there.
+    /// in `to`. That it has worked does not say that all of them are there.
     pub(super) async fn copy_to(&self, to: &Self, at: u64, length: u64) -> Result<(), Fault> {
         let mut request = Vec::new();
         to.is_changed.store(true, Ordering::Relaxed);
@@ -321,14 +325,22 @@ pub(super) async fn all_names(
     Ok((rows, taken))
 }
 
+/// The names that a server tells at once, or `None` at the end.
+type SomeNames = Result<Option<Vec<File>>, Fault>;
+
 /// Reads the names in a folder. The server is asked for more of them several
 /// times at once.
 pub(super) struct Names {
     folder: Arc<Opened>,
-    asked: JoinSet<Result<Vec<File>, Fault>>,
+    asked: JoinSet<(usize, SomeNames)>,
+    /// How many times it has been asked. The answers are about one after the
+    /// other in this order, however they come.
+    count: Arc<Mutex<usize>>,
     /// Nothing was told yet, not even the folder itself.
     is_first: bool,
-    end: Option<Result<(), Fault>>,
+    /// The first question behind the end, and the first one that has failed.
+    end: Option<usize>,
+    failure: Option<(usize, Fault)>,
 }
 
 impl Names {
@@ -336,8 +348,10 @@ impl Names {
         let mut names = Self {
             folder: Arc::new(folder),
             asked: JoinSet::new(),
+            count: Arc::default(),
             is_first: true,
             end: None,
+            failure: None,
         };
         for _ in 0..at_once {
             names.ask();
@@ -346,29 +360,51 @@ impl Names {
     }
 
     fn ask(&mut self) {
-        let folder = self.folder.clone();
-        self.asked.spawn(async move { folder.names().await });
+        let (folder, count) = (self.folder.clone(), self.count.clone());
+        self.asked.spawn(async move {
+            let mut names = pin!(folder.names());
+            let mut number = 0;
+            // Nobody else asks until this question is on its way.
+            let asked = poll_fn(|context| {
+                let mut count = count.lock().unwrap_or_else(PoisonError::into_inner);
+                number = *count;
+                *count += 1;
+                Poll::Ready(names.as_mut().poll(context))
+            });
+            let names = match asked.await {
+                Poll::Ready(names) => names,
+                Poll::Pending => names.await,
+            };
+            (number, names)
+        });
     }
 
     /// The next names, in no order, or `None` at the end.
     pub(super) async fn next(&mut self) -> Result<Option<Vec<RemoteRow>>, Fault> {
         while let Some(answer) = self.asked.join_next().await {
-            let files = match answer.map_err(|_| Fault::new(FaultCode::IoError))? {
-                Ok(files) => files,
+            let (number, names) = answer.map_err(|_| Fault::new(FaultCode::IoError))?;
+            let files = match names {
+                Ok(Some(files)) => files,
+                Ok(None) => {
+                    self.end = Some(self.end.map_or(number, |end| end.min(number)));
+                    continue;
+                }
                 Err(fault) if is_about_all(&fault) => return Err(fault),
-                // Some servers fail when they are asked again after the end.
                 Err(fault) => {
-                    self.end.get_or_insert(Err(fault));
+                    if self
+                        .failure
+                        .as_ref()
+                        .is_none_or(|(first, _)| number < *first)
+                    {
+                        self.failure = Some((number, fault));
+                    }
                     continue;
                 }
             };
-            if files.is_empty() {
-                self.end = Some(Ok(()));
-                continue;
-            }
             // The first names are followed by the answer whether there are more,
             // so it is not asked for these again: a small folder is read by then.
-            if !mem::take(&mut self.is_first) && self.end.is_none() {
+            let goes_on = self.end.is_none() && self.failure.is_none();
+            if !mem::take(&mut self.is_first) && goes_on {
                 self.ask();
             }
             // The folder itself and the one above are in the list too.
@@ -377,7 +413,13 @@ impl Names {
                 files.filter(|file| !matches!(file.filename.as_bytes(), b"" | b"." | b".."));
             return Ok(Some(files.map(row).collect()));
         }
-        self.end.take().unwrap_or(Ok(()))?;
+        // Some servers fail when they are asked again after the end. Before that
+        // the names would be missing.
+        if let Some((number, fault)) = self.failure.take()
+            && self.end.is_none_or(|end| number < end)
+        {
+            return Err(fault);
+        }
         if self.is_first {
             self.folder.may_enter().await?;
         }
@@ -393,7 +435,10 @@ mod tests {
     };
     use crate::domain::remote::ServerName;
     use std::time::Duration;
-    use tokio::time::Instant;
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _, duplex},
+        time::Instant,
+    };
 
     async fn open(server: Slow) -> Opened {
         let name = ServerName::parse("web").unwrap();
@@ -436,5 +481,54 @@ mod tests {
 
         assert_eq!(names.err(), Some(Fault::new(FaultCode::ProtocolError)));
         assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    /// Asks for the names three times at once. The server answers with a name and
+    /// with these two codes, and the last one comes first. Tells how many names
+    /// the folder seems to have.
+    async fn last_answer_first(second: u8, third: u8) -> Result<usize, Fault> {
+        let (ours, mut its) = duplex(1 << 10);
+        tokio::spawn(async move {
+            let mut questions = Vec::new();
+            while let Ok(length) = its.read_u32().await {
+                let mut packet = vec![0; length as usize];
+                its.read_exact(&mut packet).await.unwrap();
+                let id = packet[1..5].to_vec();
+                let status = |id: &[u8], code| [&[101], id, &[0, 0, 0, code], &[0; 8]].concat();
+                let answers = match packet[0] {
+                    1 => vec![vec![2, 0, 0, 0, 3]],
+                    11 => vec![[&[102], &id[..], &[0, 0, 0, 1, b'h']].concat()],
+                    12 if questions.len() < 2 => {
+                        questions.push(id);
+                        continue;
+                    }
+                    12 => {
+                        let name = [&[0, 0, 0, 1, 0, 0, 0, 1, b'a'][..], &[0; 8]].concat();
+                        let first = [&[104], &questions[0][..], &name].concat();
+                        let second = status(&questions[1], second);
+                        vec![status(&id, third), second, first]
+                    }
+                    _ => vec![status(&id, 0)],
+                };
+                for answer in answers {
+                    its.write_u32(answer.len() as u32).await.unwrap();
+                    its.write_all(&answer).await.unwrap();
+                }
+            }
+        });
+        let session = Arc::new(Session::over(ours).await);
+        let folder = Opened::folder(session, "/").await?;
+        let names = all_names(folder, 3, &room()).await;
+        names.map(|(names, _)| names.len())
+    }
+
+    /// What a server says behind the end does not matter, but before the end some
+    /// names are missing.
+    #[tokio::test]
+    async fn a_failure_counts_by_when_was_asked_and_not_by_when_it_comes() {
+        let (end, failure) = (1, 4);
+        assert_eq!(last_answer_first(end, failure).await, Ok(1));
+        let missing = Fault::new(FaultCode::IoError);
+        assert_eq!(last_answer_first(failure, end).await, Err(missing));
     }
 }

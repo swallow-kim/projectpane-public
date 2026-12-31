@@ -15,7 +15,7 @@ pub struct RemoteRow {
 #[derive(Clone, Copy, Debug)]
 pub struct RemoteStat {
     pub kind: EntryKind,
-    pub mode: u32,
+    pub mode: Option<u32>,
     pub size: Option<u64>,
     /// In seconds since 1970.
     pub modified: Option<u32>,

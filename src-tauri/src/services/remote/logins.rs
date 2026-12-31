@@ -135,6 +135,9 @@ pub struct Session {
     pub extensions: HashMap<String, String>,
     /// What it says about files is different then.
     pub has_windows: bool,
+    /// Who has logged in where. The name in the list can be given to another
+    /// server while this one is still connected.
+    pub(super) address: String,
     /// The same for all servers.
     pub(super) turns: Arc<Turns>,
     heard: Arc<Heard>,
@@ -187,6 +190,7 @@ impl Session {
             limits: Limits::default(),
             extensions: version.extensions,
             has_windows: false,
+            address: String::new(),
             turns: Arc::default(),
             heard,
             claims: Arc::default(),
@@ -519,6 +523,7 @@ impl Login<'_> {
                 limits: limits.unwrap_or_default(),
                 extensions: version.extensions,
                 has_windows,
+                address: self.target.identity(),
                 turns: self.logins.turns.clone(),
                 heard,
                 claims: Arc::default(),

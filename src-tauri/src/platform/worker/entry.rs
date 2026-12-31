@@ -147,7 +147,7 @@ impl StoredEntry {
         self.modified_at_ms = modified.unwrap_or(UNKNOWN_MODIFIED_AT_MS);
         self.size_bytes = size.filter(|size| *size <= MAX_SIZE).unwrap_or(u64::MAX);
         if let Some(told) = &mut self.remote {
-            told.mode = (stat.mode & 0o7777) as u16;
+            told.mode = (stat.mode.unwrap_or_default() & 0o7777) as u16;
         }
     }
 

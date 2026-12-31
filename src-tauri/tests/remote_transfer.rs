@@ -260,27 +260,38 @@ async fn a_server_that_stores_files_when_they_are_closed_gets_them() {
     server.write("/srv/a.txt", "old");
     server.write("/srv/c.txt", "1.0");
     server.write("/srv/d.txt", "1.0");
+    server.write("/srv/e.txt", "1.0");
     let app = App::new([("web", &server)]);
     let files = [
         app.file("a.txt", large()),
         app.file("b.txt", large()),
         app.file("c.txt", "1.1"),
+        // These two can be the same files, whatever their names are there.
         app.file("d.txt", "1.0"),
+        app.file("e.txt", "1.1"),
     ];
     server.change("/srv/c.txt", |file| file.time = 1_500_000_000);
-    // This one can be the same file, whatever its name is there.
-    set_time(&files[3], 1_600_000_000);
-    server.change("/srv/d.txt", |file| file.time = 1_600_000_000);
+    for (file, path) in [(&files[3], "/srv/d.txt"), (&files[4], "/srv/e.txt")] {
+        set_time(file, 1_600_000_000);
+        server.change(path, |file| file.time = 1_600_000_000);
+    }
 
     let done = app.upload(files, "/srv", Overwrite).await;
 
-    assert_eq!(done.problems(), [("d.txt", IoError)]);
-    assert_eq!(server.names("/srv"), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    assert_eq!(done.problems(), []);
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"];
+    assert_eq!(server.names("/srv"), names);
     for path in ["/srv/a.txt", "/srv/b.txt"] {
         assert!(server.read(path) == large(), "{path}");
     }
     assert_eq!(server.read("/srv/c.txt"), b"1.1");
     assert_eq!(server.read("/srv/d.txt"), b"1.0");
+    assert_eq!(server.read("/srv/e.txt"), b"1.1");
+    let emptied = |path: &str| server.requests().contains(&format!("truncate {path}"));
+    assert_eq!(
+        (emptied("/srv/d.txt"), emptied("/srv/e.txt")),
+        (false, true)
+    );
 }
 
 #[tokio::test]
@@ -980,21 +991,6 @@ async fn a_cut_connection_leaves_no_half_file_on_this_pc() {
     assert_eq!(app.names("down"), [""; 0]);
 }
 
-#[tokio::test]
-async fn a_file_that_grows_while_it_is_fetched_is_whole() {
-    let server = server(Login::Open);
-    server.write("/srv/log", large());
-    let app = App::new([("web", &server)]);
-    server.when("read /srv/log", 2, |server| {
-        server.change("/srv/log", |file| file.data.extend(large()));
-    });
-
-    let done = app.download(["/srv/log"], "down", Skip).await;
-
-    assert_eq!(done.job.status, CopyStatus::Succeeded);
-    assert!(app.read("down/log") == large().repeat(2));
-}
-
 /// As a log that is emptied, and one that is written on after that.
 #[tokio::test]
 async fn a_file_that_is_cut_while_it_is_fetched_is_not_taken_for_a_whole_one() {
@@ -1040,7 +1036,9 @@ async fn a_same_server_copy_does_not_pass_through_the_pc() {
     assert_eq!(done.job.bytes_copied, LARGE as u64);
     assert!(server.read("/backup/site/large.bin") == large());
     assert_eq!(server.names("/backup/site"), ["large.bin", "nothing"]);
-    assert_eq!((count(&server, "read "), count(&server, "write ")), (0, 0));
+    // Of the other one only that there is nothing in it.
+    let reads = count(&server, "read /srv/site/large.bin");
+    assert_eq!((reads, count(&server, "write ")), (0, 0));
     assert!(count(&server, "copy-data ") > 0);
 }
 
@@ -1090,13 +1088,13 @@ async fn a_copy_between_servers_leaves_no_file_on_the_pc() {
 
 /// In a file that is written in place nothing would be left to read.
 #[tokio::test]
-async fn copying_a_file_onto_itself_never_empties_it() {
+async fn copying_a_file_onto_itself_changes_nothing_in_it() {
     let server = server(Login::Open);
     server.write("/srv/a.txt", "content");
-    let seen = Arc::<Mutex<Vec<Vec<u8>>>>::default();
     server.change("/srv/a.txt", |file| {
         (file.mode, file.uid) = (0o100_666, OTHER);
     });
+    let before = server.inode("/srv/a.txt");
     server.link("/other/a.txt", "/srv/a.txt");
     // Two names for one server.
     let app = App::new([("web", &server), ("web2", &server)]);
@@ -1106,15 +1104,12 @@ async fn copying_a_file_onto_itself_never_empties_it() {
         ("web/srv/a.txt", "web2/srv"),
         ("web2/other/a.txt", "web/srv"),
     ] {
-        let seen = seen.clone();
-        server.when("write /srv/a.txt", 1, move |server| {
-            seen.lock().unwrap().push(server.read("/srv/a.txt"));
-        });
         let done = app.copy([source], target, Overwrite).await;
         assert_eq!(done.job.status, CopyStatus::Succeeded, "{source} {target}");
-        assert_eq!(server.read("/srv/a.txt"), b"content", "{source} {target}");
+        assert_eq!(server.inode("/srv/a.txt"), before, "{source} {target}");
     }
-    assert_eq!(*seen.lock().unwrap(), [b"content"; 3]);
+    let changes = ["write ", "truncate "].map(|request| count(&server, request));
+    assert_eq!(changes, [0, 0]);
 
     // On one server it is the link that would take the place of the file.
     let done = app.copy(["web/other/a.txt"], "web/srv", Overwrite).await;

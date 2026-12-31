@@ -38,7 +38,7 @@ pub struct RemoteOutcome {
     pub source: String,
     pub destination: Option<String>,
     pub status: ItemStatus,
-    /// Why it has not changed.
+    /// Why it has not changed, or what is amiss with it when it has.
     pub reason: Option<FaultCode>,
 }
 
@@ -124,10 +124,11 @@ impl Job {
 }
 
 impl Outcome {
-    /// What was left out because somebody wanted it so is no problem.
+    /// What was left out because somebody wanted it so is no problem. A copy that
+    /// is there, but not quite like its original, is one.
     fn is_kept(&self, filter: OutcomeFilter) -> bool {
         let is_unwanted = self.reason == Some(FaultCode::DestinationExists);
-        filter.keeps(self.status) || (self.status == ItemStatus::Skipped && !is_unwanted)
+        filter.keeps(self.status) || (self.reason.is_some() && !is_unwanted)
     }
 }
 
@@ -329,14 +330,32 @@ impl Work {
         self.change(|job| job.flow = Some(flow.clone()));
     }
 
-    pub(super) fn record(&self, about: About, status: ItemStatus, reason: Option<FaultCode>) {
+    /// Gives the outcome a number.
+    pub(super) fn record(
+        &self,
+        about: About,
+        status: ItemStatus,
+        reason: Option<FaultCode>,
+    ) -> usize {
+        let mut number = 0;
         self.change(|job| {
             job.shown.job.counts.add(status);
+            number = job.outcomes.len();
             job.outcomes.push(Outcome {
                 about,
                 status,
                 reason,
             });
+        });
+        number
+    }
+
+    /// Something is amiss with what has changed, as it turns out afterwards.
+    pub(super) fn note(&self, number: usize, reason: FaultCode) {
+        self.change(|job| {
+            if let Some(outcome) = job.outcomes.get_mut(number) {
+                outcome.reason = Some(reason);
+            }
         });
     }
 

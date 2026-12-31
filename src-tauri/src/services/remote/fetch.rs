@@ -2,7 +2,8 @@
 //! and it never takes the place of another one.
 use super::{
     files::{End, Flow, on_disk},
-    replace::{Source, part_name},
+    replace::part_name,
+    source::{Source, note},
 };
 use crate::domain::{Fault, FaultCode};
 use std::{
@@ -12,19 +13,24 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     thread,
-    time::{Duration, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::{join, task::spawn_blocking};
 use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-/// Puts the content of `source` at `target`, where nothing may be.
-pub(super) async fn fetch(flow: &Arc<Flow>, source: &Source, target: PathBuf) -> Result<(), Fault> {
+/// Puts the content of `source` at `target`, where nothing may be. Tells what is
+/// amiss with the file that is there after that.
+pub(super) async fn fetch(
+    flow: &Arc<Flow>,
+    source: &Source,
+    target: PathBuf,
+) -> Result<Option<FaultCode>, Fault> {
     let path = target.with_file_name(part_name()?);
     let make = {
         let path = path.clone();
         spawn_blocking(move || File::create_new(path))
     };
-    let (content, file) = join!(source.open(), make);
+    let (content, file) = join!(source.open(flow, None), make);
     let file = file.map_err(|_| Fault::new(FaultCode::IoError))??;
     let part = Part {
         path,
@@ -32,10 +38,11 @@ pub(super) async fn fetch(flow: &Arc<Flow>, source: &Source, target: PathBuf) ->
     };
     let to = End::pc(file);
     let fill = async {
-        let (_, about) = flow.copy_all(&content?, to.clone(), false).await?;
-        Ok(about.mtime)
+        let mut content = content?;
+        flow.copy_all(&mut content, &to, false).await?;
+        Ok((content.has_grown().await?, content.modified()))
     };
-    let modified: Result<_, Fault> = fill.await;
+    let filled: Result<_, Fault> = fill.await;
     let End::Pc(file) = &to else {
         return Err(Fault::new(FaultCode::IoError));
     };
@@ -43,13 +50,14 @@ pub(super) async fn fetch(flow: &Arc<Flow>, source: &Source, target: PathBuf) ->
     // the file is removed there too.
     let stop = flow.stop().clone();
     let finish = move |file: &File| {
-        if let Some(modified) = modified? {
-            let modified = UNIX_EPOCH + Duration::from_secs(modified.into());
-            // Not worth a failure.
-            let _ = file.set_times(FileTimes::new().set_modified(modified));
-        }
+        let (has_grown, modified) = filled?;
+        let has_time = modified.is_some_and(|modified| {
+            let times = FileTimes::new().set_modified(modified);
+            file.set_times(times).is_ok()
+        });
         stop.check()?;
-        part.rename(&target)
+        part.rename(&target)?;
+        Ok(note(has_grown, has_time))
     };
     on_disk(file, finish).await
 }

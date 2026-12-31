@@ -38,6 +38,8 @@ pub struct Inode {
     pub time: u32,
     /// What is in a file, or where a link leads.
     pub data: Vec<u8>,
+    /// How much of it is told to be there, if that is not right.
+    pub says: Option<u64>,
 }
 
 impl Inode {
@@ -48,6 +50,7 @@ impl Inode {
             gid: USER,
             time: now(),
             data: data.to_vec(),
+            says: None,
         }
     }
 
@@ -72,7 +75,7 @@ impl Inode {
     fn attributes(&self) -> FileAttributes {
         let size = if self.is(FOLDER) { 0 } else { self.data.len() };
         FileAttributes {
-            size: Some(size as u64),
+            size: Some(self.says.unwrap_or(size as u64)),
             uid: Some(self.uid),
             gid: Some(self.gid),
             permissions: Some(self.mode),
@@ -306,6 +309,10 @@ impl Disk {
     }
 
     pub fn write(&mut self, node: &Node, data: &[u8], offset: u64) -> Result<()> {
+        // Linux does nothing at all then.
+        if data.is_empty() {
+            return Ok(());
+        }
         let mut inode = node.lock();
         let (start, end) = (offset as usize, offset as usize + data.len());
         let more = end.saturating_sub(inode.data.len());

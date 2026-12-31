@@ -182,7 +182,8 @@ pub(super) struct Item {
     pub(super) name: Box<[u8]>,
     pub(super) kind: Kind,
     pub(super) size: u64,
-    pub(super) mode: u32,
+    /// When its server has told it.
+    pub(super) mode: Option<u32>,
     pub(super) trouble: Option<Trouble>,
     pub(super) there: There,
 }
@@ -309,7 +310,7 @@ struct Found {
     name: Box<[u8]>,
     kind: Kind,
     size: u64,
-    mode: u32,
+    mode: Option<u32>,
     trouble: Option<Trouble>,
 }
 
@@ -319,7 +320,7 @@ impl Found {
             name,
             kind: Kind::File,
             size: 0,
-            mode: 0,
+            mode: None,
             trouble: Some(trouble),
         }
     }
@@ -511,7 +512,7 @@ fn on_pc(name: OsString, about: std::io::Result<fs::Metadata>, rules: &mut Rules
         name: bytes,
         kind,
         size,
-        mode: 0,
+        mode: None,
         trouble,
     }
 }
@@ -828,7 +829,7 @@ async fn look_at(
 /// Whoever opens a pipe waits for somebody else, so only files are.
 fn file(told: RemoteStat) -> Looked {
     // Some servers do not tell what it is.
-    if told.kind == EntryKind::File || told.mode & 0o170_000 == 0 {
+    if told.kind == EntryKind::File || told.mode.unwrap_or_default() & 0o170_000 == 0 {
         return Ok((Kind::File, told, None));
     }
     Err(Trouble::skipped(FaultCode::SpecialFile))

@@ -72,7 +72,7 @@ pub fn clipboard_sequence(window: WebviewWindow) -> Result<u32, Fault> {
 }
 
 /// The clipboard's number, this app's marker, whether files are offered and
-/// the drop effect. Never the file list.
+/// the drop effect. The file list is not looked at.
 #[tauri::command]
 pub async fn clipboard_state(window: WebviewWindow) -> Result<ClipboardState, Fault> {
     main_window(&window)?;

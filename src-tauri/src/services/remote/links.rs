@@ -21,15 +21,33 @@ const SOON: Duration = Duration::from_secs(10);
 /// The servers of a job. `None` stands for this PC, or for no other server.
 #[derive(Clone)]
 pub(super) struct Route {
-    pub(super) from: Option<ServerName>,
-    pub(super) to: Option<ServerName>,
+    pub(super) from: Option<Host>,
+    pub(super) to: Option<Host>,
+}
+
+/// A server of the list. Somebody can give its name to another one before a job
+/// begins, or while it goes on.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Host {
+    pub(super) name: ServerName,
+    /// Who logs in where, once there was a connection for this job.
+    address: Option<String>,
+}
+
+impl Host {
+    pub(super) fn new(name: &ServerName) -> Self {
+        Self {
+            name: name.clone(),
+            address: None,
+        }
+    }
 }
 
 impl Route {
-    pub(super) fn only(server: &ServerName) -> Self {
+    pub(super) fn only(host: Host) -> Self {
         Self {
             from: None,
-            to: Some(server.clone()),
+            to: Some(host),
         }
     }
 }
@@ -73,13 +91,33 @@ impl Links {
         Self::open(hub, route).await
     }
 
+    /// The same servers, with the addresses that these connections are to.
+    /// Others are refused after this.
+    pub(super) fn route(&self) -> Route {
+        let host = |place: Option<usize>| {
+            let (name, link) = place.and_then(|place| self.each.get(place))?;
+            Some(Host {
+                name: name.clone(),
+                address: Some(link.session.address.clone()),
+            })
+        };
+        Route {
+            from: host(self.from),
+            to: host(self.to),
+        }
+    }
+
     async fn open(hub: &RemoteHub, route: &Route) -> Result<Self, Fault> {
-        let open = async |server: &Option<ServerName>| -> Result<_, Fault> {
-            let Some(server) = server else {
+        let open = async |host: &Option<Host>| -> Result<_, Fault> {
+            let Some(Host { name, address }) = host else {
                 return Ok(None);
             };
-            let link = hub.transfer(server).await?;
-            Ok(Some((server.clone(), link)))
+            let link = hub.transfer(name).await?;
+            let is_other = |address: &String| *address != link.session.address;
+            if address.as_ref().is_some_and(is_other) {
+                return Err(Fault::new(FaultCode::ServerChanged));
+            }
+            Ok(Some((name.clone(), link)))
         };
         if route.from == route.to {
             let link = open(&route.to).await?;

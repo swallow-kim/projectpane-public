@@ -19,6 +19,7 @@ mod paths;
 pub mod replace;
 mod scan;
 mod sftp;
+mod source;
 pub mod transfer;
 mod turns;
 mod windows;

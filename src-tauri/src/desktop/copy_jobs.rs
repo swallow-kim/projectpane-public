@@ -133,13 +133,14 @@ pub async fn capture_copy_clipboard(
     window: WebviewWindow,
     state: tauri::State<'_, DesktopOperations>,
     accept_cut: Option<bool>,
+    sequence: Option<u32>,
 ) -> Result<Capture, Fault> {
     main_window(&window)?;
     let accept_cut = accept_cut.unwrap_or(false);
     let jobs = ready(&state).await?;
     blocking(move || {
         let capture = jobs.begin_capture()?;
-        let result = explorer::visit_clipboard_paths(accept_cut, |path| {
+        let result = explorer::visit_clipboard_paths(accept_cut, sequence, |path| {
             jobs.append(&capture.id, vec![path]).map(|_| ())
         });
         match result {
