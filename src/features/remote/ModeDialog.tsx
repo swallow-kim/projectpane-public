@@ -30,11 +30,11 @@ export function ModeDialog({ action: { items, modes, folders, links }, servers, 
     if (state) { setBoxes(state); setAsNumber(true); }
   };
   const [name = ''] = items.names, rest = items.names.length - 1;
-  return <dialog {...dialog.props} aria-labelledby={`${id}-title`} aria-describedby={`${id}-items`}>
+  return <dialog {...dialog.props} className="operation-dialog mode-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-items`}>
     <h2 id={`${id}-title`}>{t('권한 바꾸기', 'Change permissions')}</h2>
     <form onSubmit={event => { event.preventDefault(); if (canChange) dialog.run(() => servers.setMode(items, change, inside)); }}>
       <p id={`${id}-items`} className="operation-path">{rest ? t('{name} 외 {rest}개', '{name} and {rest} more', { name, rest: rest.toLocaleString(locale()) }) : name}</p>
-      <table className="mode-table">
+      <table className="mode-dialog__table">
         <thead><tr><td />{what().map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{who().map((person, line) => <tr key={person}><th scope="row">{person}</th>{what().map((label, column) => {
           const place = line * 3 + column, box = boxes[place];
@@ -42,10 +42,10 @@ export function ModeDialog({ action: { items, modes, folders, links }, servers, 
             ref={element => { if (place === 0) start.current = element; if (element) element.indeterminate = box === 'mixed'; }} /></td>;
         })}</tr>)}</tbody>
       </table>
-      <label className="mode-number">{t('숫자로', 'As a number')}<input value={typed ?? modeDigits(boxes)} inputMode="numeric" autoComplete="off" spellCheck={false} onChange={event => type(event.target.value)} /></label>
-      {folders && <label><input type="checkbox" checked={inside} onChange={event => setInside(event.target.checked)} /> {t('폴더 안의 모든 항목에도 적용', 'Also apply to everything in the folders')}</label>}
-      {inside && <small>{t('바꾼 칸만 적용하고 나머지는 항목마다 그대로 둡니다. 모두 똑같이 맞추려면 숫자로 입력하세요.', 'Only the boxes you change are applied, and the rest stays as it is at each item. To make all the same, type a number.')}</small>}
-      {links && <small>{t('링크를 고르면 링크가 가리키는 항목의 권한을 바꿉니다.', 'For a link, the permissions of the item it leads to are changed.')}</small>}
+      <label className="mode-dialog__number">{t('숫자로', 'As a number')}<input value={typed ?? modeDigits(boxes)} inputMode="numeric" autoComplete="off" spellCheck={false} onChange={event => type(event.target.value)} /></label>
+      {folders && <label className="mode-dialog__inside"><input type="checkbox" checked={inside} onChange={event => setInside(event.target.checked)} />{t('폴더 안의 모든 항목에도 적용', 'Also apply to everything in the folders')}</label>}
+      {inside && <small className="mode-dialog__note">{t('바꾼 칸만 적용하고 나머지는 항목마다 그대로 둡니다. 모두 똑같이 맞추려면 숫자로 입력하세요.', 'Only the boxes you change are applied, and the rest stays as it is at each item. To make all the same, type a number.')}</small>}
+      {links && <small className="mode-dialog__note">{t('링크를 고르면 링크가 가리키는 항목의 권한을 바꿉니다.', 'For a link, the permissions of the item it leads to are changed.')}</small>}
       {dialog.alert}
       <div className="operation-dialog__actions">
         <button type="submit" className="primary" aria-disabled={!canChange || dialog.isBusy || undefined}>{t('바꾸기', 'Change')}</button>

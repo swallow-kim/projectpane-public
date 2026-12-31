@@ -58,7 +58,7 @@ function DeleteDialog({ items, servers, close }: { readonly items: ServerItems; 
     <dl className="operation-paths" tabIndex={0}><ItemNames names={items.names} /></dl>
     {dialog.alert}
     <div className="operation-dialog__actions">
-      <button type="button" className="danger" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => servers.remove(items))}>{t('영구 삭제', 'Delete permanently')}</button>
+      <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => servers.remove(items))}>{t('영구 삭제', 'Delete permanently')}</button>
       <button type="button" ref={cancel} onClick={dialog.leave}>{t('취소', 'Cancel')}</button>
     </div>
   </dialog>;
