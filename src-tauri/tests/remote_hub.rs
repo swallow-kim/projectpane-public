@@ -323,6 +323,75 @@ async fn forgetting_a_password_ends_a_login_that_would_store_it_again() {
     assert!(!app.row(&web()).await.saved_login);
 }
 
+#[tokio::test]
+async fn a_forgotten_password_is_forgotten_for_every_server_that_uses_it() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new("");
+    let same = name("same");
+    app.save_servers(vec![saved("web", &server), saved("same", &server)]);
+    app.log_in(&web(), "right", true).await;
+    let key_file = CredentialKey::key_file(r"C:\keys\id").unwrap();
+    app.credentials.set(&key_file, "opens a key");
+    app.save(|next| {
+        next.logins.push(SavedLogin {
+            server: same.clone(),
+            credentials: vec![login_key(&server), key_file.clone()],
+            needs_person: false,
+        });
+    });
+
+    app.hub.forget_login(&web()).await.unwrap();
+
+    // Otherwise the next login to `web` would not ask, although it was said.
+    assert_eq!(app.credentials.get(&login_key(&server)), None);
+    let mut left = app.document().logins;
+    left.sort_by(|one, other| other.server.cmp(&one.server));
+    let needs_person = |server, credentials| SavedLogin {
+        server,
+        credentials,
+        needs_person: true,
+    };
+    assert_eq!(
+        left,
+        [
+            needs_person(web(), vec![]),
+            // What else opens it is still there.
+            needs_person(same.clone(), vec![key_file.clone()]),
+        ]
+    );
+    assert!(app.credentials.get(&key_file).is_some());
+    app.hub.disconnect(&web());
+    for name in [web(), same] {
+        let silent = app.hub.connect(&name, Silent).await;
+        assert_eq!(code(silent), FaultCode::LoginNeeded);
+    }
+}
+
+#[tokio::test]
+async fn forgetting_a_password_ends_the_login_of_another_server_that_uses_it() {
+    let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
+    let app = App::new("");
+    let same = name("same");
+    app.save_servers(vec![saved("web", &server), saved("same", &server)]);
+    app.credentials.set(&login_key(&server), "right");
+    app.save_logins(Vec::from([web(), same.clone()].map(|server_name| {
+        SavedLogin {
+            server: server_name,
+            credentials: vec![login_key(&server)],
+            needs_person: true,
+        }
+    })));
+    let person = app.connect(&same, Ask);
+    app.prompt().await;
+
+    app.hub.forget_login(&web()).await.unwrap();
+
+    assert_eq!(code(ended(person).await), FaultCode::Cancelled);
+    assert!(app.hub.prompts().is_empty());
+    assert_eq!(app.credentials.len(), 0);
+    assert!(!app.row(&same).await.saved_login);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_server_waits_for_a_login_that_is_just_ending() {
     let (_folder, server) = server(Login::Password("right"));
@@ -449,6 +518,28 @@ async fn closing_the_dialog_ends_the_login() {
     // Too late.
     let late = app.hub.answer(&id, Some(typed("right", false)));
     assert_eq!(code(late), FaultCode::StaleRequest);
+}
+
+#[tokio::test]
+async fn a_question_that_nobody_answers_ends_the_login_after_ten_minutes() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    let person = app.connect(&web(), Ask);
+    app.prompt().await;
+
+    time::pause();
+    advance(10 * MINUTE).await;
+    time::resume();
+
+    // Not as if the person had closed the dialog, and without asking again.
+    assert_eq!(code(ended(person).await), FaultCode::LoginNeeded);
+    assert!(app.hub.prompts().is_empty());
+    let row = app.row(&web()).await;
+    assert_eq!(
+        (row.state, row.fault),
+        (ServerState::Idle, Some(FaultCode::LoginNeeded))
+    );
+    app.log_in(&web(), "right", false).await;
 }
 
 #[tokio::test]
@@ -869,6 +960,30 @@ async fn a_tried_server_is_kept_when_it_is_added() {
 }
 
 #[tokio::test]
+async fn a_tried_server_keeps_its_password_when_it_is_added_with_another_name() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new("");
+    let trial = app.try_server(saved("web", &server));
+    app.answer(password(false), Some(("right", true))).await;
+    assert_eq!(ended(trial).await, Ok(ENTERED));
+
+    app.hub
+        .save_server(saved("shop", &server), false)
+        .await
+        .unwrap();
+    app.hub.end_trial().await.unwrap();
+
+    let shop = name("shop");
+    assert!(app.row(&shop).await.saved_login);
+    assert_eq!(app.credentials.len(), 1);
+    let logins = app.document().logins;
+    assert_eq!(logins.len(), 1);
+    assert_eq!(logins[0].server, shop);
+    assert_eq!(app.hub.connect(&shop, Silent).await, Ok(ENTERED));
+    until(|| server.connections() == 1).await;
+}
+
+#[tokio::test]
 async fn a_tried_server_that_is_not_added_leaves_nothing() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new("");
@@ -940,6 +1055,20 @@ async fn closing_the_dialog_for_a_new_server_ends_the_trial() {
     // A server that is there already cannot be tried under its name.
     let known = app.try_server(saved("db", &server)).await.unwrap();
     assert_eq!(code(known), FaultCode::DestinationExists);
+}
+
+#[tokio::test]
+async fn a_trial_that_is_ended_at_once_never_logs_in() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new("");
+    let trial = app.try_server(saved("web", &server));
+    // It looks for the name in the list now.
+    tokio::task::yield_now().await;
+
+    app.hub.end_trial().await.unwrap();
+
+    assert_eq!(code(ended(trial).await), FaultCode::Cancelled);
+    assert_eq!(server.connections(), 0);
 }
 
 // ---------------------------------------------------------- for the window

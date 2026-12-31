@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 const PREFIX: &str = "sftp://";
-const MAX_NAME_BYTES: usize = 64;
+/// Many write the whole address behind `Host` in the ssh config.
+const MAX_NAME_BYTES: usize = 255;
 /// As for a path on this PC.
 const MAX_PATH_BYTES: usize = 32_768;
 const MAX_HOST_BYTES: usize = 255;
@@ -233,6 +234,8 @@ fn good_host(host: &str) -> bool {
         && host
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-:%".contains(&b))
+        // An IPv6 address has more than one, and `web:2222` is no address.
+        && host.matches(':').count() != 1
 }
 
 /// `valid_ruser` of OpenSSH, which refuses the login otherwise.
@@ -377,8 +380,8 @@ mod tests {
     }
 
     #[test]
-    fn a_server_name_has_up_to_64_plain_letters() {
-        assert!(ServerName::parse(&"a".repeat(64)).is_ok());
+    fn a_server_name_has_up_to_255_plain_letters() {
+        assert!(ServerName::parse(&"a".repeat(255)).is_ok());
         for bad in [
             "",
             "-F",
@@ -389,7 +392,7 @@ mod tests {
             "서버",
             "a\n",
             "%h",
-            &"a".repeat(65),
+            &"a".repeat(256),
         ] {
             assert_eq!(
                 code(ServerName::parse(bad)),
@@ -492,6 +495,8 @@ mod tests {
             "a;b",
             "me@web",
             "a\n",
+            // The port has a field of its own.
+            "db.example.com:2222",
             &"a".repeat(256),
         ] {
             let server = SavedServer {

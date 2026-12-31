@@ -6,7 +6,7 @@ use super::logins::Logins;
 use crate::{
     domain::{
         Fault, FaultCode,
-        remote::{SavedLogin, SavedServer, ServerName},
+        remote::{CredentialKey, SavedLogin, SavedServer, ServerName},
     },
     persistence::servers::{ServerStore, ServersChange},
     platform::ssh::{config::config_hosts, launch::SshTarget},
@@ -157,22 +157,45 @@ impl Directory {
         })
     }
 
-    /// Removes the stored passwords of a server. Gives whether it had some;
-    /// then a login takes the person again.
-    pub fn forget_login(&self, server: &ServerName) -> Result<bool, Fault> {
-        let mut had_some = false;
+    /// The servers that open with a stored password of this one, which is one of
+    /// them if it has any.
+    pub fn sharing(&self, server: &ServerName) -> Result<Vec<ServerName>, Fault> {
+        let logins = self.store.load()?.logins;
+        let own = credentials_of(&logins, server);
+        let sharing = logins
+            .into_iter()
+            .filter(|login| login.credentials.iter().any(|key| own.contains(key)));
+        Ok(sharing.map(|login| login.server).collect())
+    }
+
+    /// Removes the stored passwords of a server, for all that open with them.
+    /// Their logins take the person again.
+    pub fn forget_login(&self, server: &ServerName) -> Result<(), Fault> {
         self.edit(|next| {
-            let old = self.take_login(next, server)?;
-            had_some = old.is_some_and(|old| !old.credentials.is_empty());
-            if had_some {
-                next.logins.push(SavedLogin {
-                    needs_person: true,
-                    ..nothing_about(server)
-                });
+            let own = credentials_of(&next.logins, server);
+            for key in &own {
+                self.logins.forget(key)?;
             }
-            Ok(had_some)
-        })?;
-        Ok(had_some)
+            for login in &mut next.logins {
+                let before = login.credentials.len();
+                login.credentials.retain(|key| !own.contains(key));
+                login.needs_person |= login.credentials.len() < before;
+            }
+            Ok(!own.is_empty())
+        })
+    }
+
+    /// What is known about the login of one server is about another one now.
+    pub fn move_login(&self, from: &ServerName, to: &ServerName) -> Result<(), Fault> {
+        self.edit(|next| {
+            let mut logins = next.logins.iter_mut();
+            let login = logins.find(|login| &login.server == from);
+            let is_known = login.is_some();
+            if let Some(login) = login {
+                login.server = to.clone();
+            }
+            Ok(is_known)
+        })
     }
 
     /// Removes all that is known about the login to a server.
@@ -217,6 +240,12 @@ impl Directory {
         }
         Ok(())
     }
+}
+
+fn credentials_of(logins: &[SavedLogin], server: &ServerName) -> Vec<CredentialKey> {
+    let mut logins = logins.iter();
+    let login = logins.find(|login| &login.server == server);
+    login.map_or_else(Vec::new, |login| login.credentials.clone())
 }
 
 /// As good as no entry.

@@ -371,7 +371,9 @@ impl Login<'_> {
         self.prompts.send(prompt).await.map_err(|_| cancelled())?;
         match timeout(PERSON, answered).await {
             Ok(Ok(Some(answer))) => Ok(answer),
-            _ => Err(cancelled()),
+            Ok(_) => Err(cancelled()),
+            // The person has not closed the question, but is not there.
+            Err(_) => Err(Fault::new(FaultCode::LoginNeeded)),
         }
     }
 

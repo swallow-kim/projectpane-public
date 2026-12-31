@@ -133,7 +133,18 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
 }
 
 fn parse(bytes: &[u8]) -> Result<ServersDocument, Fault> {
+    /// As much as a newer version is sure to have as well.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Version {
+        schema_version: u32,
+    }
     let damaged = || Fault::new(FaultCode::InvalidState);
+    let version: Version = serde_json::from_slice(bytes).map_err(|_| damaged())?;
+    if version.schema_version > SCHEMA_VERSION {
+        // Nobody should repair it by hand.
+        return Err(Fault::new(FaultCode::NewerData));
+    }
     let document: ServersDocument = serde_json::from_slice(bytes).map_err(|_| damaged())?;
     if document.schema_version != SCHEMA_VERSION || document.revision > MAX_REVISION {
         return Err(damaged());
@@ -283,12 +294,12 @@ mod tests {
         for damaged in [
             "{".to_owned(),
             String::new(),
-            good.replace("\"schemaVersion\":1", "\"schemaVersion\":2"),
+            good.replace("\"schemaVersion\":1", "\"schemaVersion\":0"),
             good.replace("\"port\":22", "\"port\":22,\"password\":\"x\""),
             good.replace("127.0.0.1", "-oProxyCommand=x"),
             good.replace(
                 "\"logins\":[]",
-                r#""logins":[{"server":"a","credential":"git:x","needsPerson":false}]"#,
+                r#""logins":[{"server":"a","credentials":["git:x"],"needsPerson":false}]"#,
             ),
             "x".repeat(atomic::MAX_BYTES + 1),
         ] {
@@ -298,6 +309,18 @@ mod tests {
             assert_eq!(code(store.save(1, with(&["b"]))), FaultCode::InvalidState);
             assert_eq!(fs::read_to_string(store.path()).unwrap(), damaged);
         }
+    }
+
+    #[test]
+    fn a_list_of_a_newer_version_is_not_called_damaged() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ServerStore::open(root.path());
+        store.save(0, with(&["a"])).unwrap();
+        let newer = r#"{"schemaVersion":2,"revision":"r-1","groups":[],"servers":[{"id":1}]}"#;
+        fs::write(store.path(), newer).unwrap();
+        assert_eq!(code(store.load()), FaultCode::NewerData);
+        assert_eq!(code(store.save(1, with(&["b"]))), FaultCode::NewerData);
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), newer);
     }
 
     #[test]

@@ -53,6 +53,8 @@ pub enum FaultCode {
     RemoteDisconnected,
     /// The file on the server is not the one that was read before.
     RemoteChanged,
+    /// A newer version of the app wrote the file.
+    NewerData,
 }
 
 impl FaultCode {
@@ -98,6 +100,7 @@ impl FaultCode {
             Self::RemoteNoise => "remote_noise",
             Self::RemoteDisconnected => "remote_disconnected",
             Self::RemoteChanged => "remote_changed",
+            Self::NewerData => "newer_data",
         }
     }
 }
@@ -148,6 +151,7 @@ mod tests {
             (FaultCode::SshMissing, "ssh_missing"),
             (FaultCode::SshConfigInvalid, "ssh_config_invalid"),
             (FaultCode::LoginNeeded, "login_needed"),
+            (FaultCode::NewerData, "newer_data"),
             (FaultCode::AuthFailed, "auth_failed"),
             (FaultCode::KeyFileMissing, "key_file_missing"),
             (FaultCode::KeyFileExposed, "key_file_exposed"),

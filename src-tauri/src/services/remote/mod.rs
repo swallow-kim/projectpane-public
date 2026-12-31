@@ -10,7 +10,7 @@ pub mod logins;
 use crate::{
     domain::{
         Fault, FaultCode,
-        remote::{SavedLogin, SavedServer, ServerName},
+        remote::{SavedLogin, SavedServer, ServerAuth, ServerName},
     },
     persistence::servers::ServerStore,
     platform::{
@@ -162,6 +162,8 @@ struct State {
     holds: HashMap<ServerName, usize>,
     /// Tried out in the dialog for a new server, and not added yet.
     trial: Option<SavedServer>,
+    /// The number of the last trial that was begun or ended.
+    trials: u64,
     /// The logins, and one for every connection.
     tasks: JoinSet<()>,
 }
@@ -187,6 +189,7 @@ enum Link {
         fault: Option<Fault>,
     },
     Connecting {
+        how: ConnectHow,
         /// The connection before this one ended by itself.
         lost: bool,
         result: watch::Receiver<Option<Result<Entered, Fault>>>,
@@ -241,6 +244,12 @@ impl State {
 
     fn drop_links(&mut self, server: &ServerName) {
         self.links.retain(|key, _| &key.server != server);
+    }
+
+    /// No trial until now goes on. Gives the server that was tried last.
+    fn end_trials(&mut self) -> Option<SavedServer> {
+        self.trials += 1;
+        self.trial.take()
     }
 
     fn spawn(&mut self, task: impl Future<Output = ()> + Send + 'static) {
@@ -322,15 +331,27 @@ impl RemoteHub {
                 false => directory.add(new).map(|()| None),
             })
             .await??;
-        let tried = self.0.lock().trial.take();
-        let known: Vec<_> = old.into_iter().chain(tried).collect();
+        let tried = self.0.lock().end_trials();
+        let is_known =
+            |known: &SavedServer| known.name == server.name && is_same_login(known, &server);
         // The list has the server by now. A password that could not be removed
         // is still shown there.
-        if !known.iter().any(|known| is_same_login(known, &server)) {
+        if !old.iter().chain(&tried).any(is_known) {
             let _ = self.leave_for_good(&server.name).await;
         }
-        for other in known.iter().filter(|known| known.name != server.name) {
-            let _ = self.leave_for_good(&other.name).await;
+        match tried {
+            Some(tried) if tried.name == server.name => {}
+            Some(tried) if is_same_login(&tried, &server) => {
+                // The connection has the old name, but what is stored is right.
+                self.leave(&tried.name).await;
+                let moved =
+                    move |directory: &Directory| directory.move_login(&tried.name, &server.name);
+                let _ = self.directory(moved).await;
+            }
+            Some(tried) => {
+                let _ = self.leave_for_good(&tried.name).await;
+            }
+            None => {}
         }
         self.0.changed.notify_one();
         Ok(())
@@ -346,24 +367,25 @@ impl RemoteHub {
         Ok(())
     }
 
-    /// Removes the stored passwords of a server, unless another one uses them
-    /// too. The connection stays.
+    /// Removes the stored passwords of a server, for all servers that open with
+    /// them. The connections stay.
     pub async fn forget_login(&self, server: &ServerName) -> Result<(), Fault> {
-        let is_connecting = matches!(
-            self.0.lock().links.get(&browse(server)),
-            Some(Link::Connecting { .. })
-        );
-        if is_connecting {
-            // It would write them down again.
-            self.leave(server).await;
+        let name = server.clone();
+        let sharing = self.directory(move |directory| directory.sharing(&name));
+        let sharing = sharing.await??;
+        for server in sharing.iter().chain([server]) {
+            // A login would write them down again.
+            self.end_links(server, |link| matches!(link, Link::Connecting { .. }))
+                .await;
         }
         let name = server.clone();
-        let had_some = self
-            .directory(move |directory| directory.forget_login(&name))
+        self.directory(move |directory| directory.forget_login(&name))
             .await??;
         let mut state = self.0.lock();
-        if let Some(Link::Up(live)) = state.links.get_mut(&browse(server)) {
-            live.entered.typed |= had_some;
+        for server in &sharing {
+            if let Some(Link::Up(live)) = state.links.get_mut(&browse(server)) {
+                live.entered.typed = true;
+            }
         }
         state.set_clocks();
         drop(state);
@@ -375,7 +397,13 @@ impl RemoteHub {
     /// It keeps the connection and the stored password if it is added next.
     pub async fn try_server(&self, server: SavedServer) -> Result<LoginNote, Fault> {
         server.validate()?;
-        self.end_trial().await?;
+        let (before, number) = {
+            let mut state = self.0.lock();
+            (state.end_trials(), state.trials)
+        };
+        if let Some(before) = before {
+            self.leave_for_good(&before.name).await?;
+        }
         let name = server.name.clone();
         let is_taken = {
             let name = name.clone();
@@ -384,13 +412,20 @@ impl RemoteHub {
         if is_taken.await?? {
             return Err(Fault::new(FaultCode::DestinationExists));
         }
-        self.0.lock().trial = Some(server);
+        {
+            let mut state = self.0.lock();
+            if state.trials != number {
+                // The person did not wait for it.
+                return Err(Fault::new(FaultCode::Cancelled));
+            }
+            state.trial = Some(server);
+        }
         self.connect(&name, ConnectHow::Ask).await
     }
 
     /// The server that was tried last is not going to be added.
     pub async fn end_trial(&self) -> Result<(), Fault> {
-        let tried = self.0.lock().trial.take();
+        let tried = self.0.lock().end_trials();
         match tried {
             Some(server) => self.leave_for_good(&server.name).await,
             None => Ok(()),
@@ -506,7 +541,7 @@ impl RemoteHub {
     /// `again` also after it did not work.
     async fn enter(&self, key: LinkKey, how: ConnectHow, again: bool) -> Result<Entered, Fault> {
         loop {
-            let mut result = {
+            let (mut result, by) = {
                 let mut state = self.0.lock();
                 if state.shut {
                     return Err(Fault::new(FaultCode::WorkerUnavailable));
@@ -520,18 +555,20 @@ impl RemoteHub {
                         });
                         return Ok(live.entered.clone());
                     }
-                    Some(Link::Connecting { result, .. }) => result.clone(),
+                    Some(Link::Connecting { result, how, .. }) => (result.clone(), *how),
                     Some(Link::Down {
                         fault: Some(fault), ..
                     }) if !again => return Err(fault.clone()),
-                    _ => self.start(&mut state, key.clone(), how),
+                    _ => (self.start(&mut state, key.clone(), how), how),
                 }
             };
             let result = result.wait_for(Option::is_some).await;
             let result = result.ok().and_then(|result| result.clone());
             match result.unwrap_or(Err(Fault::new(FaultCode::Cancelled))) {
                 // It was a silent one, and now there is a person.
-                Err(fault) if fault.code == FaultCode::LoginNeeded && how == ConnectHow::Ask => {}
+                Err(Fault {
+                    code: FaultCode::LoginNeeded,
+                }) if by == ConnectHow::Silent && how == ConnectHow::Ask => {}
                 result => return result,
             }
         }
@@ -547,6 +584,7 @@ impl RemoteHub {
         let (wanted, unwanted) = oneshot::channel();
         let lost = matches!(state.links.get(&key), Some(Link::Down { lost: true, .. }));
         let link = Link::Connecting {
+            how,
             lost,
             result: result.clone(),
             _wanted: wanted,
@@ -697,19 +735,24 @@ impl RemoteHub {
     /// Ends the connections to a server. A login that is under way has ended
     /// when this returns.
     async fn leave(&self, server: &ServerName) {
-        let mut ending = Vec::new();
-        {
+        self.end_links(server, |_| true).await;
+    }
+
+    /// Ends those that `which` picks. The logins among them have ended when this
+    /// returns.
+    async fn end_links(&self, server: &ServerName, which: impl Fn(&Link) -> bool) {
+        let logins: Vec<_> = {
             let mut state = self.0.lock();
-            for (key, link) in &state.links {
-                if let Link::Connecting { result, .. } = link
-                    && &key.server == server
-                {
-                    ending.push(result.clone());
-                }
-            }
-            state.drop_links(server);
-        }
-        for mut result in ending {
+            let picked = |key: &LinkKey, link: &mut Link| &key.server == server && which(link);
+            let ended = state.links.extract_if(picked).map(|(_, link)| link);
+            ended
+                .filter_map(|link| match link {
+                    Link::Connecting { result, .. } => Some(result),
+                    Link::Up(_) | Link::Down { .. } => None,
+                })
+                .collect()
+        };
+        for mut result in logins {
             while result.changed().await.is_ok() {}
         }
     }
@@ -732,12 +775,12 @@ fn browse(server: &ServerName) -> LinkKey {
     }
 }
 
+/// Whatever they are called and wherever they start.
 fn is_same_login(one: &SavedServer, other: &SavedServer) -> bool {
-    let without_start = |server: &SavedServer| SavedServer {
-        start_path: String::new(),
-        ..server.clone()
-    };
-    without_start(one) == without_start(other)
+    fn login(server: &SavedServer) -> (&str, u16, &str, &ServerAuth) {
+        (&server.host, server.port, &server.user, &server.auth)
+    }
+    login(one) == login(other)
 }
 
 /// Holds ssh.exe until it ends, its time is up or nobody has the clock any more.
