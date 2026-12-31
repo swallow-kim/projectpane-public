@@ -31,6 +31,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::AtomicBool,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll},
@@ -135,6 +136,8 @@ pub struct Session {
     pub extensions: HashMap<String, String>,
     /// What it says about files is different then.
     pub has_windows: bool,
+    /// It can only change permissions by following links, whatever it offers.
+    pub(super) is_old: AtomicBool,
     /// Who has logged in where. The name in the list can be given to another
     /// server while this one is still connected.
     pub(super) address: String,
@@ -190,6 +193,7 @@ impl Session {
             limits: Limits::default(),
             extensions: version.extensions,
             has_windows: false,
+            is_old: AtomicBool::new(false),
             address: String::new(),
             turns: Arc::default(),
             heard,
@@ -523,6 +527,7 @@ impl Login<'_> {
                 limits: limits.unwrap_or_default(),
                 extensions: version.extensions,
                 has_windows,
+                is_old: AtomicBool::new(false),
                 address: self.target.identity(),
                 turns: self.logins.turns.clone(),
                 heard,

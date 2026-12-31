@@ -25,7 +25,7 @@ use projectpane_core::{
 use remote_app::{App, Done, code, count, delete, move_into, on, set_mode};
 use russh_sftp::protocol::OpenFlags;
 use ssh_client::{both_that_rename, server, until};
-use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
+use ssh_server::{Changes, Login, Shown, TestServer, TestServerOptions, disk::OTHER};
 use tokio::{join, time::timeout};
 
 // --------------------------------------------------------------- new entries
@@ -447,7 +447,7 @@ async fn a_folder_with_nothing_but_such_names_is_told_and_changed_once() {
         .await
         .unwrap();
     assert_eq!(odd_names(&done), ["../keep.txt"]);
-    assert_eq!(count(&server, "setstat /srv/site"), 1);
+    assert_eq!(count(&server, "lsetstat /srv/site"), 1);
 
     let done = delete(&app, ["web/srv/site"]).await.unwrap();
     assert_eq!(odd_names(&done), ["../keep.txt"]);
@@ -552,6 +552,7 @@ async fn a_link_that_comes_up_above_a_folder_is_not_followed() {
     let why = done.problems();
     assert!(why.contains(&("logs", RemoteChanged)), "{why:?}");
     assert!(why.contains(&("site", FolderKept)), "{why:?}");
+    assert_eq!(server.names("/data"), ["empty", "logs"]);
     assert_eq!(server.names("/data/logs"), ["a.txt"]);
 
     server.when("opendir /srv/site/app.old/logs", 1, |server| {
@@ -563,6 +564,74 @@ async fn a_link_that_comes_up_above_a_folder_is_not_followed() {
     assert!(why.contains(&("logs", RemoteChanged)), "{why:?}");
     assert_eq!(server.inode("/data/logs").unwrap().mode, 0o040_755);
     assert_eq!(server.inode("/data/logs/a.txt").unwrap().mode, 0o100_644);
+}
+
+/// So a new version often comes into the place of the old one.
+#[tokio::test]
+async fn a_link_that_comes_up_while_a_small_folder_is_read_is_not_followed() {
+    let server = server(Login::Open);
+    for path in ["/srv/current/index.html", "/data/index.html"] {
+        server.write(path, "keep");
+    }
+    let app = App::new([("web", &server)]);
+    server.when("readdir /srv/current", 1, |server| {
+        server.put_a_link("/srv/current", "/data");
+    });
+
+    let done = delete(&app, ["web/srv/current"]).await.unwrap();
+
+    assert_eq!(done.problems(), [("current", RemoteChanged)]);
+    assert_eq!(server.names("/data"), ["index.html"]);
+}
+
+/// Most servers take upper and lower case for two names.
+#[tokio::test]
+async fn a_link_to_a_folder_whose_name_differs_only_in_case_is_not_followed() {
+    let server = server(Login::Open);
+    for path in ["/srv/Site/logs/a.txt", "/srv/site/logs/a.txt"] {
+        server.write(path, "keep");
+    }
+    let app = App::new([("web", &server)]);
+    server.when("readdir /srv/Site/logs", 1, |server| {
+        server.put_a_link("/srv/Site", "/srv/site");
+    });
+
+    let done = delete(&app, ["web/srv/Site"]).await.unwrap();
+
+    let why = done.problems();
+    assert!(why.contains(&("logs", RemoteChanged)), "{why:?}");
+    assert_eq!(server.names("/srv/site/logs"), ["a.txt"]);
+}
+
+/// They are removed one after another, and the folder that they are in can go
+/// another way at any time.
+#[tokio::test]
+async fn a_link_that_comes_up_above_the_chosen_ones_is_noticed_soon() {
+    let server = server(Login::Open);
+    let names: Vec<_> = (0..2_000).map(|n| format!("{n:04}")).collect();
+    for name in &names {
+        server.write(&format!("/srv/current/{name}"), "old");
+        server.write(&format!("/data/{name}"), "new");
+    }
+    let app = App::new([("web", &server)]);
+    server.when("remove /srv/current/", 1, |server| {
+        server.put_a_link("/srv/current", "/data");
+    });
+
+    let chosen: Vec<_> = names
+        .iter()
+        .map(|it| format!("web/srv/current/{it}"))
+        .collect();
+    let done = delete(&app, chosen.iter().map(String::as_str))
+        .await
+        .unwrap();
+
+    // Those that were under way then are gone.
+    let left = server.names("/data").len();
+    assert!(left > 1_000, "{left}");
+    let why = done.problems();
+    assert_eq!(why.len(), left);
+    assert!(why.iter().all(|(_, code)| *code == RemoteChanged));
 }
 
 /// So a new version often comes into the place of the old one.
@@ -897,6 +966,123 @@ async fn untouched_bits_stay_as_they_were() {
     assert_eq!(server.inode("/srv/shared/inside").unwrap().mode, 0o100_644);
 }
 
+/// Somebody puts a link to a file that nobody else may read in the place of one
+/// that everybody shall be able to read.
+#[tokio::test]
+async fn a_file_that_becomes_a_link_does_not_open_the_one_it_leads_to() {
+    let old = TestServerOptions {
+        is_old: true,
+        ..Default::default()
+    };
+    let other = TestServerOptions {
+        no_openssh: true,
+        ..Default::default()
+    };
+    // The last moment that can be noticed at each of them.
+    for (options, last) in [
+        (Default::default(), "lsetstat"),
+        (old, "lsetstat"),
+        (other, "lstat"),
+    ] {
+        let server = TestServer::start(options);
+        server.write("/srv/public/report", "x");
+        server.write("/home/key", "secret");
+        server.change("/home/key", |file| file.mode = 0o100_600);
+        let app = App::new([("web", &server)]);
+        server.when(&format!("{last} /srv/public/report"), 1, |server| {
+            server.put_a_link("/srv/public/report", "/home/key");
+        });
+
+        let paths = ["web/srv/public"];
+        let done = set_mode(&app, paths, 0o066, 0, true).await.unwrap();
+
+        assert_eq!(done.problems(), [("report", RemoteChanged)], "{last}");
+        assert_eq!(server.inode("/home/key").unwrap().mode, 0o100_600);
+        assert_eq!(server.inode("/srv/public").unwrap().mode, 0o040_777);
+    }
+}
+
+#[tokio::test]
+async fn permissions_change_from_what_they_are_at_that_moment() {
+    let server = server(Login::Open);
+    server.write("/srv/site/a.txt", "x");
+    server.write("/srv/b.txt", "x");
+    let app = App::new([("web", &server)]);
+    // Somebody takes away what was in the list, or what was told of it.
+    server.when("readdir /srv/site", 1, |server| {
+        server.change("/srv/site/a.txt", |file| file.mode = 0o100_600);
+    });
+    server.when("realpath /srv/b.txt", 1, |server| {
+        server.change("/srv/b.txt", |file| file.mode = 0o104_700);
+    });
+
+    let paths = ["web/srv/site", "web/srv/b.txt"];
+    let done = set_mode(&app, paths, 0o020, 0, true).await.unwrap();
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(server.inode("/srv/site/a.txt").unwrap().mode, 0o100_620);
+    assert_eq!(server.inode("/srv/b.txt").unwrap().mode, 0o104_720);
+}
+
+/// Some systems only do it for what a path leads to, whatever they offer.
+#[tokio::test]
+async fn permissions_change_also_on_old_systems() {
+    let server = TestServer::start(TestServerOptions {
+        is_old: true,
+        ..Default::default()
+    });
+    for n in 0..300 {
+        server.write(&format!("/srv/site/{n}"), "x");
+    }
+    let app = App::new([("web", &server)]);
+
+    let done = set_mode(&app, ["web/srv/site"], 0o020, 0, true).await;
+
+    let done = done.unwrap();
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(done.job.entries_removed, 301);
+    assert_eq!(server.inode("/srv/site/299").unwrap().mode, 0o100_664);
+    // It is not asked again and again for what it cannot do.
+    assert!(count(&server, "lsetstat ") <= 64);
+}
+
+#[tokio::test]
+async fn permissions_that_a_server_does_not_change_are_not_told_as_changed() {
+    for no_openssh in [false, true] {
+        let server = TestServer::start(TestServerOptions {
+            changes: Changes::Ignored,
+            no_openssh,
+            ..Default::default()
+        });
+        server.write("/srv/a.txt", "x");
+        let app = App::new([("web", &server)]);
+
+        let done = set_mode(&app, ["web/srv/a.txt"], 0o020, 0, false).await;
+
+        let done = done.unwrap();
+        assert_eq!(done.problems(), [("a.txt", UnsupportedProvider)]);
+        assert_eq!(done.job.entries_removed, 0);
+    }
+}
+
+#[tokio::test]
+async fn only_what_gets_other_permissions_is_counted() {
+    let server = server(Login::Open);
+    for n in 0..100 {
+        server.write(&format!("/srv/site/{n}"), "x");
+    }
+    server.change("/srv/site/7", |file| file.mode = 0o100_600);
+    let app = App::new([("web", &server)]);
+
+    let done = set_mode(&app, ["web/srv/site"], 0o040, 0, true).await;
+
+    let done = done.unwrap();
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(done.job.entries_removed, 1);
+    let asked = count(&server, "lsetstat ") + count(&server, "setstat ");
+    assert_eq!(asked, 1);
+}
+
 #[tokio::test]
 async fn a_recursive_change_skips_links() {
     let server = server(Login::Open);
@@ -948,7 +1134,8 @@ async fn nobody_changes_the_permissions_of_a_whole_server() {
         assert_eq!(done.job.counts.failed, 1, "{all}");
         assert_eq!(done.outcomes[0].3, Some(InvalidRequest));
         assert_eq!(count(&server, "opendir "), 0);
-        assert_eq!(count(&server, "setstat "), 0);
+        let asked = count(&server, "lsetstat ") + count(&server, "setstat ");
+        assert_eq!(asked, 0);
     }
 }
 
@@ -1057,8 +1244,34 @@ async fn permissions_that_are_not_known_are_not_guessed() {
         .unwrap();
 
     assert_eq!(done.problems(), [("untold", UnsupportedProvider)]);
-    assert_eq!(count(&server, "setstat /srv/site/untold"), 0);
+    for change in ["setstat", "lsetstat"] {
+        assert_eq!(count(&server, &format!("{change} /srv/site/untold")), 0);
+    }
     assert_eq!(server.inode("/srv/site/a.txt").unwrap().mode, 0o100_664);
+}
+
+#[tokio::test]
+async fn permissions_that_the_list_does_not_tell_are_asked_for() {
+    let server = TestServer::start(TestServerOptions {
+        bare_lists: true,
+        ..Default::default()
+    });
+    server.write("/srv/site/one/a.txt", "x");
+    server.write("/srv/site/closed/b.txt", "x");
+    server.change("/srv/site/closed", |folder| folder.mode = 0o040_000);
+    let app = App::new([("web", &server)]);
+
+    let done = set_mode(&app, ["web/srv/site"], 0o720, 0, true).await;
+
+    assert_eq!(done.unwrap().job.status, CopyStatus::Succeeded);
+    for (path, mode) in [
+        ("/srv/site/one", 0o040_775),
+        ("/srv/site/one/a.txt", 0o100_764),
+        ("/srv/site/closed", 0o040_720),
+        ("/srv/site/closed/b.txt", 0o100_764),
+    ] {
+        assert_eq!(server.inode(path).unwrap().mode, mode, "{path}");
+    }
 }
 
 #[tokio::test]

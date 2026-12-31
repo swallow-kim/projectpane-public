@@ -98,6 +98,13 @@ pub struct TestServerOptions {
     /// Whoever reads behind the end of a file gets an answer with nothing in it,
     /// which does not say that this is the end.
     pub no_end: bool,
+    /// Its system can only change permissions by following links, so it cannot do
+    /// what it offers.
+    pub is_old: bool,
+    /// It says nothing about the top folder and the names in it.
+    pub closed_top: bool,
+    /// Nobody is told where links lead.
+    pub no_readlink: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +143,9 @@ impl Default for TestServerOptions {
             owner: None,
             stores_at_close: false,
             no_end: false,
+            is_old: false,
+            closed_top: false,
+            no_readlink: false,
         }
     }
 }
@@ -1226,7 +1236,13 @@ impl russh_sftp::server::Handler for Sftp {
                 let attributes = russh_sftp::de::from_bytes(&mut attributes.to_vec().into())
                     .map_err(|_| StatusCode::BadMessage)?;
                 let disk = self.disk("lsetstat", path);
-                self.set(&disk, &disk.find(path, false)?, &attributes)?;
+                let found = disk.find(path, false)?;
+                let is_link = found.lock().target().is_some();
+                // Linux keeps no permissions for links.
+                if is_link || options.is_old {
+                    return Err(StatusCode::Failure);
+                }
+                self.set(&disk, &found, &attributes)?;
                 Ok(Packet::Status(done(id)))
             }
             _ => Err(StatusCode::OpUnsupported),
@@ -1234,10 +1250,14 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
+        let is_in_top = path.as_bytes().iter().rposition(|byte| *byte == b'/') == Some(0);
         let path = match path.as_bytes() {
             b"." => self.shared.options.home.to_vec(),
             path => self.disk("realpath", path).real(path)?,
         };
+        if is_in_top && self.shared.options.closed_top {
+            return Err(StatusCode::PermissionDenied);
+        }
         Ok(Name {
             id,
             files: vec![File::dummy(path)],
@@ -1457,7 +1477,11 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
-        let target = self.disk("readlink", &path).target(&path)?;
+        let target = self.disk("readlink", &path).target(&path);
+        if self.shared.options.no_readlink {
+            return Err(StatusCode::OpUnsupported);
+        }
+        let target = target?;
         Ok(Name {
             id,
             files: vec![File::dummy(target)],

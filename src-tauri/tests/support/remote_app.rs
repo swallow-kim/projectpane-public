@@ -321,9 +321,10 @@ pub async fn move_into<const N: usize>(
     Ok(app.end(&id).await)
 }
 
-pub async fn delete<const N: usize>(app: &App, paths: [&str; N]) -> Result<Done, Fault> {
+pub async fn delete(app: &App, paths: impl IntoIterator<Item = &str>) -> Result<Done, Fault> {
     let id = app.new_id();
-    app.files.delete(id.clone(), paths.map(on).into()).await?;
+    let paths = paths.into_iter().map(on).collect();
+    app.files.delete(id.clone(), paths).await?;
     Ok(app.end(&id).await)
 }
 

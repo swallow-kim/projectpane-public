@@ -1294,7 +1294,7 @@ async fn a_copy_keeps_mode_and_time() {
     // Nobody can go through the one above any more after it is changed.
     let modes: Vec<_> = server.requests();
     let place = |folder: &str| {
-        let request = format!("setstat {folder}");
+        let request = format!("lsetstat {folder}");
         modes.iter().rposition(|it| *it == request).unwrap()
     };
     assert!(place("/backup/closed/deep") < place("/backup/closed"));

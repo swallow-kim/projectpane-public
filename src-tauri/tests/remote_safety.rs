@@ -1000,6 +1000,64 @@ async fn what_a_copy_loses_besides_its_content_is_told() {
     }
 }
 
+/// The new folder gets the permissions of the one it is a copy of when it is
+/// whole. Somebody has put a link in its place by then.
+#[tokio::test]
+async fn a_new_folder_that_becomes_a_link_does_not_open_the_one_it_leads_to() {
+    let old = TestServerOptions {
+        is_old: true,
+        ..Default::default()
+    };
+    let other = TestServerOptions {
+        no_openssh: true,
+        ..Default::default()
+    };
+    // The last moment that can be noticed at each of them.
+    for (options, last) in [
+        (Default::default(), "lsetstat"),
+        (old, "lsetstat"),
+        (other, "lstat"),
+    ] {
+        let server = TestServer::start(options);
+        server.make_folder("/srv/site");
+        server.change("/srv/site", |folder| folder.mode = 0o040_777);
+        for folder in ["/srv/app", "/backup", "/home/private"] {
+            server.make_folder(folder);
+        }
+        server.change("/home/private", |folder| folder.mode = 0o040_700);
+        let app = App::new([("web", &server)]);
+        let sources = ["web/srv/site", "web/srv/app"];
+        let plan = app.plan(app.over(sources, "web/backup")).await.unwrap();
+        server.when(&format!("{last} /backup/site"), 1, |server| {
+            server.put_a_link("/backup/site", "/home/private");
+        });
+
+        let done = app.start(&plan, Overwrite).await;
+
+        assert_eq!(done.notes(), [("site", NotAllKept)], "{last}");
+        let private = server.inode("/home/private").unwrap();
+        assert_eq!(private.mode, 0o040_700, "{last}");
+    }
+}
+
+/// What is made in such a folder belongs to its group, also in the new ones.
+#[tokio::test]
+async fn a_new_folder_keeps_the_mark_that_it_has_from_the_one_above() {
+    let server = server(Login::Open);
+    write(&server, "/srv/site/a.txt", "x");
+    server.change("/srv/site", |folder| folder.mode = 0o040_770);
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    server.when("open /backup/site/", 1, |server| {
+        server.change("/backup/site", |folder| folder.mode |= 0o2_000);
+    });
+
+    let done = app.copy(["web/srv/site"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.notes(), []);
+    assert_eq!(server.inode("/backup/site").unwrap().mode, 0o042_770);
+}
+
 /// `000` would be made up, and nobody could go into the folder.
 #[tokio::test]
 async fn permissions_that_nobody_tells_are_not_made_up() {

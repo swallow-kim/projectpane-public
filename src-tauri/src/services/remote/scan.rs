@@ -715,7 +715,10 @@ async fn read_folder(
 ) -> Result<Vec<(Box<[u8]>, Looked)>, Fault> {
     let is_junction = async {
         match junctions {
-            Some(junctions) if !folder.is_chosen => junctions.is_one(session, &folder.path).await,
+            Some(junctions) if !folder.is_chosen => {
+                let is_one = junctions.is_one(session, &folder.path).await;
+                is_one.map(|is_one| is_one == Some(true))
+            }
             _ => Ok(false),
         }
     };

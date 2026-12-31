@@ -195,7 +195,7 @@ impl Disk {
     /// The path without `.`, `..` and links. The last part need not be there,
     /// and is only followed as a link with `follow`.
     pub fn resolve(&self, path: &[u8], follow: bool) -> Result<Vec<u8>> {
-        let mut left: Vec<Vec<u8>> = parts(path);
+        let mut left: Vec<Vec<u8>> = self.parts(path);
         let mut path = Vec::new();
         let mut links = 0;
         while let Some(part) = left.pop() {
@@ -228,7 +228,7 @@ impl Disk {
                     if node.data.starts_with(b"/") {
                         path.clear();
                     }
-                    left.extend(parts(&node.data));
+                    left.extend(self.parts(&node.data));
                 }
                 _ => path = next,
             }
@@ -250,10 +250,8 @@ impl Disk {
     pub fn real(&self, path: &[u8]) -> Result<Vec<u8>> {
         let mut real = match self.has_windows {
             true => {
-                let slash = |byte: &u8| if *byte == b'\\' { b'/' } else { *byte };
-                let path: Vec<_> = path.iter().map(slash).collect();
                 let mut real = Vec::new();
-                for part in parts(&path).into_iter().rev() {
+                for part in self.parts(path).into_iter().rev() {
                     match &part[..] {
                         b"." => {}
                         b".." => real.truncate(parent(&real).len()),
@@ -268,6 +266,14 @@ impl Disk {
             real.push(b'/');
         }
         Ok(real)
+    }
+
+    /// The names in a path, with the last one first.
+    fn parts(&self, path: &[u8]) -> Vec<Vec<u8>> {
+        let is_slash = |byte: &u8| *byte == b'/' || self.has_windows && *byte == b'\\';
+        let parts = path.split(is_slash).rev();
+        let parts = parts.filter(|part| !part.is_empty());
+        parts.map(<[u8]>::to_vec).collect()
     }
 
     /// Where a link leads.
@@ -449,7 +455,7 @@ impl Disk {
     /// folder or a link.
     pub fn rename(&mut self, from: &[u8], to: &[u8], replaces: bool) -> Result<()> {
         let to_target = self.find(to, true);
-        let name = parts(to).into_iter().next().unwrap_or_default();
+        let name = self.parts(to).into_iter().next().unwrap_or_default();
         let (from, mut to) = (self.resolve(from, false)?, self.resolve(to, false)?);
         let node = self.nodes.get(&from).ok_or(StatusCode::NoSuchFile)?.clone();
         let kind = node.lock().mode & TYPE;
@@ -530,12 +536,6 @@ impl Disk {
 }
 
 /// The last one first.
-fn parts(path: &[u8]) -> Vec<Vec<u8>> {
-    let parts = path.split(|byte| *byte == b'/').rev();
-    let parts = parts.filter(|part| !part.is_empty());
-    parts.map(<[u8]>::to_vec).collect()
-}
-
 /// The name that Windows takes this one for. It can have another one all the
 /// same, made by a program that goes around that.
 fn trimmed(name: &[u8]) -> &[u8] {

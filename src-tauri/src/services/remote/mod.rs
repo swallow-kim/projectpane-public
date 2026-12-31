@@ -14,6 +14,7 @@ mod links;
 pub mod listing;
 pub mod logins;
 pub mod manage;
+mod modes;
 mod names;
 mod paths;
 pub mod replace;
@@ -22,6 +23,7 @@ mod sftp;
 mod source;
 pub mod transfer;
 mod turns;
+mod watched;
 mod windows;
 
 pub use turns::Stop;

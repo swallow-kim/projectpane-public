@@ -42,10 +42,14 @@ fn windows_without_drives() -> TestServer {
 }
 
 fn windows_at(home: &'static [u8]) -> TestServer {
-    let server = TestServer::start(TestServerOptions {
+    windows_with(TestServerOptions {
         home,
         ..Default::default()
-    });
+    })
+}
+
+fn windows_with(options: TestServerOptions) -> TestServer {
+    let server = TestServer::start(options);
     let mut disk = server.disk();
     disk.has_windows = true;
     disk.ignores_case = true;
@@ -106,6 +110,65 @@ async fn a_junction_that_was_a_folder_a_moment_ago_is_not_entered() {
     assert_eq!(done.problems(), why);
     assert_eq!(server.names("/D:/srv/site"), ["data"]);
     assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
+}
+
+/// Others would remove what is behind the junction.
+#[tokio::test]
+async fn what_may_be_a_junction_is_not_entered_where_nobody_can_tell() {
+    let server = windows_with(TestServerOptions {
+        home: b"/C:/Users/tester",
+        no_readlink: true,
+        ..Default::default()
+    });
+    server.write("/D:/data/keep.txt", "keep");
+    server.write("/D:/srv/site/data/file", "x");
+    server.write("/D:/srv/a.txt", "x");
+    server.make_folder("/D:/srv/empty");
+    server.when("opendir /D:/srv/site/data", 1, |server| {
+        let mut disk = server.disk();
+        disk.remove(b"/D:/srv/site/data/file", false).unwrap();
+        disk.put("/D:/srv/site/data", 0o040_707, b"/D:/data");
+    });
+    let app = App::new([("web", &server)]);
+
+    let paths = ["web/D:/srv/site", "web/D:/srv/a.txt", "web/D:/srv/empty"];
+    let done = delete(&app, paths).await.unwrap();
+
+    assert_eq!(done.problems(), [("site", UnsupportedProvider)]);
+    assert_eq!(server.names("/D:/srv"), ["site"]);
+    assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
+}
+
+/// The folder that they are in can become one at any time.
+#[tokio::test]
+async fn a_junction_that_comes_up_above_the_chosen_ones_is_noticed_soon() {
+    let server = windows();
+    let names: Vec<_> = (0..1_000).map(|n| format!("{n:04}")).collect();
+    for name in &names {
+        server.write(&format!("/D:/srv/current/{name}"), "old");
+        server.write(&format!("/D:/new/{name}"), "new");
+    }
+    // Everybody goes there by one, and that is all right.
+    server.junction("/D:/www", "/D:/srv");
+    let app = App::new([("web", &server)]);
+    server.when("remove /D:/www/current/", 1, |server| {
+        let mut disk = server.disk();
+        disk.rename(b"/D:/srv/current", b"/D:/srv/old", false)
+            .unwrap();
+        disk.put("/D:/srv/current", 0o040_707, b"/D:/new");
+    });
+
+    let chosen = names.iter().map(|it| format!("web/D:/www/current/{it}"));
+    let chosen: Vec<_> = chosen.collect();
+    let done = delete(&app, chosen.iter().map(String::as_str)).await;
+
+    // Those that were under way then are gone.
+    let left = server.names("/D:/new").len();
+    assert!(left > 500, "{left}");
+    let done = done.unwrap();
+    let why = done.problems();
+    assert_eq!(why.len(), left);
+    assert!(why.iter().all(|(_, code)| *code == RemoteChanged));
 }
 
 #[tokio::test]
@@ -215,6 +278,28 @@ async fn the_home_folder_is_kept_also_behind_a_junction() {
     assert_eq!(server.names("/D:/people/tester"), ["a.txt"]);
 }
 
+/// The home folder has the usual path, and another one through a junction.
+#[tokio::test]
+async fn the_home_folder_is_kept_also_when_the_chosen_ones_are_behind_a_junction() {
+    let server = windows();
+    for name in ["tester", "other"] {
+        server.write(&format!("/C:/Users/{name}/a.txt"), "x");
+    }
+    server.change("/C:/Users/tester", |folder| folder.time = 1_600_000_000);
+    server.junction("/D:/people", "/C:/Users");
+    server.junction("/D:/all", "/C:/");
+    let app = App::new([("web", &server)]);
+
+    let done = delete(&app, ["web/D:/people/tester"]).await.unwrap();
+    assert_eq!(done.problems(), [("tester", ProtectedFolder)]);
+    let done = delete(&app, ["web/D:/all/Users"]).await.unwrap();
+    let why = [("Users", FolderKept), ("tester", ProtectedFolder)];
+    assert_eq!(done.problems(), why);
+
+    assert_eq!(server.names("/C:/Users"), ["tester"]);
+    assert_eq!(server.names("/C:/Users/tester"), ["a.txt"]);
+}
+
 #[tokio::test]
 async fn a_junction_that_comes_up_above_a_folder_is_not_entered() {
     let server = windows();
@@ -296,6 +381,39 @@ async fn names_that_windows_cannot_hold_are_not_given() {
         }
 
         assert_eq!(server.names(folder), ["keep.txt"]);
+    }
+}
+
+/// It says nothing about the top folder, and that is where the app asks first.
+#[tokio::test]
+async fn windows_is_known_also_where_the_top_is_closed() {
+    let there = |home: &'static [u8], has_windows| {
+        let server = TestServer::start(TestServerOptions {
+            home,
+            closed_top: true,
+            ..Default::default()
+        });
+        server.disk().has_windows = has_windows;
+        server.make_folder(str::from_utf8(home).unwrap());
+        server
+    };
+    for (home, has_windows) in [
+        (&b"/C:/Users/tester"[..], true),
+        (b"/Users/tester", true),
+        (b"/", true),
+        (b"/home/tester", false),
+        (b"/", false),
+    ] {
+        let server = there(home, has_windows);
+        server.make_folder("/data/srv");
+        let app = App::new([("web", &server)]);
+        let folder = on("web/data/srv");
+
+        let made = app.files.create(&folder, "a:b", NewKind::File).await;
+
+        let refusal = made.err().map(|fault| fault.code);
+        let wanted = has_windows.then_some(NameNotAllowed);
+        assert_eq!(refusal, wanted, "{home:?} {has_windows}");
     }
 }
 

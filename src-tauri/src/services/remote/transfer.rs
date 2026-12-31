@@ -13,6 +13,7 @@ use super::{
         Work::{Change, Look},
     },
     logins::Session,
+    modes::Permissions,
     names::{Left, Unheard, WriteError, refusal},
     paths::ServerPath,
     replace::{put, put_link},
@@ -22,7 +23,7 @@ use super::{
     turns::Stop,
 };
 use crate::{
-    domain::{Fault, FaultCode, operations::ItemStatus, remote::RemotePath},
+    domain::{EntryKind, Fault, FaultCode, operations::ItemStatus, remote::RemotePath},
     platform::file_operations::PlannedPath,
     services::copy_jobs::{JobKind, NameLanguage, Units, new_name},
 };
@@ -35,7 +36,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
-use tokio::{join, task::spawn_blocking, time::timeout};
+use tokio::{task::spawn_blocking, time::timeout};
 
 /// As many plans wait for an answer of the person. The oldest one goes first.
 const PLANS: usize = 4;
@@ -886,8 +887,9 @@ impl<'a> Copying<'a> {
                 let (session, stop) = (to.clone(), self.flow.stop().clone());
                 self.crew.begin(Change, async move {
                     // Nobody takes the folder for a whole copy after a cancel.
-                    let is_set = stop.has_come() || set_mode(&session, &path, mode & 0o777).await;
-                    let note = (!is_set).then_some(FaultCode::NotAllKept);
+                    let is_set = set_mode(&session, &path, mode, &stop).await;
+                    let is_right = is_set.is_ok() || stop.has_come();
+                    let note = (!is_right).then_some(FaultCode::NotAllKept);
                     (item as u32, Ok(Made { is_new: true, note }))
                 });
             }
@@ -910,20 +912,22 @@ impl<'a> Copying<'a> {
     }
 }
 
-/// Tells whether the folder has these permissions after that, as far as the
-/// server tells it.
-async fn set_mode(session: &Session, path: &ServerPath, mode: u32) -> bool {
-    let attributes = FileAttributes {
-        permissions: Some(mode),
-        ..FileAttributes::empty()
+/// Gives a new folder the permissions `mode`. It keeps the marks that it has
+/// from the folder above.
+async fn set_mode(
+    session: &Session,
+    path: &ServerPath,
+    mode: u32,
+    stop: &Stop,
+) -> Result<bool, Fault> {
+    let folder = Permissions {
+        session,
+        path,
+        kind: EntryKind::Folder,
+        may_be_link: false,
     };
-    let set = session.sftp.setstat(path, attributes);
-    if !session.answers_in_order() {
-        return set.await.is_ok();
-    }
-    let (set, there) = join!(biased; set, session.sftp.lstat(path));
-    let there = there.ok().and_then(|there| there.attrs.permissions);
-    set.is_ok() && there.is_none_or(|there| there & 0o777 == mode)
+    let to = |now: Option<u32>| Some(now.unwrap_or_default() & 0o7_000 | mode & 0o777);
+    folder.change(folder.now().await?, to, stop).await
 }
 
 /// Removes the files that did not become whole and are still there, and finds
