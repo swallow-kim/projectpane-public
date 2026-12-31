@@ -3,6 +3,7 @@ import { ROW_HEIGHT } from '../features/explorer/fixed-list';
 import { DEFAULT_VIEW } from './listing-view';
 import { workspaceSchema, type TallSide, type Workspace } from './projects-schema';
 import { normalizeAbsolutePath, toPathRef, resolvePathRef } from './projects-path';
+import { isRemotePath } from './remote-path';
 import { ProjectContractError, MAX_PROJECT_BYTES, utf8Bytes } from './projects-error';
 
 export type WorkspaceInput = {
@@ -10,10 +11,12 @@ export type WorkspaceInput = {
   readonly activePane: number; readonly tallSide?: TallSide; readonly panes: readonly PaneState[];
 };
 export type SnapshotWarning = 'synthetic_tabs_omitted' | 'empty_pane_replaced' | 'active_tab_reset';
+/** The document has no place for a folder on a server: such a tab is empty in it, and `remoteTabs` holds the path by the tab's id. */
 export function snapshotWorkspace(root: string, input: WorkspaceInput): {
-  readonly workspace: Workspace; readonly warnings: readonly SnapshotWarning[];
+  readonly workspace: Workspace; readonly warnings: readonly SnapshotWarning[]; readonly remoteTabs: Readonly<Record<string, string>>;
 } {
   normalizeAbsolutePath(root);
+  const remoteTabs: Record<string, string> = {};
   const warnings: SnapshotWarning[] = [];
   const ids = new Set(input.panes.flatMap(pane => pane.tabs.map(tab => tab.id)));
   const panes = input.panes.map((pane, index) => {
@@ -21,7 +24,9 @@ export function snapshotWorkspace(root: string, input: WorkspaceInput): {
     if (real.length !== pane.tabs.length) warnings.push('synthetic_tabs_omitted');
     const tabs = real.map(tab => {
       const location = currentLocation(tab);
-      return { id: tab.id, path: toPathRef(root, location.path), view: { ...tab.view },
+      const remote = isRemotePath(location.path);
+      if (remote) remoteTabs[tab.id] = location.path;
+      return { id: tab.id, path: toPathRef(root, remote ? '' : location.path), view: { ...tab.view },
         scroll: { entryId: location.position.scrollId, index: location.position.scrollIndex,
           intraRowOffset: location.position.scrollTop % ROW_HEIGHT,
           // The focused row is kept (the selection is not), so coming back focuses it again without selecting it.
@@ -43,14 +48,15 @@ export function snapshotWorkspace(root: string, input: WorkspaceInput): {
     rows: input.rows, activePane: input.activePane, tallSide: input.tallSide ?? 'left', panes });
   if (!parsed.success) throw new ProjectContractError('invalid_document');
   if (utf8Bytes(JSON.stringify(parsed.data)) > MAX_PROJECT_BYTES) throw new ProjectContractError('payload_limit');
-  return { workspace: parsed.data, warnings };
+  return { workspace: parsed.data, warnings, remoteTabs };
 }
-export function restoreWorkspace(root: string, workspace: Workspace): WorkspaceInput & { readonly tallSide: TallSide } {
+export function restoreWorkspace(root: string, workspace: Workspace, remoteTabs: Readonly<Record<string, string>> = {}): WorkspaceInput & { readonly tallSide: TallSide } {
   normalizeAbsolutePath(root);
   const panes = workspace.panes.map(pane => ({
     activeId: pane.activeTabId,
     tabs: pane.tabs.map((tab): ExplorerTab => {
-      const path = resolvePathRef(root, tab.path) ?? '';
+      // Only for a tab that is still empty in the document: an older version may have opened another folder in it.
+      const path = resolvePathRef(root, tab.path) || remoteTabs[tab.id] || '';
       return { id: tab.id, source: 'real', cursor: 0, draft: path, view: { ...tab.view },
         history: [{ path, position: { ...emptyPosition(), scrollId: tab.scroll.entryId,
           ...(tab.scroll.focusId ? { focusedId: tab.scroll.focusId, anchorId: tab.scroll.focusId, focusedIndex: tab.scroll.index } : {}),

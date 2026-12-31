@@ -51,6 +51,7 @@ import type { FileMenuAction } from '../features/explorer/FileContextMenu';
 import { knownMenuPrograms } from '../features/explorer/menu-programs';
 import { REMOTE_SERVERS } from '../shared/features';
 import { LoginDialog } from '../features/remote/LoginDialog';
+import { loadRemoteTabs } from '../features/remote/remote-tabs';
 import { ServerDialog } from '../features/remote/ServerDialog';
 import { version as packageVersion } from '../../package.json';
 import { fileActionNow, warmShellMenu } from '../features/operations/operation-client';
@@ -188,14 +189,14 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
     { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
     if (!loaded) return;
-    const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
+    const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
     setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide); folderTrees.restore(loaded.project.id, loaded.workspace.trees);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
   }, favorites.flush, {
     // The panes the next project shows read their saved rows while this one stays on screen.
     prepare: async loaded => {
-      const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace);
+      const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
       const waits = next.panes.slice(0, next.layout).map((state, index) => panes.current[index]?.prepare?.(state) ?? Promise.resolve());
       await waitAtMost(waits, PROJECT_SWITCH_WAIT_MS);
     },

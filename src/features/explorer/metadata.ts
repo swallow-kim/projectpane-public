@@ -31,6 +31,16 @@ export function typeLabel(kind: string, name: string, windowsName?: string): str
   return label ? t(...label) : t('{extension} 파일', '{extension} file', { extension: extension.toUpperCase() });
 }
 
+/** The permissions of an entry on a server as `ls` writes them: `rwxr-xr-x`. */
+export function permissionsText(mode: number): string {
+  // Set user, set group and sticky take the place of the right to run, with a capital letter where that right is missing.
+  return [[0o4000, 's'], [0o2000, 's'], [0o1000, 't']].map(([bit, letter], index) => {
+    const rights = mode >> (6 - 3 * index) & 0o7, special = (mode & Number(bit)) !== 0, runs = (rights & 0o1) !== 0;
+    const last = special ? runs ? String(letter) : String(letter).toUpperCase() : runs ? 'x' : '-';
+    return `${rights & 0o4 ? 'r' : '-'}${rights & 0o2 ? 'w' : '-'}${last}`;
+  }).join('');
+}
+
 export function formatModifiedAt(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return '—';
   const date = new Date(value);

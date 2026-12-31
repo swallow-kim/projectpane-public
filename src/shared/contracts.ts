@@ -28,11 +28,18 @@ export function sameRequest(a: Identity, b: Identity): boolean {
   return a.pane === b.pane && a.tabId === b.tabId && a.requestId === b.requestId && a.generation === b.generation;
 }
 
+/**
+ * What only an entry on a server has: its permissions without the type, whether
+ * it is a link (`kind` tells what that leads to), and whether its name cannot be
+ * written in a path, so that nothing can be done with it.
+ */
+const remoteEntrySchema = z.strictObject({ mode: integer(0o7777), link: z.boolean(), locked: z.boolean() }).readonly();
 export const entrySchema = z.strictObject({
   id: entryIdSchema, name: z.string().max(32_768),
   kind: z.enum(['file', 'folder', 'link', 'unknown']),
   modifiedAtMs: integer(8_640_000_000_000_000, -8_640_000_000_000_000).nullable(),
   sizeBytes: integer(Number.MAX_SAFE_INTEGER).nullable(),
+  remote: remoteEntrySchema.optional(),
 }).readonly();
 export type Entry = z.infer<typeof entrySchema>;
 export const capReasonSchema = z.enum(['entry_limit', 'snapshot_budget', 'payload_budget']);

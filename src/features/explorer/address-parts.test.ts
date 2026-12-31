@@ -27,6 +27,15 @@ it('shows a folder outside the root, or without a project, as the whole path', (
   expect(addressParts(String.raw`C:\Work\app-old\src`, root, 'App').root).toBe(null);
 });
 
+it('shows a folder on a server from the server on, in every project', () => {
+  const segments = [{ label: 'web', path: 'sftp://web/', server: true }, { label: 'var', path: 'sftp://web/var' }, { label: 'www', path: 'sftp://web/var/www' }];
+  expect(addressParts('sftp://web/var/www', root, 'App')).toEqual({ root: null, segments });
+  expect(addressParts('sftp://web/', undefined, undefined)).toEqual({ root: null, segments: segments.slice(0, 1) });
+  expect(addressParts('sftp://web/var/www', undefined, '모든 드라이브', true)).toEqual({ root: { label: '모든 드라이브', path: '' }, segments });
+  // Names that differ only in case are two folders there.
+  expect(addressParts('sftp://web/a/A/a', undefined, undefined).segments.map(segment => segment.label)).toEqual(['web', 'a', 'A', 'a']);
+});
+
 it('a project rooted at This PC shows every folder from the project name, the drive or share first', () => {
   expect(addressParts('D:\\Work\\docs', undefined, '모든 드라이브', true)).toEqual({
     root: { label: '모든 드라이브', path: '' },

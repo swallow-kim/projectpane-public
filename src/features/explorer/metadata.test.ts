@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from '../../shared/i18n';
-import { extensionOf, formatModifiedAt, formatSize, typeLabel } from './metadata';
+import { extensionOf, formatModifiedAt, formatSize, permissionsText, typeLabel } from './metadata';
 
 afterEach(() => { vi.unstubAllGlobals(); setLanguage('ko'); });
 
@@ -58,6 +58,12 @@ describe('file detail columns', () => {
   it('does not invent a date for missing or unusable metadata', () => {
     for (const value of [null, NaN, Infinity, 8_640_000_000_000_001]) expect(formatModifiedAt(value)).toBe('—');
   });
+});
+it('writes permissions as ls does', () => {
+  const written = { 0o644: 'rw-r--r--', 0o755: 'rwxr-xr-x', 0o600: 'rw-------', 0: '---------', 0o777: 'rwxrwxrwx',
+    // Set user, set group and sticky, with and without the right to run.
+    0o4755: 'rwsr-xr-x', 0o4644: 'rwSr--r--', 0o2755: 'rwxr-sr-x', 0o2745: 'rwxr-Sr-x', 0o1777: 'rwxrwxrwt', 0o1776: 'rwxrwxrwT', 0o7777: 'rwsrwsrwt' };
+  for (const [mode, text] of Object.entries(written)) expect(permissionsText(Number(mode))).toBe(text);
 });
 it('formats only file metadata sizes and preserves zero bytes', () => {
   expect(formatSize(null)).toBe('—');

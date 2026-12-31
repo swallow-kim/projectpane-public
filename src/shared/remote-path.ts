@@ -28,18 +28,18 @@ export function parseRemotePath(text: string): RemotePath | null {
   return { server, path: `/${parts.join('/')}` };
 }
 
-const show = ({ server, path }: RemotePath) => `${PREFIX}${server}${path}`;
+export const showRemotePath = ({ server, path }: RemotePath): string => `${PREFIX}${server}${path}`;
 
 /** The place of `name` directly inside `folder`. */
 export function joinRemote(folder: string, name: string): string {
   const parsed = parseRemotePath(folder);
   if (!parsed || name === '' || name === '.' || name === '..' || /[/\0]/.test(name)) throw new IpcFault('invalid_path');
-  return show({ server: parsed.server, path: `${parsed.path === '/' ? '' : parsed.path}/${name}` });
+  return showRemotePath({ server: parsed.server, path: `${parsed.path === '/' ? '' : parsed.path}/${name}` });
 }
 
 /** The folder above, or null at the top of the server. */
 export function remoteParent(path: string): string | null {
   const parsed = parseRemotePath(path);
   if (!parsed || parsed.path === '/') return null;
-  return show({ server: parsed.server, path: parsed.path.slice(0, parsed.path.lastIndexOf('/')) || '/' });
+  return showRemotePath({ server: parsed.server, path: parsed.path.slice(0, parsed.path.lastIndexOf('/')) || '/' });
 }

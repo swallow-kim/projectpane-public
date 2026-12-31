@@ -4,17 +4,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { copyTrees, forgetTrees } from '../tree/tree-storage';
 import { copyHomeRoot, forgetHomeRoot, homeWorkspace, readHomeRoot, writeHomeRoot } from './home-root';
+import { copyRemoteTabs, forgetRemoteTabs, saveRemoteTabs } from '../remote/remote-tabs';
 import { desktop } from '../../shared/ipc';
 import type { StartupConfig } from '../../shared/startup';
-import type { Workspace } from '../../shared/projects';
 import type { LoadedProject } from './project-client';
+import type { CapturedWorkspace } from './workspace-adapter';
 import { createProjectClient } from './project-ipc-client';
 import { ProjectWorkspaceController, type SwitchHold } from './project-workspace-controller';
 import { projectCreateOptions, type ProjectToolbarProps } from './project-actions';
 import { closesWithoutSaving, listenForProjectClose } from './project-close';
 
 const client = createProjectClient();
-export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: string) => Workspace | null,
+export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: string) => CapturedWorkspace | null,
   apply: (loaded: LoadedProject | null) => void, beforeClose: (milliseconds: number) => Promise<boolean> = async () => true,
   hold?: Omit<SwitchHold, 'commit'>) {
   useLanguage();
@@ -28,8 +29,8 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
     const project = current?.state.selected;
     if (!project || current.state.readOnly) return closesWithoutSaving(requirePersisted, current ? current.state.readOnly : null);
     try {
-      const workspace = latest.current.snapshot(project.rootPath);
-      if (workspace) current.changed(workspace);
+      const captured = latest.current.snapshot(project.rootPath);
+      if (captured) { saveRemoteTabs(project.id, captured.remoteTabs); current.changed(captured.workspace); }
       return true;
     } catch (error) {
       if (error instanceof Error) setLocalError('현재 작업 상태를 저장할 수 없습니다. 경로와 탭 수를 확인하세요.');
@@ -92,14 +93,23 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
       const copy = await client.duplicate(project, name);
       copyTrees(project.id, copy.project.id);
       copyHomeRoot(project.id, copy.project.id);
+      copyRemoteTabs(project.id, copy.project.id);
       return copy;
     })),
-    onRemoveFromList: () => withCapture(current => current.mutate(async project => { if (project) { await client.remove(project); forgetTrees(project.id); forgetHomeRoot(project.id); } return null; }, true)),
+    onRemoveFromList: () => withCapture(current => current.mutate(async project => { if (project) { await client.remove(project); forgetTrees(project.id); forgetHomeRoot(project.id); forgetRemoteTabs(project.id); } return null; }, true)),
     onSaveCurrentAsPreset: () => withCapture(current => current.mutate(async project => {
-      const workspace = project && latest.current.snapshot(project.rootPath);
-      return project && workspace ? client.savePreset(project, workspace) : null;
+      const captured = project && latest.current.snapshot(project.rootPath);
+      if (!project || !captured) return null;
+      const saved = await client.savePreset(project, captured.workspace);
+      saveRemoteTabs(project.id, captured.remoteTabs, 'preset');
+      return saved;
     })),
-    onDeletePreset: () => withCapture(current => current.mutate(project => project ? client.deletePreset(project) : Promise.resolve(null))),
+    onDeletePreset: () => withCapture(current => current.mutate(async project => {
+      if (!project) return null;
+      const changed = await client.deletePreset(project);
+      saveRemoteTabs(project.id, {}, 'preset');
+      return changed;
+    })),
     onRestorePreset: id => withCapture(current => current.select(id, 'preset')),
     onSetColor: (_id, color) => withCapture(current => current.mutate(project => project ? client.setColor(project, color) : Promise.resolve(null))),
     onRetry: () => withCapture(current => current.retry()),
@@ -112,11 +122,12 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
     recoverAsNew: () => {
       const project = state?.selected;
       if (project) withCapture(current => current.mutate(async () => {
-        const workspace = latest.current.snapshot(project.rootPath);
-        if (!workspace) throw new Error('Workspace not mounted');
-        const copy = await client.create(t("복구한 프로젝트", "Recovered project"), project.rootPath, { workspace });
+        const captured = latest.current.snapshot(project.rootPath);
+        if (!captured) throw new Error('Workspace not mounted');
+        const copy = await client.create(t("복구한 프로젝트", "Recovered project"), project.rootPath, { workspace: captured.workspace });
         copyTrees(project.id, copy.project.id);
         copyHomeRoot(project.id, copy.project.id);
+        saveRemoteTabs(copy.project.id, captured.remoteTabs);
         return copy;
       }));
     },

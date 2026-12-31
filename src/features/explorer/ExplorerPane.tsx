@@ -315,7 +315,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     if (!unchanged || !names.length || tab.view.filter || menuOpen || menuWait || selectionPendingRef.current || composition.current || (renaming && !renamed)) return;
     nav.scroll.current?.flush();
     if (renaming || !listing.refresh(location.path, tab.id, tab.view)) { createdWait.current = [mark, names, renamed]; return; }
-    const ids = names.map(entryIdForName), first = ids[0]!;
+    const ids = names.map(name => entryIdForName(name, location.path)), first = ids[0]!;
     revealEntry.current = first;
     changePosition(current => ({ ...current, selected: new Set(ids), focusedId: first, anchorId: first }));
   };
@@ -331,7 +331,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         nav.add(path);
       } else {
         // The same place the pane goes to when it moves up: the entry is selected, focused and scrolled to.
-        const id = entryIdForName(name);
+        const id = entryIdForName(name, path);
         const shown: ListPosition = { ...location.position, selected: new Set([id]), focusedId: id, anchorId: id, scrollId: id };
         if (path === location.path) {
           // Already here: read the folder again without its name filter, which may hide the entry, and place the list on it.

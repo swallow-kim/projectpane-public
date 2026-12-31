@@ -17,6 +17,22 @@ describe('project relative navigation', () => {
     expect(() => resolveNavigationPath(input, 'C:\\Project')).toThrow();
   });
   it('does not change navigation without a selected project', () => expect(resolveNavigationPath('relative')).toBe('relative'));
+  it('takes the address of a folder on a server, with or without a project', () => {
+    for (const root of ['C:\\Project', undefined]) {
+      expect(resolveNavigationPath('sftp://web/tmp', root, root === undefined)).toBe('sftp://web/tmp');
+      expect(resolveNavigationPath('sftp://web/var/../tmp/', root)).toBe('sftp://web/tmp');
+      expect(resolveNavigationPath('sftp://web', root)).toBe('sftp://web/');
+      for (const input of ['sftp://', 'sftp://user@web/tmp', 'sftp://web:22/tmp']) expect(() => resolveNavigationPath(input, root)).toThrow('invalid_path');
+    }
+  });
+  it('a path from the top belongs to the server that is shown', () => {
+    expect(resolveNavigationPath('/etc/nginx', 'C:\\Project', false, 'sftp://web/var/www')).toBe('sftp://web/etc/nginx');
+    expect(resolveNavigationPath('/', undefined, true, 'sftp://web/var/www')).toBe('sftp://web/');
+    // Everything else means the same as in a folder on this PC.
+    expect(resolveNavigationPath('src', 'C:\\Project', false, 'sftp://web/var')).toBe('C:\\Project\\src');
+    expect(resolveNavigationPath('//nas/share', 'C:\\Project', false, 'sftp://web/var')).toBe('//nas/share');
+    expect(() => resolveNavigationPath('/etc', 'C:\\Project', false, 'C:\\Project')).toThrow();
+  });
   it('takes only full paths in a project rooted at This PC', () => {
     expect(resolveNavigationPath('D:\\Work', undefined, true)).toBe('D:\\Work');
     expect(resolveNavigationPath('\\\\nas\\share', undefined, true)).toBe('\\\\nas\\share');

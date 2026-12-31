@@ -3,8 +3,8 @@ import { MAX_ITEMS_AT_ONCE, type ChosenExtensionItem, type Entry, type Extension
 import type { FileMenuAction } from './FileContextMenu';
 import { shortcutLabel } from './list-keys';
 
-/** What the menu knows about the focused row. */
-export type PaneMenuEntry = { readonly name: string; readonly kind: Entry['kind']; readonly selected: boolean };
+/** What the menu knows about the focused row. `locked`: no path can hold its name, so nothing on the server can be done with it. */
+export type PaneMenuEntry = { readonly name: string; readonly kind: Entry['kind']; readonly selected: boolean; readonly locked?: boolean };
 export type NativeMenuAction = 'reveal' | 'properties' | 'absolute_path' | 'relative_path';
 /**
  * What can only be asked for once the menu is open: the commands registered for
@@ -20,6 +20,8 @@ export type PaneMenuContext = {
   readonly steady: boolean;
   readonly transfer: { readonly available: boolean; readonly busy: boolean };
   readonly path: string;
+  /** The folder is on a server. */
+  readonly server?: boolean;
   readonly projectRoot?: string;
   readonly recycleEligible: boolean;
   /** The commands registered for every file, for folders and for the empty space. */
@@ -42,6 +44,8 @@ export type PaneMenuContext = {
     readonly staticVerb: (id: string) => void;
     /** Runs an extension's item in `more`. */
     readonly extensionItem: (item: ChosenExtensionItem) => void;
+    /** Opens a terminal on the server, in the shown folder. */
+    readonly terminal?: () => void;
     readonly refresh: () => void;
   };
 };
@@ -56,8 +60,23 @@ const ARCHIVE = /\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i;
 const ELEVATABLE = /\.(exe|bat|cmd|msi)$/i;
 const MAX_FILE_ACTION_ITEMS = 1024;
 
+/** The menu on a server. Windows, its programs and its shell cannot reach such a folder. */
+function buildServerMenu({ selected, focused, steady, run }: PaneMenuContext): readonly FileMenuAction[] {
+  const only = selected === 1 && focused?.selected ? focused : undefined;
+  return [
+    ...(only?.kind === 'folder' && !only.locked ? [{ id: 'open', group: 'open' as const, label: t("열기", "Open"), opens: true, disabled: !steady, run: () => run.open() }] : []),
+    { id: 'server-terminal', group: 'commands', label: t("여기서 SSH 터미널 열기", "Open an SSH terminal here"), onFolder: true, run: () => run.terminal?.() },
+    ...(selected ? [{ id: 'absolute-path', group: 'clipboard' as const, label: only?.locked ? t("이름 복사", "Copy name") : t("서버 경로 복사", "Copy server path"), shortcut: 'Ctrl+Shift+C' as const,
+      description: only?.locked ? t("이름에 경로로 쓸 수 없는 글자가 있어 이름만 복사합니다.", "The name has characters no path can hold, so only the name is copied.")
+        : t("선택 항목의 서버 안 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the paths of selected items on the server as text, one item per line."),
+      disabled: !steady || selected > MAX_ITEMS_AT_ONCE, run: () => run.native('absolute_path') }] : []),
+    { id: 'refresh', group: 'info', label: t("새로 고침", "Refresh"), run: () => run.refresh() },
+  ];
+}
+
 /** The pane's file menu, grouped and ordered as the menu draws it. */
 export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction[] {
+  if (context.server) return buildServerMenu(context);
   const { selected, focused, steady, transfer, run } = context;
   const empty = selected === 0;
   const one = selected === 1;

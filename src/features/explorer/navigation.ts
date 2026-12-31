@@ -1,4 +1,5 @@
 import { t } from '../../shared/i18n';
+import { isRemotePath, joinRemote, remoteParent } from '../../shared/remote-path';
 export const MAX_TABS = 32;
 const MAX_HISTORY = 32;
 const MAX_HISTORY_BYTES = 64 * 1024;
@@ -75,8 +76,9 @@ export function initializePaneRoot(pane: PaneState, root: string): PaneState {
 export function currentLocation(tab: ExplorerTab): Location {
   return tab.history[tab.cursor] ?? { path: '', position: emptyPosition() };
 }
-/** The last segment of a folder path, or the path itself for a root. */
+/** The last segment of a folder path, the server's name at the top of a server, or the path itself for another root. */
 export function folderName(path: string): string {
+  if (isRemotePath(path)) return path.replace(/\/+$/, '').split('/').at(-1) || path;
   return path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || path;
 }
 export function tabLabel(tab: ExplorerTab): string {
@@ -129,7 +131,13 @@ export function moveTab(pane: PaneState, id: string, direction: -1 | 1): PaneSta
 export function rememberPosition(tab: ExplorerTab, position: ListPosition): ExplorerTab {
   return { ...tab, history: tab.history.map((location, index) => index === tab.cursor ? { ...location, position } : location) };
 }
-export function entryIdForName(name: string): string {
+/** The id that the listing of `folder` gives to the entry with this name. */
+export function entryIdForName(name: string, folder = ''): string {
+  if (isRemotePath(folder)) {
+    let id = 'r-';
+    for (const byte of new TextEncoder().encode(name)) id += byte.toString(16).padStart(2, '0');
+    return id;
+  }
   let id = 'w-';
   for (let index = 0; index < name.length; index++) id += name.charCodeAt(index).toString(16).padStart(4, '0');
   return id;
@@ -152,6 +160,7 @@ export function travelTab(tab: ExplorerTab, delta: -1 | 1): ExplorerTab {
 
 /** Appends a name from a listing to the folder it was listed in. */
 export function childPath(parent: string, name: string): string {
+  if (isRemotePath(parent)) return joinRemote(parent, name);
   if (/[\\/]$/.test(parent)) return parent + name;
   return parent + (parent.startsWith('/') && !parent.startsWith('//') ? '/' : '\\') + name;
 }
@@ -161,13 +170,15 @@ export function childPath(parent: string, name: string): string {
 // devices too.
 const DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)$/i;
 /** True when `childPath(parent, name)` names exactly the listed entry, so it can be opened without asking the app. */
-export function isPlainName(name: string): boolean {
+export function isPlainName(name: string, parent = ''): boolean {
+  if (isRemotePath(parent)) return !['', '.', '..'].includes(name) && !/[/\0]/.test(name);
   // U+FFFD stands for what a lossy UTF-16 read could not decode; the entry has another name.
   if (!name || /[ .]$/.test(name) || /[:\\/]/.test(name) || name.includes('\uFFFD')) return false;
   return !DEVICE_NAME.test(name.split('.')[0]!.replace(/ +$/, ''));
 }
 
 export function parentPath(path: string): string | null {
+  if (isRemotePath(path)) return remoteParent(path);
   if (/^[a-z]+:\/\//i.test(path)) return null;
   if (path.startsWith('/') && !path.startsWith('//')) {
     const clean = path.replace(/\/+$/, '');
@@ -187,12 +198,9 @@ export function parentPath(path: string): string | null {
 }
 export function upTarget(path: string): { path: string; focusId: string } | null {
   const parent = parentPath(path);
-  if (parent === null) return null;
-  const clean = path.replace(/[\\/]+$/, '');
-  const name = clean.slice(Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/')) + 1);
-  return name ? { path: parent, focusId: entryIdForName(name) } : null;
+  return parent === null ? null : { path: parent, focusId: entryIdForName(folderName(path), path) };
 }
-/** A drive or share root: the folder that has "This PC" above it. */
+/** The root of a drive, a share or a server: the folder that has "This PC" above it. */
 export function isVolumeRoot(path: string): boolean {
   return path !== '' && parentPath(path) === null;
 }

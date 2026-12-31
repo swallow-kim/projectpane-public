@@ -45,6 +45,13 @@ describe('native IPC trust boundary', () => {
     expect(JSON.stringify(large).length).toBeGreaterThan(MAX_FRAME);
     expect(() => parseReply(large, identity)).toThrow(IpcFault);
   });
+  it('takes what a server tells about an entry, and nothing else', () => {
+    const read = (remote: unknown) => parseReply({ identity, batch: { ...reply.batch, entries: [{ ...reply.batch.entries[0], remote }] } }, identity).batch.entries[0]?.remote;
+    for (const remote of [{ mode: 0o644, link: false, locked: false }, { mode: 0o7777, link: true, locked: true }, { mode: 0, link: false, locked: true }]) expect(read(remote)).toEqual(remote);
+    expect(parseReply(reply, identity).batch.entries[0]).not.toHaveProperty('remote');
+    for (const remote of [null, {}, { mode: 0o644, link: false }, { mode: 0o10000, link: false, locked: false }, { mode: -1, link: false, locked: false },
+      { mode: 'rw-r--r--', link: false, locked: false }, { mode: 0o644, link: false, locked: false, owner: 'private-input' }]) expect(() => read(remote)).toThrow(IpcFault);
+  });
   it('accepts explicit capped output without raising limits', () => {
     const batch = { ...reply.batch, total: MAX_ENTRIES, complete: true, capped: true, capReason: 'entry_limit', snapshotBytes: MAX_SNAPSHOT_BYTES };
     expect(parseReply({ identity, batch }, identity).batch.capped).toBe(true);
