@@ -8,7 +8,7 @@ use super::operation_runtime::main_window;
 use projectpane_core::{
     domain::{
         Fault, FaultCode,
-        remote::{RemotePath, SavedServer, ServerName},
+        remote::{RemoteFavorite, RemotePath, SavedServer, ServerName},
     },
     persistence::{resolve_data_root, servers::ServerStore},
     platform::{
@@ -190,6 +190,33 @@ pub async fn server_start_folder(
 ) -> Result<RemotePath, Fault> {
     main_window(&window)?;
     remote.hub(window.app_handle())?.start_folder(&name).await
+}
+
+/// Adds a favorite folder on a server or, with `replaces`, changes the one of
+/// that path.
+#[tauri::command]
+pub async fn save_server_favorite(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    favorite: RemoteFavorite,
+    replaces: Option<RemotePath>,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    let hub = remote.hub(window.app_handle())?;
+    hub.save_favorite(favorite, replaces).await
+}
+
+#[tauri::command]
+pub async fn remove_server_favorite(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    path: RemotePath,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    remote
+        .hub(window.app_handle())?
+        .remove_favorite(&path)
+        .await
 }
 
 /// Opens a terminal of Windows in a folder on a server. ssh.exe logs in there by

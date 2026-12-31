@@ -1,5 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { favoriteKey, parseFavorites } from './favorites';
+import { favoriteKey, favoriteName, parseFavorites } from './favorites';
+
+describe('favorites on servers', () => {
+  it('are two folders when only upper and lower case differ', () => {
+    expect(favoriteKey('sftp://web/var//www/')).toBe('sftp://web/var/www');
+    expect(favoriteKey('sftp://web/var/WWW')).not.toBe(favoriteKey('sftp://web/var/www'));
+    expect(() => favoriteKey('sftp://not a name/var')).toThrow();
+  });
+  it('are never in the document with the folders of this PC, which older versions read', () => {
+    expect(() => parseFavorites({ schemaVersion: 1, revision: 0, folders: [{ name: 'Web', path: 'sftp://web/var/www' }] })).toThrow();
+  });
+});
+
+describe('the name of a new favorite', () => {
+  it('is the name of the folder', () => {
+    const paths = ['C:\\Work\\Docs', 'C:\\', 'sftp://web/var/www', 'sftp://web/a\\b', 'sftp://web/'];
+    expect(paths.map(favoriteName)).toEqual(['Docs', 'C:', 'www', 'a\\b', 'web']);
+  });
+  it('is one that can be saved', () => {
+    expect(favoriteName('sftp://web/ ')).toBe('sftp://web/ ');
+    expect([...favoriteName(`sftp://web/${'가'.repeat(200)}`)]).toHaveLength(128);
+  });
+});
 
 describe('global favorites contract', () => {
   it('normalizes lexical Windows aliases without requiring a live folder', () => {

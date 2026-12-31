@@ -21,6 +21,10 @@ export type RemoteWorld = {
   readonly list?: readonly (Pick<ServerRow, 'name'> & Partial<ServerRow>)[];
   /** What the folders hold, such as `{ 'sftp://test-server/': [remoteFolder('srv')] }`. */
   readonly folders?: Readonly<Record<string, readonly Entry[]>>;
+  /** The favorite folders on servers. */
+  readonly favorites?: readonly { readonly name: string; readonly path: string }[];
+  /** The list only comes with `showList`. */
+  readonly slowList?: boolean;
   /** Where a server opens, if not at its top. */
   readonly starts?: Readonly<Record<string, string>>;
   /** Why a login without the person does not work. It works for the other servers. */
@@ -34,7 +38,7 @@ export const remoteFolder = (name: string, mode = 0o755, more: Partial<NonNullab
 
 export async function installRemote(page: Page, { servers = true, ...world }: { readonly servers?: boolean } & RemoteWorld = {}) {
   if (servers) await page.route('**/src/shared/features.ts', route => route.fulfill({ contentType: 'text/javascript', body: 'export const REMOTE_SERVERS = true;' }));
-  await page.addInitScript(({ list = [], folders = {}, starts = {}, silent = {} }: RemoteWorld) => {
+  await page.addInitScript(({ list = [], folders = {}, favorites = [], slowList = false, starts = {}, silent = {} }: RemoteWorld) => {
     type Open = { prompt: Record<string, unknown>; answer: (answer: string | null) => void };
     type Row = { -readonly [K in keyof ServerRow]: ServerRow[K] };
     type Identity = { pane: number; requestId: string };
@@ -47,7 +51,8 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const open: Open[] = [];
     const rows: Row[] = list.map(row => ({ saved: null, state: 'idle', fault: null, savedLogin: false, ...row }));
     const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
-      rows, folders: { ...folders }, starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed() };
+      rows, folders: { ...folders }, favorites: [...favorites], starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed(), showList: () => { /* Not held. */ } };
+    const held = slowList ? new Promise<void>(resolve => { state.showList = resolve; }) : undefined;
     Object.assign(window, { remote: state });
     // The real clipboard is neither read nor written.
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { if (state.faults.clipboard) throw new Error('refused'); copied.push(text); } } });
@@ -124,7 +129,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         case 'locate_entry': { const index = shown.entries.findIndex(({ id }) => id === args.entryId); return { identity: shown.identity, revision: shown.revision, index: index < 0 ? null : index }; }
         default: refused.push(command); throw { code: 'unsupported_provider' };
       }
-      const own = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_key_file'];
+      const own = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_key_file'];
       if (!own.includes(command)) return previous(command, args);
       calls.push([command, structuredClone(args)]);
       if (state.faults[command]) throw { code: state.faults[command] };
@@ -139,7 +144,15 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         }
         case 'try_server': return logIn(args.server as { name: string; user: string; host: string });
         case 'end_server_trial': end(); return null;
-        case 'list_servers': return { servers: structuredClone(rows), fault: null };
+        case 'list_servers': await held; return { servers: structuredClone(rows), favorites: structuredClone(state.favorites), fault: null };
+        case 'save_server_favorite': {
+          const favorite = args.favorite as { name: string; path: string }, old = state.favorites.findIndex(({ path }) => path === args.replaces);
+          if (state.favorites.some(({ path }, index) => path === favorite.path && index !== old)) throw { code: 'destination_exists' };
+          state.favorites.splice(old < 0 ? state.favorites.length : old, old < 0 ? 0 : 1, favorite);
+          changed();
+          return null;
+        }
+        case 'remove_server_favorite': state.favorites = state.favorites.filter(({ path }) => path !== args.path); changed(); return null;
         case 'connect_server': {
           const row = known(args.name as string);
           return args.how === 'silent' ? silently(row) : enter(row, () => logIn({ name: row.name, user: row.saved?.user ?? 'deploy', host: row.saved?.host ?? 'web.example.com' }));
@@ -167,6 +180,8 @@ export const nextLogin = (page: Page, login: RemoteLogin) => page.evaluate(login
 export const endLogin = (page: Page, login: Pick<RemoteLogin, 'fault' | 'notStored'> = {}) => page.evaluate(login => { const remote = Reflect.get(window, 'remote'); remote.login = login; remote.end(); }, login);
 /** The command fails with this code from now on, or works again. */
 export const remoteFault = (page: Page, command: string, code?: string) => page.evaluate(([command, code]) => { Reflect.get(window, 'remote').faults[command!] = code; }, [command, code]);
+/** The list that is `slowList` is there now. */
+export const showList = (page: Page) => page.evaluate(() => Reflect.get(window, 'remote').showList());
 /** The connection to a server ends by itself. With a fault it waits for the person. */
 export const loseServer = (page: Page, name: string, fault: ServerRow['fault'] = null) => page.evaluate(([name, fault]) => {
   const remote = Reflect.get(window, 'remote');

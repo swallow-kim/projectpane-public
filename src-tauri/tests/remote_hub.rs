@@ -877,6 +877,51 @@ async fn a_terminal_can_ask_where_a_server_is_without_a_connection() {
     }
 }
 
+#[tokio::test]
+async fn favorites_are_added_changed_and_removed_one_by_one() {
+    let app = App::new("Host web\n");
+    let shown = async || app.hub.servers().await.favorites;
+    let save = async |favorite: &RemoteFavorite, replaces: Option<&RemoteFavorite>| {
+        let replaces = replaces.map(|old| old.path.clone());
+        let saved = app.hub.save_favorite(favorite.clone(), replaces).await;
+        saved.map_err(|fault| fault.code)
+    };
+    let (www, logs) = (
+        named("Web", "sftp://web/var/www"),
+        named("로그", "sftp://web/var/log"),
+    );
+    // Upper and lower case are two folders on a server.
+    let other = named("Web", "sftp://web/var/WWW");
+    assert_eq!(shown().await, []);
+
+    for favorite in [&www, &logs, &other] {
+        assert_eq!(save(favorite, None).await, Ok(()));
+    }
+    let told = timeout(SOON, app.hub.changed()).await;
+    assert!(told.is_ok(), "the window is told");
+    assert_eq!(shown().await, [&www, &logs, &other].map(Clone::clone));
+
+    let again = named("Again", "sftp://web/var/www");
+    assert_eq!(save(&again, None).await, Err(FaultCode::DestinationExists));
+    assert_eq!(
+        save(&again, Some(&logs)).await,
+        Err(FaultCode::DestinationExists)
+    );
+    let moved = named("Logs", "sftp://db/var/log");
+    assert_eq!(save(&moved, Some(&logs)).await, Ok(()));
+    assert_eq!(save(&again, Some(&www)).await, Ok(()));
+    assert_eq!(save(&logs, Some(&logs)).await, Err(FaultCode::NotFound));
+    let bad = named("  ", "sftp://web/srv");
+    assert_eq!(save(&bad, None).await, Err(FaultCode::InvalidRequest));
+    assert_eq!(shown().await, [&again, &moved, &other].map(Clone::clone));
+
+    app.hub.remove_favorite(&moved.path).await.unwrap();
+    // It is not there any more, and that is what was asked for.
+    app.hub.remove_favorite(&moved.path).await.unwrap();
+    assert_eq!(shown().await, [&again, &other].map(Clone::clone));
+    assert_eq!(app.restart().hub.servers().await.favorites, [again, other]);
+}
+
 // ---------------------------------------------------- how long it stays open
 
 #[test]
@@ -1495,6 +1540,7 @@ fn the_window_reads_what_it_gets() {
             row("by-agent", Some(by_agent), ServerState::Connected),
             row("from-config", None, ServerState::Idle),
         ],
+        favorites: vec![named("Web", "sftp://by-key-file/var/www")],
         fault: Some(FaultCode::InvalidState),
     };
     assert_eq!(serde_json::to_value(&list).unwrap(), replies["list"]);
@@ -1739,8 +1785,12 @@ fn opens_with(server: &ServerName, key: CredentialKey) -> SavedLogin {
 }
 
 fn favorite(path: &str) -> RemoteFavorite {
+    named("폴더", path)
+}
+
+fn named(name: &str, path: &str) -> RemoteFavorite {
     RemoteFavorite {
-        name: "폴더".into(),
+        name: name.into(),
         path: RemotePath::parse(path).unwrap().unwrap(),
     }
 }

@@ -8,9 +8,9 @@ const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 /** The core: `now` is what it knows, and `change` tells the window that this has changed. */
 function core(...rows: ServerRow[]) {
   let changed = () => { /* Nobody listens yet. */ };
-  const state = { now: { servers: rows, fault: null } as ServerList };
+  const state = { now: { servers: rows, favorites: [], fault: null } as ServerList };
   const service = { listen: vi.fn(async (handler: () => void) => { changed = handler; }), list: vi.fn(async () => state.now) } satisfies ServerListService;
-  return { service, servers: new Servers(service), change: async (...rows: ServerRow[]) => { state.now = { servers: rows, fault: null }; changed(); await settle(); } };
+  return { service, servers: new Servers(service), change: async (...rows: ServerRow[]) => { state.now = { servers: rows, favorites: [], fault: null }; changed(); await settle(); } };
 }
 
 describe('the list of servers', () => {

@@ -160,6 +160,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             remote::disconnect_server,
             remote::server_start_folder,
             remote::open_server_terminal,
+            remote::save_server_favorite,
+            remote::remove_server_favorite,
             remote::set_server_tabs,
             remote::forget_server_login,
             remote::try_server,

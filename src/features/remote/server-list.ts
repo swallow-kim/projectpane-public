@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { REMOTE_EVENT } from '../../shared/push-events';
+import { desktop } from '../../shared/ipc';
 import { listServers, type ServerList, type ServerRow } from '../../shared/remote-ipc';
 import { Followed } from './followed';
 
@@ -39,6 +40,9 @@ export class Servers {
     return this.followed.refresh().catch(() => this.change({ ...this.known, failed: true }));
   }
 
+  /** Whether anybody has asked for the list. */
+  asked(): boolean { return this.known.list !== null || this.known.failed; }
+
   private change(next: KnownServers): void {
     if (JSON.stringify(next) === JSON.stringify(this.known)) return;
     this.known = next;
@@ -50,7 +54,7 @@ export const servers = new Servers({ listen: changed => listen(REMOTE_EVENT, cha
 
 /** Nothing is asked before a component has `wanted` it, so nobody without servers pays for them. */
 export function useServers(wanted: boolean): KnownServers {
-  useEffect(() => { if (wanted) void servers.start(); }, [wanted]);
+  useEffect(() => { if (wanted && desktop) void servers.start(); }, [wanted]);
   return useKnownServers();
 }
 

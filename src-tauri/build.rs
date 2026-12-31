@@ -116,6 +116,8 @@ fn main() {
             "disconnect_server",
             "server_start_folder",
             "open_server_terminal",
+            "save_server_favorite",
+            "remove_server_favorite",
             "set_server_tabs",
             "forget_server_login",
             "try_server",

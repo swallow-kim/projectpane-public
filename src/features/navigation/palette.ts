@@ -1,5 +1,6 @@
 import { t } from '../../shared/i18n';
-import { currentLocation, tabLabel, type PaneState } from '../explorer/navigation';
+import { isRemotePath } from '../../shared/remote-path';
+import { currentLocation, folderName, tabLabel, type PaneState } from '../explorer/navigation';
 import type { Favorite } from '../favorites/favorites';
 
 export type PaletteAction = { kind: 'project'; id: string } | { kind: 'tab'; pane: number; id: string }
@@ -25,16 +26,16 @@ export function paletteItems(projects: readonly { id: string; name: string }[], 
   for (const project of projects.slice(0, 512)) items.push({ id: `project-${project.id}`, group: t("프로젝트", "Projects"), label: project.name, detail: t("저장된 프로젝트로 전환", "Switch to a saved project"), action: { kind: 'project', id: project.id } });
   // Only the panes the layout shows offer their tabs; a hidden pane keeps its tabs but is not a destination.
   panes.slice(0, visible).forEach((pane, index) => pane?.tabs.forEach(tab => items.push({ id: `tab-${index}-${tab.id}`, group: t("열린 탭", "Open tabs"), label: tabLabel(tab), detail: t('패널 {number} · {path}', 'Panel {number} · {path}', { number: index + 1, path: currentLocation(tab).path || t('빈 탭', 'Empty tab') }), action: { kind: 'tab', pane: index, id: tab.id } })));
-  for (const favorite of favorites.slice(0, 128)) items.push({ id: `favorite-${favorite.path}`, group: t("즐겨찾기", "Favorites"), label: favorite.name, detail: favorite.path, action: { kind: 'folder', path: favorite.path } });
+  for (const favorite of favorites) items.push({ id: `favorite-${favorite.path}`, group: t("즐겨찾기", "Favorites"), label: favorite.name, detail: favorite.path, action: { kind: 'folder', path: favorite.path } });
   const seen = new Set<string>();
   const ordered = [panes[active], ...panes.filter((_, index) => index !== active)];
   for (const pane of ordered) for (const tab of pane?.tabs ?? []) {
     if (tab.source !== 'real') continue;
     for (const { path } of tab.history.slice(0, tab.cursor + 1).reverse()) {
-      const key = path.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
+      const key = isRemotePath(path) ? path : path.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
       if (!path || seen.has(key) || seen.size >= 32) continue;
       seen.add(key);
-      items.push({ id: `recent-${key}`, group: t("최근 폴더", "Recent folders"), label: path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || path,
+      items.push({ id: `recent-${key}`, group: t("최근 폴더", "Recent folders"), label: folderName(path),
         detail: path, action: { kind: 'folder', path } });
     }
   }

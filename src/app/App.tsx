@@ -31,6 +31,7 @@ import { bindWatchRefresh, WATCH_SYNC_BUSY_MS } from '../features/explorer/watch
 import { pollWatch } from '../shared/watch-ipc';
 import { listen } from '@tauri-apps/api/event';
 import type { PushListen } from '../shared/push-events';
+import type { Favorite } from '../features/favorites/favorites';
 import { FavoritesContext, useFavoritesStore } from '../features/favorites/use-favorites';
 import { FavoritesDialog } from '../features/favorites/FavoritesDialog';
 import { PreferencesDialog } from './PreferencesDialog';
@@ -124,7 +125,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const shellMenuWarmed = useRef(false);
   const [listed, setListed] = useState(false);
   const listingComplete = useCallback(() => setListed(true), []);
-  const [palette, setPalette] = useState<{ readonly items: readonly PaletteItem[]; readonly mode: PaletteMode } | null>(null);
+  const [palette, setPalette] = useState<{ readonly items: (onServers: readonly Favorite[]) => readonly PaletteItem[]; readonly mode: PaletteMode } | null>(null);
   const panes = useRef<Array<PaneHandle | null>>([]);
   const active = useRef<number | null>(null);
   // The pane that was active before the active one; "compare two panes" pairs the two.
@@ -304,7 +305,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const closing = operations.state !== null && operations.state.closeState !== 'open';
   const openPalette = (mode: PaletteMode = 'go') => {
     if (!projects.ready || projects.busy || closing || composing.current || document.querySelector('dialog[open]')) return;
-    setPalette({ mode, items: paletteItems(projects.toolbar.projects, panes.current.map(pane => pane?.snapshot()), favorites.folders, Math.min(active.current ?? 0, layout - 1), layout,
+    const now = panes.current.map(pane => pane?.snapshot()), activeNow = Math.min(active.current ?? 0, layout - 1);
+    setPalette({ mode, items: onServers => paletteItems(projects.toolbar.projects, now, [...favorites.here, ...onServers], activeNow, layout,
       { on: compare !== null, available: layout >= 2 }, desktop ? { on: treeShown } : undefined, desktop && REMOTE_SERVERS) });
   };
   const paletteOpen = useRef(openPalette); paletteOpen.current = openPalette;

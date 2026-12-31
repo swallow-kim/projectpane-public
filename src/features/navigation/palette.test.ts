@@ -19,6 +19,14 @@ it('takes only current state and deduplicates bounded recent paths without chang
   expect(searchPalette(items, '공유'.normalize('NFD'))[0]?.label).toBe('공유');
   expect(JSON.stringify(pane)).toBe(before);
 });
+it('names the recent folders on servers, where upper and lower case are two folders', () => {
+  let pane = createPane('C:\\Work');
+  let tab = pane.tabs.find(tab => tab.source === 'real')!;
+  for (const path of ['sftp://web/srv/Site', 'sftp://web/srv/site', 'sftp://web/srv/a\\b', 'sftp://web/', 'sftp://web/srv/site']) tab = navigateTab(tab, path);
+  pane = updateTab(pane, tab);
+  const recent = paletteItems([], [pane], [], 0).filter(item => item.id.startsWith('recent-') && item.detail.startsWith('sftp:'));
+  expect(recent.map(item => [item.label, item.detail])).toEqual([['site', 'sftp://web/srv/site'], ['web', 'sftp://web/'], ['a\\b', 'sftp://web/srv/a\\b'], ['Site', 'sftp://web/srv/Site']]);
+});
 it('offers only the tabs of visible panes and numbers them by pane index', () => {
   const panes = [0, 1, 2, 3].map(index => createPane(`C:\\pane-${index}`));
   const tabs = (visible?: number) => paletteItems([], panes, [], 0, visible).filter(item => item.action.kind === 'tab');

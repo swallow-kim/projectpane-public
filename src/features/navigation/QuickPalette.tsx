@@ -1,6 +1,9 @@
 import { t, useLanguage } from '../../shared/i18n';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { REMOTE_SERVERS } from '../../shared/features';
+import type { Favorite } from '../favorites/favorites';
+import { useServers } from '../remote/server-list';
 import { localizePalette, searchPalette, type PaletteAction, type PaletteItem } from './palette';
 import { FindFiles } from './FindFiles';
 
@@ -9,7 +12,8 @@ export type PaletteMode = 'go' | 'find';
 const MODES = [['go', 'Ctrl+Shift+P', 'Control+Shift+P'], ['find', 'Ctrl+Shift+F', 'Control+Shift+F']] as const;
 
 export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, dismiss, run }: {
-  readonly items: readonly PaletteItem[];
+  /** What can be chosen, with the favorites on servers. They may come only after the palette has opened. */
+  readonly items: (onServers: readonly Favorite[]) => readonly PaletteItem[];
   /** The mode the palette opens in; the switch at its top and both shortcuts change it. */
   readonly mode?: PaletteMode;
   /** The open project's folder, searched by the "Find files" mode; null when no project is open. */
@@ -28,7 +32,9 @@ export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, di
   const findKeys = useRef<((event: KeyboardEvent<HTMLElement>) => void) | null>(null);
   const modes = useRef<HTMLDivElement>(null);
   const id = useId();
-  const results = searchPalette(localizePalette(items), query);
+  const onServers = useServers(REMOTE_SERVERS).list?.favorites;
+  const all = useMemo(() => items(onServers ?? []), [items, onServers]);
+  const results = searchPalette(localizePalette(all), query);
   const active = Math.min(index, Math.max(0, results.length - 1));
   // The search field takes the focus in either mode; where it is disabled, the mode switch does.
   const focusField = () => {

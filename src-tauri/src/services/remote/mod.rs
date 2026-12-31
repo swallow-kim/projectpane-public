@@ -12,7 +12,7 @@ mod sftp;
 use crate::{
     domain::{
         Fault, FaultCode,
-        remote::{RemotePath, SavedLogin, SavedServer, ServerAuth, ServerName},
+        remote::{RemoteFavorite, RemotePath, SavedLogin, SavedServer, ServerAuth, ServerName},
     },
     persistence::servers::ServerStore,
     platform::{
@@ -23,7 +23,7 @@ use crate::{
         },
     },
 };
-use directory::Directory;
+use directory::{Directory, Listing};
 use logins::{Connection, Failure, LoginAnswer, LoginPrompt, Logins, Prompt, Session};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -96,7 +96,9 @@ pub struct ServerRow {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct ServerList {
     pub servers: Vec<ServerRow>,
-    /// Why the saved servers are missing.
+    /// The favorite folders on servers.
+    pub favorites: Vec<RemoteFavorite>,
+    /// Why the saved servers and the favorites are missing.
     pub fault: Option<FaultCode>,
 }
 
@@ -311,9 +313,12 @@ impl RemoteHub {
 
     pub async fn servers(&self) -> ServerList {
         let list = self.directory(Directory::list).await;
-        let (listed, fault) = list.unwrap_or_else(|fault| (Vec::new(), Some(fault.code)));
+        let list = list.unwrap_or_else(|fault| Listing {
+            fault: Some(fault.code),
+            ..Listing::default()
+        });
         let state = self.0.lock();
-        let rows = listed.into_iter().map(|listed| {
+        let rows = list.servers.into_iter().map(|listed| {
             let (state, fault) = match state.links.get(&browse(&listed.name)) {
                 None => (ServerState::Idle, None),
                 Some(Link::Down { lost: false, fault }) => (ServerState::Idle, fault.as_ref()),
@@ -331,8 +336,29 @@ impl RemoteHub {
         });
         ServerList {
             servers: rows.collect(),
-            fault,
+            favorites: list.favorites,
+            fault: list.fault,
         }
+    }
+
+    /// Adds a favorite folder or, with `replaces`, changes the one of that path.
+    pub async fn save_favorite(
+        &self,
+        favorite: RemoteFavorite,
+        replaces: Option<RemotePath>,
+    ) -> Result<(), Fault> {
+        self.directory(move |list| list.save_favorite(favorite, replaces.as_ref()))
+            .await??;
+        self.0.changed.notify_one();
+        Ok(())
+    }
+
+    pub async fn remove_favorite(&self, path: &RemotePath) -> Result<(), Fault> {
+        let path = path.clone();
+        self.directory(move |list| list.remove_favorite(&path))
+            .await??;
+        self.0.changed.notify_one();
+        Ok(())
     }
 
     /// Adds a server or, with `replace`, changes the one of this name.
