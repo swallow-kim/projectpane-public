@@ -347,6 +347,21 @@ test('the keyboard stays in the pane when a button is no longer there', async ({
   await expect(row(page, 'notes.txt')).toHaveAttribute('aria-selected', 'true');
 });
 
+test('a key that is held down begins no other login', async ({ page }) => {
+  await start(page, { silent: { 'test-server': 'login_needed' } });
+  await nextLogin(page, { late: true });
+  await go(page, 'sftp://test-server/srv');
+  await connect(page).click();
+  await pane(page).getByRole('button', { name: '연결 취소', exact: true }).focus();
+  await page.keyboard.down('Enter');
+  await expect(connect(page)).toBeFocused();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(status(page)).toContainText('test-server 연결 안 됨');
+  expect((await remoteCalls(page)).filter(([command]) => command === 'connect_server')).toHaveLength(1);
+});
+
 test('what is said stays as it is while the app tries again by itself', async ({ page }) => {
   await start(page, { silent: { 'test-server': 'login_needed' } });
   const message = pane(page).getByRole('alert'), again = () => page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });

@@ -33,7 +33,9 @@ export function RemoteBanner({ server, alone, retry, onLeaveFocused }: {
 export function Banner({ alone = false, onLeaveFocused, children }: { readonly alone?: boolean; readonly onLeaveFocused: () => void; readonly children: ReactNode }) {
   const banner = useRef<HTMLDivElement>(null);
   useLeaveFocused(banner, onLeaveFocused);
-  return <div ref={banner} className="remote-banner" data-alone={alone || undefined}>{children}</div>;
+  return <div ref={banner} className="remote-banner" data-alone={alone || undefined}
+    // The next button can have the focus before the key is up.
+    onKeyDown={event => { if (event.repeat && event.key === 'Enter') event.preventDefault(); }}>{children}</div>;
 }
 
 function CancelButton({ cancel, onLeaveFocused }: { readonly cancel: () => void; readonly onLeaveFocused: () => void }) {
