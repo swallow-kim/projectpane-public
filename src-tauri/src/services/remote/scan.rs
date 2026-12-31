@@ -2,6 +2,7 @@
 //! already where it should go. Looking changes nothing.
 use super::{
     logins::Session,
+    paths::{ServerPath, is_leaf},
     replace::RemoteStamp,
     sftp::{MOST, Opened, all_names, fault, is_about_all, room, stat},
     windows::Junctions,
@@ -14,7 +15,7 @@ use crate::{
     },
     platform::worker::{RemoteRow, RemoteStat, show_name, verbatim},
 };
-use russh_sftp::protocol::{FileAttributes, Name, SftpString};
+use russh_sftp::protocol::FileAttributes;
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -39,8 +40,6 @@ const ASKS: usize = 4;
 const LINKS: usize = 32;
 /// How many names are looked for at once.
 const LOOKS: usize = 256;
-/// Longer paths lead nowhere.
-const LONGEST: usize = 32_768;
 
 /// A folder or something in one.
 #[derive(Clone, Debug)]
@@ -52,24 +51,33 @@ pub(super) enum Place {
 impl Place {
     /// What is under this one, for the disk. Windows takes these names as they
     /// are, also long ones.
-    pub(super) fn on_pc<'a>(&self, names: impl Iterator<Item = &'a [u8]>) -> PathBuf {
-        let mut path = match self {
-            Self::Pc(path) => plain(path),
-            Self::Server(_) => PathBuf::new(),
+    pub(super) fn on_pc<'a>(
+        &self,
+        names: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<PathBuf, Fault> {
+        let Self::Pc(path) = self else {
+            return Err(Fault::new(FaultCode::InvalidRequest));
         };
+        let mut path = plain(path);
         for name in names {
+            // It would be somewhere else.
+            if !is_leaf(name) || name.iter().any(|byte| matches!(byte, b'\\' | b':')) {
+                return Err(Fault::new(FaultCode::NameNotAllowed));
+            }
             path.push(&*String::from_utf8_lossy(name));
         }
-        path
+        Ok(path)
     }
 
     /// What is under this one, for its server.
-    pub(super) fn on_server<'a>(&self, names: impl Iterator<Item = &'a [u8]>) -> SftpString {
-        let top = match self {
-            Self::Pc(_) => "",
-            Self::Server(path) => path.path(),
+    pub(super) fn on_server<'a>(
+        &self,
+        mut names: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<ServerPath, Fault> {
+        let Self::Server(path) = self else {
+            return Err(Fault::new(FaultCode::InvalidRequest));
         };
-        names.fold(SftpString::from(top), |path, name| path.join(name))
+        names.try_fold(ServerPath::from(path), |path, name| path.inside(name))
     }
 
     /// What is under this one, for people.
@@ -186,11 +194,11 @@ impl Scan {
         &self.roots[self.items[item as usize].root as usize]
     }
 
-    pub(super) fn source_on_pc(&self, item: u32) -> PathBuf {
+    pub(super) fn source_on_pc(&self, item: u32) -> Result<PathBuf, Fault> {
         self.root(item).on_pc(self.names(item).skip(1))
     }
 
-    pub(super) fn source_on_server(&self, item: u32) -> SftpString {
+    pub(super) fn source_on_server(&self, item: u32) -> Result<ServerPath, Fault> {
         self.root(item).on_server(self.names(item).skip(1))
     }
 
@@ -275,8 +283,7 @@ impl Rules {
 
 /// Why nothing in a folder can be called `name`.
 pub(super) fn name_refusal(name: &[u8], has_windows: bool) -> Option<FaultCode> {
-    // A server can call something so, but nothing there can be reached by it.
-    if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') || name.contains(&0) {
+    if !is_leaf(name) {
         return Some(FaultCode::NameNotAllowed);
     }
     if !has_windows {
@@ -446,14 +453,14 @@ fn on_pc(name: OsString, about: std::io::Result<fs::Metadata>, rules: &mut Rules
 /// The real place of a folder on a server, and of those from which a link has
 /// led on.
 struct Way {
-    real: SftpString,
+    real: ServerPath,
     before: Option<Arc<Way>>,
 }
 
 impl Way {
     /// Whether whoever goes from here to `real` comes here again, or has been
     /// there.
-    fn comes_back_from(&self, real: &SftpString) -> bool {
+    fn comes_back_from(&self, real: &ServerPath) -> bool {
         let ways = iter::successors(Some(self), |way| way.before.as_deref());
         ways.into_iter().any(|way| is_in(&way.real, real))
     }
@@ -469,7 +476,7 @@ pub(super) fn is_in(path: &[u8], folder: &[u8]) -> bool {
 struct Folder {
     item: u32,
     is_chosen: bool,
-    path: SftpString,
+    path: ServerPath,
     /// Only when links are followed.
     way: Option<Arc<Way>>,
 }
@@ -496,7 +503,7 @@ async fn walk_server(
         let invalid = || Fault::new(FaultCode::InvalidRequest);
         let name = source.name().ok_or_else(invalid)?.as_bytes().into();
         let trouble = rules().check(source.name().unwrap_or_default().as_bytes());
-        let (session, path) = (session.clone(), SftpString::from(source.path()));
+        let (session, path) = (session.clone(), source.into());
         let look = look_at(session, path, follow.then_some(None));
         asked.spawn(async move {
             match trouble {
@@ -514,8 +521,13 @@ async fn walk_server(
         let Some((name, looked)) = chosen.remove(&number) else {
             continue;
         };
-        let path = SftpString::from(source.path());
-        add(&mut tree, &mut folders, None, (name, path, looked))?;
+        add(
+            &mut tree,
+            &mut folders,
+            Above::Nothing(source),
+            name,
+            looked,
+        )?;
     }
     tree.end_level();
     while !folders.is_empty() {
@@ -546,8 +558,8 @@ async fn walk_server(
                 match inside {
                     Ok(inside) => {
                         for (name, looked) in inside {
-                            let found = (name.clone(), folder.path.join(name), looked);
-                            add(&mut tree, &mut folders, Some(&folder), found)?;
+                            let above = Above::Folder(&folder);
+                            add(&mut tree, &mut folders, above, name, looked)?;
                         }
                     }
                     Err(fault)
@@ -567,16 +579,32 @@ async fn walk_server(
 /// What something on a server is, or why it is not copied.
 type Looked = Result<(Kind, RemoteStat, Option<Arc<Way>>), Trouble>;
 
+/// Where something on a server was found.
+enum Above<'a> {
+    /// It is a chosen one.
+    Nothing(&'a RemotePath),
+    Folder(&'a Folder),
+}
+
 fn add(
     tree: &mut Tree,
     folders: &mut Vec<Folder>,
-    parent: Option<&Folder>,
-    (name, path, looked): (Box<[u8]>, SftpString, Looked),
+    above: Above<'_>,
+    name: Box<[u8]>,
+    looked: Looked,
 ) -> Result<(), Fault> {
-    let parent = parent.map(|folder| folder.item);
+    let parent = match &above {
+        Above::Nothing(_) => None,
+        Above::Folder(folder) => Some(folder.item),
+    };
     let (kind, stat, way) = match looked {
         Ok(looked) => looked,
         Err(trouble) => return tree.push(parent, Found::no_good(name, trouble)).map(drop),
+    };
+    let path = match (&above, kind) {
+        (_, Kind::File | Kind::Link) => None,
+        (Above::Nothing(source), Kind::Folder) => Some(ServerPath::from(*source)),
+        (Above::Folder(folder), Kind::Folder) => Some(folder.path.inside(&name)?),
     };
     let item = tree.push(
         parent,
@@ -591,15 +619,12 @@ fn add(
             trouble: None,
         },
     )?;
-    if kind == Kind::Folder {
-        let is_chosen = parent.is_none();
-        folders.push(Folder {
-            item,
-            is_chosen,
-            path,
-            way,
-        });
-    }
+    folders.extend(path.map(|path| Folder {
+        item,
+        is_chosen: parent.is_none(),
+        path,
+        way,
+    }));
     Ok(())
 }
 
@@ -631,18 +656,25 @@ async fn read_folder(
     let mut inside = Vec::with_capacity(rows.len());
     let mut unclear = Vec::new();
     for RemoteRow { name, stat } in rows {
-        let path = folder.path.join(&name);
-        let looked = match rules.check(&name) {
+        let path = match rules.check(&name) {
             Some(trouble) => Err(trouble),
-            None if path.len() > LONGEST => Err(Trouble::skipped(FaultCode::NameNotAllowed)),
-            None => match stat.kind {
+            None => {
+                let path = folder.path.inside(&name);
+                path.map_err(|fault| Trouble::skipped(fault.code))
+            }
+        };
+        let looked = match path {
+            Err(trouble) => Err(trouble),
+            Ok(path) => match stat.kind {
                 EntryKind::File => Ok((Kind::File, stat, None)),
                 EntryKind::Folder => {
                     let way = folder.way.as_ref().map(|way| {
-                        let (real, before) = (way.real.join(&name), way.before.clone());
-                        Arc::new(Way { real, before })
+                        let (real, before) = (way.real.inside(&name), way.before.clone());
+                        real.map(|real| Arc::new(Way { real, before }))
                     });
-                    Ok((Kind::Folder, stat, way))
+                    let way = way.transpose();
+                    way.map(|way| (Kind::Folder, stat, way))
+                        .map_err(|fault| Trouble::skipped(fault.code))
                 }
                 EntryKind::Link if folder.way.is_none() => Ok((Kind::Link, stat, None)),
                 // Told again below.
@@ -680,7 +712,7 @@ async fn read_folder(
 /// that is not somewhere on the way there.
 async fn look_at(
     session: Arc<Session>,
-    path: SftpString,
+    path: ServerPath,
     follow: Option<Option<Arc<Way>>>,
 ) -> Result<Looked, Fault> {
     let sftp = &session.sftp;
@@ -711,7 +743,7 @@ async fn look_at(
     if told.kind != EntryKind::Folder {
         return Ok(file(told));
     }
-    let real = match real.map_err(fault).and_then(first) {
+    let real = match real.map_err(fault).and_then(ServerPath::told) {
         Ok(real) => real,
         Err(fault) => return trouble(fault),
     };
@@ -772,10 +804,9 @@ pub(super) async fn scan(
         Sources::Server(session, paths) => {
             let stays = matches!(&target, Target::Server(to, _) if Arc::ptr_eq(to, &session));
             let in_place = async {
-                let real = target.real().await?;
-                if !stays {
+                let Some(real) = target.real().await?.filter(|_| stays) else {
                     return Ok(vec![false; paths.len()]);
-                }
+                };
                 let lies = find_itself(&session, &paths, &real).await?;
                 if lies.contains(&Lies::Around) {
                     return Err(Fault::new(FaultCode::IntoItself));
@@ -804,36 +835,30 @@ pub(super) async fn scan(
 }
 
 impl Target {
-    /// The folder without links, as its server tells it.
-    async fn real(&self) -> Result<SftpString, Fault> {
+    /// The folder without links, as its server tells it. `None` for one on this
+    /// PC, which is there then.
+    async fn real(&self) -> Result<Option<ServerPath>, Fault> {
         let missing = || Fault::new(FaultCode::NotFound);
         match self {
             Self::Pc(path) => {
                 let path = plain(path);
                 let about = spawn_blocking(move || fs::metadata(path)).await;
                 let about = about.map_err(|_| Fault::new(FaultCode::IoError))??;
-                about.is_dir().then(SftpString::default).ok_or_else(missing)
+                about.is_dir().then_some(None).ok_or_else(missing)
             }
-            Self::Server(session, path) => real_folder(session, path).await,
+            Self::Server(session, path) => real_folder(session, path).await.map(Some),
         }
     }
 }
 
 /// The folder at `path` without links. Nothing goes to something else.
-pub(super) async fn real_folder(session: &Session, path: &RemotePath) -> Result<SftpString, Fault> {
+pub(super) async fn real_folder(session: &Session, path: &RemotePath) -> Result<ServerPath, Fault> {
     let sftp = &session.sftp;
     let (told, real) = join!(biased; sftp.stat(path.path()), sftp.realpath(path.path()));
     if stat(&told.map_err(fault)?.attrs).kind != EntryKind::Folder {
         return Err(Fault::new(FaultCode::NotFound));
     }
-    first(real.map_err(fault)?)
-}
-
-/// The only path in an answer.
-pub(super) fn first(real: Name) -> Result<SftpString, Fault> {
-    let real = real.files.into_iter().next();
-    let real = real.ok_or_else(|| Fault::new(FaultCode::ProtocolError))?;
-    Ok(real.filename)
+    ServerPath::told(real.map_err(fault)?)
 }
 
 /// Where the target folder is, seen from a chosen one.
@@ -850,29 +875,29 @@ pub(super) enum Lies {
 pub(super) async fn find_itself(
     session: &Session,
     sources: &[RemotePath],
-    target: &SftpString,
+    target: &ServerPath,
 ) -> Result<Vec<Lies>, Fault> {
     let above = real_folders(session, sources).await?;
     let lies = sources.iter().zip(above).map(|(source, above)| {
         let fold = |path: &[u8]| folded(path, session.has_windows);
         let target = fold(target);
-        let itself = above.join(source.name().unwrap_or_default());
-        if is_in(&target, &fold(&itself)) {
+        let itself = above.inside(source.name().unwrap_or_default())?;
+        Ok(if is_in(&target, &fold(&itself)) {
             Lies::Around
         } else if fold(&above) == target {
             Lies::Inside
         } else {
             Lies::Elsewhere
-        }
+        })
     });
-    Ok(lies.collect())
+    lies.collect()
 }
 
 /// The folders that these are in, without links. All of them have a name.
 pub(super) async fn real_folders(
     session: &Session,
     paths: &[RemotePath],
-) -> Result<Vec<SftpString>, Fault> {
+) -> Result<Vec<ServerPath>, Fault> {
     let mut known = HashMap::new();
     let mut folders = Vec::with_capacity(paths.len());
     for path in paths {
@@ -880,7 +905,8 @@ pub(super) async fn real_folders(
         let above = above.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
         if !known.contains_key(above.path()) {
             let real = session.sftp.realpath(above.path()).await;
-            known.insert(above.path().to_owned(), first(real.map_err(fault)?)?);
+            let real = ServerPath::told(real.map_err(fault)?)?;
+            known.insert(above.path().to_owned(), real);
         }
         folders.push(known[above.path()].clone());
     }
@@ -921,7 +947,7 @@ impl Scan {
                         let way = self.way(*item as u32, &new);
                         self.target.on_pc(way)
                     });
-                    let paths: Vec<_> = paths.collect();
+                    let paths: Vec<_> = paths.collect::<Result<_, _>>()?;
                     let look = move || paths.iter().map(|path| there_on_pc(path)).collect();
                     let looked = spawn_blocking(look).await;
                     looked.map_err(|_| Fault::new(FaultCode::IoError))?
@@ -930,7 +956,7 @@ impl Scan {
                     let paths = open.iter().map(|item| {
                         let way = self.way(*item as u32, &new);
                         let is_link = self.items[*item].kind == Kind::Link;
-                        (self.target.on_server(way), is_link)
+                        self.target.on_server(way).map(|path| (path, is_link))
                     });
                     there_on_server(session, paths).await?
                 }
@@ -961,14 +987,15 @@ fn there_on_pc(path: &Path) -> There {
 /// what it leads to.
 async fn there_on_server(
     session: &Arc<Session>,
-    paths: impl Iterator<Item = (SftpString, bool)>,
+    paths: impl Iterator<Item = Result<(ServerPath, bool), Fault>>,
 ) -> Result<Vec<There>, Fault> {
     let mut paths = paths.enumerate();
     let (mut asked, mut there) = (JoinSet::new(), Vec::new());
     loop {
         while asked.len() < LOOKS
-            && let Some((place, (path, is_link))) = paths.next()
+            && let Some((place, path)) = paths.next()
         {
+            let (path, is_link) = path?;
             there.push(There::Nothing);
             let session = session.clone();
             asked.spawn(async move { (place, there_at(&session, &path, is_link).await) });
@@ -983,7 +1010,7 @@ async fn there_on_server(
 
 pub(super) async fn there_at(
     session: &Session,
-    path: &SftpString,
+    path: &ServerPath,
     is_link: bool,
 ) -> Result<There, Fault> {
     let there = |told: &FileAttributes| match stat(told).kind {

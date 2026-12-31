@@ -186,12 +186,13 @@ pub async fn remote_create(
 pub async fn remote_rename(
     window: WebviewWindow,
     remote: State<'_, DesktopRemote>,
-    path: RemotePath,
+    folder: RemotePath,
     name: String,
+    new_name: String,
 ) -> Result<RemotePath, Fault> {
     main_window(&window)?;
     let files = remote.files(window.app_handle())?;
-    files.rename(&path, &name).await
+    files.rename(&folder, &name, &new_name).await
 }
 
 /// Moves items into another folder of their server.

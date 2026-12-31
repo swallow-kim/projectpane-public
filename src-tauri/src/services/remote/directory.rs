@@ -101,7 +101,7 @@ impl Directory {
     pub fn first_folder(&self, server: &ServerName) -> Option<RemotePath> {
         let saved = self.store.load().ok()?.servers;
         let saved = saved.into_iter().find(|saved| &saved.name == server)?;
-        RemotePath::new(saved.name, &saved.start_path).ok()
+        RemotePath::typed(saved.name, &saved.start_path).ok()
     }
 
     /// What is known about the login to a server.

@@ -201,6 +201,12 @@ impl App {
         timeout(SOON, plan).await.expect("a plan soon")
     }
 
+    /// Gives what is at `path` another name.
+    pub async fn rename(&self, path: &RemotePath, name: &str) -> Result<RemotePath, Fault> {
+        let folder = path.parent().unwrap();
+        self.files.rename(&folder, path.name().unwrap(), name).await
+    }
+
     pub fn new_id(&self) -> String {
         format!("job-{}", self.ids.fetch_add(1, Ordering::Relaxed))
     }

@@ -870,21 +870,23 @@ async fn names_windows_cannot_hold_are_skipped_with_a_reason() {
 async fn a_server_name_cannot_escape_the_target_folder() {
     let server = server(Login::Open);
     server.make_folder("/srv/site");
-    let evil = [
-        r"..\evil",
-        "../evil",
-        "..",
-        r"C:\evil",
-        "/evil",
-        r"\\pc\evil",
-    ];
-    let evil = evil.map(|name| Shown::new(name, FILE));
-    server.show("/srv/site", evil.into());
+    // All of them can be read there by their paths.
+    let odd = [r"..\evil", r"C:\evil", r"\\pc\evil", r"\evil", "a:evil"];
+    for name in odd {
+        server.write(&format!("/srv/site/{name}"), "x");
+    }
+    server.write("/srv/evil", "x");
+    let more = ["../evil", "..", "../../srv/evil"];
+    let more = more.map(|name| Shown::new(name, FILE));
+    server.show("/srv/site", more.into());
     let app = App::new([("web", &server)]);
 
     let done = app.download(["/srv/site"], "a/down", Skip).await;
 
+    assert_eq!(count(&server, "open "), 0);
     assert_eq!(done.of(ItemStatus::Changed).len(), 1);
+    let why: Vec<_> = done.problems().iter().map(|it| it.1).collect();
+    assert_eq!(why, [NameNotAllowed; 7]);
     assert_eq!(app.names("a/down"), ["site"]);
     assert_eq!(app.names("a/down/site"), [""; 0]);
     assert_eq!(app.names("a"), ["down"]);

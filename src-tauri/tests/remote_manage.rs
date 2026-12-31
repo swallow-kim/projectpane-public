@@ -74,7 +74,7 @@ async fn a_new_name_stays_in_its_folder() {
     for name in odd.into_iter().chain([&*long]) {
         let made = app.files.create(&folder, name, NewKind::File).await;
         assert_eq!(code(made), NameNotAllowed, "{name}");
-        let renamed = app.files.rename(&file, name).await;
+        let renamed = app.rename(&file, name).await;
         assert_eq!(code(renamed), NameNotAllowed, "{name}");
     }
 
@@ -95,7 +95,7 @@ async fn a_folder_of_somebody_else_takes_nothing_new() {
         assert_eq!(code(made), AccessDenied);
     }
     let file = on("web/srv/closed/a.txt");
-    assert_eq!(code(app.files.rename(&file, "b.txt").await), AccessDenied);
+    assert_eq!(code(app.rename(&file, "b.txt").await), AccessDenied);
 }
 
 /// Whatever the first try has done, a second one would say that the name is
@@ -130,7 +130,7 @@ async fn files_folders_and_links_get_other_names() {
     server.write("/srv/site/index.html", "in it");
     server.link("/srv/current", "site");
     let app = App::new([("web", &server)]);
-    let rename = async |from: &str, to| app.files.rename(&on(from), to).await;
+    let rename = async |from: &str, to| app.rename(&on(from), to).await;
 
     let renamed = rename("web/srv/a.txt", "새 이름.txt").await.unwrap();
     rename("web/srv/site", "old").await.unwrap();
@@ -168,7 +168,7 @@ async fn rename_onto_an_existing_name_is_refused() {
             ("web/srv/one", "nowhere"),
             ("web/srv/nowhere", "b.txt"),
         ] {
-            let renamed = app.files.rename(&on(from), to).await;
+            let renamed = app.rename(&on(from), to).await;
             assert_eq!(code(renamed), DestinationExists, "{from} to {to}");
         }
 
@@ -179,6 +179,21 @@ async fn rename_onto_an_existing_name_is_refused() {
 }
 
 /// Nothing but a server that takes both names for one would do it.
+/// Read as a path of Windows this one would lead to the other file.
+#[tokio::test]
+async fn a_name_that_looks_like_a_path_of_windows_is_only_a_name() {
+    let server = server(Login::Open);
+    server.write("/report", "the other one");
+    server.write(r"/C:\..\report", "this one");
+    let app = App::new([("web", &server)]);
+
+    let new = app.files.rename(&on("web/"), r"C:\..\report", "new").await;
+
+    assert_eq!(new.unwrap(), on("web/new"));
+    assert_eq!(server.read("/new"), b"this one");
+    assert_eq!(server.read("/report"), b"the other one");
+}
+
 #[tokio::test]
 async fn a_name_changes_in_its_case_also_without_a_way_to_replace_files() {
     let server = TestServer::start(TestServerOptions {
@@ -191,7 +206,7 @@ async fn a_name_changes_in_its_case_also_without_a_way_to_replace_files() {
     let app = App::new([("web", &server)]);
 
     let file = on("web/srv/readme.md");
-    app.files.rename(&file, "README.md").await.unwrap();
+    app.rename(&file, "README.md").await.unwrap();
 
     assert_eq!(server.names("/srv"), ["README.md"]);
     assert_eq!(server.read("/srv/README.md"), b"text");
@@ -352,6 +367,92 @@ async fn names_that_are_no_text_are_removed_with_their_folder() {
     let done = delete(&app, ["web/srv/site"]).await.unwrap();
 
     assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(server.names("/srv"), [""; 0]);
+}
+
+/// Lets the server tell names in `/srv/site` that lead somewhere else. These
+/// files are there.
+fn show_names_that_lead_out(server: &TestServer) -> [&'static str; 2] {
+    let others = ["/srv/keep.txt", "/data/keep.txt"];
+    for path in others {
+        server.write(path, "keep");
+    }
+    server.link("/srv/site/data", "/data");
+    let odd = ["../keep.txt", "data/keep.txt", "a\0b"];
+    let odd = odd.map(|name| Shown::new(name, 0o100_644));
+    server.show("/srv/site", odd.into());
+    others
+}
+
+/// The names that are told as those which nobody can reach.
+fn odd_names(done: &Done) -> Vec<&str> {
+    let odd = done.outcomes.iter();
+    let odd = odd.filter(|it| (it.2, it.3) == (ItemStatus::Failed, Some(NameNotAllowed)));
+    let mut names: Vec<_> = odd
+        .map(|it| it.0.strip_prefix("sftp://web/srv/site/").unwrap())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+#[tokio::test]
+async fn a_delete_leaves_alone_what_the_names_in_a_folder_lead_to() {
+    let server = server(Login::Open);
+    server.write("/srv/site/a.txt", "x");
+    let others = show_names_that_lead_out(&server);
+    let app = App::new([("web", &server)]);
+
+    let done = delete(&app, ["web/srv/site"]).await.unwrap();
+
+    for path in others {
+        let about: Vec<_> = server.requests();
+        let about: Vec<_> = about.iter().filter(|it| it.ends_with(path)).collect();
+        assert_eq!(about, [""; 0]);
+        assert_eq!(server.read(path), b"keep");
+    }
+    let odd = ["../keep.txt", r"a\x00b", "data/keep.txt"];
+    assert_eq!(odd_names(&done), odd);
+    assert_eq!(done.problems().last(), Some(&("site", FolderKept)));
+    assert_eq!(server.names("/srv/site"), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_recursive_change_leaves_alone_what_the_names_in_a_folder_lead_to() {
+    let server = server(Login::Open);
+    server.write("/srv/site/a.txt", "x");
+    let others = show_names_that_lead_out(&server);
+    let app = App::new([("web", &server)]);
+
+    let done = set_mode(&app, ["web/srv/site"], 0o022, 0, true)
+        .await
+        .unwrap();
+
+    for path in others {
+        assert_eq!(server.inode(path).unwrap().mode, 0o100_644, "{path}");
+    }
+    assert_eq!(odd_names(&done).len(), 3);
+    assert_eq!(server.inode("/srv/site/a.txt").unwrap().mode, 0o100_666);
+}
+
+/// Some disks take more than 255 bytes for a name.
+#[tokio::test]
+async fn very_long_names_are_changed_and_removed_like_others() {
+    let server = server(Login::Open);
+    let long = "긴".repeat(100);
+    let (chosen, inside) = (format!("/srv/{long}"), format!("/srv/site/{long}"));
+    server.write(&chosen, "x");
+    server.write(&inside, "x");
+    let app = App::new([("web", &server)]);
+
+    let both = [&*format!("web{chosen}"), "web/srv/site"];
+    let changed = set_mode(&app, both, 0o020, 0, true).await.unwrap();
+    assert_eq!(changed.problems(), []);
+    for path in [&chosen, &inside] {
+        assert_eq!(server.inode(path).unwrap().mode, 0o100_664);
+    }
+
+    let removed = delete(&app, both).await.unwrap();
+    assert_eq!(removed.problems(), []);
     assert_eq!(server.names("/srv"), [""; 0]);
 }
 

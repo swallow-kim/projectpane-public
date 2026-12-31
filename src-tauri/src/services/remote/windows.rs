@@ -1,10 +1,10 @@
 //! What is different on servers with Windows. They tell a junction as a folder
 //! like any other, although all that is in it belongs to another one.
-use super::{logins::Session, sftp::fault};
+use super::{logins::Session, paths::ServerPath, sftp::fault};
 use crate::domain::{Fault, FaultCode};
 use russh_sftp::{
     client::{RawSftpSession, error::Error},
-    protocol::{SftpString, StatusCode},
+    protocol::StatusCode,
 };
 use std::sync::Arc;
 use tokio::{join, task::JoinSet};
@@ -37,11 +37,11 @@ impl Junctions {
         if !session.has_windows {
             return Ok(None);
         }
-        let folder = where_to(session, &"/".into()).await?;
+        let folder = where_to(session, &ServerPath::top()).await?;
         Ok(Some(Self { folder }))
     }
 
-    pub(super) async fn is_one(self, session: &Session, path: &SftpString) -> Result<bool, Fault> {
+    pub(super) async fn is_one(self, session: &Session, path: &ServerPath) -> Result<bool, Fault> {
         Ok(where_to(session, path).await? != self.folder)
     }
 
@@ -49,7 +49,7 @@ impl Junctions {
     pub(super) async fn are_there(
         self,
         session: &Arc<Session>,
-        folders: Vec<SftpString>,
+        folders: Vec<ServerPath>,
     ) -> Result<bool, Fault> {
         let mut asked = JoinSet::new();
         for folder in folders {
@@ -66,22 +66,20 @@ impl Junctions {
 
 /// The folder that a login begins in, when a junction is on the way to it. It
 /// has another path too then, and the server does not say which.
-pub(super) struct HiddenHome(SftpString);
+pub(super) struct HiddenHome(ServerPath);
 
 impl HiddenHome {
     pub(super) async fn of(
         session: &Arc<Session>,
         junctions: Junctions,
-        home: SftpString,
+        home: ServerPath,
     ) -> Result<Option<Self>, Fault> {
-        let ends = (1..=home.len()).filter(|end| matches!(home.get(*end), None | Some(b'/')));
-        let way = ends.map(|end| home[..end].to_vec().into()).collect();
-        let is_hidden = junctions.are_there(session, way).await?;
+        let is_hidden = junctions.are_there(session, home.way()).await?;
         Ok(is_hidden.then_some(Self(home)))
     }
 
     /// Whether a folder seems to be this one.
-    pub(super) async fn is_at(&self, session: &Session, path: &SftpString) -> Result<bool, Fault> {
+    pub(super) async fn is_at(&self, session: &Session, path: &ServerPath) -> Result<bool, Fault> {
         let (home, other) = join!(biased; session.sftp.stat(&self.0), session.sftp.stat(path));
         let home = match home.map_err(fault) {
             // Nobody has to be able to log in there.
@@ -95,7 +93,7 @@ impl HiddenHome {
 
 /// `None` when the server tells where it leads. That is so for links, and for
 /// junctions it says that they are something else.
-async fn where_to(session: &Session, path: &SftpString) -> Result<Option<StatusCode>, Fault> {
+async fn where_to(session: &Session, path: &ServerPath) -> Result<Option<StatusCode>, Fault> {
     match session.sftp.readlink(path).await {
         Ok(_) => Ok(None),
         Err(Error::Status(status)) => Ok(Some(status.status_code)),

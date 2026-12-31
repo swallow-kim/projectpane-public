@@ -4,13 +4,13 @@
 use super::{
     Awaited, ConnectHow, QUICK_ANSWER, RemoteHub,
     logins::Session,
+    paths::ServerPath,
     sftp::{self, IN_VAIN, Names, Opened, stat},
 };
 use crate::{
     domain::{remote::RemotePath, *},
     platform::worker::{Listing, Pushed, RemoteStat, RemoteTarget},
 };
-use russh_sftp::protocol::SftpString;
 use std::{
     mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -366,7 +366,7 @@ impl Source {
     /// What the links lead to, as far as the server tells it soon.
     async fn follow_links(&self, session: &Arc<Session>, rows: &Rows) -> Vec<(usize, RemoteStat)> {
         let mut links = rows.lock().await.remote_links().into_iter();
-        let folder = SftpString::from(self.folder.path());
+        let folder = ServerPath::from(&self.folder);
         let end = Instant::now() + LINKS;
         let awaited = Awaited::new(&self.hub, self.folder.server(), session);
         let (mut asked, mut at_once, mut targets) = (JoinSet::new(), AT_ONCE, Vec::new());
@@ -376,8 +376,12 @@ impl Source {
             while asked.len() < at_once
                 && let Some((place, name)) = links.next()
             {
-                let (session, link) = (session.clone(), folder.join(name));
-                asked.spawn(async move { (place, session.sftp.stat(link).await) });
+                // Nobody can say what others are.
+                let Ok(link) = folder.inside(name) else {
+                    continue;
+                };
+                let session = session.clone();
+                asked.spawn(async move { (place, session.sftp.stat(&link).await) });
             }
             let next = end.min(Instant::now() + LINK);
             match timeout_at(next, asked.join_next()).await {

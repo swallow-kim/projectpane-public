@@ -1,11 +1,12 @@
 //! The content of files on its way to and from servers.
 use super::{
     logins::Session,
+    paths::ServerPath,
     replace::Content,
     sftp::{COPY_DATA, Opened},
 };
 use crate::domain::{Fault, FaultCode};
-use russh_sftp::protocol::{FileAttributes, SftpString};
+use russh_sftp::protocol::FileAttributes;
 use std::{
     collections::HashSet,
     fs::File,
@@ -38,7 +39,7 @@ pub(super) struct Flow {
     copied: AtomicU64,
     stop: watch::Receiver<bool>,
     /// The files on the server that have another name until they are whole.
-    parts: Mutex<HashSet<SftpString>>,
+    parts: Mutex<HashSet<ServerPath>>,
 }
 
 struct Pace {
@@ -89,7 +90,7 @@ impl Flow {
     }
 
     /// Those that have been begun and neither finished nor removed.
-    pub(super) fn parts(&self) -> MutexGuard<'_, HashSet<SftpString>> {
+    pub(super) fn parts(&self) -> MutexGuard<'_, HashSet<ServerPath>> {
         self.parts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

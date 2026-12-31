@@ -5,8 +5,9 @@ use super::{
     jobs::{About, Items, NewJob, RemoteJobs, Work},
     links::{self, Crew, Links, Route},
     logins::Session,
+    paths::{ServerPath, show_all},
     replace::{refusal, rename_new},
-    scan::{Lies, find_itself, first, folded, is_in, name_refusal, real_folder, real_folders},
+    scan::{Lies, find_itself, folded, is_in, name_refusal, real_folder, real_folders},
     sftp::{Opened, POSIX_RENAME, all_names, fault, is_about_all, room, stat},
     windows::{HiddenHome, Junctions},
 };
@@ -19,7 +20,7 @@ use crate::{
     platform::worker::{RemoteRow, RemoteStat, show_name},
     services::copy_jobs::JobKind,
 };
-use russh_sftp::protocol::{FileAttributes, OpenFlags, SftpString};
+use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::Arc, vec};
 use tokio::{
@@ -74,7 +75,7 @@ impl RemoteFiles {
         kind: NewKind,
     ) -> Result<RemotePath, Fault> {
         let new = named(folder, name)?;
-        let path = SftpString::from(new.path());
+        let path = ServerPath::from(&new);
         let make = |session: Arc<Session>| async move {
             can_stand_for(&session, name)?;
             let (sftp, attributes) = (&session.sftp, FileAttributes::empty());
@@ -95,16 +96,20 @@ impl RemoteFiles {
         Ok(new)
     }
 
-    /// Gives something another name in its folder, unless something has it.
-    pub async fn rename(&self, path: &RemotePath, name: &str) -> Result<RemotePath, Fault> {
-        let folder = path.parent().ok_or_else(invalid)?;
-        let new = named(&folder, name)?;
-        if new.path() != path.path() {
-            let (from, to) = (path.clone(), new.clone());
+    /// Gives something in a folder another name, unless something has it.
+    pub async fn rename(
+        &self,
+        folder: &RemotePath,
+        old: &str,
+        new: &str,
+    ) -> Result<RemotePath, Fault> {
+        let (from, to) = (folder.join(old)?, named(folder, new)?);
+        if from != to {
+            let to = to.clone();
             let rename = |session: Arc<Session>| async move { put_at(&session, &from, &to).await };
-            self.hub.once(path.server(), rename).await?;
+            self.hub.once(folder.server(), rename).await?;
         }
-        Ok(new)
+        Ok(to)
     }
 
     /// Moves files and folders into another folder of their server. Those whose
@@ -152,17 +157,16 @@ impl RemoteFiles {
         let mut links = Links::to_work(&self.hub, &Route::only(server)).await?;
         let session = links.to()?.clone();
         let find = async {
-            let home = first(session.sftp.realpath(".").await.map_err(fault)?)?;
+            let home = session.sftp.realpath(".").await.map_err(fault)?;
+            let home = ServerPath::told(home)?;
             let above = real_folders(&session, &paths).await?;
             let names = paths.iter().map(|path| path.name().unwrap_or_default());
-            let real = above
-                .iter()
-                .zip(names)
-                .map(|(above, name)| above.join(name));
-            let real: Vec<_> = real.collect();
+            let real = above.iter().zip(names);
+            let real = real.map(|(above, name)| above.inside(name));
+            let real: Vec<_> = real.collect::<Result<_, _>>()?;
             // Without the home folder nobody may be able to log in any more. Not
             // every server says that it takes upper and lower case for the same.
-            let fold = |path: &SftpString| folded(path, true);
+            let fold = |path: &ServerPath| folded(path, true);
             if real.iter().any(|path| is_in(&fold(&home), &fold(path))) {
                 return Err(protected());
             }
@@ -290,7 +294,7 @@ async fn put_at(session: &Arc<Session>, from: &RemotePath, to: &RemotePath) -> R
     for path in [from, to] {
         can_stand_for(session, path.name().unwrap_or_default())?;
     }
-    let (old, new) = (SftpString::from(from.path()), SftpString::from(to.path()));
+    let (old, new) = (ServerPath::from(from), ServerPath::from(to));
     // Some servers would replace what is there.
     match session.sftp.lstat(&new).await.map_err(fault) {
         Err(fault) if fault.code != FaultCode::NotFound => return Err(fault),
@@ -304,8 +308,8 @@ async fn put_at(session: &Arc<Session>, from: &RemotePath, to: &RemotePath) -> R
         return Err(Fault::new(FaultCode::DestinationExists));
     }
     let renamed = match session.extensions.contains_key(POSIX_RENAME) {
-        true => session.sftp.posix_rename(old, new).await,
-        false => session.sftp.rename(old, new).await,
+        true => session.sftp.posix_rename(&old, &new).await,
+        false => session.sftp.rename(&old, &new).await,
     };
     renamed.map(drop).map_err(fault)
 }
@@ -401,7 +405,7 @@ const LARGE: u64 = 64 << 20;
 enum Task {
     Remove {
         /// The paths of the chosen ones, without links above them.
-        real: Vec<SftpString>,
+        real: Vec<ServerPath>,
         windows: Option<Windows>,
     },
     SetMode {
@@ -444,7 +448,7 @@ enum Above {
 struct Entry {
     above: Above,
     /// Without links on the way.
-    path: SftpString,
+    path: ServerPath,
     told: RemoteStat,
     /// Why nobody may touch it.
     refusal: Option<FaultCode>,
@@ -487,20 +491,20 @@ enum Step {
 /// What is asked of the server for a step.
 enum Request {
     /// What is there itself.
-    Look(SftpString),
+    Look(ServerPath),
     /// What is there at the end of all links.
-    Follow(SftpString),
+    Follow(ServerPath),
     /// The names in a folder.
     Read(Found),
     Check(Found),
     Remove {
-        path: SftpString,
+        path: ServerPath,
         kind: EntryKind,
         /// Only for Windows.
         mode: Option<u32>,
         home: Option<Arc<HiddenHome>>,
     },
-    SetMode(SftpString, u32),
+    SetMode(ServerPath, u32),
     Nothing,
     /// It is not even asked.
     Refused(FaultCode),
@@ -508,16 +512,16 @@ enum Request {
 
 /// A folder as it was found.
 struct Found {
-    path: SftpString,
+    path: ServerPath,
     /// Not every server tells where a link leads that was chosen.
     may_be_link: bool,
     /// Only for Windows: it and all those above it, up to the chosen one.
-    way: Option<(Junctions, Vec<SftpString>)>,
+    way: Option<(Junctions, Vec<ServerPath>)>,
 }
 
 enum Answer {
     Done,
-    Is(SftpString, RemoteStat),
+    Is(ServerPath, RemoteStat),
     /// With the room that they have.
     Names(Vec<RemoteRow>, OwnedSemaphorePermit),
 }
@@ -582,11 +586,10 @@ impl Walk<'_> {
     fn look(&self, item: u32) -> Request {
         let path = &self.chosen.paths[item as usize];
         match &self.task {
-            Task::SetMode { .. } => Request::Follow(path.path().into()),
-            Task::Remove { real, windows } => {
+            Task::SetMode { .. } => Request::Follow(path.into()),
+            Task::Remove { real, .. } => {
                 let name = path.name().unwrap_or_default().as_bytes();
-                let refusal = name_refusal(name, windows.is_some());
-                refusal.map_or_else(
+                self.refusal(name).map_or_else(
                     || Request::Look(real[item as usize].clone()),
                     Request::Refused,
                 )
@@ -647,7 +650,7 @@ impl Walk<'_> {
     fn answered(&mut self, step: Step, answer: Answer) {
         match (step, answer) {
             (Step::Look(item), Answer::Is(path, told)) => {
-                let is_all = path == "/" && self.goes_in();
+                let is_all = path.trimmed().is_empty() && self.goes_in();
                 let refusal = is_all.then_some(FaultCode::InvalidRequest);
                 self.add(Above::Nothing(item), path, told, refusal);
             }
@@ -690,7 +693,7 @@ impl Walk<'_> {
     fn add(
         &mut self,
         above: Above,
-        path: SftpString,
+        path: ServerPath,
         told: RemoteStat,
         refusal: Option<FaultCode>,
     ) {
@@ -759,16 +762,24 @@ impl Walk<'_> {
         if is_more {
             self.steps.push(Step::Check(number));
         }
-        let has_windows = self.session.has_windows;
-        for row in next.into_iter().rev() {
-            let refusal = name_refusal(&row.name, true).filter(|_| has_windows);
-            self.add(
-                Above::Folder(number),
-                path.join(row.name),
-                row.stat,
-                refusal,
-            );
+        for RemoteRow { name, stat } in next.into_iter().rev() {
+            let place = match self.refusal(&name) {
+                Some(code) => Err(Fault::new(code)),
+                None => path.inside(&name),
+            };
+            match place {
+                Ok(place) => self.add(Above::Folder(number), place, stat, None),
+                Err(fault) => {
+                    self.record(self.about_inside(number, &name), ItemStatus::Failed, &fault);
+                    self.finish(Above::Folder(number), false);
+                }
+            }
         }
+    }
+
+    /// Why something cannot be reached by its name on this server.
+    fn refusal(&self, name: &[u8]) -> Option<FaultCode> {
+        name_refusal(name, true).filter(|_| self.session.has_windows)
     }
 
     fn one_less(&mut self, number: u32) {
@@ -890,24 +901,32 @@ impl Walk<'_> {
         }
     }
 
-    /// It is told by the path that the person knows, also when that leads over a
-    /// link.
     fn about(&self, entry: &Entry) -> About {
-        let item = match entry.above {
-            Above::Nothing(item) => return About::Item(item),
-            Above::Folder(_) => self.way(entry).last(),
-        };
-        let Some((item, top)) = item.and_then(|top| match top.above {
-            Above::Nothing(item) => Some((item, &top.path)),
-            Above::Folder(_) => None,
-        }) else {
+        match entry.above {
+            Above::Nothing(item) => About::Item(item),
+            Above::Folder(number) => {
+                let name = entry.path.rsplit(|byte| *byte == b'/').next();
+                self.about_inside(number, name.unwrap_or_default())
+            }
+        }
+    }
+
+    /// Something in a folder is told by the path that the person knows, also when
+    /// that leads over a link.
+    fn about_inside(&self, number: u32, name: &[u8]) -> About {
+        let folder = self.folders.get(&number).map(|folder| &folder.entry);
+        let way: Vec<_> = folder.into_iter().flat_map(|it| self.way(it)).collect();
+        let Some((folder, top)) = way.first().zip(way.last()) else {
             return About::Other(String::new());
         };
-        let known = self.chosen.paths[item as usize].to_string();
-        let rest = entry.path.strip_prefix(&top[..]).unwrap_or_default();
-        let rest = rest.strip_prefix(b"/").unwrap_or(rest);
-        let known = known.trim_end_matches('/');
-        About::Other(format!("{known}/{}", show_name(rest).0))
+        let known = match top.above {
+            Above::Nothing(item) => self.chosen.paths[item as usize].to_string(),
+            Above::Folder(_) => String::new(),
+        };
+        let rest = folder.path.strip_prefix(top.path.trimmed());
+        let rest = show_all(rest.unwrap_or_default());
+        let known = [known.trim_end_matches('/'), rest.trim_end_matches('/')].concat();
+        About::Other(format!("{known}/{}", show_name(name).0))
     }
 
     fn record(&self, about: About, status: ItemStatus, fault: &Fault) {
@@ -957,7 +976,7 @@ async fn ask(
         Request::Follow(path) => {
             let (told, real) = join!(biased; sftp.stat(&path), sftp.realpath(&path));
             let told = stat(&told.map_err(fault)?.attrs);
-            Ok(Answer::Is(first(real.map_err(fault)?)?, told))
+            Ok(Answer::Is(ServerPath::told(real.map_err(fault)?)?, told))
         }
         Request::Read(found) => {
             let read = async {
@@ -1009,16 +1028,15 @@ async fn check(session: &Arc<Session>, found: &Found) -> Result<(), Fault> {
     let (told, real, are_junctions) =
         join!(biased; sftp.lstat(path), sftp.realpath(path), junctions);
     let is_folder = stat(&told.map_err(fault)?.attrs).kind == EntryKind::Folder;
-    let real = first(real.map_err(fault)?)?;
-    let real = real.strip_suffix(b"/").unwrap_or(&real);
-    let is_there = folded(real, true) == folded(path.strip_suffix(b"/").unwrap_or(path), true);
+    let real = ServerPath::told(real.map_err(fault)?)?;
+    let is_there = folded(real.trimmed(), true) == folded(path.trimmed(), true);
     match is_there && (is_folder || found.may_be_link) && !are_junctions? {
         true => Ok(()),
         false => Err(Fault::new(FaultCode::RemoteChanged)),
     }
 }
 
-async fn set_mode(session: &Session, path: &SftpString, mode: u32) -> Result<(), Fault> {
+async fn set_mode(session: &Session, path: &ServerPath, mode: u32) -> Result<(), Fault> {
     let attributes = FileAttributes {
         permissions: Some(mode),
         ..FileAttributes::empty()
@@ -1031,7 +1049,7 @@ async fn set_mode(session: &Session, path: &SftpString, mode: u32) -> Result<(),
 /// read-only there, as on this PC, and links to folders.
 async fn remove(
     session: &Session,
-    path: &SftpString,
+    path: &ServerPath,
     kind: EntryKind,
     mode: Option<u32>,
 ) -> Result<(), Fault> {

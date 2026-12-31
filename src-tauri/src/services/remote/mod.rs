@@ -14,6 +14,7 @@ mod links;
 pub mod listing;
 pub mod logins;
 pub mod manage;
+mod paths;
 pub mod replace;
 mod scan;
 mod sftp;

@@ -260,7 +260,7 @@ async fn what_has_a_name_that_stands_for_another_one_is_left_alone() {
         ("site", FolderKept),
     ];
     assert_eq!(done.await.unwrap().problems(), why);
-    let renamed = app.files.rename(&odd, "bar").await;
+    let renamed = app.rename(&odd, "bar").await;
     assert_eq!(renamed.unwrap_err().code, NameNotAllowed);
     let id = app.new_id();
     app.files
@@ -291,7 +291,7 @@ async fn names_that_windows_cannot_hold_are_not_given() {
                 let made = app.files.create(&place, name, kind).await;
                 assert_eq!(made.unwrap_err().code, NameNotAllowed, "{name}");
             }
-            let renamed = app.files.rename(&file, name).await;
+            let renamed = app.rename(&file, name).await;
             assert_eq!(renamed.unwrap_err().code, NameNotAllowed, "{name}");
         }
 
@@ -311,12 +311,9 @@ async fn a_name_can_change_only_in_its_case() {
         let app = App::new([("web", &server)]);
         let path = |name: &str| on(&format!("web{folder}/{name}"));
 
-        app.files
-            .rename(&path("readme.md"), "README.md")
-            .await
-            .unwrap();
-        app.files.rename(&path("site"), "Site").await.unwrap();
-        let refused = app.files.rename(&path("README.md"), "TAKEN").await;
+        app.rename(&path("readme.md"), "README.md").await.unwrap();
+        app.rename(&path("site"), "Site").await.unwrap();
+        let refused = app.rename(&path("README.md"), "TAKEN").await;
 
         assert_eq!(refused.unwrap_err().code, DestinationExists);
         assert_eq!(server.names(folder), ["README.md", "Site", "taken"]);
@@ -332,7 +329,7 @@ async fn names_that_differ_in_case_are_two_elsewhere() {
     let app = App::new([("web", &server)]);
 
     let file = on("web/srv/readme.md");
-    let refused = app.files.rename(&file, "README.md").await;
+    let refused = app.rename(&file, "README.md").await;
 
     assert_eq!(refused.unwrap_err().code, DestinationExists);
     assert_eq!(server.read("/srv/README.md"), b"two");

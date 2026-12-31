@@ -3,7 +3,8 @@
 use super::{
     files::{End, Flow},
     logins::Session,
-    scan::{There, first, there_at},
+    paths::ServerPath,
+    scan::{There, there_at},
     sftp::{Opened, POSIX_RENAME, fault, is_about_all},
 };
 use crate::{
@@ -61,7 +62,7 @@ pub(super) enum Source {
     Pc(PathBuf),
     Server {
         session: Arc<Session>,
-        path: SftpString,
+        path: ServerPath,
         /// As they were in the list of its folder.
         size: u64,
         mode: u32,
@@ -154,7 +155,7 @@ pub(super) async fn put(
     flow: &Arc<Flow>,
     source: &Source,
     server: &Arc<Session>,
-    target: &SftpString,
+    target: &ServerPath,
     expected: Option<RemoteStamp>,
 ) -> Result<RemoteStamp, WriteError> {
     let Some(expected) = expected else {
@@ -174,7 +175,7 @@ pub(super) async fn put(
 /// A file that is to be replaced.
 struct Original {
     /// Without links.
-    path: SftpString,
+    path: ServerPath,
     about: FileAttributes,
 }
 
@@ -189,13 +190,13 @@ impl Place {
     async fn of(
         flow: &Arc<Flow>,
         server: &Arc<Session>,
-        target: &SftpString,
+        target: &ServerPath,
         expected: RemoteStamp,
     ) -> Result<Self, Fault> {
         let sftp = &server.sftp;
         let (path, about) = join!(biased; sftp.realpath(target), sftp.stat(target));
         let about = about.map_err(fault).map_err(gone)?.attrs;
-        let path = first(path.map_err(fault)?)?;
+        let path = ServerPath::told(path.map_err(fault)?)?;
         let there = Original { path, about };
         there.is_still(expected, &there.about)?;
         // Windows does not tell who may do what with a file, so nobody could
@@ -306,7 +307,7 @@ fn owner(file: &FileAttributes) -> (Option<u32>, Option<u32>) {
 /// so it is looked at after that.
 async fn finish(
     file: &Opened,
-    path: &SftpString,
+    path: &ServerPath,
     written: u64,
     besides: FileAttributes,
 ) -> Result<RemoteStamp, Fault> {
@@ -324,7 +325,7 @@ async fn finish(
 struct Part {
     flow: Arc<Flow>,
     file: Arc<Opened>,
-    path: SftpString,
+    path: ServerPath,
     /// The permissions that it was made for.
     mode: Option<u32>,
 }
@@ -333,10 +334,10 @@ impl Part {
     async fn make(
         flow: &Arc<Flow>,
         server: &Arc<Session>,
-        beside: &SftpString,
+        beside: &ServerPath,
         mode: Option<u32>,
     ) -> Result<Self, Fault> {
-        let path = part_beside(beside)?;
+        let path = beside.beside(part_name()?)?;
         // Whoever cleans up has to know it also when no answer comes.
         flow.parts().insert(path.clone());
         let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
@@ -389,7 +390,7 @@ impl Part {
     async fn fill(
         self,
         content: Result<Content, Fault>,
-        target: &SftpString,
+        target: &ServerPath,
         there: Option<&Original>,
     ) -> Result<RemoteStamp, Fault> {
         let done = async {
@@ -444,12 +445,6 @@ impl Part {
     }
 }
 
-fn part_beside(target: &SftpString) -> Result<SftpString, Fault> {
-    let slash = target.iter().rposition(|byte| *byte == b'/');
-    let folder = SftpString::from(&target[..slash.map_or(0, |at| at + 1)]);
-    Ok(folder.join(part_name()?))
-}
-
 /// What a file is called until it is whole. No other has this name.
 pub(super) fn part_name() -> Result<String, Fault> {
     let id = new_id()?.replace('-', "");
@@ -461,7 +456,7 @@ pub(super) fn part_name() -> Result<String, Fault> {
 async fn remove_part(
     flow: &Flow,
     server: &Session,
-    path: &SftpString,
+    path: &ServerPath,
     close: impl Future<Output = Result<(), Fault>>,
 ) {
     let (_, removed) = join!(biased; close, server.sftp.remove(path));
@@ -474,12 +469,12 @@ async fn remove_part(
 pub(super) async fn put_link(
     flow: &Flow,
     server: &Session,
-    source: &SftpString,
-    target: &SftpString,
+    source: &ServerPath,
+    target: &ServerPath,
     there: There,
 ) -> Result<(), Fault> {
     let sftp = &server.sftp;
-    let text = first(sftp.readlink(source).await.map_err(fault)?)?;
+    let text = text(sftp.readlink(source).await.map_err(fault)?)?;
     if there == There::Nothing {
         let made = sftp.symlink(&text, target).await;
         return match made {
@@ -493,7 +488,7 @@ pub(super) async fn put_link(
         sftp.realpath(source),
         sftp.realpath(target),
     );
-    if old.is_ok_and(|old| first(old).is_ok_and(|old| old == text)) {
+    if old.is_ok_and(|old| self::text(old).is_ok_and(|old| old == text)) {
         return Ok(());
     }
     // It would lead to itself, and what is there would be gone.
@@ -506,7 +501,7 @@ pub(super) async fn put_link(
     if may_be_itself || !server.extensions.contains_key(POSIX_RENAME) {
         return Err(Fault::new(FaultCode::DestinationExists));
     }
-    let part = part_beside(target)?;
+    let part = target.beside(part_name()?)?;
     flow.parts().insert(part.clone());
     let swapped = async {
         let (made, now) = join!(
@@ -530,9 +525,15 @@ pub(super) async fn put_link(
     swapped
 }
 
+/// What a link says about where it leads.
+fn text(answer: Name) -> Result<SftpString, Fault> {
+    let text = answer.files.into_iter().next().map(|file| file.filename);
+    text.ok_or_else(|| Fault::new(FaultCode::ProtocolError))
+}
+
 /// `None` for a link that leads nowhere.
-fn real_path(told: Result<Name, Error>) -> Result<Option<SftpString>, Fault> {
-    match told.map_err(fault).and_then(first) {
+fn real_path(told: Result<Name, Error>) -> Result<Option<ServerPath>, Fault> {
+    match told.map_err(fault).and_then(ServerPath::told) {
         Err(fault) if is_about_all(&fault) => Err(fault),
         told => Ok(told.ok()),
     }
@@ -542,7 +543,7 @@ fn real_path(told: Result<Name, Error>) -> Result<Option<SftpString>, Fault> {
 
 /// Why nothing new could get the name `path`. A server does not say that the
 /// name is taken.
-pub(super) async fn refusal(server: &Session, path: &SftpString, error: Error) -> Fault {
+pub(super) async fn refusal(server: &Session, path: &ServerPath, error: Error) -> Fault {
     let is_about_name = |error: &Error| matches!(error, Error::Status(it) if it.status_code == StatusCode::BadMessage);
     if is_about_name(&error) {
         return Fault::new(FaultCode::NameNotAllowed);
@@ -557,8 +558,8 @@ pub(super) async fn refusal(server: &Session, path: &SftpString, error: Error) -
 /// Gives a file, a folder or a link another name that nothing has.
 pub(super) async fn rename_new(
     server: &Session,
-    from: &SftpString,
-    to: &SftpString,
+    from: &ServerPath,
+    to: &ServerPath,
 ) -> Result<(), Fault> {
     let Err(error) = server.sftp.rename(from, to).await else {
         return Ok(());

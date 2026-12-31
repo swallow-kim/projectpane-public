@@ -10,6 +10,7 @@ use super::{
     jobs::{About, Items, NewJob, RemoteJobs, Work},
     links::{Crew, Links, Route, Work::Change},
     logins::Session,
+    paths::ServerPath,
     replace::{RemoteStamp, Source, WriteError, put, put_link, refusal},
     scan::{Item, Kind, Scan, Sources, Target, There, folded, scan, there_at},
     sftp::{Opened, all_names, fault, room},
@@ -22,7 +23,7 @@ use crate::{
     },
     services::copy_jobs::{JobKind, NameLanguage, Units, new_name},
 };
-use russh_sftp::protocol::{FileAttributes, SftpString};
+use russh_sftp::protocol::FileAttributes;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -333,13 +334,13 @@ impl Named {
         self.new.get().map_or(&[], Vec::as_slice)
     }
 
-    fn target_on_pc(&self, item: u32) -> PathBuf {
+    fn target_on_pc(&self, item: u32) -> Result<PathBuf, Fault> {
         self.scan
             .target
             .on_pc(self.scan.way(item, self.new_names()))
     }
 
-    fn target_on_server(&self, item: u32) -> SftpString {
+    fn target_on_server(&self, item: u32) -> Result<ServerPath, Fault> {
         self.scan
             .target
             .on_server(self.scan.way(item, self.new_names()))
@@ -424,13 +425,13 @@ impl Copy {
         let folded = |name: &[u8]| folded(name, has_windows);
         let mut taken: HashSet<_> = match to {
             Some(session) => {
-                let path = scan.target.on_server([].into_iter());
-                let folder = Opened::folder(session, path).await?;
+                let path = scan.target.on_server([].into_iter())?;
+                let folder = Opened::folder(session, &path).await?;
                 let (names, _) = all_names(folder, 8, &room()).await?;
                 names.iter().map(|row| folded(&row.name)).collect()
             }
             None => {
-                let path = scan.target.on_pc([].into_iter());
+                let path = scan.target.on_pc([].into_iter())?;
                 let read = move || -> std::io::Result<Vec<_>> {
                     let entries = fs::read_dir(path)?;
                     entries.map(|entry| Ok(entry?.file_name())).collect()
@@ -496,8 +497,7 @@ impl Copy {
         let mut left: Vec<_> = flow.parts().iter().cloned().collect();
         left.sort_unstable();
         for part in left {
-            let path = String::from_utf8_lossy(&part);
-            let address = format!("sftp://{server}{path}");
+            let address = format!("sftp://{server}{}", part.show());
             work.record(
                 About::Other(address),
                 ItemStatus::Failed,
@@ -642,7 +642,7 @@ impl<'a> Copying<'a> {
         let mode = self.keeps_modes().then_some(mode);
         async move {
             let Some(session) = session else {
-                let path = named.target_on_pc(item);
+                let path = named.target_on_pc(item)?;
                 let made = spawn_blocking(move || match fs::create_dir(&path) {
                     // It has come up meanwhile.
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -656,7 +656,7 @@ impl<'a> Copying<'a> {
                 });
                 return Ok(made.await.map_err(|_| Fault::new(FaultCode::IoError))??);
             };
-            let path = named.target_on_server(item);
+            let path = named.target_on_server(item)?;
             let attributes = FileAttributes {
                 permissions: mode,
                 ..FileAttributes::empty()
@@ -717,19 +717,19 @@ impl<'a> Copying<'a> {
             let copy = async {
                 let item = &named.scan.items[number as usize];
                 let source = match from {
-                    None => Source::Pc(named.scan.source_on_pc(number)),
+                    None => Source::Pc(named.scan.source_on_pc(number)?),
                     Some(session) => Source::Server {
-                        path: named.scan.source_on_server(number),
+                        path: named.scan.source_on_server(number)?,
                         session,
                         size: item.size,
                         mode: item.mode,
                     },
                 };
                 let Some(to) = to else {
-                    let target = named.target_on_pc(number);
+                    let target = named.target_on_pc(number)?;
                     return Ok(fetch(&flow, &source, target).await?);
                 };
-                let target = named.target_on_server(number);
+                let target = named.target_on_server(number)?;
                 if let (Kind::Link, Source::Server { path, .. }) = (item.kind, &source) {
                     return Ok(put_link(&flow, &to, path, &target, there).await?);
                 }
@@ -771,7 +771,9 @@ impl<'a> Copying<'a> {
                     continue;
                 }
                 let mode = self.copy.items()[item].mode & 0o777;
-                let path = self.copy.named.target_on_server(item as u32);
+                let Ok(path) = self.copy.named.target_on_server(item as u32) else {
+                    continue;
+                };
                 let attributes = FileAttributes {
                     permissions: Some(mode),
                     ..FileAttributes::empty()
@@ -783,7 +785,7 @@ impl<'a> Copying<'a> {
                 }
                 let session = to.clone();
                 self.crew.begin(Change, async move {
-                    let _ = session.sftp.setstat(path, attributes).await;
+                    let _ = session.sftp.setstat(&path, attributes).await;
                     (item as u32, Ok(true))
                 });
             }
