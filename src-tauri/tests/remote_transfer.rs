@@ -43,12 +43,20 @@ const FILE: u32 = 0o100_644;
 
 // ---------------------------------------------------- several jobs together
 
+/// How much of a file is asked for at once.
+const PIECE: u64 = 261_120;
+
 /// Folders are read over the same connection as nobody types the password for a
 /// second one. They wait for all that is under way there.
 #[tokio::test]
 async fn jobs_over_one_connection_have_little_under_way_together() {
-    for (files, size, place) in [(40, 10, 60), (1, 8 * LARGE, 40)] {
-        let server = server(Login::Password("right"));
+    for (files, size, place) in [(40, 10, 60), (1, 8 * LARGE, 70)] {
+        // One of them would be done before the next one begins otherwise.
+        let server = TestServer::start(TestServerOptions {
+            login: Login::Password("right"),
+            latency: Duration::from_millis(20),
+            ..TestServerOptions::default()
+        });
         let app = App::new([("web", &server)]);
         app.log_in("right").await;
         let mut plans = Vec::new();
@@ -67,8 +75,12 @@ async fn jobs_over_one_connection_have_little_under_way_together() {
         until(|| count(&server, "read /srv/") >= place).await;
         sleep(Duration::from_millis(300)).await;
         let under_way = match files {
-            // All pieces before that one are there.
-            1 => count(&server, "read /srv/") + 1 - place,
+            1 => {
+                // By now it is on the disk.
+                let there = plans.iter().map(|plan| app.job(&plan.id).bytes_copied);
+                let there: u64 = there.map(|bytes| bytes.div_ceil(PIECE)).sum();
+                count(&server, "read /srv/") - there as usize
+            }
             _ => {
                 let opened = count(&server, "open /srv/") + count(&server, "opendir /srv/");
                 opened - count(&server, "close /srv/")

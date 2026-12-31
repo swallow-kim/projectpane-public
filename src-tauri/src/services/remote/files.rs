@@ -43,7 +43,8 @@ pub(super) struct Flow {
     parts: Mutex<HashSet<ServerPath>>,
 }
 
-/// What a piece has as long as it is on its way.
+/// What a piece has as long as it is on its way. It must be given back as a
+/// whole: a task only gets the parts of it that it names.
 struct Turn {
     own: Option<OwnedSemaphorePermit>,
     _servers: Turns,
@@ -92,6 +93,11 @@ impl Flow {
         Ok(Turn { own, _servers })
     }
 
+    /// The piece that had this turn is where it should be after `time`.
+    fn answered(&self, turn: Turn, time: Duration) {
+        self.gate.answered(turn.own, time);
+    }
+
     /// Waits for a server, but not for too many answers at once.
     pub(super) async fn in_turn<T>(
         &self,
@@ -100,7 +106,7 @@ impl Flow {
         let turn = self.turn().await?;
         let began = Instant::now();
         let answer = answer.await;
-        self.gate.answered(turn.own, began.elapsed());
+        self.answered(turn, began.elapsed());
         answer
     }
 
@@ -241,7 +247,7 @@ impl Flow {
                     pieces.spawn(async move {
                         let began = Instant::now();
                         work.await?;
-                        flow.gate.answered(given.own, began.elapsed());
+                        flow.answered(given, began.elapsed());
                         Ok(())
                     });
                     next += length;

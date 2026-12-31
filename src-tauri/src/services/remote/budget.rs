@@ -128,7 +128,10 @@ pub(super) type Turns = Vec<OwnedSemaphorePermit>;
 
 impl Budgets {
     pub(super) fn of<'a>(sessions: impl Iterator<Item = &'a Arc<Session>>) -> Self {
-        let mut all: Vec<_> = sessions.map(|session| session.budget.clone()).collect();
+        Self::new(sessions.map(|session| session.budget.clone()).collect())
+    }
+
+    fn new(mut all: Vec<Arc<Budget>>) -> Self {
         all.sort_by_key(Arc::as_ptr);
         Self(all.into())
     }
@@ -184,7 +187,7 @@ impl Budgets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::time::sleep;
+    use tokio::time::{sleep, timeout};
 
     #[tokio::test(start_paused = true)]
     async fn as_many_are_let_through_as_get_their_answers_soon() {
@@ -197,6 +200,26 @@ mod tests {
             assert_eq!(at_once(), then, "{number} of {time} ms");
             assert_eq!(gate.free.available_permits(), then);
         }
+    }
+
+    /// Each of them would have a turn that the other one waits for.
+    #[tokio::test(start_paused = true)]
+    async fn jobs_in_both_directions_do_not_wait_for_each_other() {
+        let [one, other] = [(); 2].map(|()| Arc::new(Budget::new(true, Some(4))));
+        assert_eq!((one.at_once, other.at_once), (1, 1));
+        let there = Budgets::new(vec![one.clone(), other.clone()]);
+        let back = Budgets::new(vec![other, one]);
+        let copy = async |budgets: Budgets| {
+            for _ in 0..3 {
+                let turns = budgets.work(&Stop::never()).await.unwrap();
+                sleep(Duration::from_millis(1)).await;
+                assert_eq!(turns.len(), 2);
+            }
+        };
+
+        let both = async { tokio::join!(copy(there), copy(back)) };
+
+        assert!(timeout(Duration::from_secs(1), both).await.is_ok());
     }
 
     #[test]
