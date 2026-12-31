@@ -95,12 +95,12 @@ fn windows_terminal_line(ssh: &Path, arguments: &[String]) -> Result<String, Fau
     fitting(format!("new-tab {}", quoted.replace(';', r"\;")))
 }
 
-/// For cmd.exe. ssh.exe ends with 255 when the login fails, and the person has to
-/// read why before the window closes.
+/// For cmd.exe. ssh.exe ends with 255 when the login fails, and with -1 when the
+/// server goes away. The person has to read why before the window closes.
 fn console_line(ssh: &Path, arguments: &[String]) -> Result<String, Fault> {
     let quoted = in_quotes(ssh, arguments)?;
     fitting(format!(
-        "/d /v:off /s /c \"{quoted} & if errorlevel 255 pause\""
+        "/d /v:off /s /c \"{quoted} & if errorlevel 255 (pause) else if not errorlevel 0 pause\""
     ))
 }
 
@@ -129,7 +129,12 @@ fn fitting(line: String) -> Result<String, Fault> {
 mod tests {
     use super::*;
     use crate::domain::remote::{SavedServer, ServerAuth, ServerName};
-    use std::{fs, path::PathBuf, process::Command};
+    use std::{
+        fs,
+        os::windows::process::CommandExt,
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
 
     /// The shells that come with git.
     fn shells() -> PathBuf {
@@ -320,12 +325,12 @@ mod tests {
     }
 
     #[test]
-    fn a_console_starts_ssh_and_stays_when_the_login_fails() {
+    fn a_console_starts_ssh_and_nothing_else() {
         let line = console_line(Path::new(SSH), &example()).unwrap();
         // cmd.exe takes the first and the last quote away.
         let command = line.strip_prefix("/d /v:off /s /c \"").unwrap();
         let command = command.strip_suffix('"').unwrap();
-        let command = command.strip_suffix(" & if errorlevel 255 pause").unwrap();
+        let (command, _) = command.split_once(" & if errorlevel ").unwrap();
         // Whatever means something to it is in quotes.
         for (place, part) in command.split('"').enumerate() {
             assert!(place % 2 == 1 || part.trim().is_empty(), "{part}");
@@ -333,6 +338,32 @@ mod tests {
         let mut started = apart(command);
         assert_eq!(started.remove(0), SSH);
         assert_eq!(started, example());
+    }
+
+    #[test]
+    fn a_console_waits_for_a_key_only_when_ssh_itself_failed() {
+        // ssh.exe ends with 255 when the login fails, and with -1 when the
+        // server goes away. Everything else comes from the shell there.
+        let shell = system_folder().unwrap();
+        let shell = shell.join(r"WindowsPowerShell\v1.0\powershell.exe");
+        for (code, waits) in [
+            (255, true),
+            (-1, true),
+            (0, false),
+            (1, false),
+            (130, false),
+        ] {
+            let end = [
+                "-NoProfile".into(),
+                "-Command".into(),
+                format!("exit {code}"),
+            ];
+            let line = console_line(&shell, &end).unwrap();
+            let mut console = Command::new("cmd.exe");
+            // Without a keyboard it says that it waits and goes on.
+            let console = console.raw_arg(line).stdin(Stdio::null()).output();
+            assert_eq!(!console.unwrap().stdout.is_empty(), waits, "{code}");
+        }
     }
 
     #[test]
