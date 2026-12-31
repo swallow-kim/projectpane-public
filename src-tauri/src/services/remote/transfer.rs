@@ -23,14 +23,13 @@ use super::{
 };
 use crate::{
     domain::{Fault, FaultCode, operations::ItemStatus, remote::RemotePath},
+    platform::file_operations::PlannedPath,
     services::copy_jobs::{JobKind, NameLanguage, Units, new_name},
 };
 use russh_sftp::protocol::FileAttributes;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs,
-    io::ErrorKind,
     mem,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
@@ -326,7 +325,7 @@ impl Named {
         self.new.get().map_or(&[], Vec::as_slice)
     }
 
-    fn target_on_pc(&self, item: u32) -> Result<PathBuf, Fault> {
+    fn target_on_pc(&self, item: u32) -> Result<PlannedPath, Fault> {
         self.scan
             .target
             .on_pc(self.scan.way(item, self.new_names()))
@@ -445,10 +444,10 @@ impl Copy {
                 names.iter().map(|row| folded(&row.name)).collect()
             }
             None => {
-                let path = scan.target.on_pc([].into_iter())?;
-                let read = move || -> std::io::Result<Vec<_>> {
-                    let entries = fs::read_dir(path)?;
-                    entries.map(|entry| Ok(entry?.file_name())).collect()
+                let folder = scan.target.on_pc([].into_iter())?;
+                let read = move || -> Result<Vec<_>, Fault> {
+                    let entries = folder.entries()?;
+                    entries.map(|entry| Ok(entry?.name)).collect()
                 };
                 let read = spawn_blocking(read).await;
                 let read = read.map_err(|_| Fault::new(FaultCode::IoError))??;
@@ -752,13 +751,10 @@ impl<'a> Copying<'a> {
         let mode = mode.map(|mode| mode & 0o777 | 0o700);
         async move {
             let Some(session) = session else {
-                let path = named.target_on_pc(item)?;
+                let folder = named.target_on_pc(item)?;
                 let make = move || {
                     stop.check()?;
-                    fs::create_dir(&path).map_err(|error| match error.kind() {
-                        ErrorKind::AlreadyExists => Fault::new(FaultCode::DestinationExists),
-                        _ => error.into(),
-                    })
+                    folder.make_folder()
                 };
                 let made = spawn_blocking(make).await;
                 made.map_err(|_| Fault::new(FaultCode::IoError))??;

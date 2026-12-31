@@ -13,8 +13,6 @@ mod ssh_server;
 
 use std::{
     fs,
-    path::Path,
-    process::Command,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -34,8 +32,8 @@ use projectpane_core::{
         },
     },
 };
-use remote_app::{App, LARGE, count, large, name, set_time, time};
-use ssh_client::{both_that_rename, run, server, time_goes_by, until};
+use remote_app::{App, LARGE, count, junction, large, name, set_time, time};
+use ssh_client::{both_that_rename, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
 use tokio::sync::Notify;
 
@@ -620,12 +618,6 @@ async fn a_folder_never_replaces_a_file_of_the_same_name() {
     assert_eq!(server.names("/srv"), ["both", "c", "other"]);
 }
 
-/// Makes a junction on this PC.
-fn junction(path: &Path, target: &Path) {
-    let mut make = Command::new("cmd");
-    run(make.args(["/c", "mklink", "/J"]).arg(path).arg(target));
-}
-
 #[tokio::test]
 async fn links_on_this_pc_are_not_followed() {
     let server = server(Login::Open);
@@ -857,6 +849,21 @@ async fn a_download_does_not_go_where_a_junction_leads() {
     assert_eq!(app.names("elsewhere"), ["index.html"]);
     assert_eq!(app.read("elsewhere/index.html"), b"mine");
     assert_eq!(app.read("down/site - 복사본/index.html"), b"theirs");
+}
+
+/// The person has opened it and sees what is in there.
+#[tokio::test]
+async fn a_download_can_go_to_a_folder_that_was_opened_by_a_junction() {
+    let server = server(Login::Open);
+    server.write("/srv/site/index.html", "theirs");
+    let app = App::new([("web", &server)]);
+    app.file("elsewhere/mine.txt", "mine");
+    junction(&app.pc("down"), &app.pc("elsewhere"));
+
+    let done = app.download(["/srv/site"], "down", Skip).await;
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(app.read("elsewhere/site/index.html"), b"theirs");
 }
 
 #[tokio::test]

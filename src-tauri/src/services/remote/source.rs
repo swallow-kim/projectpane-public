@@ -8,18 +8,20 @@ use super::{
     paths::ServerPath,
     sftp::{COPY_DATA, Opened},
 };
-use crate::domain::{Fault, FaultCode};
+use crate::{
+    domain::{Fault, FaultCode},
+    platform::file_operations::PlannedPath,
+};
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use std::{
     fs::File,
-    path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{join, task::spawn_blocking};
 
 pub(super) enum Source {
-    Pc(PathBuf),
+    Pc(PlannedPath),
     Server {
         session: Arc<Session>,
         path: ServerPath,
@@ -80,7 +82,7 @@ impl Source {
             Self::Pc(path) => {
                 let path = path.clone();
                 let open = move || -> Result<_, Fault> {
-                    let file = File::open(path)?;
+                    let file = path.read()?;
                     Ok((Seen::on_pc(&file)?, file))
                 };
                 let opened = spawn_blocking(open).await;

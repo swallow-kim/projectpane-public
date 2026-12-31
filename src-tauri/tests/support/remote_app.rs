@@ -8,6 +8,7 @@ use std::{
     fs::{self, FileTimes},
     future::ready,
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -39,7 +40,7 @@ use tokio::time::timeout;
 
 use crate::{
     credentials::MemoryCredentials,
-    ssh_client::{self, HELPER, SOON, home, host, until},
+    ssh_client::{self, HELPER, SOON, home, host, run, until},
     ssh_server::{self, TestServer},
 };
 
@@ -149,8 +150,11 @@ impl App {
         person.await.unwrap().unwrap();
     }
 
+    /// As Windows tells it. The folder for temporary files can have a short name.
     pub fn pc(&self, path: &str) -> PathBuf {
-        self.pc.path().join(path.replace('/', "\\"))
+        let real = fs::canonicalize(self.pc.path()).unwrap();
+        let real = real.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        Path::new(real).join(path.replace('/', "\\"))
     }
 
     /// Writes a file on this PC, with the folders above it.
@@ -337,6 +341,20 @@ pub async fn set_mode<const N: usize>(
         .set_mode(id.clone(), paths, change, recursive)
         .await?;
     Ok(app.end(&id).await)
+}
+
+/// Makes a junction on this PC.
+pub fn junction(path: &Path, target: &Path) {
+    let mut make = Command::new("cmd");
+    run(make.args(["/c", "mklink", "/J"]).arg(path).arg(target));
+}
+
+/// Somebody moves the folder away and puts a junction in its place.
+pub fn swap_for_junction(path: &Path, target: &Path) {
+    let mut away = path.as_os_str().to_owned();
+    away.push(".old");
+    fs::rename(path, away).unwrap();
+    junction(path, target);
 }
 
 pub fn names(folder: &Path) -> Vec<String> {

@@ -14,16 +14,17 @@ use crate::{
         operations::{ItemStatus, validate_leaf_name},
         remote::RemotePath,
     },
-    platform::worker::{RemoteRow, RemoteStat, show_name, verbatim},
+    platform::{
+        file_operations::{FolderEntry, PlannedPath},
+        worker::{RemoteRow, RemoteStat, show_name},
+    },
 };
 use russh_sftp::protocol::FileAttributes;
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
     fs, iter, mem,
     ops::Range,
-    os::windows::ffi::OsStringExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 use tokio::{
@@ -46,29 +47,25 @@ const LOOKS: usize = 256;
 /// A folder or something in one.
 #[derive(Clone, Debug)]
 pub(super) enum Place {
-    Pc(PathBuf),
+    /// For people, and for the disk when it was there at the plan.
+    Pc(PathBuf, Option<PlannedPath>),
     Server(RemotePath),
 }
 
 impl Place {
-    /// What is under this one, for the disk. Windows takes these names as they
-    /// are, also long ones.
+    /// What is under this one, for the disk.
     pub(super) fn on_pc<'a>(
         &self,
-        names: impl Iterator<Item = &'a [u8]>,
-    ) -> Result<PathBuf, Fault> {
-        let Self::Pc(path) = self else {
+        mut names: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<PlannedPath, Fault> {
+        let Self::Pc(_, path) = self else {
             return Err(Fault::new(FaultCode::InvalidRequest));
         };
-        let mut path = plain(path);
-        for name in names {
-            // It would be somewhere else.
-            if !is_leaf(name) || name.iter().any(|byte| matches!(byte, b'\\' | b':')) {
-                return Err(Fault::new(FaultCode::NameNotAllowed));
-            }
-            path.push(&*String::from_utf8_lossy(name));
-        }
-        Ok(path)
+        let path = path.clone();
+        let path = path.ok_or_else(|| Fault::new(FaultCode::NotFound))?;
+        names.try_fold(path, |path, name| {
+            path.inside(&String::from_utf8_lossy(name))
+        })
     }
 
     /// What is under this one, for its server.
@@ -86,7 +83,7 @@ impl Place {
     pub(super) fn show<'a>(&self, names: impl Iterator<Item = &'a [u8]>) -> String {
         let names = names.map(|name| show_name(name).0);
         match self {
-            Self::Pc(path) => {
+            Self::Pc(path, _) => {
                 let mut path = path.clone();
                 path.extend(names);
                 path.to_string_lossy().into_owned()
@@ -103,10 +100,6 @@ impl Place {
             }
         }
     }
-}
-
-fn plain(path: &Path) -> PathBuf {
-    verbatim(path).map_or_else(|| path.to_owned(), |path| OsString::from_wide(&path).into())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +219,7 @@ impl Scan {
         &self.roots[self.items[item as usize].root as usize]
     }
 
-    pub(super) fn source_on_pc(&self, item: u32) -> Result<PathBuf, Fault> {
+    pub(super) fn source_on_pc(&self, item: u32) -> Result<PlannedPath, Fault> {
         self.root(item).on_pc(self.names(item).skip(1))
     }
 
@@ -288,7 +281,7 @@ impl Scan {
     pub(super) async fn is_there(&self, session: &Session) -> Result<(), Fault> {
         let real = match &self.target {
             Place::Server(path) => Some(real_folder(session, path).await?),
-            Place::Pc(_) => None,
+            Place::Pc(..) => None,
         };
         match real == self.real {
             true => Ok(()),
@@ -437,24 +430,34 @@ fn wanted<T>(all: impl Iterator<Item = T>, stop: &Stop) -> impl Iterator<Item = 
     all.map(|one| stop.check().map(|()| one))
 }
 
-/// Looks at files and folders of this PC that are to be sent to a server.
-fn walk_pc(sources: &[PathBuf], has_windows: bool, stop: &Stop) -> Result<Tree, Fault> {
+/// Looks at files and folders of this PC that are to be sent to a server. Tells
+/// where the chosen ones are, too.
+fn walk_pc(
+    sources: Vec<PathBuf>,
+    has_windows: bool,
+    stop: &Stop,
+) -> Result<(Vec<Place>, Tree), Fault> {
     let mut tree = Tree::new();
-    let mut folders = Vec::new();
-    for source in wanted(sources.iter(), stop) {
+    let (mut places, mut folders) = (Vec::new(), Vec::new());
+    for source in wanted(sources.into_iter(), stop) {
         let source = source?;
-        let invalid = || Fault::new(FaultCode::InvalidPath);
-        let name = source.file_name().ok_or_else(invalid)?;
-        let path = plain(source);
-        let about = fs::symlink_metadata(&path);
-        // Two that are chosen can have one name. That is a conflict, and it can
-        // be solved.
-        let found = on_pc(name.to_owned(), about, &mut Rules::new(has_windows));
+        let name = source.file_name().map(|name| name.to_string_lossy());
+        let name = name.ok_or_else(|| Fault::new(FaultCode::InvalidPath))?;
+        let (path, found) = match PlannedPath::chosen(&source) {
+            // Two that are chosen can have one name. That is a conflict, and it
+            // can be solved.
+            Ok((path, entry)) => (Some(path), on_pc(entry, &mut Rules::new(has_windows))),
+            Err(fault) => {
+                let trouble = Trouble::failed(&fault);
+                (None, Found::no_good(name.as_bytes().into(), trouble))
+            }
+        };
         let is_folder = found.kind == Kind::Folder;
         let number = tree.push(None, found)?;
         if is_folder {
-            folders.push((number, path));
+            folders.extend(path.clone().map(|path| (number, path)));
         }
+        places.push(Place::Pc(source, path));
     }
     tree.end_level();
     while !folders.is_empty() {
@@ -463,9 +466,8 @@ fn walk_pc(sources: &[PathBuf], has_windows: bool, stop: &Stop) -> Result<Tree, 
             let mut rules = Rules::new(has_windows);
             let mut read = || -> Result<_, Fault> {
                 let mut inside = Vec::new();
-                for entry in wanted(fs::read_dir(&path)?, stop) {
-                    let entry = entry??;
-                    inside.push(on_pc(entry.file_name(), entry.metadata(), &mut rules));
+                for entry in wanted(path.entries()?, stop) {
+                    inside.push(on_pc(entry??, &mut rules));
                     if inside.len() > MOST {
                         return Err(Fault::new(FaultCode::ResourceLimit));
                     }
@@ -487,37 +489,34 @@ fn walk_pc(sources: &[PathBuf], has_windows: bool, stop: &Stop) -> Result<Tree, 
             };
             for found in inside {
                 let path = (found.kind == Kind::Folder)
-                    .then(|| path.join(&*String::from_utf8_lossy(&found.name)));
+                    .then(|| path.clone().inside(&String::from_utf8_lossy(&found.name)))
+                    .transpose()?;
                 let number = tree.push(Some(number), found)?;
                 folders.extend(path.map(|path| (number, path)));
             }
         }
         tree.end_level();
     }
-    Ok(tree)
+    Ok((places, tree))
 }
 
 /// Links are not followed, as with copies on this PC.
-fn on_pc(name: OsString, about: std::io::Result<fs::Metadata>, rules: &mut Rules) -> Found {
-    let shown = name.to_string_lossy();
+fn on_pc(entry: FolderEntry, rules: &mut Rules) -> Found {
+    let shown = entry.name.to_string_lossy();
     let bytes = shown.as_bytes().into();
-    if name.to_str().is_none() {
+    if entry.name.to_str().is_none() {
         return Found::no_good(bytes, Trouble::skipped(FaultCode::NameNotAllowed));
     }
-    let about = match about {
-        Ok(about) => about,
-        Err(error) => return Found::no_good(bytes, Trouble::failed(&error.into())),
-    };
-    if about.is_symlink() {
+    if entry.is_link {
         return Found::no_good(bytes, Trouble::skipped(FaultCode::LinkSkipped));
     }
     let trouble = rules.check(&bytes);
     if let Some(trouble) = trouble {
         return Found::no_good(bytes, trouble);
     }
-    let (kind, size) = match about.is_dir() {
+    let (kind, size) = match entry.is_folder {
         true => (Kind::Folder, 0),
-        false => (Kind::File, about.len()),
+        false => (Kind::File, entry.size),
     };
     Found {
         name: bytes,
@@ -862,37 +861,36 @@ pub(super) enum Target {
 }
 
 pub(super) async fn scan(sources: Sources, target: Target, stop: Stop) -> Result<Scan, Fault> {
-    let (place, has_windows) = match &target {
-        Target::Pc(path) => (Place::Pc(path.clone()), true),
-        Target::Server(session, path) => (Place::Server(path.clone()), session.has_windows),
+    let has_windows = match &target {
+        Target::Pc(_) => true,
+        Target::Server(session, _) => session.has_windows,
     };
-    let (roots, tree, in_place, real) = match sources {
+    let (roots, tree, in_place, (place, real)) = match sources {
         Sources::Pc(paths) => {
-            let real = target.real().await?;
+            let found = target.find().await?;
             let in_place = vec![false; paths.len()];
-            let roots = paths.iter().cloned().map(Place::Pc).collect();
-            let walk = spawn_blocking(move || walk_pc(&paths, has_windows, &stop)).await;
-            let tree = walk.map_err(|_| Fault::new(FaultCode::IoError))??;
-            (roots, tree, in_place, real)
+            let walk = spawn_blocking(move || walk_pc(paths, has_windows, &stop)).await;
+            let (roots, tree) = walk.map_err(|_| Fault::new(FaultCode::IoError))??;
+            (roots, tree, in_place, found)
         }
         Sources::Server(session, paths) => {
             let stays = matches!(&target, Target::Server(to, _) if Arc::ptr_eq(to, &session));
             let find = async {
-                let real = target.real().await?;
-                let Some(folder) = real.as_ref().filter(|_| stays) else {
-                    return Ok((vec![false; paths.len()], real));
+                let found = target.find().await?;
+                let Some(folder) = found.1.as_ref().filter(|_| stays) else {
+                    return Ok((vec![false; paths.len()], found));
                 };
                 let lies: Vec<_> = find_itself(&session, &paths, folder).await?;
                 let lies = lies.into_iter().map(|(_, lies)| match lies {
                     Lies::Around => Err(Fault::new(FaultCode::IntoItself)),
                     lies => Ok(lies == Lies::Inside),
                 });
-                Ok((lies.collect::<Result<_, _>>()?, real))
+                Ok((lies.collect::<Result<_, _>>()?, found))
             };
             let walk = walk_server(&session, &paths, has_windows, !stays);
-            let ((in_place, real), tree) = try_join!(find, walk)?;
+            let ((in_place, found), tree) = try_join!(find, walk)?;
             let roots = paths.into_iter().map(Place::Server).collect();
-            (roots, tree, in_place, real)
+            (roots, tree, in_place, found)
         }
     };
     let mut scan = Scan {
@@ -909,18 +907,19 @@ pub(super) async fn scan(sources: Sources, target: Target, stop: Stop) -> Result
 }
 
 impl Target {
-    /// The folder without links, as its server tells it. `None` for one on this
-    /// PC, which is there then.
-    async fn real(&self) -> Result<Option<ServerPath>, Fault> {
-        let missing = || Fault::new(FaultCode::NotFound);
+    /// The folder, where it is now. A server tells it without links, too.
+    async fn find(&self) -> Result<(Place, Option<ServerPath>), Fault> {
         match self {
             Self::Pc(path) => {
-                let path = plain(path);
-                let about = spawn_blocking(move || fs::metadata(path)).await;
-                let about = about.map_err(|_| Fault::new(FaultCode::IoError))??;
-                about.is_dir().then_some(None).ok_or_else(missing)
+                let (shown, path) = (path.clone(), path.clone());
+                let find = spawn_blocking(move || PlannedPath::folder(&path)).await;
+                let found = find.map_err(|_| Fault::new(FaultCode::IoError))??;
+                Ok((Place::Pc(shown, Some(found)), None))
             }
-            Self::Server(session, path) => real_folder(session, path).await.map(Some),
+            Self::Server(session, path) => {
+                let real = real_folder(session, path).await?;
+                Ok((Place::Server(path.clone()), Some(real)))
+            }
         }
     }
 }
@@ -1027,7 +1026,7 @@ impl Scan {
                     });
                     let paths: Vec<_> = paths.collect::<Result<_, _>>()?;
                     let look = move || {
-                        let about = paths.iter().map(fs::symlink_metadata);
+                        let about = paths.iter().map(PlannedPath::about);
                         about.map(there_on_pc).collect::<Vec<_>>()
                     };
                     let looked = spawn_blocking(look).await;

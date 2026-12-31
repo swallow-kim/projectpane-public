@@ -1,27 +1,15 @@
 //! Same WSL namespace/volume only: rename the captured object, never copy/delete.
 //! A failed native call is never retried or converted into cross-volume copying.
-use super::{NativeProgress, capture_source, identity::recheck, preflight::absent};
+use super::{NativeProgress, capture_source, guarded_io, identity::recheck, preflight::absent};
 use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
 use std::{
     collections::HashSet,
     fs::{File, OpenOptions},
-    mem::size_of,
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::fs::OpenOptionsExt,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
-use windows_sys::{
-    Wdk::Storage::FileSystem::{
-        FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
-    },
-    Win32::{
-        Storage::FileSystem::*,
-        System::{
-            IO::IO_STATUS_BLOCK,
-            Threading::{INFINITE, WaitForSingleObject},
-        },
-    },
-};
+use windows_sys::Win32::Storage::FileSystem::*;
 
 fn share(path: &str) -> Option<&str> {
     let mut parts = path.strip_prefix(r"\\")?.split('\\');
@@ -121,36 +109,8 @@ fn open(source: &OperationSource, deleting: bool) -> Result<File, Fault> {
 fn rename(file: &File, parent: &File, name: &str) -> Result<(), Fault> {
     validate_leaf_name(name)?;
     let name: Vec<u16> = name.encode_utf16().collect();
-    let length = size_of::<FILE_RENAME_INFORMATION>() + name.len() * 2;
-    let mut storage = vec![0u64; length.div_ceil(8)];
-    let pointer = storage.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
-    let mut io = IO_STATUS_BLOCK::default();
-    // SAFETY: aligned initialized buffer and UTF-16 tail; live synchronous handles.
-    // Zero ReplaceIfExists gives atomic no-clobber. RootDirectory + one leaf cannot
-    // follow a replacement target path. Rename cannot cross a volume; no fallback.
-    let status = unsafe {
-        (*pointer).RootDirectory = parent.as_raw_handle();
-        (*pointer).FileNameLength = (name.len() * 2) as u32;
-        std::ptr::copy_nonoverlapping(name.as_ptr(), (*pointer).FileName.as_mut_ptr(), name.len());
-        let status = NtSetInformationFile(
-            file.as_raw_handle(),
-            &mut io,
-            pointer.cast(),
-            length as u32,
-            FileRenameInformation,
-        );
-        if status == 0x103 {
-            WaitForSingleObject(file.as_raw_handle(), INFINITE);
-            io.Anonymous.Status
-        } else {
-            status
-        }
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(Fault::new(FaultCode::IoError))
-    }
+    let renamed = guarded_io::rename(file, parent, &name);
+    renamed.map_err(|_| Fault::new(FaultCode::IoError))
 }
 pub(super) fn execute(
     sources: &[OperationSource],

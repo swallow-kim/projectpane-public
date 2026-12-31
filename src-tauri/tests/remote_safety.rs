@@ -13,6 +13,7 @@ mod ssh_client;
 mod ssh_server;
 
 use std::{
+    fs,
     io::Write as _,
     path::PathBuf,
     sync::{
@@ -37,7 +38,10 @@ use projectpane_core::{
         },
     },
 };
-use remote_app::{App, Done, LARGE, count, delete, move_into, on, saved, set_mode, set_time};
+use remote_app::{
+    App, Done, LARGE, count, delete, junction, large, move_into, on, saved, set_mode, set_time,
+    swap_for_junction,
+};
 use ssh_client::{both_that_rename, server, until};
 use ssh_server::{
     Changes, Login, TestServer, TestServerOptions,
@@ -1107,6 +1111,126 @@ async fn nothing_is_cleaned_up_on_another_server_that_has_got_the_name() {
     assert_eq!(done.problems(), why);
     let requests = new.requests();
     assert!(!requests.iter().any(|it| it.contains(".projectpane-")));
+}
+
+// ----------------------------------------------- links that come up on this PC
+
+/// The person looks at the question for a while.
+#[tokio::test]
+async fn a_folder_that_becomes_a_junction_after_the_plan_gives_nothing_else_away() {
+    // In the chosen folder, and above it.
+    for (place, secret) in [
+        ("work/site/notes", "private"),
+        ("work/site", "private"),
+        ("work", "private"),
+    ] {
+        let server = server(Login::Open);
+        server.make_folder("/srv");
+        let app = App::new([("web", &server)]);
+        app.file("work/site/notes/report.txt", "mine");
+        app.file("work/site/large.bin", vec![1; LARGE]);
+        let rest = "work/site/notes/report.txt".strip_prefix(place).unwrap();
+        app.file(&format!("{secret}{rest}"), "secret");
+        let rest = "work/site/large.bin".strip_prefix(place);
+        if let Some(rest) = rest.filter(|rest| rest.starts_with('/')) {
+            app.file(&format!("{secret}{rest}"), vec![2; LARGE]);
+        }
+        let plan = app.plan(app.up([app.pc("work/site")], "/srv"));
+        let plan = plan.await.unwrap();
+
+        swap_for_junction(&app.pc(place), &app.pc(secret));
+        let done = app.start(&plan, Skip).await;
+
+        let report = ("report.txt", UnsafeReparsePoint);
+        let problems = done.problems();
+        assert!(problems.contains(&report), "{place}: {problems:?}");
+        for (path, _, inode) in server.disk().all() {
+            let is_theirs = inode.data == b"secret" || inode.data.first() == Some(&2);
+            assert!(!is_theirs, "{place}: {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_becomes_a_junction_after_the_plan_gets_nothing() {
+    let server = server(Login::Open);
+    server.write("/srv/a.txt", "theirs");
+    server.write("/srv/site/b.txt", "theirs");
+    let app = App::new([("web", &server)]);
+    app.file("elsewhere/mine.txt", "mine");
+    let request = app.down(["/srv/a.txt", "/srv/site"], "work/down");
+    // The folder itself, and one above it.
+    for place in ["work/down", "work"] {
+        let plan = app.plan(request.clone()).await.unwrap();
+        fs::create_dir_all(app.pc("elsewhere/down")).unwrap();
+        swap_for_junction(&app.pc(place), &app.pc("elsewhere"));
+
+        let done = app.start(&plan, Skip).await;
+
+        assert_eq!(done.job.status, CopyStatus::Failed);
+        assert_eq!(done.sources(ItemStatus::Changed), [""; 0]);
+        assert_eq!(app.names("elsewhere"), ["down", "mine.txt"], "{place}");
+        assert_eq!(app.names("elsewhere/down"), [""; 0], "{place}");
+        fs::remove_dir(app.pc(place)).unwrap();
+        fs::rename(app.pc(&format!("{place}.old")), app.pc(place)).unwrap();
+    }
+}
+
+/// It is empty until the first file comes, and then anybody can remove it.
+#[tokio::test]
+async fn a_new_folder_that_becomes_a_junction_before_its_file_comes_gets_nothing() {
+    let server = server(Login::Open);
+    for n in 0..100 {
+        server.write(&format!("/srv/site/{n:02}/a.txt"), "theirs");
+    }
+    let app = App::new([("web", &server)]);
+    app.file("elsewhere/mine.txt", "mine");
+    let plan = app.plan(app.down(["/srv/site"], "down")).await.unwrap();
+    // Not all of them go at once, so the last ones wait for the others then.
+    server.when("open /srv/site/", 1, |server| server.stall());
+
+    app.begin(&plan, Skip).unwrap();
+    until(|| count(&server, "open /srv/site/") > 1).await;
+    sleep(Duration::from_millis(200)).await;
+    let folder = app.pc("down/site/99");
+    fs::remove_dir(&folder).unwrap();
+    junction(&folder, &app.pc("elsewhere"));
+    server.go_on();
+    let done = app.end(&plan.id).await;
+
+    assert_eq!(done.problems(), [("a.txt", UnsafeReparsePoint)]);
+    assert_eq!(app.names("elsewhere"), ["mine.txt"]);
+    assert_eq!(app.read("down/site/98/a.txt"), b"theirs");
+}
+
+/// Otherwise the file could get its name in the place of another one, or
+/// another one could be removed instead of it.
+#[tokio::test]
+async fn nobody_can_put_something_else_in_the_place_of_a_file_that_is_still_coming() {
+    let server = server(Login::Open);
+    server.write("/srv/large.bin", large());
+    let app = App::new([("web", &server)]);
+    let plan = app.plan(app.down(["/srv/large.bin"], "down"));
+    let plan = plan.await.unwrap();
+    server.when("read /srv/large.bin", 1, |server| server.stall());
+
+    app.begin(&plan, Skip).unwrap();
+    until(|| count(&server, "read /srv/large.bin") > 0).await;
+    let part = app.names("down").remove(0);
+    assert!(part.starts_with(".projectpane-"));
+    let part = app.pc("down").join(part);
+
+    assert!(fs::remove_file(&part).is_err());
+    assert!(fs::rename(&part, app.pc("away")).is_err());
+    assert!(fs::write(&part, "other").is_err());
+    assert!(fs::rename(app.pc("down"), app.pc("away")).is_err());
+    // It can be looked at.
+    assert!(fs::read(&part).is_ok());
+    server.go_on();
+    let done = app.end(&plan.id).await;
+    assert!(is_whole(&done));
+    assert_eq!(app.names("down"), ["large.bin"]);
+    assert!(app.read("down/large.bin") == large());
 }
 
 // ---------------------------------------------------------- after a cancel

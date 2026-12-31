@@ -727,7 +727,7 @@ fn read_info(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION, i32> {
 /// attribute. A file system that has no such delete (not NTFS, or an older
 /// Windows) gets the classic one, with a read-only attribute cleared first as
 /// `copy_file2::remove_target` does. Returns the failure's HRESULT.
-fn remove(file: &File, attributes: u32) -> Result<(), i32> {
+pub(super) fn remove(file: &File, attributes: u32) -> Result<(), i32> {
     let posix = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE
             | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS

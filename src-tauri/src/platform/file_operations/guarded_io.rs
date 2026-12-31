@@ -15,9 +15,12 @@ use std::{
 use windows_sys::{
     Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem::*},
     Win32::{
-        Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING},
+        Foundation::{NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_PENDING, UNICODE_STRING},
         Storage::FileSystem::*,
-        System::IO::IO_STATUS_BLOCK,
+        System::{
+            IO::IO_STATUS_BLOCK,
+            Threading::{INFINITE, WaitForSingleObject},
+        },
     },
 };
 
@@ -80,6 +83,57 @@ pub(super) fn ancestors(paths: &[&Path], skip: &HashSet<String>) -> Result<Vec<F
 pub(super) fn create(parent: &File, name: &str, folder: bool) -> Result<File, Fault> {
     validate_leaf_name(name)?;
     create_named(parent, &name.encode_utf16().collect::<Vec<_>>(), folder)
+}
+
+/// Makes a file that can be renamed and removed by its handle. While that is
+/// open others can only read the file.
+pub(super) fn create_movable(parent: &File, name: &str) -> Result<File, Fault> {
+    validate_leaf_name(name)?;
+    relative(
+        parent,
+        &name.encode_utf16().collect::<Vec<_>>(),
+        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE,
+        FILE_SHARE_READ,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE,
+        status_fault,
+    )
+}
+
+/// Gives `file`, which is open with DELETE access, the name `name` in the open
+/// folder `parent` on the same volume. Returns the NTSTATUS of a failure.
+///
+/// `name` must be a single validated leaf.
+pub(super) fn rename(file: &File, parent: &File, name: &[u16]) -> Result<(), NTSTATUS> {
+    let length = size_of::<FILE_RENAME_INFORMATION>() + name.len() * 2;
+    let mut storage = vec![0u64; length.div_ceil(8)];
+    let pointer = storage.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: aligned initialized buffer and UTF-16 tail; live synchronous handles.
+    // Zero ReplaceIfExists gives atomic no-clobber. RootDirectory + one leaf cannot
+    // follow a replacement target path. Rename cannot cross a volume; no fallback.
+    let status = unsafe {
+        (*pointer).RootDirectory = parent.as_raw_handle();
+        (*pointer).FileNameLength = (name.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(name.as_ptr(), (*pointer).FileName.as_mut_ptr(), name.len());
+        let status = NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut io,
+            pointer.cast(),
+            length as u32,
+            FileRenameInformation,
+        );
+        if status == STATUS_PENDING {
+            WaitForSingleObject(file.as_raw_handle(), INFINITE);
+            io.Anonymous.Status
+        } else {
+            status
+        }
+    };
+    match status {
+        0 => Ok(()),
+        status => Err(status),
+    }
 }
 
 /// Permit exactly one named $DATA stream, never a relative/absolute path.
@@ -171,7 +225,7 @@ pub(super) fn open_named(
     )
 }
 
-fn status_fault(status: u32) -> Fault {
+pub(super) fn status_fault(status: u32) -> Fault {
     Fault::new(match status {
         0xc0000035 => FaultCode::DestinationExists,
         0xc00000bb | 0xc0000010 | 0xc0000002 => FaultCode::UnsupportedProvider,

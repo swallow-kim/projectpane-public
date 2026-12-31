@@ -88,7 +88,7 @@ pub(super) fn fixed_local(path: &str) -> bool {
     unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(drive.as_ptr()) == 3 }
 }
 
-fn canonical_path(path: &str) -> Result<String, Fault> {
+pub(super) fn canonical_path(path: &str) -> Result<String, Fault> {
     let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
     } else {
