@@ -177,8 +177,8 @@ pub(super) struct Item {
     /// As its server has it, and UTF-8 on this PC.
     pub(super) name: Box<[u8]>,
     pub(super) kind: Kind,
-    pub(super) size: u64,
-    /// When its server has told it.
+    /// Of a file. It is there when its server has told it, and so is the mode.
+    pub(super) size: Option<u64>,
     pub(super) mode: Option<u32>,
     pub(super) trouble: Option<Trouble>,
     pub(super) there: There,
@@ -305,7 +305,7 @@ impl Scan {
 struct Found {
     name: Box<[u8]>,
     kind: Kind,
-    size: u64,
+    size: Option<u64>,
     mode: Option<u32>,
     trouble: Option<Trouble>,
 }
@@ -315,7 +315,7 @@ impl Found {
         Self {
             name,
             kind: Kind::File,
-            size: 0,
+            size: None,
             mode: None,
             trouble: Some(trouble),
         }
@@ -518,8 +518,8 @@ fn on_pc(entry: FolderEntry, rules: &mut Rules) -> Found {
         return Found::no_good(bytes, trouble);
     }
     let (kind, size) = match entry.is_folder {
-        true => (Kind::Folder, 0),
-        false => (Kind::File, entry.size),
+        true => (Kind::Folder, None),
+        false => (Kind::File, Some(entry.size)),
     };
     Found {
         name: bytes,
@@ -706,8 +706,8 @@ fn add(
             name,
             kind,
             size: match kind {
-                Kind::File => stat.size.unwrap_or_default(),
-                Kind::Folder | Kind::Link => 0,
+                Kind::File => stat.size,
+                Kind::Folder | Kind::Link => None,
             },
             mode: stat.mode,
             trouble: None,

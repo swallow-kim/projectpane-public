@@ -294,6 +294,8 @@ mod tests {
                 "changes.rs" => here = found.len(),
                 // Only to read them.
                 "sftp.rs" => assert_eq!(found, [&"sftp.open("]),
+                // It is a server.
+                "in_memory.rs" => {}
                 _ => assert_eq!(found, [&""; 0], "{name}"),
             }
         }

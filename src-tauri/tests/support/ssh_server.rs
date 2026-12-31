@@ -80,7 +80,8 @@ pub struct TestServerOptions {
     /// Takes the two paths of a new link the other way round than OpenSSH, as
     /// the draft of the protocol has it.
     pub links_the_other_way: bool,
-    /// What it does not tell about files: `size`, `owner`, `mode` or `time`.
+    /// What it does not tell about files: `size`, `owner`, `mode` or `time`, or
+    /// `size when open`.
     pub hides: &'static [&'static str],
     /// The way there and back together.
     pub latency: Duration,
@@ -105,6 +106,8 @@ pub struct TestServerOptions {
     pub closed_top: bool,
     /// Nobody is told where links lead.
     pub no_readlink: bool,
+    /// Everybody may read a new file, whatever it is asked for.
+    pub makes_files_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +149,7 @@ impl Default for TestServerOptions {
             is_old: false,
             closed_top: false,
             no_readlink: false,
+            makes_files_open: false,
         }
     }
 }
@@ -1318,7 +1322,10 @@ impl russh_sftp::server::Handler for Sftp {
         if self.unstored.contains_key(handle.as_bytes()) {
             return Err(StatusCode::NoSuchFile);
         }
-        let attrs = self.tell(&self.shared.disk(), &file, false);
+        let mut attrs = self.tell(&self.shared.disk(), &file, false);
+        if self.shared.options.hides.contains(&"size when open") {
+            attrs.size = None;
+        }
         Ok(Attrs { id, attrs })
     }
 
@@ -1415,7 +1422,9 @@ impl russh_sftp::server::Handler for Sftp {
         flags: OpenFlags,
         attrs: FileAttributes,
     ) -> Result<Handle, StatusCode> {
-        let mode = attrs.permissions.unwrap_or(0o666);
+        let mode = attrs.permissions;
+        let mode = mode.filter(|_| !self.shared.options.makes_files_open);
+        let mode = mode.unwrap_or(0o666);
         let file = self.disk("open", &path).open(&path, flags, mode)?;
         if flags.contains(OpenFlags::TRUNCATE) {
             self.shared.log("truncate", &said(&path));

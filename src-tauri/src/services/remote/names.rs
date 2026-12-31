@@ -11,7 +11,8 @@ use super::{
         FSYNC, HARDLINK, Opened, POSIX_RENAME, about_name, all_names, fault, is_about_all, is_file,
         room, text,
     },
-    turns::{Stop, Turn},
+    turns::{Key, Stop, Turn},
+    watched::then_look,
 };
 use crate::domain::{Fault, FaultCode};
 use russh_sftp::protocol::{FileAttributes, SftpString};
@@ -223,19 +224,20 @@ pub(super) struct Free {
 }
 
 impl Free {
-    pub(super) async fn at(
+    /// Looks at `path` after `others` are done.
+    pub(super) async fn after<T>(
+        others: impl Future<Output = Result<T, Fault>>,
         server: &Session,
         path: &ServerPath,
         stop: &Stop,
-    ) -> Result<Self, Fault> {
-        let turn = server.turns.take([path], stop).await?;
-        match look(server, path).await? {
-            Some(_) => Err(Fault::new(FaultCode::DestinationExists)),
-            None => Ok(Self {
-                path: path.clone(),
-                _turn: turn,
-            }),
+    ) -> Result<(T, Self), Fault> {
+        let _turn = server.turns.take([Key::path(path)], stop).await?;
+        let (others, there) = then_look(others, || look(server, path)).await?;
+        if there.is_some() {
+            return Err(Fault::new(FaultCode::DestinationExists));
         }
+        let path = path.clone();
+        Ok((others, Self { path, _turn }))
     }
 }
 
@@ -356,7 +358,7 @@ pub(super) async fn put_at(
     stop: &Stop,
 ) -> Result<(), WriteError> {
     // Nothing of ours comes to the old place either before this is done.
-    let turn = server.turns.take([from, to], stop).await?;
+    let turn = server.turns.take([from, to].map(Key::path), stop).await?;
     let old = async {
         match renames_by_link(server) {
             true => look(server, from).await,

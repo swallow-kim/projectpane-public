@@ -1,6 +1,6 @@
 //! A server without ssh.exe for tests about time. With the clock of tokio
 //! paused, a server can be slow without anybody waiting for it.
-use super::{Entered, Link, Live, LoginNote, RemoteHub, browse, logins::Session};
+use super::{Entered, Link, Live, LoginNote, RemoteHub, browse, logins::Session, sftp::COPY_DATA};
 use crate::{
     domain::{Fault, FaultCode, remote::ServerName},
     persistence::servers::ServerStore,
@@ -8,11 +8,19 @@ use crate::{
 };
 use russh_sftp::{
     protocol::{
-        Attrs, File, FileAttributes, Handle, Name, SftpHandle, SftpString, Status, StatusCode,
+        Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString,
+        Status, StatusCode, Version,
     },
     server::{Handler, run},
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tempfile::TempDir;
 use tokio::{io::duplex, sync::watch, time::sleep};
 
@@ -33,6 +41,14 @@ pub(super) struct Slow {
     pub large: Option<usize>,
     /// It says without an end that a folder has itself in it.
     pub repeats: bool,
+    /// How large it says that each file is, and how large they are. Of a new
+    /// one it tells how much has been written.
+    pub file: (u64, u64),
+    /// How long it takes to write a piece, and how many are written.
+    pub write: Duration,
+    pub written: Arc<AtomicUsize>,
+    /// It can copy a file by itself.
+    pub copies: bool,
 }
 
 /// A hub that is connected to `server`. It cannot log in again.
@@ -45,7 +61,12 @@ pub(super) async fn hub(name: &ServerName, server: Slow) -> (RemoteHub, TempDir)
         Arc::new(WindowsCredentials),
     );
     let (ours, its) = duplex(1 << 20);
-    run(its, Open { server, told: 0 }).await;
+    let open = Open {
+        server,
+        told: 0,
+        new: 0,
+    };
+    run(its, open).await;
     let entered = Entered {
         session: Arc::new(Session::over(ours).await),
         typed: false,
@@ -61,13 +82,96 @@ struct Open {
     server: Slow,
     /// How many entries of the folder that was opened last have been told.
     told: usize,
+    /// How large the new file is.
+    new: u64,
 }
+
+/// The handle of a new file.
+const NEW: &[u8] = b"new";
 
 impl Handler for Open {
     type Error = StatusCode;
 
     fn unimplemented(&self) -> StatusCode {
         StatusCode::OpUnsupported
+    }
+
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusCode> {
+        let mut version = Version::new();
+        if self.server.copies {
+            version.extensions.insert(COPY_DATA.into(), "1".into());
+        }
+        Ok(version)
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        _: SftpString,
+        flags: OpenFlags,
+        _: FileAttributes,
+    ) -> Result<Handle, StatusCode> {
+        let handle = match flags.contains(OpenFlags::WRITE) {
+            true => NEW,
+            false => b"old",
+        };
+        let handle = handle.to_vec().into();
+        Ok(Handle { id, handle })
+    }
+
+    async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, StatusCode> {
+        let attrs = FileAttributes {
+            size: Some(match handle.as_bytes() == NEW {
+                true => self.new,
+                false => self.server.file.0,
+            }),
+            ..FileAttributes::empty()
+        };
+        Ok(Attrs { id, attrs })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        _: SftpHandle,
+        offset: u64,
+        length: u32,
+    ) -> Result<Data, StatusCode> {
+        match self.server.file.1.saturating_sub(offset).min(length.into()) {
+            0 => Err(StatusCode::Eof),
+            size => Ok(Data {
+                id,
+                data: vec![1; size as usize],
+            }),
+        }
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        _: SftpHandle,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, StatusCode> {
+        sleep(self.server.write).await;
+        self.new = self.new.max(offset + data.len() as u64);
+        self.server.written.fetch_add(1, Ordering::Relaxed);
+        Ok(done(id))
+    }
+
+    /// Copies a part of a file.
+    async fn extended(
+        &mut self,
+        id: u32,
+        _: String,
+        request: Vec<u8>,
+    ) -> Result<Packet, StatusCode> {
+        sleep(self.server.write).await;
+        // It is after a handle with its length, and where the part begins.
+        let length = request[4 + 3 + 8..][..8].try_into().unwrap();
+        self.new += u64::from_be_bytes(length);
+        self.server.written.fetch_add(1, Ordering::Relaxed);
+        Ok(Packet::Status(done(id)))
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {

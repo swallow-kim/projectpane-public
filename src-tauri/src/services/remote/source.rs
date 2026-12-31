@@ -1,7 +1,7 @@
 //! Files that are to be copied. Somebody else can change one of them while it is
 //! read, and then some of the copy would be of the old content and some of the
 //! new one. So each is looked at right after it was opened, and once more when
-//! all that was there then has been read.
+//! all that was there then has been read. What was seen first counts to the end.
 use super::{
     files::{End, Flow, on_disk},
     logins::Session,
@@ -25,8 +25,8 @@ pub(super) enum Source {
     Server {
         session: Arc<Session>,
         path: ServerPath,
-        /// As they were in the list of its folder.
-        size: u64,
+        /// As they were in the list of its folder, when that has told them.
+        size: Option<u64>,
         mode: Option<u32>,
     },
 }
@@ -35,6 +35,9 @@ pub(super) enum Source {
 pub(super) struct Content {
     pub(super) end: End,
     first: Seen,
+    /// How much there was at the first look. `None` for a file with something in
+    /// it that does not say how much.
+    size: Option<u64>,
     mode: Option<u32>,
     /// All that was there at the first look, when that is not much.
     pub(super) data: Option<Vec<u8>>,
@@ -88,7 +91,7 @@ impl Source {
                 let opened = spawn_blocking(open).await;
                 let (first, file) = opened.map_err(|_| Fault::new(FaultCode::IoError))??;
                 let mut content = Content::new(End::pc(file), first, None);
-                content.take_in(flow, piece).await?;
+                content.begin(flow, piece).await?;
                 return Ok(content);
             }
             Self::Server {
@@ -98,34 +101,41 @@ impl Source {
                 ..
             } => (session, path, *size),
         };
+        let seen = |told: &FileAttributes| {
+            let mut seen = Seen::on_server(told);
+            seen.size = seen.size.or(size);
+            seen
+        };
+        // Nobody can do anything with a file of which nobody may do anything.
+        let mode = |told: &FileAttributes| {
+            let told = told.permissions.filter(|mode| *mode != 0);
+            told.or(self.mode())
+        };
         let piece = piece.min(session.piece());
         let stays = to.is_some_and(|to| copies_itself(session, to));
         let most = if stays { 0 } else { piece };
         let file = Opened::file(session.clone(), path).await?;
         let file = Arc::new(file);
-        if size > most || !session.answers_in_order() {
-            let first = file.stat().await?;
-            let seen = Seen::on_server(&first);
-            let mut content = Content::new(End::Server(file), seen, first.permissions);
-            content.take_in(flow, most).await?;
+        if size.is_some_and(|size| size > most) || !session.answers_in_order() {
+            let told = file.stat().await?;
+            let mut content = Content::new(End::Server(file), seen(&told), mode(&told));
+            content.begin(flow, most).await?;
             return Ok(content);
         }
         // One comes after the other there, so all can be asked at once.
         let ask = async { Ok(join!(biased; file.stat(), file.read(0, piece), file.stat())) };
-        let (first, data, later) = flow.in_turn(ask).await?;
-        let (first, data) = (first?, data?);
-        let seen = Seen::on_server(&first);
-        let mut content = Content::new(End::Server(file), seen, first.permissions);
-        match (seen.size, data) {
+        let (told, data, later) = flow.in_turn(ask).await?;
+        let (told, data) = (told?, data?);
+        let mut content = Content::new(End::Server(file), seen(&told), mode(&told));
+        match (told.size, data) {
             (Some(0), None) => content.has_read(Vec::new(), Seen::on_server(&later?))?,
             (Some(size @ 1..), Some(mut data)) if data.len() as u64 >= size => {
                 data.truncate(size as usize);
                 content.has_read(data, Seen::on_server(&later?))?;
             }
             // It is larger than the list has told, or does not tell its size.
-            _ => {}
+            _ => content.begin(flow, most).await?,
         }
-        content.take_in(flow, most).await?;
         Ok(content)
     }
 
@@ -158,16 +168,16 @@ impl Content {
         Self {
             end,
             first,
+            size: first.size,
             mode,
             data: None,
             later: None,
         }
     }
 
-    /// As it was at first. Linux tells 0 for what it only makes up when somebody
-    /// reads it.
+    /// `None` when nobody knows how much is in it.
     pub(super) fn size(&self) -> Option<u64> {
-        self.first.size
+        self.size
     }
 
     pub(super) fn mode(&self) -> Option<u32> {
@@ -178,24 +188,31 @@ impl Content {
         self.first.modified
     }
 
-    /// Reads all of it when it is no more than `most`. When more has come
-    /// meanwhile it is read once again, as nobody has got anything of it yet.
-    pub(super) async fn take_in(&mut self, flow: &Flow, most: u64) -> Result<(), Fault> {
-        if self.data.is_none() {
-            self.read(flow, most).await?;
+    /// Finds out whether there is something in a file that says that there is
+    /// nothing. Linux does so for what it only makes up when somebody reads it.
+    async fn begin(&mut self, flow: &Flow, most: u64) -> Result<(), Fault> {
+        if self.size.is_some_and(|size| size > 0) {
+            return self.take_in(flow, most).await;
         }
-        if let Some(later) = self.later
-            && self.compare(&later)?
-        {
-            (self.first, self.data, self.later) = (later, None, None);
-            self.read(flow, most).await?;
-        }
+        let read = self.end.read(0, self.end.piece().min(1 << 10));
+        let data = match &self.end {
+            End::Pc(_) => read.await?,
+            End::Server(_) => flow.in_turn(read).await?,
+        };
+        let is_empty = match data {
+            None => true,
+            Some(data) => data.is_empty() && self.size == Some(0),
+        };
+        self.size = is_empty.then_some(0);
+        self.first.size = self.first.size.or(self.size);
+        self.data = is_empty.then(Vec::new);
         Ok(())
     }
 
-    async fn read(&mut self, flow: &Flow, most: u64) -> Result<(), Fault> {
-        let size = match self.first.size {
-            Some(size @ 1..) if size <= most => size,
+    /// Reads all of it when it is no more than `most`.
+    pub(super) async fn take_in(&mut self, flow: &Flow, most: u64) -> Result<(), Fault> {
+        let size = match self.size {
+            Some(size @ 1..) if size <= most && self.data.is_none() => size,
             _ => return Ok(()),
         };
         let read = self.end.read_all(0, size);
@@ -214,18 +231,37 @@ impl Content {
     }
 
     async fn look(&self) -> Result<Seen, Fault> {
-        match &self.end {
-            End::Pc(file) => on_disk(file, Seen::on_pc).await,
-            End::Server(file) => Ok(Seen::on_server(&file.stat().await?)),
+        let mut seen = match &self.end {
+            End::Pc(file) => on_disk(file, Seen::on_pc).await?,
+            End::Server(file) => Seen::on_server(&file.stat().await?),
+        };
+        // Only the list has told its size. So whether that is still right only
+        // shows where it should end.
+        if seen.size.is_none()
+            && let Some(size) = self.size
+        {
+            let more = self.end.read(size, 1).await?;
+            let has_more = more.is_some_and(|more| !more.is_empty());
+            seen.size = Some(size + u64::from(has_more));
         }
+        Ok(seen)
     }
 
-    /// Whether more was added to it since the first look. Fails when it can have
-    /// another content by now. It is asked when all has been read.
+    /// Whether it seems that more was added to it since the first look, and that
+    /// is all. Fails when it can have another content by now. It is asked when
+    /// all has been read.
     pub(super) async fn has_grown(&self) -> Result<bool, Fault> {
         match self.later {
             Some(later) => self.compare(&later),
             None => self.compare(&self.look().await?),
+        }
+    }
+
+    /// The same, but it fails also when more was added to it.
+    pub(super) async fn stays(&self) -> Result<(), Fault> {
+        match self.has_grown().await? {
+            true => Err(self.end.changed()),
+            false => Ok(()),
         }
     }
 

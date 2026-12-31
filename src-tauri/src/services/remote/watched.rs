@@ -124,3 +124,26 @@ impl Watched {
 fn changed() -> Fault {
     Fault::new(FaultCode::RemoteChanged)
 }
+
+/// Waits for `others` and for a look at what is about to change. The look is
+/// sent last, and once more when the others take longer than a moment. So it is
+/// never old when all of this is done.
+pub(super) async fn then_look<T, L, F>(
+    others: impl Future<Output = Result<T, Fault>>,
+    look: impl Fn() -> F,
+) -> Result<(T, L), Fault>
+where
+    F: Future<Output = Result<L, Fault>>,
+{
+    let first = async {
+        let seen = look().await;
+        (seen, Instant::now())
+    };
+    let (others, (seen, then)) = join!(biased; others, first);
+    let others = others?;
+    let seen = match then.elapsed() < A_MOMENT {
+        true => seen,
+        false => look().await,
+    };
+    Ok((others, seen?))
+}

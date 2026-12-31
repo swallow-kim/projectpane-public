@@ -17,11 +17,11 @@ use super::{
     modes::Permissions,
     names::{Removal, Unheard, refusal, remove_ours},
     paths::ServerPath,
-    replace::{put, put_link},
+    replace::{Put, put, put_link},
     scan::{Item, Kind, Scan, Sources, Target, There, folded, scan, there_at},
     sftp::{Opened, all_names, is_about_all, room},
     source::Source,
-    turns::Stop,
+    turns::{Key, Stop},
 };
 use crate::{
     domain::{EntryKind, Fault, FaultCode, operations::ItemStatus, remote::RemotePath},
@@ -266,7 +266,9 @@ impl TransferPlan {
 /// anything.
 fn total(scan: &Scan, out: &[bool]) -> u64 {
     let items = scan.items.iter().zip(out).filter(|(_, is_out)| !**is_out);
-    items.fold(0, |sum, (item, _)| sum.saturating_add(item.size))
+    items.fold(0, |sum, (item, _)| {
+        sum.saturating_add(item.size.unwrap_or_default())
+    })
 }
 
 /// Connects to the servers and looks at everything there.
@@ -482,17 +484,21 @@ impl Copy {
 /// The number of an item, and what has come of it.
 type Done = (u32, Result<Made, WriteError>);
 
-/// An item that is there now.
-struct Made {
-    is_new: bool,
-    /// What is amiss with it.
-    note: Option<FaultCode>,
+enum Made {
+    /// It is there now.
+    There {
+        is_new: bool,
+        /// What is amiss with it.
+        note: Option<FaultCode>,
+    },
+    /// Its content has to go into the file that is there.
+    Later,
 }
 
 impl Made {
     fn new() -> Self {
         let (is_new, note) = (true, None);
-        Self { is_new, note }
+        Self::There { is_new, note }
     }
 }
 
@@ -517,6 +523,8 @@ struct Copying<'a> {
     made: Vec<Option<usize>>,
     /// How many items of each chosen one are left.
     left: Vec<usize>,
+    /// The files that are written where they are.
+    later: Vec<(u32, Action)>,
     unclear: Vec<Unclear>,
     /// Something has failed only because the connection has ended.
     is_lost: bool,
@@ -536,6 +544,7 @@ impl<'a> Copying<'a> {
             is_out: vec![false; copy.items().len()],
             made: vec![None; copy.items().len()],
             left,
+            later: Vec::new(),
             unclear: Vec::new(),
             is_lost: false,
         }
@@ -558,11 +567,12 @@ impl<'a> Copying<'a> {
 
     fn record(&mut self, (item, done): Done) {
         let WriteError { fault, left } = match done {
-            Ok(Made { note, .. }) => {
+            Ok(Made::There { note, .. }) => {
                 self.work
                     .record(About::Item(item), ItemStatus::Changed, note);
                 return self.finish(item);
             }
+            Ok(Made::Later) => return self.later.push((item, Action::Replace)),
             Err(error) => error,
         };
         self.crew.failed(&fault);
@@ -623,7 +633,10 @@ impl<'a> Copying<'a> {
         {
             let note = file.and_then(|file| file.note);
             match has_worked {
-                Some(true) => self.record((item, Ok(Made { is_new: true, note }))),
+                Some(true) => {
+                    let is_new = true;
+                    self.record((item, Ok(Made::There { is_new, note })));
+                }
                 Some(false) => self.record((item, Err(fault.into()))),
                 None => {
                     self.is_lost = true;
@@ -710,7 +723,7 @@ impl<'a> Copying<'a> {
     }
 
     fn folder_done(&mut self, (item, done): Done) {
-        if let Ok(Made { is_new: true, .. }) = done {
+        if let Ok(Made::There { is_new: true, .. }) = done {
             let made = self
                 .work
                 .record(About::Item(item), ItemStatus::Changed, None);
@@ -735,7 +748,7 @@ impl<'a> Copying<'a> {
                 return Err(Fault::new(FaultCode::RemoteChanged).into());
             }
             let (is_new, note) = (false, None);
-            Ok(Made { is_new, note })
+            Ok(Made::There { is_new, note })
         }
     }
 
@@ -749,9 +762,10 @@ impl<'a> Copying<'a> {
         let session = self.crew.links.to().ok().cloned();
         // Whoever makes a folder has to write into it, whatever is allowed in
         // the end.
+        // And nobody else goes into it when nobody tells what is allowed.
         let mode = named.scan.items[item as usize].mode;
-        let mode = mode.filter(|_| self.keeps_modes());
-        let mode = mode.map(|mode| mode & 0o777 | 0o700);
+        let mode = mode.unwrap_or_default() & 0o777 | 0o700;
+        let mode = self.keeps_modes().then_some(mode);
         async move {
             let Some(session) = session else {
                 let folder = named.target_on_pc(item)?;
@@ -772,7 +786,28 @@ impl<'a> Copying<'a> {
     }
 
     async fn copy_files(&mut self, files: Vec<(u32, Action)>) {
-        let is_small = |(item, _): &&(u32, Action)| self.copy.items()[*item as usize].size <= SMALL;
+        self.copy_each(files, false).await;
+        let later = mem::take(&mut self.later);
+        if later.is_empty() || !self.crew.goes_on() {
+            return;
+        }
+        let Ok(to) = self.crew.links.to().cloned() else {
+            return;
+        };
+        // Nobody tells which names are those of one file. So only one job at a
+        // time writes into files of a machine, and it knows which of its own look
+        // the same. It has nothing else under way as long as it waits.
+        let in_place = [Key::in_place(&to)];
+        if let Ok(_turn) = to.turns.take(in_place, self.flow.stop()).await {
+            self.copy_each(later, true).await;
+        }
+    }
+
+    async fn copy_each(&mut self, files: Vec<(u32, Action)>, in_place: bool) {
+        let is_small = |(item, _): &&(u32, Action)| {
+            let size = self.copy.items()[*item as usize].size;
+            size.is_none_or(|size| size <= SMALL)
+        };
         let (small, large): (Vec<_>, Vec<_>) = files.iter().partition(is_small);
         let (mut small, mut large) = (small.into_iter(), large.into_iter());
         let mut large_one = None;
@@ -780,7 +815,7 @@ impl<'a> Copying<'a> {
             while self.crew.has_room(Change)
                 && let Some((item, action)) = small.next()
             {
-                let copy = self.copy_file(item, action);
+                let copy = self.copy_file(item, action, in_place);
                 self.crew.begin(Change, item, copy);
             }
             if self.crew.goes_on()
@@ -788,7 +823,7 @@ impl<'a> Copying<'a> {
                 && let Some((item, action)) = large.next()
             {
                 large_one = Some(item);
-                let copy = self.copy_file(item, action);
+                let copy = self.copy_file(item, action, in_place);
                 self.crew.begin_beside(item, copy);
             }
             let Some(done) = self.crew.next().await else {
@@ -805,6 +840,7 @@ impl<'a> Copying<'a> {
         &self,
         number: u32,
         action: Action,
+        in_place: bool,
     ) -> impl Future<Output = Result<Made, WriteError>> + Send + use<> {
         let named = self.copy.named.clone();
         let flow = self.flow.clone();
@@ -828,17 +864,20 @@ impl<'a> Copying<'a> {
                 };
                 let Some(to) = to else {
                     let target = named.target_on_pc(number)?;
-                    return Ok(fetch(&flow, &source, target).await?);
+                    return Ok(Put::Done(fetch(&flow, &source, target).await?));
                 };
                 let target = named.target_on_server(number)?;
                 if let (Kind::Link, Source::Server { path, .. }) = (item.kind, &source) {
                     let link = put_link(&flow, &to, path, &target, there).await;
-                    return link.map(|()| None);
+                    return link.map(|()| Put::Done(None));
                 }
-                put(&flow, &source, &to, &target, there).await
+                put(&flow, &source, &to, &target, there, in_place).await
             };
             let is_new = action == Action::Make;
-            copy.await.map(|note| Made { is_new, note })
+            Ok(match copy.await? {
+                Put::Done(note) => Made::There { is_new, note },
+                Put::Later => Made::Later,
+            })
         }
     }
 
@@ -891,7 +930,8 @@ impl<'a> Copying<'a> {
                     let is_set = set_mode(&session, &path, mode, &stop).await;
                     let is_right = is_set.is_ok() || stop.has_come();
                     let note = (!is_right).then_some(FaultCode::NotAllKept);
-                    Ok(Made { is_new: true, note })
+                    let is_new = true;
+                    Ok(Made::There { is_new, note })
                 });
             }
             while let Some(done) = self.crew.next().await {
@@ -903,7 +943,7 @@ impl<'a> Copying<'a> {
     fn mode_set(&self, (item, done): Done) {
         if let (
             Some(made),
-            Ok(Made {
+            Ok(Made::There {
                 note: Some(note), ..
             }),
         ) = (self.made[item as usize], done)

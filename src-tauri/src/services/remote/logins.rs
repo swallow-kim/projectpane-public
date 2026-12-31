@@ -144,6 +144,8 @@ pub struct Session {
     /// Who has logged in where. The name in the list can be given to another
     /// server while this one is still connected.
     pub(super) address: String,
+    /// The same for everybody who logs in there.
+    pub(super) machine: String,
     /// The same for all servers.
     pub(super) turns: Arc<Turns>,
     pub(super) budget: Arc<Budget>,
@@ -200,6 +202,7 @@ impl Session {
             is_old: AtomicBool::new(false),
             says_first: OnceCell::new(),
             address: String::new(),
+            machine: String::new(),
             turns: Arc::default(),
             budget: Arc::new(Budget::new(true, None)),
             heard,
@@ -537,6 +540,7 @@ impl Login<'_> {
                 is_old: AtomicBool::new(false),
                 says_first: OnceCell::new(),
                 address: self.target.identity(),
+                machine: self.target.machine(),
                 turns: self.logins.turns.clone(),
                 // Another one is only for jobs.
                 budget: Arc::new(Budget::new(!self.again, limits.open_handles)),

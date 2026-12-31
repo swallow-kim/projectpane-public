@@ -17,7 +17,7 @@ use std::{
     io::Write as _,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     thread,
@@ -194,6 +194,64 @@ async fn of_two_names_that_lead_to_one_file_only_one_changes_it() {
         let other = ["b.txt", "a.txt"][usize::from(content == "b.txt")];
         assert_eq!(done.problems(), [(other, RemoteChanged)]);
         assert_eq!(server.names("/srv"), ["a.txt", "b.txt"]);
+    }
+}
+
+/// Nobody tells that they are names of one file. Its old content was right for
+/// both of them.
+#[tokio::test]
+async fn of_two_names_of_one_file_only_one_is_written_into() {
+    for (in_one_job, hides) in [
+        (false, &[][..]),
+        (true, &[]),
+        (false, &["time"]),
+        (true, &["time"]),
+    ] {
+        let server = TestServer::start(TestServerOptions {
+            no_posix_rename: true,
+            // So both begin before one of them is done.
+            latency: Duration::from_millis(40),
+            hides,
+            ..Default::default()
+        });
+        write(&server, "/srv/a.txt", "old");
+        let another = server
+            .disk()
+            .give_another_name(b"/srv/a.txt", b"/srv/b.txt");
+        another.unwrap();
+        let app = App::new([("web", &server)]);
+        let files = [
+            app.file("a.txt", "a.txt"),
+            app.file("b.txt", "a longer b.txt"),
+        ];
+        let jobs = if in_one_job {
+            vec![files.to_vec()]
+        } else {
+            files.map(|file| vec![file]).to_vec()
+        };
+        let mut plans = Vec::new();
+        for sources in jobs {
+            let target = on("web/srv");
+            let request = TransferRequest::Upload { sources, target };
+            plans.push(app.plan(request).await.unwrap());
+        }
+
+        for plan in &plans {
+            app.begin(plan, Overwrite).unwrap();
+        }
+        let mut done = Vec::new();
+        for plan in &plans {
+            done.push(app.end(&plan.id).await);
+        }
+
+        let content = String::from_utf8(server.read("/srv/a.txt")).unwrap();
+        let other = match &*content {
+            "a.txt" => "b.txt",
+            "a longer b.txt" => "a.txt",
+            _ => panic!("{content}: {in_one_job} {hides:?}"),
+        };
+        let problems: Vec<_> = done.iter().flat_map(Done::problems).collect();
+        assert_eq!(problems, [(other, RemoteChanged)], "{in_one_job} {hides:?}");
     }
 }
 
@@ -695,11 +753,11 @@ async fn a_link_that_would_lead_to_itself_at_its_new_place_does_not_go_there() {
 #[tokio::test]
 async fn a_file_is_not_emptied_when_nobody_tells_how_large_it_is() {
     let nothing: &[&str] = &[];
-    for (from, to) in [
-        (nothing, &["size"][..]),
-        (&["size"], nothing),
-        (&["size"], &["size"]),
-        (&["size", "time"], &["size", "time"]),
+    for (from, to, why) in [
+        (nothing, &["size"][..], UnsupportedProvider),
+        (&["size"], nothing, SizeUnknown),
+        (&["size"], &["size"], SizeUnknown),
+        (&["size", "time"], &["size", "time"], UnsupportedProvider),
     ] {
         let that_hides = |hides| TestServerOptions {
             hides,
@@ -717,9 +775,151 @@ async fn a_file_is_not_emptied_when_nobody_tells_how_large_it_is() {
         let done = app.copy(["web2/srv/a.txt"], "web/srv", Overwrite).await;
 
         assert_eq!(server.read("/srv/a.txt"), b"content", "{from:?} {to:?}");
-        assert_eq!(done.problems(), [("a.txt", UnsupportedProvider)]);
+        assert_eq!(done.problems(), [("a.txt", why)]);
         assert_eq!(count(&server, "truncate "), 0);
     }
+}
+
+/// The server says of both that there is nothing in them. This one can only write
+/// a file anew.
+#[tokio::test]
+async fn a_file_is_not_emptied_when_it_has_more_in_it_than_the_server_tells() {
+    let options = || TestServerOptions {
+        no_posix_rename: true,
+        stores_at_close: true,
+        ..Default::default()
+    };
+    let server = TestServer::start(options());
+    write(&server, "/srv/a.txt", "content");
+    server.change("/srv/a.txt", |file| file.says = Some(0));
+    let other = server.beside(options());
+    let app = App::new([("web", &server), ("web2", &other)]);
+
+    let itself = app.copy(["web2/srv/a.txt"], "web/srv", Overwrite).await;
+    let nothing = app.upload([app.file("a.txt", "")], "/srv", Overwrite).await;
+
+    assert_eq!(server.read("/srv/a.txt"), b"content");
+    assert_eq!(itself.problems(), [("a.txt", SizeUnknown)]);
+    assert_eq!(nothing.problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(count(&server, "truncate "), 0);
+}
+
+/// All of them look the same, so each could be another name of the others. But
+/// nothing is written into them.
+#[tokio::test]
+async fn empty_files_that_stay_empty_do_not_wait_for_each_other() {
+    let server = TestServer::start(TestServerOptions {
+        no_posix_rename: true,
+        latency: Duration::from_millis(40),
+        ..Default::default()
+    });
+    let names: Vec<_> = (0..20).map(|n| format!("{n}/__init__.py")).collect();
+    for name in &names {
+        write(&server, &format!("/srv/site/{name}"), "");
+    }
+    let app = App::new([("web", &server)]);
+    for name in &names {
+        set_time(&app.file(&format!("site/{name}"), ""), 1_700_000_000);
+    }
+
+    let done = app.upload([app.pc("site")], "/srv", Overwrite).await;
+
+    assert_eq!((done.problems(), done.notes()), (vec![], vec![]));
+    for name in &names {
+        let file = server.inode(&format!("/srv/site/{name}")).unwrap();
+        assert_eq!((file.data.len(), file.time), (0, 1_700_000_000));
+    }
+    assert_eq!(count(&server, "truncate "), 0);
+    let requests = server.requests();
+    let opened = requests.iter().filter(|it| it.starts_with("open "));
+    let set = requests.iter().position(|it| it.starts_with("fsetstat "));
+    let before = opened.take_while(|it| requests.iter().position(|other| other == *it) < set);
+    assert!(before.count() > 1);
+}
+
+/// By then it can be a file that nobody has been asked about.
+#[tokio::test]
+async fn a_file_is_not_replaced_when_nobody_tells_its_size_or_its_time() {
+    for no_posix_rename in [false, true] {
+        let server = TestServer::start(TestServerOptions {
+            no_posix_rename,
+            hides: &["size", "time"],
+            ..Default::default()
+        });
+        write(&server, "/srv/a.txt", "old");
+        let app = App::new([("web", &server)]);
+
+        let done = app.upload([app.file("a.txt", "new")], "/srv", Overwrite);
+
+        assert_eq!(done.await.problems(), [("a.txt", UnsupportedProvider)]);
+        assert_eq!(server.read("/srv/a.txt"), b"old");
+        assert_eq!(server.names("/srv"), ["a.txt"]);
+    }
+}
+
+/// Only the list of its folder has told it.
+#[tokio::test]
+async fn a_file_is_whole_when_it_is_as_large_as_somebody_has_told() {
+    let web = that_copies_nothing_itself(TestServerOptions {
+        hides: &["size when open"],
+        ..Default::default()
+    });
+    let db = server(Login::Open);
+    let files = [
+        ("grown", 5_000, 4_000),
+        ("same", 5_000, 5_000),
+        ("short", 4_000, 8_000),
+    ];
+    for (name, size, says) in files {
+        for (folder, large) in [("small", 0), ("large", LARGE)] {
+            let path = format!("/srv/{folder}/{name}");
+            write(&web, &path, vec![1; large + size]);
+            web.change(&path, |file| file.says = Some((large + says) as u64));
+            write(&db, &format!("/old/{folder}/{name}"), "old");
+        }
+    }
+    db.make_folder("/new");
+    let app = App::new([("web", &web), ("db", &db)]);
+
+    for folder in ["small", "large"] {
+        let source = format!("web/srv/{folder}");
+        let over = app.copy([&*source], "db/old", Overwrite).await;
+        let there = app.copy([&*source], "db/new", Overwrite).await;
+        let down = app
+            .download([&*format!("/srv/{folder}")], "down", Skip)
+            .await;
+
+        let changed = [("grown", RemoteChanged), ("short", RemoteChanged)];
+        assert_eq!(over.problems(), changed, "{folder}");
+        assert_eq!(db.read(&format!("/old/{folder}/grown")), b"old");
+        assert_eq!(db.read(&format!("/old/{folder}/short")), b"old");
+        for done in [there, down] {
+            assert_eq!(done.problems(), changed[1..], "{folder}");
+            assert_eq!(done.notes(), [("grown", SourceGrew)], "{folder}");
+        }
+        assert_eq!(db.names(&format!("/new/{folder}")), ["grown", "same"]);
+        assert_eq!(app.names(&format!("down/{folder}")), ["grown", "same"]);
+    }
+}
+
+/// Some servers make it up as long as somebody reads it.
+#[tokio::test]
+async fn a_file_that_does_not_end_is_given_up() {
+    let web = that_copies_nothing_itself(TestServerOptions::default());
+    write(&web, "/srv/endless", vec![0; (64 << 20) + 1]);
+    web.change("/srv/endless", |file| file.says = Some(0));
+    web.make_folder("/backup");
+    let app = App::new([("web", &web)]);
+
+    let there = app.copy(["web/srv/endless"], "web/backup", Overwrite);
+    let there = there.await;
+    let down = app.download(["/srv/endless"], "down", Skip).await;
+
+    for done in [there, down] {
+        assert_eq!(done.problems(), [("endless", SizeUnknown)]);
+    }
+    assert_eq!(web.names("/backup"), [""; 0]);
+    assert_eq!(app.names("down"), [""; 0]);
 }
 
 /// Another file in its place would belong to somebody else, and nobody would
@@ -1029,26 +1229,85 @@ async fn a_file_that_grows_while_it_is_copied_replaces_nothing() {
     .await;
 }
 
-/// It has grown each time it is looked at again.
+/// What it was at first can be something else by now, also when it only seems to
+/// have grown.
 #[tokio::test]
-async fn a_small_file_that_never_stops_growing_is_copied_up_to_one_of_its_ends() {
-    let server = server(Login::Open);
-    write(&server, "/srv/log", "one ");
-    let app = App::new([("web", &server)]);
-    for (number, more) in [(1, "two "), (2, "three")] {
-        server.when("read /srv/log", number, move |server| {
-            server.change("/srv/log", |file| {
-                file.data.extend(more.as_bytes());
+async fn a_small_file_that_grows_while_it_is_read_is_no_other_one_for_that() {
+    let db = server(Login::Open);
+    let web = that_copies_nothing_itself(TestServerOptions::default());
+    write(&db, "/srv/log", "old");
+    let app = App::new([("web", &web), ("db", &db)]);
+    let grows = || {
+        write(&web, "/srv/log", "one ");
+        web.when("read /srv/log", 1, |web| {
+            web.change("/srv/log", |file| {
+                file.data.extend(b"two ");
                 file.time += 1;
             });
         });
+    };
+
+    grows();
+    let down = app.download(["/srv/log"], "down", Skip).await;
+    grows();
+    let over = app.copy(["web/srv/log"], "db/srv", Overwrite).await;
+
+    assert_eq!(
+        (down.problems(), down.notes()),
+        (vec![], vec![("log", SourceGrew)])
+    );
+    assert_eq!(app.read("down/log"), b"one ");
+    assert_eq!(over.problems(), [("log", RemoteChanged)]);
+    assert_eq!(db.read("/srv/log"), b"old");
+}
+
+/// Then nothing would be written into the file that is there. But this has read
+/// some of the old content and some of the new one.
+#[tokio::test]
+async fn a_file_is_not_the_same_when_it_changes_while_it_is_compared() {
+    let web = that_writes_in_place();
+    let db = server(Login::Open);
+    for server in [&web, &db] {
+        write(server, "/srv/a.bin", vec![1; LARGE]);
     }
+    let app = App::new([("web", &web), ("db", &db)]);
+    db.when("read /srv/a.bin", 4, |db| {
+        db.change("/srv/a.bin", |file| {
+            (file.data[0], file.time) = (2, BEFORE + 1)
+        });
+    });
 
-    let done = app.download(["/srv/log"], "down", Skip).await;
+    let done = app.copy(["db/srv/a.bin"], "web/srv", Overwrite).await;
 
-    assert_eq!(done.problems(), []);
-    assert_eq!(done.notes(), [("log", SourceGrew)]);
-    assert_eq!(app.read("down/log"), b"one two ");
+    assert_eq!(done.problems(), [("a.bin", RemoteChanged)]);
+    assert!(web.read("/srv/a.bin") == vec![1; LARGE]);
+}
+
+/// The last look at what is copied takes long, and somebody saves the file that
+/// is there meanwhile.
+#[tokio::test]
+async fn a_file_that_changes_shortly_before_it_goes_is_not_replaced() {
+    for no_posix_rename in [false, true] {
+        let web = TestServer::start(TestServerOptions {
+            no_posix_rename,
+            ..Default::default()
+        });
+        // It has the same disk, but is slower.
+        let slow = web.beside(TestServerOptions::default());
+        write(&web, "/srv/a.bin", vec![1; LARGE]);
+        write(&web, "/backup/a.bin", "old");
+        let app = App::new([("web", &web), ("slow", &slow)]);
+        slow.when("fstat /srv/a.bin", 2, |slow| {
+            thread::sleep(Duration::from_millis(500));
+            write(slow, "/backup/a.bin", "of somebody else");
+        });
+
+        let done = app.copy(["slow/srv/a.bin"], "web/backup", Overwrite).await;
+
+        assert_eq!(done.problems(), [("a.bin", RemoteChanged)]);
+        assert_eq!(web.read("/backup/a.bin"), b"of somebody else");
+        assert_eq!(web.names("/backup"), ["a.bin"]);
+    }
 }
 
 /// There is no way back once something is written into the old file.
@@ -1070,20 +1329,21 @@ async fn a_file_that_is_written_in_place_stays_as_it_was_when_the_new_one_ends_t
 #[tokio::test]
 async fn a_file_that_is_written_in_place_stays_as_it_was_when_the_new_one_grows() {
     let server = that_writes_in_place();
-    write(&server, "/srv/a.bin", "old");
+    write(&server, "/srv/a.bin", vec![0; LARGE]);
     let app = App::new([("web", &server)]);
     let file = app.file("a.bin", vec![1; LARGE]);
-    let plan = app.plan(app.up([&file], "/srv")).await.unwrap();
-    // This is the last look before anything is written.
-    server.when("lstat /srv/a.bin", 2, move |_| {
-        let mut file = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    // Both look the same, so they are compared before anything is written.
+    set_time(&file, BEFORE.into());
+    let grows = file.clone();
+    server.when("read /srv/a.bin", 1, move |_| {
+        let mut file = fs::OpenOptions::new().append(true).open(&grows).unwrap();
         file.write_all(b"more").unwrap();
     });
 
-    let done = app.start(&plan, Overwrite).await;
+    let done = app.upload([file], "/srv", Overwrite).await;
 
     assert_eq!(done.problems(), [("a.bin", StaleRequest)]);
-    assert_eq!(server.read("/srv/a.bin"), b"old");
+    assert!(server.read("/srv/a.bin") == vec![0; LARGE]);
 }
 
 /// Both have the same size and time, so they are compared first, and that can
@@ -1457,34 +1717,70 @@ async fn permissions_that_nobody_tells_are_not_made_up() {
     assert_eq!(file.notes(), [("b.txt", NotAllKept)]);
     let mode = |path| db.inode(path).unwrap().mode;
     assert_eq!(mode("/backup/site"), 0o040_750);
-    assert_eq!(mode("/backup/site/deep"), 0o040_755);
+    // Nobody else may see what others could not see before.
+    assert_eq!(mode("/backup/site/deep"), 0o040_700);
     // That is told by the time that it is opened.
     assert_eq!(mode("/backup/site/deep/a.txt"), 0o100_640);
-    assert_eq!(mode("/backup/b.txt"), 0o100_644);
+    assert_eq!(mode("/backup/b.txt"), 0o100_600);
 }
 
-/// Somebody has closed it to others since its folder was listed.
+/// It is not whole yet, and somebody can still close it to others meanwhile.
 #[tokio::test]
-async fn a_copy_is_closed_to_others_before_anything_is_in_it() {
-    let server = that_copies_nothing_itself(TestServerOptions::default());
-    write(&server, "/srv/secret", "content");
-    server.make_folder("/backup");
-    let app = App::new([("web", &server)]);
-    let request = app.over(["web/srv/secret"], "web/backup");
-    let plan = app.plan(request).await.unwrap();
-    server.change("/srv/secret", |file| file.mode = 0o100_600);
-    let is_closed = Arc::new(AtomicBool::default());
-    let seen = is_closed.clone();
-    server.when("write /backup/.projectpane-", 1, move |server| {
-        let part = &server.names("/backup")[0];
-        let part = server.inode(&format!("/backup/{part}")).unwrap();
-        seen.store(part.mode == 0o100_600, SeqCst);
-    });
+async fn a_copy_is_closed_to_others_until_all_of_it_is_there() {
+    let cases = [(false, false), (false, true), (true, false), (true, true)];
+    for (is_there, makes_files_open) in cases {
+        let server = that_copies_nothing_itself(TestServerOptions {
+            makes_files_open,
+            ..Default::default()
+        });
+        write(&server, "/srv/a.bin", vec![1; LARGE]);
+        server.make_folder("/backup");
+        if is_there {
+            write(&server, "/backup/a.bin", "old");
+            server.change("/backup/a.bin", |file| file.mode = 0o100_664);
+        }
+        let app = App::new([("web", &server)]);
+        let modes = Arc::new(Mutex::new(Vec::new()));
+        for number in 1..=4 {
+            let modes = modes.clone();
+            server.when("write /backup/.projectpane-", number, move |server| {
+                let part = &server.names("/backup")[0];
+                let part = server.inode(&format!("/backup/{part}")).unwrap();
+                modes.lock().unwrap().push(part.mode & 0o077);
+            });
+        }
 
-    let done = app.start(&plan, Overwrite).await;
+        let done = app.copy(["web/srv/a.bin"], "web/backup", Overwrite).await;
 
-    assert!(is_whole(&done));
-    assert!(is_closed.load(SeqCst));
+        assert_eq!((done.problems(), done.notes()), (vec![], vec![]));
+        let modes = modes.lock().unwrap();
+        assert_eq!(*modes, [0; 4], "{is_there} {makes_files_open}");
+        let mode = if is_there { 0o100_664 } else { 0o100_644 };
+        assert_eq!(server.inode("/backup/a.bin").unwrap().mode, mode);
+    }
+}
+
+/// The new one would be open to those again who may not see the old one any
+/// more.
+#[tokio::test]
+async fn a_file_that_is_closed_to_others_meanwhile_is_not_replaced() {
+    for change in [(|file| file.mode = 0o100_600) as fn(&mut Inode), |file| {
+        file.gid = OTHER
+    }] {
+        let server = server(Login::Open);
+        write(&server, "/srv/a.txt", "old");
+        server.change("/srv/a.txt", |file| file.mode = 0o100_664);
+        let app = App::new([("web", &server)]);
+        server.when("write /srv/.projectpane-", 1, move |server| {
+            server.change("/srv/a.txt", change);
+        });
+
+        let done = app.upload([app.file("a.txt", "new")], "/srv", Overwrite);
+
+        assert_eq!(done.await.problems(), [("a.txt", RemoteChanged)]);
+        assert_eq!(server.read("/srv/a.txt"), b"old");
+        assert_eq!(server.names("/srv"), ["a.txt"]);
+    }
 }
 
 #[tokio::test]
