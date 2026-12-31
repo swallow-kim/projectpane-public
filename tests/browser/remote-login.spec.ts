@@ -126,6 +126,27 @@ test('the box for storing a password starts off and remembers the last choice', 
   expect(answers).toEqual([[null, false], ['one', true], [null, false]]);
 });
 
+test('an answer that OpenSSH would cut off is not sent', async ({ page }) => {
+  // It takes 1,023 bytes.
+  const longest = '가'.repeat(341);
+  await openDialog(page);
+  await fill(page);
+  await nextLogin(page, { asks: [{ kind: 'password', refused: true }] });
+  await button(page, '접속 시험').click();
+  const field = login(page).getByLabel('비밀번호', { exact: true });
+  await field.fill(`${longest}.`);
+  await page.keyboard.press('Enter');
+  await expect(login(page).getByRole('alert')).toHaveText('너무 길어서 보내지 않았습니다. 영문과 숫자로 1,023자까지 보낼 수 있습니다.');
+  await expect(field).toHaveValue('');
+  await expect(login(page).getByRole('button', { name: '접속', exact: true })).toBeDisabled();
+  expect(await names(page)).toEqual(['try_server']);
+  await field.fill(longest);
+  await expect(login(page).getByRole('alert')).toHaveText('서버가 비밀번호를 받아들이지 않았습니다. 다시 입력하세요.');
+  await page.keyboard.press('Enter');
+  await expect(dialog(page).getByRole('status')).toHaveText('접속했습니다.');
+  expect((await remoteCalls(page)).at(-1)).toEqual(['answer_login_prompt', { id: 'question-1', answer: longest, save: false }]);
+});
+
 test('a code cannot be stored, and shows what the server asks', async ({ page }) => {
   await openDialog(page);
   await fill(page);
@@ -282,6 +303,20 @@ test('without ssh.exe the way to add it is shown', async ({ page }) => {
   await remoteFault(page, 'open_optional_features', 'launch_failed');
   await button(page, '‘선택적 기능’ 설정 열기').click();
   await expect(dialog(page).getByRole('alert').last()).toContainText('Windows 설정을 열지 못했습니다.');
+});
+
+test('an OpenSSH that is too old says which version it is', async ({ page }) => {
+  await openDialog(page);
+  await fill(page);
+  await nextLogin(page, { fault: 'ssh_outdated' });
+  await button(page, '접속 시험').click();
+  const told = '이 PC의 OpenSSH가 오래되어 쓸 수 없습니다. 8.6 이상이 필요합니다. Windows를 업데이트하거나 새 OpenSSH를 설치한 뒤 다시 연결하세요.';
+  await expect(dialog(page).getByRole('alert')).toHaveText(`${told} 지금 버전은 7.7p1입니다.`);
+  // Windows has the feature already.
+  await expect(button(page, '‘선택적 기능’ 설정 열기')).toHaveCount(0);
+  await remoteFault(page, 'outdated_ssh_version', 'io_error');
+  await button(page, '접속 시험').click();
+  await expect(dialog(page).getByRole('alert')).toHaveText(told);
 });
 
 /** The dialog of a server that is in the list already. */

@@ -18,7 +18,7 @@ beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi
 afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
 
 describe('server fault messages', () => {
-  const codes = ['ssh_missing', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'newer_data'] as const;
+  const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'newer_data'] as const;
 
   it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
     expect(nativeFaultSchema.parse({ code })).toEqual({ code });
@@ -34,6 +34,7 @@ describe('server fault messages', () => {
 
   it('tells what to do about the ones a person can do something about', () => {
     expect(faultMessage('ssh_missing')).toContain('선택적 기능');
+    expect(faultMessage('ssh_outdated')).toMatch(/8\.6 이상.*Windows를 업데이트.*OpenSSH를 설치/);
     // Rights that a file inherits cannot simply be taken away, but a copy in that folder has the right ones.
     expect(faultMessage('key_file_exposed')).toContain('.ssh 폴더로 복사');
     expect(faultMessage('host_key_changed')).toContain('known_hosts');

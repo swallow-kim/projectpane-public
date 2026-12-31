@@ -2,7 +2,7 @@ import { t } from './i18n';
 import { z } from 'zod';
 import type { ItemProgram } from './contracts';
 
-export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'newer_data'] as const;
+export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'newer_data'] as const;
 export const nativeFaultSchema = z.strictObject({ code: z.enum(nativeFaultCodes) });
 export type FaultCode = typeof nativeFaultCodes[number] | 'ipc_error';
 
@@ -33,6 +33,8 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   shell_host_exits_repeatedly: t('Windows 메뉴를 열지 못했습니다. 이번 실행에서 Windows 확장이 여러 번 오류를 냈습니다. 앱 메뉴를 사용하세요.', 'The Windows menu could not be opened. Windows extensions failed several times in this session. Use the app menu.'),
   shell_command_interrupted: t('Windows 메뉴 명령을 처리하는 중 Windows 확장이 종료되었습니다.', 'A Windows extension ended while the Windows menu command was being handled.'),
   ssh_missing: t('이 PC에 OpenSSH 클라이언트가 없습니다. Windows 설정의 ‘선택적 기능’에서 ‘OpenSSH 클라이언트’를 추가한 뒤 다시 연결하세요.', 'The OpenSSH client is not on this PC. Add “OpenSSH Client” under “Optional features” in Windows Settings, then connect again.'),
+  // `NEEDED` in platform/ssh/installed.rs. RemoteFault adds the version that is there.
+  ssh_outdated: t('이 PC의 OpenSSH가 오래되어 쓸 수 없습니다. 8.6 이상이 필요합니다. Windows를 업데이트하거나 새 OpenSSH를 설치한 뒤 다시 연결하세요.', 'The OpenSSH on this PC is too old. Version 8.6 or newer is needed. Update Windows or install a newer OpenSSH, then connect again.'),
   ssh_config_invalid: t('Windows의 OpenSSH가 SSH 설정 파일(~/.ssh/config)을 받아들이지 않습니다. 터미널에서 ssh로 이 서버에 접속하면 자세한 이유가 나옵니다.', 'The OpenSSH of Windows does not accept the SSH config file (~/.ssh/config). Connect to this server with ssh in a terminal to see why.'),
   login_needed: t('로그인이 필요합니다. 연결을 눌러 로그인하세요.', 'You need to log in. Choose Connect to log in.'),
   auth_failed: t('서버가 로그인을 받아들이지 않았습니다. 사용자 이름, 비밀번호, 키를 확인하세요.', 'The server did not accept the login. Check the user name, the password and the key.'),

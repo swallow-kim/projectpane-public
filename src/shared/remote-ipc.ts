@@ -83,5 +83,7 @@ export const endServerTrial = () => run('end_server_trial');
 export const loginPrompts = () => call(z.array(promptSchema), 'login_prompts');
 /** `null` cancels the login. For a new host key any text means yes. */
 export const answerLoginPrompt = (id: string, answer: string | null, save: boolean) => run('answer_login_prompt', { id, answer, save });
+/** The version of OpenSSH on this PC that is too old, for `ssh_outdated`. `null` when it does not say. */
+export const outdatedSshVersion = () => call(z.string().nullable(), 'outdated_ssh_version');
 /** Where Windows adds the OpenSSH client. */
 export const openOptionalFeatures = () => run('open_optional_features');

@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => tauri);
 import replies from '../../tests/fixtures/remote-replies.json';
 import { resetClientLogForTest } from './client-log';
 import { IpcFault } from './fault';
-import { answerLoginPrompt, connectServer, disconnectServer, endServerTrial, forgetServerLogin, listServers, loginPrompts, openOptionalFeatures, removeServer, saveServer, setServerTabs, tryServer, type SavedServer } from './remote-ipc';
+import { answerLoginPrompt, connectServer, disconnectServer, endServerTrial, forgetServerLogin, listServers, loginPrompts, openOptionalFeatures, outdatedSshVersion, removeServer, saveServer, setServerTabs, tryServer, type SavedServer } from './remote-ipc';
 
 const server: SavedServer = { name: 'test-server', host: 'web.example.com', port: 22, user: 'deploy', startPath: '/var/www', auth: { kind: 'key_file', path: 'C:\\keys\\id' } };
 const question = { id: 'q-1', server: 'test-server', address: 'deploy@web.example.com', text: 'Password: ' };
@@ -51,6 +51,14 @@ describe('the commands for servers', () => {
     expect(await connectServer('test-server', 'ask')).toEqual(replies.note);
     tauri.invoke.mockResolvedValueOnce(replies.prompts);
     expect(await loginPrompts()).toEqual(replies.prompts);
+  });
+
+  it('reads the version of an old OpenSSH, which can be unknown', async () => {
+    for (const version of ['7.7p1', null]) {
+      tauri.invoke.mockResolvedValueOnce(version);
+      expect(await outdatedSshVersion()).toBe(version);
+    }
+    expect(tauri.invoke.mock.calls).toEqual([['outdated_ssh_version'], ['outdated_ssh_version']]);
   });
 
   it('says why a command failed, and refuses an answer it does not know', async () => {

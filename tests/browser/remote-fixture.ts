@@ -39,7 +39,7 @@ export async function installRemote(page: Page, { servers = true }: { readonly s
       return { notStored };
     };
     bridge.invoke = async (command, args = {}) => {
-      const own = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'open_optional_features', 'pick_key_file'];
+      const own = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_key_file'];
       if (!own.includes(command)) return previous(command, args);
       calls.push([command, structuredClone(args)]);
       if (state.faults[command]) throw { code: state.faults[command] };
@@ -55,6 +55,7 @@ export async function installRemote(page: Page, { servers = true }: { readonly s
         case 'try_server': return logIn(args.server as { name: string; user: string; host: string });
         case 'end_server_trial': end(); return null;
         case 'list_servers': return { servers: [], fault: null };
+        case 'outdated_ssh_version': return '7.7p1';
         case 'pick_key_file': return 'C:\\keys\\id_ed25519';
         default: return null;
       }

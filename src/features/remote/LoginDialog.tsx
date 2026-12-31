@@ -51,8 +51,12 @@ function HostKey({ id, prompt, answer, first }: Form<Extract<LoginPrompt, { kind
   </form>;
 }
 
+/** ssh.exe reads no more of an answer. The core has the same limit. */
+const MAX_ANSWER_BYTES = 1023;
+
 function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind: 'host_key' }>, HTMLInputElement>) {
   const [empty, setEmpty] = useState(true);
+  const [tooLong, setTooLong] = useState(false);
   const [save, setSave] = useState(() => readPreference('saveLogins'));
   // Codes and the passwords of servers on the way are never stored.
   const storable = prompt.kind !== 'other';
@@ -62,6 +66,11 @@ function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind:
     if (!field) return;
     const secret = field.value;
     field.value = '';
+    if (new TextEncoder().encode(secret).length > MAX_ANSWER_BYTES) {
+      setEmpty(true);
+      setTooLong(true);
+      return;
+    }
     if (storable) writePreference('saveLogins', save);
     answer(secret, storable && save);
   };
@@ -71,10 +80,11 @@ function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind:
       <p className="login-dialog__note">{prompt.address}</p>
       {prompt.kind === 'passphrase' && <p className="login-dialog__note">{t('키 파일: {file}', 'Key file: {file}', { file: prompt.file })}</p>}
       {prompt.kind === 'other' && <p className="login-dialog__quote">{prompt.text.trim()}</p>}
-      {prompt.refused && <p role="alert">{refusal(prompt.kind)}</p>}
+      {tooLong ? <p role="alert">{t('너무 길어서 보내지 않았습니다. 영문과 숫자로 1,023자까지 보낼 수 있습니다.', 'This is too long and was not sent. Up to 1,023 letters and digits can be sent.')}</p>
+        : prompt.refused && <p role="alert">{refusal(prompt.kind)}</p>}
     </div>
     <label className="operation-field">{label(prompt.kind)}
-      <input ref={first} type="password" autoComplete="off" spellCheck={false} onInput={event => setEmpty(event.currentTarget.value === '')} /></label>
+      <input ref={first} type="password" autoComplete="off" spellCheck={false} onInput={event => { setEmpty(event.currentTarget.value === ''); setTooLong(false); }} /></label>
     {storable ? <div>
       <label className="login-dialog__save"><input type="checkbox" checked={save} onChange={event => setSave(event.currentTarget.checked)} />
         {prompt.kind === 'password' ? t('이 PC에 비밀번호 저장', 'Save the password on this PC') : t('이 PC에 암호 저장', 'Save the passphrase on this PC')}</label>
