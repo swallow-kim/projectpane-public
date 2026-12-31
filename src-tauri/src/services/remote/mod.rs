@@ -10,8 +10,10 @@ mod files;
 #[cfg(test)]
 mod in_memory;
 pub mod jobs;
+mod links;
 pub mod listing;
 pub mod logins;
+pub mod manage;
 pub mod replace;
 mod scan;
 mod sftp;
@@ -600,6 +602,26 @@ impl RemoteHub {
             session = self.renew(server, &session).await?;
             done = work(session.clone()).await;
         }
+        if is(&done, FaultCode::Timeout) {
+            self.give_up(server, &session);
+        }
+        done
+    }
+
+    /// Does something quick on a server that must not be done twice. So it is
+    /// certain before that the connection has not ended.
+    async fn once<T, F: Future<Output = Result<T, Fault>>>(
+        &self,
+        server: &ServerName,
+        work: impl FnOnce(Arc<Session>) -> F,
+    ) -> Result<T, Fault> {
+        let ask = |session: Arc<Session>| async move {
+            let answer = session.sftp.realpath(".").await;
+            answer.map_err(sftp::fault)?;
+            Ok(session)
+        };
+        let session = self.with_session(server, ask).await?;
+        let done = work(session.clone()).await;
         if is(&done, FaultCode::Timeout) {
             self.give_up(server, &session);
         }

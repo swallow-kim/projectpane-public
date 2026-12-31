@@ -1,0 +1,312 @@
+//! The part of the app that works on servers, with files on this PC that only
+//! belong to the test.
+
+// Each test file uses a part of this.
+#![allow(dead_code)]
+
+use std::{
+    fs::{self, FileTimes},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, SystemTime},
+};
+
+use projectpane_core::{
+    domain::{
+        Fault, FaultCode,
+        operations::ItemStatus,
+        remote::{RemotePath, ServerName},
+    },
+    persistence::servers::ServerStore,
+    platform::credentials::Secret,
+    services::{
+        copy_jobs::{NameLanguage, OutcomeFilter, Snapshot},
+        remote::{
+            ConnectHow, RemoteHub,
+            jobs::RemoteJobs,
+            logins::LoginAnswer,
+            manage::RemoteFiles,
+            transfer::{Choice, RemoteTransfers, TransferPlan, TransferRequest},
+        },
+    },
+};
+use tempfile::TempDir;
+use tokio::time::timeout;
+
+use crate::{
+    credentials::MemoryCredentials,
+    ssh_client::{self, HELPER, SOON, home, host, until},
+    ssh_server::TestServer,
+};
+
+/// More than one request can hold.
+pub const LARGE: usize = 1_000_000;
+
+pub struct App {
+    pub hub: RemoteHub,
+    pub jobs: RemoteJobs,
+    pub transfers: RemoteTransfers,
+    pub files: RemoteFiles,
+    ids: AtomicUsize,
+    /// A folder on this PC with the files of the test.
+    pub pc: TempDir,
+    home: TempDir,
+    data: TempDir,
+}
+
+pub struct Done {
+    pub job: Snapshot,
+    /// The source, the target, what became of it and why.
+    pub outcomes: Vec<(String, Option<String>, ItemStatus, Option<FaultCode>)>,
+}
+
+impl Done {
+    /// Where the items with this status are now.
+    pub fn of(&self, status: ItemStatus) -> Vec<&str> {
+        let same = self.outcomes.iter().filter(|it| it.2 == status);
+        same.map(|it| it.1.as_deref().unwrap()).collect()
+    }
+
+    pub fn sources(&self, status: ItemStatus) -> Vec<&str> {
+        let same = self.outcomes.iter().filter(|it| it.2 == status);
+        same.map(|it| &*it.0).collect()
+    }
+
+    /// The names of all that did not work, in order, and why.
+    pub fn problems(&self) -> Vec<(&str, FaultCode)> {
+        let wrong = self
+            .outcomes
+            .iter()
+            .filter(|it| it.2 != ItemStatus::Changed);
+        let mut wrong: Vec<_> = wrong
+            .map(|(source, _, _, reason)| {
+                // On a server a name can have a backslash.
+                let is_remote = source.starts_with("sftp://");
+                let slash = if is_remote { '/' } else { '\\' };
+                let name = source.rsplit(slash).next().unwrap();
+                (name, reason.expect("a reason"))
+            })
+            .collect();
+        wrong.sort_by_key(|(name, _)| *name);
+        wrong
+    }
+}
+
+impl App {
+    pub fn new<const N: usize>(servers: [(&str, &TestServer); N]) -> Self {
+        let hosts = servers.map(|(name, server)| host(name, server));
+        let home = home(&hosts.concat());
+        let data = tempfile::tempdir().unwrap();
+        let ssh = {
+            let home = home.path().to_owned();
+            move || Ok(ssh_client::client(&home, HELPER.into()))
+        };
+        let hub = RemoteHub::new(
+            ssh,
+            home.path().to_owned(),
+            ServerStore::open(data.path()),
+            Arc::<MemoryCredentials>::default(),
+        );
+        let jobs = RemoteJobs::default();
+        Self {
+            transfers: RemoteTransfers::new(hub.clone(), jobs.clone()),
+            files: RemoteFiles::new(hub.clone(), jobs.clone()),
+            jobs,
+            hub,
+            ids: AtomicUsize::default(),
+            pc: tempfile::tempdir().unwrap(),
+            home,
+            data,
+        }
+    }
+
+    pub async fn log_in(&self, password: &str) {
+        let hub = self.hub.clone();
+        let person = tokio::spawn(async move { hub.connect(&name("web"), ConnectHow::Ask).await });
+        until(|| !self.hub.prompts().is_empty()).await;
+        let answer = LoginAnswer {
+            secret: Secret::new(password),
+            save: false,
+        };
+        let id = self.hub.prompts().remove(0).id;
+        self.hub.answer(&id, Some(answer)).unwrap();
+        person.await.unwrap().unwrap();
+    }
+
+    pub fn pc(&self, path: &str) -> PathBuf {
+        self.pc.path().join(path.replace('/', "\\"))
+    }
+
+    /// Writes a file on this PC, with the folders above it.
+    pub fn file(&self, path: &str, content: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.pc(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    pub fn read(&self, path: &str) -> Vec<u8> {
+        fs::read(self.pc(path)).unwrap()
+    }
+
+    pub fn names(&self, folder: &str) -> Vec<String> {
+        names(&self.pc(folder))
+    }
+
+    /// All files on this PC that belong to this app.
+    pub fn all_files(&self) -> Vec<PathBuf> {
+        let folders = [&self.pc, &self.home, &self.data];
+        let mut left: Vec<_> = folders.map(|it| it.path().to_owned()).into();
+        let mut files = Vec::new();
+        while let Some(path) = left.pop() {
+            if path.is_dir() {
+                left.extend(names(&path).iter().map(|name| path.join(name)));
+            }
+            files.push(path);
+        }
+        files
+    }
+
+    pub fn up<P: AsRef<Path>, const N: usize>(
+        &self,
+        sources: [P; N],
+        target: &str,
+    ) -> TransferRequest {
+        TransferRequest::Upload {
+            sources: sources.map(|path| path.as_ref().to_owned()).into(),
+            target: on(&format!("web{target}")),
+        }
+    }
+
+    pub fn down<const N: usize>(&self, sources: [&str; N], target: &str) -> TransferRequest {
+        fs::create_dir_all(self.pc(target)).unwrap();
+        TransferRequest::Download {
+            sources: sources.map(|path| on(&format!("web{path}"))).into(),
+            target: self.pc(target),
+        }
+    }
+
+    pub fn over<const N: usize>(&self, sources: [&str; N], target: &str) -> TransferRequest {
+        TransferRequest::ServerCopy {
+            sources: sources.map(on).into(),
+            target: on(target),
+        }
+    }
+
+    pub async fn plan(&self, request: TransferRequest) -> Result<TransferPlan, Fault> {
+        let plan = self.transfers.plan(self.new_id(), request);
+        timeout(SOON, plan).await.expect("a plan soon")
+    }
+
+    pub fn new_id(&self) -> String {
+        format!("job-{}", self.ids.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn begin(&self, plan: &TransferPlan, choice: Choice) -> Result<(), Fault> {
+        self.transfers.start(&plan.id, choice, NameLanguage::Ko)
+    }
+
+    pub fn job(&self, id: &str) -> Snapshot {
+        self.jobs.get(id).unwrap().job
+    }
+
+    pub async fn end(&self, id: &str) -> Done {
+        until(|| !self.job(id).status.active()).await;
+        let mut outcomes = Vec::new();
+        loop {
+            let offset = outcomes.len() as u64;
+            let page = self.jobs.outcomes(id, offset, 128, OutcomeFilter::All);
+            let page = page.unwrap();
+            for item in page.items {
+                outcomes.push((item.source, item.destination, item.status, item.reason));
+            }
+            if page.done {
+                break;
+            }
+        }
+        Done {
+            job: self.job(id),
+            outcomes,
+        }
+    }
+
+    pub async fn start(&self, plan: &TransferPlan, choice: Choice) -> Done {
+        self.begin(plan, choice).unwrap();
+        self.end(&plan.id).await
+    }
+
+    pub async fn run(&self, request: TransferRequest, choice: Choice) -> Done {
+        let plan = self.plan(request).await.unwrap();
+        self.start(&plan, choice).await
+    }
+
+    pub async fn upload<P: AsRef<Path>, const N: usize>(
+        &self,
+        sources: [P; N],
+        target: &str,
+        choice: Choice,
+    ) -> Done {
+        self.run(self.up(sources, target), choice).await
+    }
+
+    pub async fn download<const N: usize>(
+        &self,
+        sources: [&str; N],
+        target: &str,
+        choice: Choice,
+    ) -> Done {
+        self.run(self.down(sources, target), choice).await
+    }
+
+    pub async fn copy<const N: usize>(
+        &self,
+        sources: [&str; N],
+        target: &str,
+        choice: Choice,
+    ) -> Done {
+        self.run(self.over(sources, target), choice).await
+    }
+}
+
+pub fn names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<_> = names.collect();
+    names.sort();
+    names
+}
+
+pub fn name(server: &str) -> ServerName {
+    ServerName::parse(server).unwrap()
+}
+
+/// `web/srv` is `/srv` on the server `web`.
+pub fn on(path: &str) -> RemotePath {
+    let path = RemotePath::parse(&format!("sftp://{path}"));
+    path.unwrap().unwrap()
+}
+
+/// Different in every place, so that no part of it can be somewhere else.
+pub fn large() -> Vec<u8> {
+    let numbers = 0..LARGE as u32 / 4;
+    numbers.flat_map(u32::to_le_bytes).collect()
+}
+
+pub fn time(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+pub fn set_time(file: &Path, seconds: u64) {
+    let file = fs::File::options().write(true).open(file).unwrap();
+    let times = FileTimes::new().set_modified(time(seconds));
+    file.set_times(times).unwrap();
+}
+
+/// How many requests begin like this.
+pub fn count(server: &TestServer, request: &str) -> usize {
+    let requests = server.requests();
+    requests.iter().filter(|it| it.starts_with(request)).count()
+}

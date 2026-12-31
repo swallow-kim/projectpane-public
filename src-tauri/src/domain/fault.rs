@@ -75,6 +75,8 @@ pub enum FaultCode {
     SameFile,
     /// A folder should go into itself.
     IntoItself,
+    /// The top of a server, or the folder that a login begins in.
+    ProtectedFolder,
     /// A newer version of the app wrote the file.
     NewerData,
 }
@@ -133,6 +135,7 @@ impl FaultCode {
             Self::SpecialFile => "special_file",
             Self::SameFile => "same_file",
             Self::IntoItself => "into_itself",
+            Self::ProtectedFolder => "protected_folder",
             Self::NewerData => "newer_data",
         }
     }

@@ -327,8 +327,10 @@ impl Work {
         self.change(|job| job.shown.job.roots_completed += 1);
     }
 
-    pub(super) fn removed(&self, entries: u64) {
-        self.change(|job| job.shown.job.entries_removed += entries);
+    /// One more file or folder is removed, or has its new permissions. There
+    /// can be many in a chosen one.
+    pub(super) fn entry_done(&self) {
+        self.change(|job| job.shown.job.entries_removed += 1);
     }
 
     pub(super) fn end(mut self, failure: Option<Fault>) {

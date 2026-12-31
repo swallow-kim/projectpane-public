@@ -4,20 +4,20 @@
 //! that the person is asked once, before anything has changed. The copy itself
 //! goes on as a job, whatever becomes of the single files.
 use super::{
-    Awaited, QUICK_ANSWER, RemoteHub, TransferLink,
+    Awaited, RemoteHub,
     fetch::fetch,
     files::Flow,
     jobs::{About, Items, NewJob, RemoteJobs, Work},
-    logins::Session,
+    links::{Crew, Links, Route},
     replace::{RemoteStamp, Source, WriteError, put, put_link, refusal},
-    scan::{Item, Kind, Scan, Sources, Target, There, scan, there_at},
-    sftp::{Names, Opened, fault, is_about_all},
+    scan::{Item, Kind, Scan, Sources, Target, There, folded, scan, there_at},
+    sftp::{Names, Opened, fault},
 };
 use crate::{
     domain::{
         Fault, FaultCode,
         operations::{ItemStatus, valid_token},
-        remote::{RemotePath, ServerName},
+        remote::RemotePath,
     },
     services::copy_jobs::{JobKind, NameLanguage, Units, new_name},
 };
@@ -31,21 +31,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
-use tokio::{
-    sync::watch,
-    task::{JoinSet, spawn_blocking},
-    time::timeout,
-};
+use tokio::{sync::watch, task::spawn_blocking, time::timeout};
 
 /// As many plans wait for an answer of the person. The oldest one goes first.
 const PLANS: usize = 4;
 /// As many of the names that are taken are told.
 const TOLD: usize = 100;
-/// How many folders are made at once, and how many files that fit into one
-/// request are on their way at once. Of the others it is one, as it has many
-/// requests by itself.
-const AT_ONCE: usize = 64;
-/// The size of a small file.
+/// Larger files need many requests by themselves, so they come one by one.
 const SMALL: u64 = 255 << 10;
 /// How long it may take to connect again only to clean up.
 const CLEAN_UP: Duration = Duration::from_secs(20);
@@ -128,13 +120,6 @@ struct Ready {
     kind: JobKind,
     route: Route,
     scan: Arc<Scan>,
-}
-
-/// The servers of a copy. `None` stands for this PC.
-#[derive(Clone)]
-struct Route {
-    from: Option<ServerName>,
-    to: Option<ServerName>,
 }
 
 impl RemoteTransfers {
@@ -345,106 +330,6 @@ async fn look(
     Ok(Ready { kind, route, scan })
 }
 
-// ----------------------------------------------------------- the connections
-
-/// The connections to the servers of a copy. Both can be the same.
-struct Links {
-    from: Option<(ServerName, Arc<TransferLink>)>,
-    to: Option<(ServerName, Arc<TransferLink>)>,
-}
-
-impl Links {
-    /// Those that there are, as long as they have not ended without anybody
-    /// having noticed it.
-    async fn to_work(hub: &RemoteHub, route: &Route) -> Result<Self, Fault> {
-        let links = Self::open(hub, route).await?;
-        let mut is_gone = false;
-        for (server, link) in links.each() {
-            let answer = link.session.sftp.realpath(".").await.map_err(fault);
-            match answer.err().map(|fault| fault.code) {
-                Some(FaultCode::RemoteDisconnected) => {
-                    hub.lose(server, &link.session);
-                    is_gone = true;
-                }
-                Some(FaultCode::Timeout) => {
-                    links.lose(hub);
-                    return Err(Fault::new(FaultCode::Timeout));
-                }
-                _ => {}
-            }
-        }
-        match is_gone {
-            true => Self::open(hub, route).await,
-            false => Ok(links),
-        }
-    }
-
-    async fn open(hub: &RemoteHub, route: &Route) -> Result<Self, Fault> {
-        let open = async |server: &Option<ServerName>| -> Result<_, Fault> {
-            let Some(server) = server else {
-                return Ok(None);
-            };
-            let link = hub.transfer(server).await?;
-            Ok(Some((server.clone(), Arc::new(link))))
-        };
-        if route.from == route.to {
-            let link = open(&route.to).await?;
-            return Ok(Self {
-                from: link.clone(),
-                to: link,
-            });
-        }
-        let (from, to) = tokio::try_join!(open(&route.from), open(&route.to))?;
-        Ok(Self { from, to })
-    }
-
-    fn each(&self) -> impl Iterator<Item = (&ServerName, &Arc<TransferLink>)> {
-        let is_other = |(server, _): &&(ServerName, _)| {
-            self.to.as_ref().is_none_or(|(other, _)| other != server)
-        };
-        let from = self.from.as_ref().filter(is_other);
-        let links = from.into_iter().chain(&self.to);
-        links.map(|(server, link)| (server, link))
-    }
-
-    fn session(link: &Option<(ServerName, Arc<TransferLink>)>) -> Result<&Arc<Session>, Fault> {
-        let link = link.as_ref().map(|(_, link)| &link.session);
-        link.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
-    }
-
-    fn from(&self) -> Result<&Arc<Session>, Fault> {
-        Self::session(&self.from)
-    }
-
-    fn to(&self) -> Result<&Arc<Session>, Fault> {
-        Self::session(&self.to)
-    }
-
-    fn is_shared(&self) -> bool {
-        self.each().any(|(_, link)| link.shared)
-    }
-
-    /// How many folders and small files are looked after at once. A server has
-    /// open files for others too.
-    fn at_once(&self) -> usize {
-        let most = match self.is_shared() {
-            true => AT_ONCE / 8,
-            false => AT_ONCE,
-        };
-        let limits = self.each().map(|(_, link)| link.session.limits);
-        let limits = limits.filter_map(|limits| limits.open_handles);
-        let limits = limits.map(|most| usize::try_from(most / 4).unwrap_or(usize::MAX));
-        limits.min().map_or(most, |limit| limit.clamp(1, most))
-    }
-
-    /// The servers do not answer any more. What waits for them fails.
-    fn lose(&self, hub: &RemoteHub) {
-        for (server, link) in self.each() {
-            hub.lose(server, &link.session);
-        }
-    }
-}
-
 // ------------------------------------------------------------------ the job
 
 /// The items of a job with the names that the chosen ones got.
@@ -509,16 +394,13 @@ impl Copy {
         work.shows(&flow);
         let new = self.new_names(&links).await?;
         let _ = self.named.new.set(new);
-        let mut crew = Crew::new(self, &links, &flow, work);
-        let files = crew.make_folders().await;
-        crew.copy_files(files).await;
-        crew.set_modes().await;
-        let failure = crew.failure.take();
-        drop(crew);
-        // A connection that is gone is not needed for what comes now.
-        drop(links);
+        let mut copying = Copying::new(self, links, &flow, work);
+        let files = copying.make_folders().await;
+        copying.copy_files(files).await;
+        copying.set_modes().await;
+        let done = copying.crew.end();
         self.clean_up(&flow, work).await;
-        failure.map_or(Ok(()), Err)
+        done
     }
 
     fn items(&self) -> &[Item] {
@@ -538,10 +420,7 @@ impl Copy {
             return Ok(names);
         }
         let has_windows = scan.target.has_windows();
-        let folded = |name: &[u8]| match has_windows {
-            true => String::from_utf8_lossy(name).to_lowercase().into_bytes(),
-            false => name.to_vec(),
-        };
+        let folded = |name: &[u8]| folded(name, has_windows);
         let mut taken: HashSet<_> = match links.to() {
             Ok(session) => {
                 let path = scan.target.on_server([].into_iter());
@@ -604,12 +483,8 @@ impl Copy {
         let Some(server) = self.route.to.as_ref().filter(|_| !parts.is_empty()) else {
             return;
         };
-        let route = Route {
-            from: None,
-            to: Some(server.clone()),
-        };
         let remove = async {
-            let links = Links::to_work(&self.hub, &route).await?;
+            let links = Links::to_work(&self.hub, &Route::only(server)).await?;
             for part in &parts {
                 let removed = links.to()?.sftp.remove(part).await.map_err(fault);
                 let is_gone = |fault: &Fault| fault.code == FaultCode::NotFound;
@@ -637,16 +512,12 @@ impl Copy {
 /// The number of an item, and whether it is new there.
 type Done = (u32, Result<bool, WriteError>);
 
-/// Whoever does the work of a job, many things at once.
-struct Crew<'a> {
+/// A copy that goes on.
+struct Copying<'a> {
     copy: &'a Copy,
-    links: &'a Links,
+    crew: Crew<Done>,
     flow: &'a Arc<Flow>,
     work: &'a Work,
-    at_once: usize,
-    tasks: JoinSet<Done>,
-    /// Why nothing goes on.
-    failure: Option<Fault>,
     /// The items that are not copied, so that nothing in them is.
     is_out: Vec<bool>,
     /// The folders that are new.
@@ -655,28 +526,21 @@ struct Crew<'a> {
     left: Vec<usize>,
 }
 
-impl<'a> Crew<'a> {
-    fn new(copy: &'a Copy, links: &'a Links, flow: &'a Arc<Flow>, work: &'a Work) -> Self {
+impl<'a> Copying<'a> {
+    fn new(copy: &'a Copy, links: Links, flow: &'a Arc<Flow>, work: &'a Work) -> Self {
         let mut left = vec![0; copy.named.scan.roots.len()];
         for item in copy.items() {
             left[item.root as usize] += 1;
         }
         Self {
             copy,
-            links,
+            crew: Crew::new(&copy.hub, links, work.stopped()),
             flow,
             work,
-            at_once: links.at_once(),
-            tasks: JoinSet::new(),
-            failure: None,
             is_out: vec![false; copy.items().len()],
             is_new: vec![false; copy.items().len()],
             left,
         }
-    }
-
-    fn goes_on(&self) -> bool {
-        self.failure.is_none() && !self.flow.is_stopped()
     }
 
     /// There is nothing more to do for an item.
@@ -694,46 +558,13 @@ impl<'a> Crew<'a> {
         self.finish(item);
     }
 
-    /// The next thing that is done. When nothing goes on any more it is not
-    /// waited for a server that says nothing.
-    async fn next(&mut self) -> Option<Done> {
-        loop {
-            let next = if self.goes_on() {
-                tokio::select! {
-                    next = self.tasks.join_next() => next,
-                    _ = self.flow.stopped() => continue,
-                }
-            } else {
-                let session = self.links.to().or(self.links.from()).ok()?;
-                let next = self.tasks.join_next();
-                match session.unless_silent(2 * QUICK_ANSWER, next).await {
-                    Some(next) => next,
-                    None => {
-                        self.links.lose(&self.copy.hub);
-                        self.tasks.join_next().await
-                    }
-                }
-            };
-            match next? {
-                Ok(done) => return Some(done),
-                Err(_) => {
-                    let failure = Fault::new(FaultCode::IoError);
-                    self.failure.get_or_insert(failure);
-                }
-            }
-        }
-    }
-
     fn record(&mut self, (item, done): Done) {
         let Err(WriteError { fault, partial }) = done else {
             self.work
                 .record(About::Item(item), ItemStatus::Changed, None);
             return self.finish(item);
         };
-        if fault.code == FaultCode::Timeout {
-            // The others would wait as long.
-            self.links.lose(&self.copy.hub);
-        }
+        self.crew.failed(&fault);
         let reason = match partial {
             true => FaultCode::PartlyWritten,
             false => fault.code,
@@ -744,9 +575,6 @@ impl<'a> Crew<'a> {
             self.work
                 .record(About::Item(item), ItemStatus::Failed, Some(reason));
         }
-        if is_about_all(&fault) {
-            self.failure.get_or_insert(fault);
-        }
     }
 
     /// Makes the folders, those above before those inside. What is left are the
@@ -755,7 +583,7 @@ impl<'a> Crew<'a> {
         let mut files = Vec::new();
         for level in &self.copy.named.scan.levels {
             for number in level.clone() {
-                if !self.goes_on() {
+                if !self.crew.goes_on() {
                     break;
                 }
                 let copy = self.copy;
@@ -780,19 +608,19 @@ impl<'a> Crew<'a> {
                         self.refuse(number, status, FaultCode::DestinationExists);
                     }
                     (Kind::Folder, Action::Make) => {
-                        while self.tasks.len() >= self.at_once
-                            && let Some(done) = self.next().await
+                        while !self.crew.has_room(0)
+                            && let Some(done) = self.crew.next().await
                         {
                             self.folder_done(done);
                         }
                         let make = self.make_folder(number);
-                        self.tasks.spawn(async move { (number, make.await) });
+                        self.crew.begin(async move { (number, make.await) });
                     }
                     (Kind::Folder, _) => self.record((number, Ok(false))),
                     (_, action) => files.push((number, action)),
                 }
             }
-            while let Some(done) = self.next().await {
+            while let Some(done) = self.crew.next().await {
                 self.folder_done(done);
             }
         }
@@ -809,10 +637,10 @@ impl<'a> Crew<'a> {
         item: u32,
     ) -> impl Future<Output = Result<bool, WriteError>> + Send + 'static {
         let named = self.copy.named.clone();
-        let session = self.links.to().ok().cloned();
+        let session = self.crew.links.to().ok().cloned();
         // Whoever makes a folder has to write into it, whatever is allowed in
         // the end.
-        let mode = self.links.from().ok();
+        let mode = self.crew.links.from().ok();
         let mode = mode.map(|_| named.scan.items[item as usize].mode & 0o777 | 0o700);
         async move {
             let Some(session) = session else {
@@ -854,20 +682,19 @@ impl<'a> Crew<'a> {
         let (mut small, mut large) = (small.into_iter(), large.into_iter());
         let mut large_one = None;
         loop {
-            while self.goes_on()
-                && self.tasks.len() - usize::from(large_one.is_some()) < self.at_once
+            while self.crew.has_room(large_one.iter().len())
                 && let Some((item, action)) = small.next()
             {
                 self.copy_file(item, action);
             }
-            if self.goes_on()
+            if self.crew.goes_on()
                 && large_one.is_none()
                 && let Some((item, action)) = large.next()
             {
                 large_one = Some(item);
                 self.copy_file(item, action);
             }
-            let Some(done) = self.next().await else {
+            let Some(done) = self.crew.next().await else {
                 return;
             };
             if large_one == Some(done.0) {
@@ -880,9 +707,9 @@ impl<'a> Crew<'a> {
     fn copy_file(&mut self, number: u32, action: Action) {
         let named = self.copy.named.clone();
         let flow = self.flow.clone();
-        let from = self.links.from().ok().cloned();
-        let to = self.links.to().ok().cloned();
-        self.tasks.spawn(async move {
+        let from = self.crew.links.from().ok().cloned();
+        let to = self.crew.links.to().ok().cloned();
+        self.crew.begin(async move {
             let there = match action {
                 Action::Replace(there) => there,
                 _ => There::Nothing,
@@ -920,14 +747,14 @@ impl<'a> Crew<'a> {
     /// copies of. Those inside come before those above, which can be closed
     /// after that. It is not worth a failure.
     async fn set_modes(&mut self) {
-        let (Ok(_), Ok(to)) = (self.links.from(), self.links.to()) else {
+        let links = &self.crew.links;
+        let (Ok(_), Ok(to)) = (links.from(), links.to().cloned()) else {
             return;
         };
         for level in self.copy.named.scan.levels.iter().rev() {
-            let mut asked = JoinSet::new();
-            for item in level.clone().filter(|item| self.is_new[*item]) {
-                if !self.goes_on() {
-                    return;
+            for item in level.clone() {
+                if !self.is_new[item] {
+                    continue;
                 }
                 let mode = self.copy.items()[item].mode & 0o777;
                 let path = self.copy.named.target_on_server(item as u32);
@@ -935,13 +762,18 @@ impl<'a> Crew<'a> {
                     permissions: Some(mode),
                     ..FileAttributes::empty()
                 };
-                let session = to.clone();
-                if asked.len() == self.at_once {
-                    asked.join_next().await;
+                while !self.crew.has_room(0) {
+                    if self.crew.next().await.is_none() {
+                        return;
+                    }
                 }
-                asked.spawn(async move { session.sftp.setstat(path, attributes).await });
+                let session = to.clone();
+                self.crew.begin(async move {
+                    let _ = session.sftp.setstat(path, attributes).await;
+                    (item as u32, Ok(true))
+                });
             }
-            asked.join_all().await;
+            while self.crew.next().await.is_some() {}
         }
     }
 }

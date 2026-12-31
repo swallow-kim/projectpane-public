@@ -82,12 +82,8 @@ impl Flow {
         self.copied.load(Ordering::Relaxed)
     }
 
-    pub(super) fn is_stopped(&self) -> bool {
-        *self.stop.borrow()
-    }
-
     /// Resolves when nobody wants the files any more.
-    pub(super) async fn stopped(&self) -> Fault {
+    async fn stopped(&self) -> Fault {
         let _ = self.stop.clone().wait_for(|stop| *stop).await;
         Fault::new(FaultCode::Cancelled)
     }

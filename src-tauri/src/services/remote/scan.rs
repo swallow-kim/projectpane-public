@@ -31,7 +31,7 @@ use tokio::{
 };
 
 /// The most that is copied at once. More of it would fill the memory.
-const MOST: usize = 500_000;
+pub(super) const MOST: usize = 500_000;
 /// How many folders of a server are read at once, and how many times at once
 /// each of them is asked for names.
 const FOLDERS: usize = 16;
@@ -250,8 +250,8 @@ impl Found {
 /// The names that a folder can hold, one after the other.
 struct Rules {
     has_windows: bool,
-    /// In lower case, as Windows has only one of these.
-    taken: HashSet<String>,
+    /// Only for Windows.
+    taken: HashSet<Vec<u8>>,
 }
 
 impl Rules {
@@ -267,21 +267,38 @@ impl Rules {
     }
 
     fn refusal(&mut self, name: &[u8]) -> Option<FaultCode> {
-        // A server can call something so, but nothing there can be reached by it.
-        if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') || name.contains(&0) {
-            return Some(FaultCode::NameNotAllowed);
+        let refusal = name_refusal(name, self.has_windows);
+        if refusal.is_some() || !self.has_windows {
+            return refusal;
         }
-        if !self.has_windows {
-            return (name.len() > 255).then_some(FaultCode::NameNotAllowed);
-        }
-        let Ok(name) = str::from_utf8(name) else {
-            return Some(FaultCode::NameNotText);
-        };
-        if validate_leaf_name(name).is_err() {
-            return Some(FaultCode::NameNotAllowed);
-        }
-        let is_new = self.taken.insert(name.to_lowercase());
+        let is_new = self.taken.insert(folded(name, true));
         (!is_new).then_some(FaultCode::NameCaseConflict)
+    }
+}
+
+/// Why nothing in a folder can be called `name`.
+pub(super) fn name_refusal(name: &[u8], has_windows: bool) -> Option<FaultCode> {
+    // A server can call something so, but nothing there can be reached by it.
+    if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') || name.contains(&0) {
+        return Some(FaultCode::NameNotAllowed);
+    }
+    if !has_windows {
+        return (name.len() > 255).then_some(FaultCode::NameNotAllowed);
+    }
+    match str::from_utf8(name) {
+        Err(_) => Some(FaultCode::NameNotText),
+        Ok(name) => validate_leaf_name(name)
+            .is_err()
+            .then_some(FaultCode::NameNotAllowed),
+    }
+}
+
+/// The same for names and paths that are the same where they are. Windows does
+/// not tell upper and lower case apart.
+pub(super) fn folded(name: &[u8], has_windows: bool) -> Vec<u8> {
+    match has_windows {
+        true => String::from_utf8_lossy(name).to_lowercase().into_bytes(),
+        false => name.to_vec(),
     }
 }
 
@@ -731,10 +748,14 @@ pub(super) async fn scan(
             let stays = matches!(&target, Target::Server(to, _) if Arc::ptr_eq(to, &session));
             let in_place = async {
                 let real = target.real().await?;
-                match stays {
-                    true => find_itself(&session, &paths, &real).await,
-                    false => Ok(vec![false; paths.len()]),
+                if !stays {
+                    return Ok(vec![false; paths.len()]);
                 }
+                let lies = find_itself(&session, &paths, &real).await?;
+                if lies.contains(&Lies::Around) {
+                    return Err(Fault::new(FaultCode::IntoItself));
+                }
+                Ok(lies.iter().map(|it| *it == Lies::Inside).collect())
             };
             let walk = walk_server(&session, &paths, &place, !stays);
             let (in_place, tree) = try_join!(in_place, walk)?;
@@ -757,8 +778,7 @@ pub(super) async fn scan(
 }
 
 impl Target {
-    /// The folder without links, as its server tells it. Nothing goes to
-    /// something else.
+    /// The folder without links, as its server tells it.
     async fn real(&self) -> Result<SftpString, Fault> {
         let missing = || Fault::new(FaultCode::NotFound);
         match self {
@@ -768,20 +788,19 @@ impl Target {
                 let about = about.map_err(|_| Fault::new(FaultCode::IoError))??;
                 about.is_dir().then(SftpString::default).ok_or_else(missing)
             }
-            Self::Server(session, path) => {
-                let sftp = &session.sftp;
-                let (told, real) = join!(
-                    biased;
-                    sftp.stat(path.path()),
-                    sftp.realpath(path.path()),
-                );
-                if stat(&told.map_err(fault)?.attrs).kind != EntryKind::Folder {
-                    return Err(missing());
-                }
-                first(real.map_err(fault)?)
-            }
+            Self::Server(session, path) => real_folder(session, path).await,
         }
     }
+}
+
+/// The folder at `path` without links. Nothing goes to something else.
+pub(super) async fn real_folder(session: &Session, path: &RemotePath) -> Result<SftpString, Fault> {
+    let sftp = &session.sftp;
+    let (told, real) = join!(biased; sftp.stat(path.path()), sftp.realpath(path.path()));
+    if stat(&told.map_err(fault)?.attrs).kind != EntryKind::Folder {
+        return Err(Fault::new(FaultCode::NotFound));
+    }
+    first(real.map_err(fault)?)
 }
 
 /// The only path in an answer.
@@ -791,36 +810,55 @@ pub(super) fn first(real: Name) -> Result<SftpString, Fault> {
     Ok(real.filename)
 }
 
-/// Which of the chosen ones are in the folder `target` already. None of them may
-/// be a folder that has it somewhere inside.
-async fn find_itself(
-    session: &Arc<Session>,
+/// Where the target folder is, seen from a chosen one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lies {
+    /// The chosen one is in it already.
+    Inside,
+    /// It is the chosen one, or somewhere in it.
+    Around,
+    Elsewhere,
+}
+
+/// How the chosen ones lie to the real folder `target` on their server.
+pub(super) async fn find_itself(
+    session: &Session,
     sources: &[RemotePath],
     target: &SftpString,
-) -> Result<Vec<bool>, Fault> {
-    let mut folders = HashMap::new();
-    let mut in_place = Vec::with_capacity(sources.len());
-    // Windows does not tell upper and lower case apart.
-    let folded = |path: &[u8], has_windows: bool| match has_windows {
-        true => String::from_utf8_lossy(path).to_lowercase().into_bytes(),
-        false => path.to_vec(),
-    };
-    for source in sources {
-        let invalid = || Fault::new(FaultCode::InvalidRequest);
-        let (above, name) = source.parent().zip(source.name()).ok_or_else(invalid)?;
-        if !folders.contains_key(above.path()) {
+) -> Result<Vec<Lies>, Fault> {
+    let above = real_folders(session, sources).await?;
+    let lies = sources.iter().zip(above).map(|(source, above)| {
+        let fold = |path: &[u8]| folded(path, source.has_drive());
+        let target = fold(target);
+        let itself = above.join(source.name().unwrap_or_default());
+        if is_in(&target, &fold(&itself)) {
+            Lies::Around
+        } else if fold(&above) == target {
+            Lies::Inside
+        } else {
+            Lies::Elsewhere
+        }
+    });
+    Ok(lies.collect())
+}
+
+/// The folders that these are in, without links. All of them have a name.
+pub(super) async fn real_folders(
+    session: &Session,
+    paths: &[RemotePath],
+) -> Result<Vec<SftpString>, Fault> {
+    let mut known = HashMap::new();
+    let mut folders = Vec::with_capacity(paths.len());
+    for path in paths {
+        let above = path.parent();
+        let above = above.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
+        if !known.contains_key(above.path()) {
             let real = session.sftp.realpath(above.path()).await;
-            folders.insert(above.path().to_owned(), first(real.map_err(fault)?)?);
+            known.insert(above.path().to_owned(), first(real.map_err(fault)?)?);
         }
-        let has_windows = source.has_drive();
-        let above = &folders[above.path()];
-        let target = folded(target, has_windows);
-        in_place.push(folded(above, has_windows) == target);
-        if is_in(&target, &folded(&above.join(name), has_windows)) {
-            return Err(Fault::new(FaultCode::IntoItself));
-        }
+        folders.push(known[above.path()].clone());
     }
-    Ok(in_place)
+    Ok(folders)
 }
 
 impl Scan {
@@ -829,10 +867,7 @@ impl Scan {
         let mut taken = HashSet::new();
         for item in self.levels.first().cloned().unwrap_or_default() {
             let item = &mut self.items[item];
-            let name = match self.target.has_windows() {
-                true => String::from_utf8_lossy(&item.name).to_lowercase().into(),
-                false => item.name.to_vec(),
-            };
+            let name = folded(&item.name, self.target.has_windows());
             if item.trouble.is_none() && !taken.insert(name) {
                 item.there = There::Other;
             }

@@ -130,6 +130,10 @@ pub enum JobKind {
     Download,
     /// On a server, or from one to another.
     ServerCopy,
+    ServerMove,
+    ServerDelete,
+    /// Changes permissions.
+    ServerMode,
 }
 impl JobKind {
     pub fn is_copy(&self) -> bool {
