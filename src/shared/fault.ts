@@ -2,7 +2,7 @@ import { t } from './i18n';
 import { z } from 'zod';
 import type { ItemProgram } from './contracts';
 
-export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'newer_data'] as const;
+export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'part_left', 'partly_written', 'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'newer_data'] as const;
 export const nativeFaultSchema = z.strictObject({ code: z.enum(nativeFaultCodes) });
 export type FaultCode = typeof nativeFaultCodes[number] | 'ipc_error';
 
@@ -49,6 +49,17 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   remote_noise: t('서버가 로그인할 때 글자를 출력해 SFTP를 열 수 없습니다. 서버의 .bashrc 같은 시작 파일에서 글자를 출력하는 줄을 지우거나 터미널에서만 실행되게 하세요.', 'The server prints text at login, so SFTP cannot be opened. In the server’s startup files, such as .bashrc, remove the lines that print text or run them only in a terminal.'),
   remote_disconnected: t('서버와 연결이 끊어졌습니다.', 'The connection to the server was lost.'),
   remote_changed: t('서버에 있는 파일이 그사이 바뀌었습니다.', 'The file on the server has changed in the meantime.'),
+  part_left: t('쓰다 만 임시 파일을 서버에서 지우지 못했습니다. 이름이 .projectpane-으로 시작하고 .part로 끝나는 파일은 지워도 됩니다.', 'A temporary file that was not finished could not be removed from the server. Files whose names begin with .projectpane- and end with .part can be deleted.'),
+  partly_written: t('원래 파일에 직접 쓰다가 멈춰 서버의 파일이 덜 써진 채 남았습니다. 다시 올려 덮어쓰세요.', 'Writing into the original file stopped halfway, so the file on the server is incomplete. Upload it again and replace it.'),
+  link_skipped: t('링크라서 복사하지 않았습니다. 링크가 가리키는 원본을 직접 선택하세요.', 'This is a link, so it was not copied. Select what it leads to instead.'),
+  name_not_allowed: t('받는 쪽에서 쓸 수 없는 이름입니다. Windows에서는 이름에 : 같은 글자나 CON 같은 예약된 이름을 쓸 수 없습니다.', 'The name cannot be used there. On Windows a name cannot have characters such as : or be a reserved one such as CON.'),
+  name_case_conflict: t('대소문자만 다른 이름이 함께 있어 하나만 복사했습니다. Windows는 두 이름을 같은 것으로 봅니다.', 'Another item has the same name except for upper and lower case, so only one of them was copied. To Windows the two names are the same.'),
+  name_not_text: t('이름이 UTF-8이 아니어서 이 PC에 같은 이름으로 만들 수 없습니다.', 'The name is not UTF-8, so nothing can have the same name on this PC.'),
+  link_loop: t('링크가 자기가 들어 있는 폴더를 가리켜 따라가지 않았습니다.', 'The link leads to a folder that it is in, so it was not followed.'),
+  special_file: t('장치나 소켓 같은 특수 파일이라 복사하지 않았습니다.', 'This is a special file, such as a device or a socket, so it was not copied.'),
+  same_file: t('원본과 대상이 같은 항목이라 그대로 두었습니다.', 'The source and the destination are the same item, so it was left as it is.'),
+  into_itself: t('폴더를 자기 자신이나 그 안의 폴더로 복사하거나 옮길 수 없습니다.', 'A folder cannot be copied or moved into itself or a folder inside it.'),
+  protected_folder: t('서버의 맨 위 폴더, 로그인하면 열리는 폴더, 그 위의 폴더는 옮기거나 지울 수 없습니다.', 'The top folder of a server, the folder a login begins in and the folders above it cannot be moved or deleted.'),
   newer_data: t('저장한 서버 목록은 더 새로운 ProjectPane이 만든 것이라 이 버전에서는 읽을 수 없습니다. ProjectPane을 업데이트하세요.', 'A newer ProjectPane wrote the list of saved servers, so this version cannot read it. Update ProjectPane.'),
   ipc_error: t("앱과 연결하지 못했습니다. 다시 시도하세요.", "Could not connect to the app. Try again."),
 });
@@ -72,6 +83,28 @@ export function serverFaultMessage(code: FaultCode): string {
     case 'busy':
     case 'stale_request':
     case 'protocol_error': return t('요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.', 'The request could not be processed. Try again shortly.');
+    default: return faultMessage(code);
+  }
+}
+
+/** Why something was not done with files on a server, or with one of them. */
+export function serverFileFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'not_found': return t('항목이나 폴더를 찾을 수 없습니다. 목록을 새로 고친 뒤 확인하세요.', 'The item or the folder was not found. Refresh the list and check again.');
+    case 'access_denied': return t('권한이 없어 처리하지 못했습니다. 파일과 폴더의 권한을 확인하세요.', 'This was not done because permission was denied. Check the permissions of the file and the folder.');
+    case 'io_error': return t('읽거나 쓰는 중 오류가 나서 처리하지 못했습니다. 빈 공간이 부족하거나 다른 프로그램이 쓰는 중일 수 있습니다.', 'This was not done because reading or writing failed. There may be no free space, or another program may be using it.');
+    case 'unsupported_provider': return t('이 서버에서는 할 수 없는 작업입니다.', 'This cannot be done on this server.');
+    case 'invalid_request':
+    case 'invalid_path': return t('이 항목에는 할 수 없는 작업입니다.', 'This cannot be done with this item.');
+    case 'stale_request': return t('준비한 내용이 바뀌었습니다. 목록을 새로 고친 뒤 다시 시도하세요.', 'What was prepared has changed. Refresh the list and try again.');
+    case 'resource_limit':
+    case 'payload_limit': return t('항목이 너무 많아 한 번에 처리할 수 없습니다. 나누어 다시 시도하세요.', 'There are too many items to do this at once. Try again with fewer of them.');
+    case 'busy': return t('이미 진행 중인 작업이 많습니다. 하나가 끝난 뒤 다시 시도하세요.', 'Many jobs are running already. Try again when one of them has finished.');
+    case 'cancelled': return t('취소되어 처리하지 않았습니다.', 'This was not done because it was cancelled.');
+    case 'invalid_state':
+    case 'protocol_error': return t('서버의 응답을 확인할 수 없어 처리하지 못했습니다. 다시 시도하세요.', 'This was not done because the answer of the server could not be verified. Try again.');
+    case 'timeout':
+    case 'worker_unavailable': return serverFaultMessage(code);
     default: return faultMessage(code);
   }
 }

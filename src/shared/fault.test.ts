@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from './i18n';
-import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
+import { faultMessage, folderLaunchFaultMessage, serverFileFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
 
 const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
@@ -18,7 +18,8 @@ beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi
 afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
 
 describe('server fault messages', () => {
-  const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'newer_data'] as const;
+  const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'part_left', 'partly_written',
+    'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'newer_data'] as const;
 
   it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
     expect(nativeFaultSchema.parse({ code })).toEqual({ code });
@@ -69,6 +70,33 @@ describe('messages for adding and changing a server', () => {
     expect(text).toContain('%LOCALAPPDATA%\\com.swallowkim.projectpane\\foundation\\servers-v1');
     expect(text.indexOf('옮')).toBeGreaterThan(-1);
     expect(text.indexOf('옮')).toBeLessThan(text.indexOf('servers.json.bak'));
+  });
+});
+
+describe('messages for files on servers', () => {
+  const ownWords = ['invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable',
+    'busy', 'cancelled', 'timeout', 'stale_request', 'unsupported_provider'] as const;
+
+  it('speak of the files and not of a folder that was listed', () => {
+    for (const code of ownWords) {
+      expect(serverFileFaultMessage(code), code).not.toBe(faultMessage(code));
+      expect(serverFileFaultMessage(code), code).not.toMatch(/조회/);
+    }
+    // A connection that fails has the same reasons as ever.
+    for (const code of ['login_needed', 'remote_disconnected', 'host_key_changed', 'destination_exists', 'partly_written'] as const) expect(serverFileFaultMessage(code), code).toBe(faultMessage(code));
+    setLanguage('en');
+    for (const code of ownWords) expect(serverFileFaultMessage(code), code).not.toMatch(/listing|[가-힣]/);
+  });
+
+  it('tell what is left on the server when a file was not finished', () => {
+    expect(serverFileFaultMessage('part_left')).toContain('.projectpane-');
+    expect(serverFileFaultMessage('partly_written')).toContain('덜 써진 채');
+    setLanguage('en');
+    expect(serverFileFaultMessage('part_left')).toContain('.projectpane-');
+  });
+
+  it('do not say which of the two places refused, as the core does not tell', () => {
+    for (const code of ['io_error', 'access_denied', 'not_found'] as const) expect(serverFileFaultMessage(code), code).not.toMatch(/이 PC|서버가/);
   });
 });
 
