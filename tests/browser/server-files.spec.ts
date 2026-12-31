@@ -360,3 +360,25 @@ test('what is asked goes away with the project, and what changed meanwhile is se
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await asked(page)).toEqual([]);
 });
+
+test('an answer that comes late leaves the next dialog alone', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => {
+    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> }, { invoke } = bridge;
+    bridge.invoke = async (command, args) => {
+      if (command === 'remote_delete') await new Promise<void>(answer => Reflect.set(window, 'answerLate', answer));
+      return invoke(command, args);
+    };
+  });
+  await choose(page, 'notes.txt');
+  await page.keyboard.press('Delete');
+  await dialog(page, '서버에서 영구 삭제').getByRole('button', { name: '영구 삭제', exact: true }).click();
+  await page.evaluate(() => (document.querySelector('.project-tabs [role="tab"][aria-selected="false"]') as HTMLElement).click());
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await go(page, SRV);
+  await button(page, '패널 1 새 폴더').click();
+  await expect(dialog(page, '새 폴더')).toBeVisible();
+  await page.evaluate(() => Reflect.get(window, 'answerLate')());
+  await expect(told(page)).toContainText('영구 삭제 작업 1개 시작.');
+  await expect(dialog(page, '새 폴더')).toBeVisible();
+});

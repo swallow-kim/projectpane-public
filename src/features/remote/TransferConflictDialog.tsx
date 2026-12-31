@@ -38,7 +38,7 @@ export function TransferConflictDialog({ planned, servers, close }: { readonly p
     {choices.includes('overwrite') && <p>{t('덮어쓴 파일은 되돌릴 수 없습니다.', 'Files that are overwritten cannot be restored.')}</p>}
     {dialog.alert}
     <div className="operation-dialog__actions">
-      {choices.map((choice, index) => <button type="button" key={choice} ref={index === 0 ? first : undefined} className={choice === 'overwrite' ? 'danger' : undefined} aria-disabled={dialog.isBusy || undefined} onClick={() => choose(choice)}>{labels[choice]()}</button>)}
+      {choices.map((choice, index) => <button type="button" key={choice} ref={index === 0 ? first : undefined} aria-disabled={dialog.isBusy || undefined} onClick={() => choose(choice)}>{labels[choice]()}</button>)}
       <button type="button" onClick={dialog.leave}>{t('취소', 'Cancel')}</button>
     </div>
   </dialog>;

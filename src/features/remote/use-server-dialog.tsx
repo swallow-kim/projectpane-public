@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { serverFileFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { useImeDialog } from '../../shared/use-ime-dialog';
 import { useModal } from '../../shared/use-modal';
@@ -7,6 +7,8 @@ import { useModal } from '../../shared/use-modal';
 export function useServerDialog(close: () => void, message = serverFileFaultMessage) {
   const dialog = useRef<HTMLDialogElement>(null);
   const sending = useRef(false);
+  const isGone = useRef(false);
+  useEffect(() => () => { isGone.current = true; }, []);
   const [isBusy, setBusy] = useState(false);
   const [fault, setFault] = useState<FaultCode | null>(null);
   // What is under way is not left behind: it answers soon.
@@ -22,8 +24,9 @@ export function useServerDialog(close: () => void, message = serverFileFaultMess
     run: (action: () => Promise<unknown>) => {
       if (sending.current || ime.busy()) return;
       sending.current = true; setBusy(true); setFault(null);
-      const done = () => { sending.current = false; setBusy(false); };
-      action().then(() => { done(); close(); }, (error: unknown) => { done(); setFault(toFaultCode(error)); });
+      // Another project can have taken the dialog away meanwhile, and shows another one.
+      const done = (next: () => void) => { if (!isGone.current) { sending.current = false; setBusy(false); next(); } };
+      action().then(() => done(close), (error: unknown) => done(() => setFault(toFaultCode(error))));
     },
   };
 }
