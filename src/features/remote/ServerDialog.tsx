@@ -70,7 +70,7 @@ export function ServerDialog({ row = null, close }: { readonly row?: ServerRow |
     <form onSubmit={event => { event.preventDefault(); submit(); }}>
       <h2 id={`${id}-title`}>{row ? t('서버 정보', 'Server details') : t('서버 추가', 'Add a server')}</h2>
       {row && <p className="project-editor__target" title={row.name}>{row.name}</p>}
-      <p id={`${id}-hint`} className="server-dialog__note">{!row ? t('~/.ssh/config에 있는 서버는 추가하지 않아도 목록에 나옵니다. 이름에 영문, 숫자, . _ - 가 아닌 글자가 있으면 나오지 않습니다.', 'Servers in ~/.ssh/config are in the list without being added, unless their name has something else than letters, digits, dots, underscores and hyphens.')
+      <p id={`${id}-hint`} className="server-dialog__note">{!row ? t('~/.ssh/config에 있는 서버는 추가하지 않아도 목록에 나옵니다. 단, 이름이 영문, 숫자, 점, 밑줄, 하이픈으로만 된 서버만 나옵니다.', 'Servers in ~/.ssh/config are in the list without being added, unless their name has something else than letters, digits, dots, underscores and hyphens.')
         : editable ? t('탭과 즐겨찾기에서 쓰는 이름이라 바꿀 수 없습니다.', 'Tabs and favorites use the name, so it cannot be changed.')
         : t('~/.ssh/config에 있는 서버입니다. 주소와 사용자는 그 파일에서 바꾸세요.', 'This server is in ~/.ssh/config. Change its address and user in that file.')}</p>
       {editable && <fieldset className="server-dialog__fields" disabled={trying}>

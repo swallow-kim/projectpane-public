@@ -29,6 +29,7 @@ const holds = (page: Page, text: string) => page.evaluate(text => document.docum
 
 test('a server is added with the name of its address', async ({ page }) => {
   await openDialog(page);
+  await expect(dialog(page)).toHaveAccessibleDescription('~/.ssh/config에 있는 서버는 추가하지 않아도 목록에 나옵니다. 단, 이름이 영문, 숫자, 점, 밑줄, 하이픈으로만 된 서버만 나옵니다.');
   await expect(button(page, '추가')).toBeDisabled();
   await fill(page);
   await expect(dialog(page).getByLabel('표시 이름')).toHaveValue('web-01');
