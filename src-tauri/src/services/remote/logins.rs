@@ -2,10 +2,10 @@
 //! goes to the person.
 //!
 //! A stored password is given once per connection, only to the server it was
-//! stored for. One that a server refused is removed. When it is not clear
-//! whether it was refused, it is not given again without the person. Everything
-//! else that ssh.exe asks is shown to the person: new host keys, codes and the
-//! passwords of jump hosts.
+//! stored for. One that did not work is held back until the person has typed one
+//! that does. It stays in Windows, as a server can also mean the code behind it.
+//! Everything else that ssh.exe asks is shown to the person: new host keys,
+//! codes and the passwords of jump hosts.
 use crate::{
     domain::{
         Fault, FaultCode,
@@ -25,8 +25,8 @@ use crate::{
 use russh_sftp::client::{Config, RawSftpSession, rawsession::Limits};
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
-    io,
+    collections::HashMap,
+    io, mem,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     task::{Context, Poll},
@@ -57,12 +57,24 @@ pub enum PromptKind {
         fingerprint: String,
     },
     /// The password of the server itself.
-    Password { refused: bool },
+    Password { refused: Option<Refused> },
     /// The passphrase of a key file on this PC.
-    Passphrase { file: String, refused: bool },
+    Passphrase {
+        file: String,
+        refused: Option<Refused>,
+    },
     /// Anything else, such as a code or the password of a jump host. It is
     /// never stored.
     Other { refused: bool },
+}
+
+/// The answer before, which did not work.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub struct Refused {
+    /// It was the stored one.
+    pub stored: bool,
+    /// It was to be stored, or was already.
+    pub save: bool,
 }
 
 #[derive(Debug)]
@@ -144,13 +156,21 @@ impl std::convert::From<Fault> for Failure {
 
 pub struct Logins {
     credentials: Arc<dyn CredentialStore>,
-    /// Stored passwords that did not open their server in this run of the app.
-    /// Sending them again and again could lock the account.
-    refused: Mutex<HashSet<Entry>>,
+    /// Servers whose stored password did not work the last time. The person
+    /// types instead: sending it again and again could lock the account.
+    held_back: Mutex<HashMap<ServerName, Held>>,
+}
+
+/// Why a stored password is not given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// The server has not said what was wrong.
+    InDoubt,
+    Refused,
 }
 
 /// An entry of Windows. What is there for somebody else is not used.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     key: CredentialKey,
     user: String,
@@ -160,7 +180,7 @@ impl Logins {
     pub fn new(credentials: Arc<dyn CredentialStore>) -> Self {
         Self {
             credentials,
-            refused: Mutex::default(),
+            held_back: Mutex::default(),
         }
     }
 
@@ -212,7 +232,8 @@ impl Logins {
             prompts,
             own: stream.end.process,
             answers: Vec::new(),
-            in_doubt: None,
+            in_doubt: false,
+            held_back: false,
             touched: false,
         };
         let result = login.get_in(stream, questions).await;
@@ -222,8 +243,28 @@ impl Logins {
     /// Removes a stored password.
     pub fn forget(&self, key: &CredentialKey) -> Result<(), Fault> {
         self.credentials.remove(key)?;
-        self.refused().retain(|entry| &entry.key != key);
+        self.release(key);
         Ok(())
+    }
+
+    /// The server did not take its stored password. Also for what is known from
+    /// an earlier run of the app.
+    pub fn refuse(&self, server: &ServerName) {
+        self.held_back().insert(server.clone(), Held::Refused);
+    }
+
+    pub fn is_refused(&self, server: &ServerName) -> bool {
+        self.held_back().get(server) == Some(&Held::Refused)
+    }
+
+    fn is_held_back(&self, server: &ServerName) -> bool {
+        self.held_back().contains_key(server)
+    }
+
+    fn release(&self, key: &CredentialKey) {
+        if let CredentialKey::Server(server) = key {
+            self.held_back().remove(server);
+        }
     }
 
     /// Gives a stored password another name.
@@ -242,23 +283,16 @@ impl Logins {
             .map_or(true, |stored| stored.is_some())
     }
 
-    fn refused(&self) -> MutexGuard<'_, HashSet<Entry>> {
-        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
+    fn held_back(&self) -> MutexGuard<'_, HashMap<ServerName, Held>> {
+        self.held_back
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// When Windows cannot read it, the person types.
     fn stored(&self, entry: &Entry) -> Option<Secret> {
         let stored = self.credentials.read(&entry.key).ok()??;
         (stored.user == entry.user).then_some(stored.secret)
-    }
-
-    /// The stored password did not open the server. A wrong one is of no use to
-    /// anybody.
-    fn refuse(&self, entry: &Entry, is_wrong: bool) {
-        if is_wrong {
-            let _ = self.credentials.remove(&entry.key);
-        }
-        self.refused().insert(entry.clone());
     }
 
     /// Stores a password that has just worked, if that is wanted.
@@ -275,7 +309,7 @@ impl Logins {
             let _ = self.credentials.remove(key);
             Kept::Not
         };
-        self.refused().remove(entry);
+        self.release(key);
         Ok(kept)
     }
 }
@@ -300,9 +334,11 @@ struct Login<'a> {
     /// jump hosts.
     own: u32,
     answers: Vec<Answer>,
-    /// The stored password that was given last, as long as nothing shows that
-    /// the server took it.
-    in_doubt: Option<Entry>,
+    /// The stored password was given last, and nothing shows yet that the server
+    /// took it.
+    in_doubt: bool,
+    /// The server wants the password, and the stored one is not given.
+    held_back: bool,
     /// A security key waited for the person.
     touched: bool,
 }
@@ -320,7 +356,23 @@ enum From {
     Person { secret: Secret, save: bool },
 }
 
+const STORED: Refused = Refused {
+    stored: true,
+    save: true,
+};
+
 impl Answer {
+    /// What to tell the person if it did not work.
+    fn refused(&self) -> Refused {
+        match self.from {
+            From::Store => STORED,
+            From::Person { save, .. } => Refused {
+                stored: false,
+                save,
+            },
+        }
+    }
+
     /// The same question again means that the answer was wrong. A server that
     /// takes a password in two ways asks for it in two ways.
     fn is_asked_again_by(&self, later: &Self) -> bool {
@@ -378,7 +430,7 @@ impl Login<'_> {
             }
             return Err(Fault::new(stream.end.reason().await));
         };
-        self.in_doubt = None;
+        self.in_doubt = false;
         stream.end.logged_in();
         sftp.set_timeout(REQUEST.as_secs());
         let mut limits = Limits::default();
@@ -408,7 +460,7 @@ impl Login<'_> {
 
     async fn answer(&mut self, question: &Question) -> Result<Secret, Fault> {
         // It was good enough to go on, or the same is asked again.
-        self.in_doubt = None;
+        let in_doubt = mem::take(&mut self.in_doubt);
         if question.text.is_empty() {
             if self.is_silent() {
                 return Err(Fault::new(FaultCode::LoginNeeded));
@@ -430,30 +482,34 @@ impl Login<'_> {
             entry: self.entry_for(question),
             from: From::Store,
         };
-        let mut refused = false;
-        for before in &self.answers {
-            if before.is_asked_again_by(&answer) {
-                refused = true;
-                self.refuse(before);
-            }
+        let mut refused = self.last_answer_to(&answer).map(Answer::refused);
+        if refused == Some(STORED) && in_doubt && !self.again {
+            // With another question in between, that answer can be the wrong one.
+            self.logins.refuse(self.server);
+            self.held_back = true;
         }
-        if let Some(entry) = &answer.entry {
-            refused |= self.logins.refused().contains(entry);
-            if !refused && let Some(secret) = self.logins.stored(entry) {
-                // A passphrase only goes to ssh.exe, which asks again for a
-                // wrong one.
-                if matches!(entry.key, CredentialKey::Server(_)) {
-                    self.in_doubt = Some(entry.clone());
-                }
+        if refused.is_none()
+            && let Some(entry) = &answer.entry
+            && let Some(secret) = self.logins.stored(entry)
+        {
+            let is_password = matches!(entry.key, CredentialKey::Server(_));
+            if !is_password || !self.logins.is_held_back(self.server) {
+                // A passphrase only goes to ssh.exe, which tries it on the file
+                // and asks again for a wrong one.
+                self.in_doubt = is_password;
                 self.answers.push(answer);
                 return Ok(secret);
             }
+            self.held_back = true;
+            refused = Some(STORED);
         }
         if self.is_silent() {
             return Err(Fault::new(FaultCode::LoginNeeded));
         }
         let kind = match (&answer.entry, key_file_of(&question.text)) {
-            (None, _) => PromptKind::Other { refused },
+            (None, _) => PromptKind::Other {
+                refused: refused.is_some(),
+            },
             (Some(_), None) => PromptKind::Password { refused },
             (Some(_), Some(file)) => PromptKind::Passphrase {
                 file: file.to_owned(),
@@ -501,17 +557,10 @@ impl Login<'_> {
         }
     }
 
-    /// The same was asked again after this answer.
-    fn refuse(&self, answer: &Answer) {
-        if let Answer {
-            entry: Some(entry),
-            from: From::Store,
-            ..
-        } = answer
-            && !self.again
-        {
-            self.logins.refuse(entry, true);
-        }
+    /// The last answer to the same question. It did not work.
+    fn last_answer_to(&self, asked: &Answer) -> Option<&Answer> {
+        let mut answers = self.answers.iter().rev();
+        answers.find(|before| before.is_asked_again_by(asked))
     }
 
     /// What a login that did not work says about the next one, and what to tell
@@ -522,11 +571,14 @@ impl Login<'_> {
             fault.code,
             FaultCode::SftpUnavailable | FaultCode::RemoteNoise
         );
-        let in_doubt = self.in_doubt.as_ref().filter(|_| !let_in && !self.again);
-        if let Some(entry) = in_doubt {
+        let in_doubt = self.in_doubt && !let_in && !self.again;
+        if in_doubt {
             // Some servers hang up after a wrong password without a word.
-            self.logins
-                .refuse(entry, fault.code == FaultCode::AuthFailed);
+            let held = match fault.code {
+                FaultCode::AuthFailed => Held::Refused,
+                _ => Held::InDoubt,
+            };
+            self.logins.held_back().insert(self.server.clone(), held);
         }
         let code = match fault.code {
             // A person can answer what was not asked.
@@ -540,7 +592,7 @@ impl Login<'_> {
         let is_known = self.mode == LoginMode::Silent { saved: true };
         Failure {
             fault: Fault::new(code),
-            needs_person: in_doubt.is_some() || is_known && code == FaultCode::LoginNeeded,
+            needs_person: in_doubt || self.held_back || is_known && code == FaultCode::LoginNeeded,
         }
     }
 

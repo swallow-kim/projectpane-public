@@ -27,12 +27,12 @@ use projectpane_core::{
         },
     },
     persistence::servers::{ServerStore, ServersChange, ServersDocument},
-    platform::credentials::Secret,
+    platform::credentials::{CredentialStore, Secret},
     services::remote::{
         ConnectHow::{self, Ask, Silent},
         IDLE_CLOSE, LoginNote, RemoteHub, ServerList, ServerRow, ServerState, ServerUse,
         close_after,
-        logins::{LoginAnswer, Prompt, PromptKind},
+        logins::{LoginAnswer, Prompt, PromptKind, Refused},
     },
 };
 use ssh_client::{HELPER, SOON, careful_host, home, host, key_file, server, tester_at, until};
@@ -73,7 +73,7 @@ async fn a_person_who_connects_is_asked_after_a_silent_try() {
 
     let silent = app.connect(&web(), Silent);
     let person = app.connect(&web(), Ask);
-    app.answer(password(false), Some(("right", false))).await;
+    app.answer(password(None), Some(("right", false))).await;
 
     // The silent one could not know that there would be a person.
     let _ = ended(silent).await;
@@ -156,40 +156,111 @@ async fn transfer_shares_the_connection_of_a_server_that_allows_only_one() {
 #[tokio::test]
 async fn a_refused_saved_password_is_not_sent_again_until_it_changes() {
     let (_folder, server) = server(Login::Password("right"));
-    let app = App::new(&host("web", &server));
+    let mut app = App::new(&host("web", &server));
     app.store(&web(), &server, "old");
     app.save_logins(vec![opens_with(&web(), password_of("web"))]);
-    for _ in 0..5 {
-        let refused = app.hub.connect(&web(), Silent).await;
-        assert_eq!(code(refused), FaultCode::LoginNeeded);
-        assert_eq!(code(app.hub.transfer(&web()).await), FaultCode::LoginNeeded);
+    // The first time without a person, and then after a restart.
+    for _ in 0..2 {
+        for _ in 0..3 {
+            let refused = app.hub.connect(&web(), Silent).await;
+            assert_eq!(code(refused), FaultCode::LoginNeeded);
+            assert_eq!(code(app.hub.transfer(&web()).await), FaultCode::LoginNeeded);
+        }
+        // The person hears that it is the stored one, and it is not lost when
+        // they do not know the new one.
+        let person = app.connect(&web(), Ask);
+        app.answer(password(REFUSED), None).await;
+        assert_eq!(code(ended(person).await), FaultCode::Cancelled);
+        assert!(app.row(&web()).await.saved_login);
+        assert_eq!(server.passwords(), 1);
+        app = app.restart();
     }
-    assert_eq!(server.passwords(), 1);
-    assert!(!app.row(&web()).await.saved_login);
-    // Not after a restart either, and not for the person.
-    let app = app.restart();
-    let refused = app.hub.connect(&web(), Silent).await;
-    assert_eq!(code(refused), FaultCode::LoginNeeded);
-    app.log_in(&web(), "right", true).await;
-    assert_eq!(server.passwords(), 2);
 
-    app.hub.disconnect(&web());
-    let silent = app.hub.connect(&web(), Silent).await;
-    assert_eq!(silent, Ok(ENTERED));
+    let person = app.connect(&web(), Ask);
+    app.answer(password(REFUSED), Some(("right", true))).await;
+    assert_eq!(ended(person).await, Ok(ENTERED));
+
+    for _ in 0..2 {
+        app = app.restart();
+        let silent = app.hub.connect(&web(), Silent).await;
+        assert_eq!(silent, Ok(ENTERED));
+    }
 }
 
 #[tokio::test]
-async fn a_refused_password_is_not_in_the_list_when_the_person_cancels() {
+async fn a_password_refused_in_front_of_the_person_is_remembered() {
+    for closes_the_app in [false, true] {
+        let (_folder, server) = server(Login::Password("right"));
+        let app = App::new(&host("web", &server));
+        app.store(&web(), &server, "old");
+        app.save_logins(vec![opens_with(&web(), password_of("web"))]);
+        let person = app.connect(&web(), Ask);
+        let prompt = app.prompt().await;
+        assert_eq!(prompt.kind, password(REFUSED));
+        if closes_the_app {
+            app.hub.shutdown().await;
+        } else {
+            app.hub.answer(&prompt.id, None).unwrap();
+        }
+        assert_eq!(code(ended(person).await), FaultCode::Cancelled);
+
+        let app = app.restart();
+
+        let silent = app.hub.connect(&web(), Silent).await;
+        assert_eq!(code(silent), FaultCode::LoginNeeded);
+        assert_eq!(server.passwords(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_stops_answering_ends_the_login_after_two_minutes() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
-    app.store(&web(), &server, "old");
+    app.store(&web(), &server, "right");
     app.save_logins(vec![opens_with(&web(), password_of("web"))]);
+    server.leave_the_next_password_unanswered();
+    let silent = app.connect(&web(), Silent);
+    until(|| server.passwords() == 1).await;
 
-    let person = app.connect(&web(), Ask);
-    app.answer(password(true), None).await;
+    time::pause();
+    advance(2 * MINUTE).await;
+    time::resume();
 
-    assert_eq!(code(ended(person).await), FaultCode::Cancelled);
-    assert!(!app.row(&web()).await.saved_login);
+    assert_eq!(code(ended(silent).await), FaultCode::HostUnreachable);
+    // Nobody knows whether the password is right. It stays, and is only given
+    // again when the person is there.
+    let app = app.restart();
+    assert!(app.row(&web()).await.saved_login);
+    let silent = app.hub.connect(&web(), Silent).await;
+    assert_eq!(code(silent), FaultCode::LoginNeeded);
+    assert_eq!(app.hub.connect(&web(), Ask).await, Ok(ENTERED));
+}
+
+#[tokio::test]
+async fn a_login_without_the_refused_password_does_not_clear_it() {
+    let (_folder, server) = server(Login::Open);
+    let app = App::new(&host("web", &server));
+    app.store(&web(), &server, "old");
+    let refused = SavedLogin {
+        needs_person: true,
+        refused: true,
+        ..opens_with(&web(), password_of("web"))
+    };
+    app.save_logins(vec![refused.clone()]);
+
+    // A key opens it by now, for example.
+    assert_eq!(app.hub.connect(&web(), Ask).await, Ok(ENTERED));
+
+    let wanted = SavedLogin {
+        needs_person: false,
+        ..refused
+    };
+    assert_eq!(app.document().logins, [wanted]);
+    // Somebody removes it in Windows, and then there is nothing left to say.
+    app.credentials.remove(&password_of("web")).unwrap();
+    app.hub.disconnect(&web());
+    assert_eq!(app.hub.connect(&web(), Ask).await, Ok(ENTERED));
+    assert_eq!(app.document().logins, []);
 }
 
 #[tokio::test]
@@ -251,7 +322,7 @@ async fn a_server_that_needed_the_person_is_not_tried_silently() {
     let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
     let app = App::new(&host("web", &server));
     let person = app.connect(&web(), Ask);
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
     let code_question = PromptKind::Other { refused: false };
     app.answer(code_question, Some(("123456", false))).await;
     assert_eq!(ended(person).await, Ok(ENTERED));
@@ -405,31 +476,36 @@ async fn a_forgotten_passphrase_is_forgotten_for_every_server_that_uses_it() {
     let same = name("same");
     let passphrase = CredentialKey::key_file(r"C:\keys\id").unwrap();
     app.credentials.set(&passphrase, r"c:\keys\id", "opens it");
-    app.store(&same, &server, "right");
-    let both = SavedLogin {
-        credentials: vec![password_of("same"), passphrase.clone()],
-        ..opens_with(&same, passphrase.clone())
-    };
-    app.save_logins(vec![opens_with(&web(), passphrase.clone()), both]);
+    let mut logins = Vec::new();
+    for name in [web(), same.clone()] {
+        app.store(&name, &server, "old");
+        let password = CredentialKey::Server(name.clone());
+        logins.push(SavedLogin {
+            credentials: vec![password.clone(), passphrase.clone()],
+            refused: true,
+            ..opens_with(&name, password)
+        });
+    }
+    app.save_logins(logins);
 
     app.hub.forget_login(&web()).await.unwrap();
 
     // Otherwise the next login to `web` would not ask, although it was said.
     assert_eq!(app.credentials.get(&passphrase), None);
-    let needs_person = |server: &ServerName, credentials| SavedLogin {
-        server: server.clone(),
-        credentials,
+    let nothing = SavedLogin {
+        server: web(),
+        credentials: vec![],
         needs_person: true,
+        refused: false,
     };
-    assert_eq!(
-        app.document().logins,
-        [
-            needs_person(&web(), vec![]),
-            // What else opens it is still there.
-            needs_person(&same, vec![password_of("same")]),
-        ]
-    );
-    assert!(app.credentials.get(&password_of("same")).is_some());
+    // The other one still has its own.
+    let own = SavedLogin {
+        needs_person: true,
+        refused: true,
+        ..opens_with(&same, password_of("same"))
+    };
+    assert_eq!(app.document().logins, [nothing, own]);
+    assert_eq!(app.credentials.len(), 1);
     for name in [web(), same] {
         let silent = app.hub.connect(&name, Silent).await;
         assert_eq!(code(silent), FaultCode::LoginNeeded);
@@ -522,7 +598,7 @@ async fn removing_a_server_waits_for_a_login_that_is_just_ending() {
     app.save_servers(vec![saved("web", &server)]);
     let pause = app.credentials.pause_at_the_next(Step::Write);
     let person = app.connect(&web(), Ask);
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
     // The server is open, and the password is on its way into Windows.
     until(|| pause.is_reached()).await;
     let removed = tokio::spawn({
@@ -545,7 +621,7 @@ async fn a_password_that_windows_does_not_take_is_reported() {
     app.credentials.full.store(true, Ordering::SeqCst);
 
     let person = app.connect(&web(), Ask);
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
 
     let note = ended(person).await.unwrap();
     assert!(note.not_stored);
@@ -560,7 +636,7 @@ async fn a_password_is_not_stored_when_nothing_can_say_that_it_is() {
     fs::write(app.data().join("servers-v1"), "").unwrap();
 
     let person = app.connect(&web(), Ask);
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
 
     let note = ended(person).await.unwrap();
     assert!(note.not_stored);
@@ -637,8 +713,8 @@ async fn questions_of_two_servers_wait_in_the_order_they_came() {
 
     let asking: Vec<_> = app.hub.prompts().into_iter().map(|p| p.server).collect();
     assert_eq!(asking, [web(), db]);
-    app.answer(password(false), Some(("one", false))).await;
-    app.answer(password(false), Some(("two", false))).await;
+    app.answer(password(None), Some(("one", false))).await;
+    app.answer(password(None), Some(("two", false))).await;
     assert_eq!(first.await.unwrap(), Ok(ENTERED));
     assert_eq!(second.await.unwrap(), Ok(ENTERED));
 }
@@ -714,7 +790,7 @@ async fn every_change_is_told() {
     while app.hub.prompts().is_empty() {
         told().await;
     }
-    app.answer(password(false), Some(("right", false))).await;
+    app.answer(password(None), Some(("right", false))).await;
     told().await;
     ended(person).await.unwrap();
     while app.state(&web()).await != ServerState::Connected {
@@ -1081,7 +1157,7 @@ async fn a_tried_server_is_kept_when_it_is_added() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
     assert_eq!(ended(trial).await, Ok(ENTERED));
     assert!(app.hub.servers().await.servers.is_empty());
 
@@ -1104,7 +1180,7 @@ async fn a_tried_server_keeps_its_password_when_it_is_added_with_another_name() 
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
     assert_eq!(ended(trial).await, Ok(ENTERED));
 
     app.hub
@@ -1131,7 +1207,7 @@ async fn a_tried_password_that_cannot_get_the_new_name_is_not_left_behind() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
     assert_eq!(ended(trial).await, Ok(ENTERED));
     app.credentials.full.store(true, Ordering::SeqCst);
 
@@ -1149,7 +1225,7 @@ async fn a_tried_server_that_is_not_added_leaves_nothing() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
     assert_eq!(ended(trial).await, Ok(ENTERED));
     assert_eq!(app.credentials.len(), 1);
 
@@ -1167,7 +1243,7 @@ async fn closing_the_app_leaves_nothing_of_a_tried_server() {
     let db = name("db");
     app.log_in(&db, "right", true).await;
     let trial = app.try_server(saved("web", &server));
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
     assert_eq!(ended(trial).await, Ok(ENTERED));
     assert_eq!(app.credentials.len(), 2);
 
@@ -1183,7 +1259,7 @@ async fn another_server_than_the_tried_one_begins_anew() {
     let (_other_folder, added) = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &tried));
-    app.answer(password(false), Some(("right", true))).await;
+    app.answer(password(None), Some(("right", true))).await;
     ended(trial).await.unwrap();
 
     app.hub
@@ -1323,11 +1399,11 @@ fn the_window_reads_what_it_gets() {
     };
     let passphrase = PromptKind::Passphrase {
         file: key.into(),
-        refused: false,
+        refused: None,
     };
     let prompts = [
         prompt("1", "Are you sure?", new_key),
-        prompt("2", "Password: ", PromptKind::Password { refused: true }),
+        prompt("2", "Password: ", password(REFUSED)),
         prompt("3", "Enter passphrase: ", passphrase),
         prompt("4", "Code: ", PromptKind::Other { refused: false }),
     ];
@@ -1344,6 +1420,11 @@ fn the_window_reads_what_it_gets() {
 // ------------------------------------------------------------------ helpers
 
 const ENTERED: LoginNote = LoginNote { not_stored: false };
+/// What was stored did not work.
+const REFUSED: Option<Refused> = Some(Refused {
+    stored: true,
+    save: true,
+});
 
 /// Waits for a login that has to come to its end.
 async fn ended<T>(login: JoinHandle<T>) -> T {
@@ -1426,7 +1507,7 @@ impl App {
 
     async fn log_in(&self, server: &ServerName, secret: &str, save: bool) {
         let person = self.connect(server, Ask);
-        self.answer(password(false), Some((secret, save))).await;
+        self.answer(password(None), Some((secret, save))).await;
         assert_eq!(ended(person).await, Ok(ENTERED));
     }
 
@@ -1527,6 +1608,7 @@ fn opens_with(server: &ServerName, key: CredentialKey) -> SavedLogin {
         server: server.clone(),
         credentials: vec![key],
         needs_person: false,
+        refused: false,
     }
 }
 
@@ -1537,7 +1619,7 @@ fn favorite(path: &str) -> RemoteFavorite {
     }
 }
 
-fn password(refused: bool) -> PromptKind {
+fn password(refused: Option<Refused>) -> PromptKind {
     PromptKind::Password { refused }
 }
 

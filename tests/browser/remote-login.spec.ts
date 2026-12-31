@@ -127,12 +127,38 @@ test('the box for storing a password starts off and remembers the last choice', 
   expect(answers).toEqual([[null, false], ['one', true], [null, false]]);
 });
 
+test('a stored password that does not work is named, and the new one is to be stored', async ({ page }) => {
+  await openDialog(page);
+  await fill(page);
+  const typed = (save: boolean) => ({ kind: 'password', refused: { stored: false, save } }) as const;
+  await nextLogin(page, { asks: [{ kind: 'password', refused: { stored: true, save: true } }, typed(true), typed(false)] });
+  await button(page, '접속 시험').click();
+  const told = login(page).getByRole('alert');
+  const box = login(page).getByRole('checkbox', { name: '이 PC에 비밀번호 저장' });
+  const enter = async (password: string) => { await page.keyboard.type(password); await page.keyboard.press('Enter'); };
+  await expect(told).toHaveText('저장한 비밀번호로는 로그인하지 못했습니다. 비밀번호를 입력하세요.');
+  await expect(box).toBeChecked();
+  await enter('one');
+  await expect(told).toHaveText('서버가 비밀번호를 받아들이지 않았습니다. 다시 입력하세요.');
+  await expect(box).toBeChecked();
+  // Nobody has chosen that for other servers.
+  expect(await page.evaluate(() => localStorage.getItem('projectpane.pref.saveLogins'))).toBeNull();
+  await box.uncheck();
+  await login(page).getByLabel('비밀번호', { exact: true }).focus();
+  await enter('two');
+  await expect(box).not.toBeChecked();
+  await enter('three');
+  await expect(dialog(page).getByRole('status')).toHaveText('접속했습니다.');
+  const answers = (await remoteCalls(page)).filter(([command]) => command === 'answer_login_prompt').map(([, args]) => [args?.answer, args?.save]);
+  expect(answers).toEqual([['one', true], ['two', false], ['three', false]]);
+});
+
 test('an answer that OpenSSH would cut off is not sent', async ({ page }) => {
   // It takes 1,023 bytes.
   const longest = '가'.repeat(341);
   await openDialog(page);
   await fill(page);
-  await nextLogin(page, { asks: [{ kind: 'password', refused: true }] });
+  await nextLogin(page, { asks: [{ kind: 'password', refused: { stored: false, save: false } }] });
   await button(page, '접속 시험').click();
   const field = login(page).getByLabel('비밀번호', { exact: true });
   await field.fill(`${longest}.`);
@@ -174,12 +200,16 @@ test('a code cannot be stored, and shows what the server asks', async ({ page })
 test('the passphrase of a key says which file it is for', async ({ page }) => {
   await openDialog(page);
   await fill(page);
-  await nextLogin(page, { asks: [{ kind: 'passphrase', file: 'C:\\keys\\id_ed25519', refused: true }] });
+  const file = 'C:\\keys\\id_ed25519';
+  await nextLogin(page, { asks: [{ kind: 'passphrase', file, refused: { stored: true, save: true } }, { kind: 'passphrase', file, refused: { stored: false, save: false } }] });
   await button(page, '접속 시험').click();
   await expect(login(page)).toContainText('키 파일: C:\\keys\\id_ed25519');
-  await expect(login(page).getByRole('alert')).toHaveText('암호가 키 파일과 맞지 않습니다. 다시 입력하세요.');
+  await expect(login(page).getByRole('alert')).toHaveText('저장한 암호로는 키 파일을 열지 못했습니다. 암호를 입력하세요.');
+  await expect(login(page).getByRole('checkbox', { name: '이 PC에 암호 저장' })).toBeChecked();
   await expect(login(page).getByLabel('키 파일의 암호')).toBeFocused();
-  await expect(login(page).getByRole('checkbox', { name: '이 PC에 암호 저장' })).toBeVisible();
+  await page.keyboard.type('one');
+  await page.keyboard.press('Enter');
+  await expect(login(page).getByRole('alert')).toHaveText('암호가 키 파일과 맞지 않습니다. 다시 입력하세요.');
 });
 
 test('a trial that is stopped says nothing later, and closing ends its connection', async ({ page }) => {

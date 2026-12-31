@@ -52,6 +52,8 @@ pub enum Login {
     PasswordThenOtp(&'static str, &'static str),
     /// Takes the password by both methods, as many servers do.
     PasswordOrInteractive(&'static str),
+    /// Asks for both in one go, and does not say which of them was wrong.
+    InteractiveWithOtp(&'static str, &'static str),
 }
 
 pub struct TestServerOptions {
@@ -178,6 +180,11 @@ impl TestServer {
         *self.shared.next_password.lock().unwrap() = Some(Turn::Refuse);
     }
 
+    /// Says nothing at all about the next password.
+    pub fn leave_the_next_password_unanswered(&self) {
+        *self.shared.next_password.lock().unwrap() = Some(Turn::Wait);
+    }
+
     /// The SFTP requests so far, as `<operation> <path>`. An operation on an
     /// open file or folder has the path it was opened with.
     pub fn requests(&self) -> Vec<String> {
@@ -239,6 +246,7 @@ struct Shared {
 enum Turn {
     HangUp,
     Refuse,
+    Wait,
 }
 
 impl Shared {
@@ -409,6 +417,7 @@ async fn serve(stream: DuplexStream, shared: Arc<Shared>) {
     let connection = Connection {
         shared,
         password_was_right: false,
+        waits_for_code: false,
         channels: HashMap::new(),
     };
     if let Ok(session) = server::run_stream(Arc::new(config), stream, connection).await {
@@ -419,6 +428,7 @@ async fn serve(stream: DuplexStream, shared: Arc<Shared>) {
 struct Connection {
     shared: Arc<Shared>,
     password_was_right: bool,
+    waits_for_code: bool,
     channels: HashMap<ChannelId, Channel<Msg>>,
 }
 
@@ -436,6 +446,7 @@ impl Connection {
             Login::PasswordOrInteractive(_) => {
                 &[MethodKind::Password, MethodKind::KeyboardInteractive]
             }
+            Login::InteractiveWithOtp(..) => &[MethodKind::KeyboardInteractive],
         };
         Auth::Reject {
             proceed_with_methods: Some(methods.into()),
@@ -444,10 +455,12 @@ impl Connection {
     }
 
     /// Counts a password, and tells whether it gets a chance.
-    fn count_password(&self) -> Result<bool, russh::Error> {
+    async fn count_password(&self) -> Result<bool, russh::Error> {
         self.shared.passwords.fetch_add(1, Ordering::SeqCst);
-        match self.shared.next_password.lock().unwrap().take() {
+        let turn = self.shared.next_password.lock().unwrap().take();
+        match turn {
             Some(Turn::HangUp) => Err(russh::Error::Disconnect),
+            Some(Turn::Wait) => std::future::pending().await,
             turn => Ok(turn.is_none()),
         }
     }
@@ -481,7 +494,7 @@ impl server::Handler for Connection {
     }
 
     async fn auth_password(&mut self, _: &str, given: &str) -> Result<Auth, Self::Error> {
-        if !self.count_password()? {
+        if !self.count_password().await? {
             return Ok(self.refuse(false));
         }
         Ok(match self.shared.options.login {
@@ -509,9 +522,24 @@ impl server::Handler for Connection {
                 Some(given) if given == code.as_bytes() => Auth::Accept,
                 Some(_) => self.refuse(false),
             },
-            (Login::PasswordOrInteractive(_), None) => question("Password: "),
+            (Login::PasswordOrInteractive(_) | Login::InteractiveWithOtp(..), None) => {
+                self.waits_for_code = false;
+                question("Password: ")
+            }
+            (Login::InteractiveWithOtp(right, _), Some(given)) if !self.waits_for_code => {
+                self.waits_for_code = true;
+                self.password_was_right = self.count_password().await? && given == right.as_bytes();
+                question("Verification code: ")
+            }
+            (Login::InteractiveWithOtp(_, code), Some(given)) => {
+                if self.password_was_right && given == code.as_bytes() {
+                    Auth::Accept
+                } else {
+                    self.refuse(false)
+                }
+            }
             (Login::PasswordOrInteractive(right), Some(given)) => {
-                if self.count_password()? && given == right.as_bytes() {
+                if self.count_password().await? && given == right.as_bytes() {
                     Auth::Accept
                 } else {
                     self.refuse(false)

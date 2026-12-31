@@ -245,6 +245,7 @@ mod tests {
                 server: name("db"),
                 credentials: vec![CredentialKey::Server(name("db"))],
                 needs_person: true,
+                refused: true,
             }],
         };
         let store = ServerStore::open(root.path());
@@ -299,7 +300,7 @@ mod tests {
             good.replace("127.0.0.1", "-oProxyCommand=x"),
             good.replace(
                 "\"logins\":[]",
-                r#""logins":[{"server":"a","credentials":["git:x"],"needsPerson":false}]"#,
+                r#""logins":[{"server":"a","credentials":["git:x"],"needsPerson":false,"refused":false}]"#,
             ),
             "x".repeat(atomic::MAX_BYTES + 1),
         ] {
@@ -379,6 +380,7 @@ mod tests {
             server: name("a"),
             credentials: Vec::new(),
             needs_person: false,
+            refused: false,
         };
         let twice = ServersChange {
             logins: vec![login.clone(), login],

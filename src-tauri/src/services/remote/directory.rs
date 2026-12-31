@@ -2,7 +2,7 @@
 //! config. And what another login to one of them takes, without the passwords.
 //!
 //! Everything here waits for the disk.
-use super::logins::Logins;
+use super::logins::{LoginRecord, Logins};
 use crate::{
     domain::{
         Fault, FaultCode,
@@ -141,12 +141,12 @@ impl Directory {
 
     /// Writes down what a login that has worked says about the next one. Gives
     /// `false` when a password it used is not stored any more.
-    pub fn remember(&self, login: &SavedLogin) -> Result<bool, Fault> {
+    pub fn remember(&self, server: &ServerName, login: &LoginRecord) -> Result<bool, Fault> {
         let mut all_there = true;
-        self.change_login(&login.server, |known| {
+        self.change_login(server, |known| {
             // The person can have removed it in the meantime.
             all_there = login.credentials.iter().all(|key| self.logins.has(key));
-            known.needs_person = login.needs_person || !all_there;
+            known.needs_person = login.typed || !all_there;
             for key in &login.credentials {
                 if !known.credentials.contains(key) {
                     known.credentials.push(key.clone());
@@ -174,6 +174,8 @@ impl Directory {
             let mut login = place.map_or(&nothing, |place| &next.logins[place]).clone();
             change(&mut login);
             login.credentials.retain(|key| self.logins.has(key));
+            let own = CredentialKey::Server(server.clone());
+            login.refused = self.logins.is_refused(server) && self.logins.has(&own);
             let is_news = place.map_or(&nothing, |place| &next.logins[place]) != &login;
             // Most servers open with a key, and then there is nothing to say.
             match (place, login == nothing) {
@@ -212,6 +214,7 @@ impl Directory {
                 login.credentials.retain(|key| !own.contains(key));
                 if login.credentials.len() < before {
                     login.needs_person = true;
+                    login.refused &= &login.server != server;
                     changed.push(login.server.clone());
                 }
             }
@@ -302,5 +305,6 @@ fn nothing_about(server: &ServerName) -> SavedLogin {
         server: server.clone(),
         credentials: Vec::new(),
         needs_person: false,
+        refused: false,
     }
 }

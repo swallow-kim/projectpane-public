@@ -54,12 +54,17 @@ function HostKey({ id, prompt, answer, first }: Form<Extract<LoginPrompt, { kind
 /** ssh.exe reads no more of an answer. The core has the same limit. */
 const MAX_ANSWER_BYTES = 1023;
 
-function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind: 'host_key' }>, HTMLInputElement>) {
+type SecretPrompt = Exclude<LoginPrompt, { kind: 'host_key' }>;
+
+function Secret({ id, prompt, answer, first }: Form<SecretPrompt, HTMLInputElement>) {
   const [empty, setEmpty] = useState(true);
   const [tooLong, setTooLong] = useState(false);
-  const [save, setSave] = useState(() => readPreference('saveLogins'));
   // Codes and the passwords of servers on the way are never stored.
   const storable = prompt.kind !== 'other';
+  // Whoever has stored it before does not have to say so again.
+  const [save, setSave] = useState(() => storable && (prompt.refused?.save ?? readPreference('saveLogins')));
+  const [chosen, setChosen] = useState(false);
+  const told = tooLong ? t('너무 길어서 보내지 않았습니다. 영문과 숫자로 1,023자까지 보낼 수 있습니다.', 'This is too long and was not sent. Up to 1,023 letters and digits can be sent.') : refusal(prompt);
   const submit = () => {
     // The secret is only ever in the field: it is read here and cleared at once.
     const field = first.current;
@@ -71,8 +76,8 @@ function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind:
       setTooLong(true);
       return;
     }
-    if (storable) writePreference('saveLogins', save);
-    answer(secret, storable && save);
+    if (chosen) writePreference('saveLogins', save);
+    answer(secret, save);
   };
   return <form onSubmit={event => { event.preventDefault(); submit(); }}>
     <h2 id={`${id}-title`}>{t('{server}에 로그인', 'Log in to {server}', { server: prompt.server })}</h2>
@@ -80,13 +85,12 @@ function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind:
       <p className="login-dialog__note">{prompt.address}</p>
       {prompt.kind === 'passphrase' && <p className="login-dialog__note">{t('키 파일: {file}', 'Key file: {file}', { file: prompt.file })}</p>}
       {prompt.kind === 'other' && <p className="login-dialog__quote">{prompt.text.trim()}</p>}
-      {tooLong ? <p role="alert">{t('너무 길어서 보내지 않았습니다. 영문과 숫자로 1,023자까지 보낼 수 있습니다.', 'This is too long and was not sent. Up to 1,023 letters and digits can be sent.')}</p>
-        : prompt.refused && <p role="alert">{refusal(prompt.kind)}</p>}
+      {told && <p role="alert">{told}</p>}
     </div>
     <label className="operation-field">{label(prompt.kind)}
       <input ref={first} type="password" autoComplete="off" spellCheck={false} onInput={event => { setEmpty(event.currentTarget.value === ''); setTooLong(false); }} /></label>
     {storable ? <div>
-      <label className="login-dialog__save"><input type="checkbox" checked={save} onChange={event => setSave(event.currentTarget.checked)} />
+      <label className="login-dialog__save"><input type="checkbox" checked={save} onChange={event => { setSave(event.currentTarget.checked); setChosen(true); }} />
         {prompt.kind === 'password' ? t('이 PC에 비밀번호 저장', 'Save the password on this PC') : t('이 PC에 암호 저장', 'Save the passphrase on this PC')}</label>
       <p className="login-dialog__note">{t('Windows 자격 증명 관리자에 보관합니다. 다음부터는 묻지 않고 접속합니다.', 'It is kept in Windows Credential Manager, and you are not asked again.')}</p>
     </div> : <p className="login-dialog__note">{t('입력한 내용은 저장하지 않습니다.', 'What you enter is not stored.')}</p>}
@@ -98,18 +102,22 @@ function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind:
   </form>;
 }
 
-function label(kind: 'password' | 'passphrase' | 'other'): string {
+function label(kind: SecretPrompt['kind']): string {
   switch (kind) {
     case 'password': return t('비밀번호', 'Password');
     case 'passphrase': return t('키 파일의 암호', 'Passphrase of the key file');
     case 'other': return t('답', 'Answer');
   }
 }
-/** Said about an answer of the person and about a stored one. */
-function refusal(kind: 'password' | 'passphrase' | 'other'): string {
-  switch (kind) {
-    case 'password': return t('서버가 비밀번호를 받아들이지 않았습니다. 다시 입력하세요.', 'The server did not accept the password. Enter it again.');
-    case 'passphrase': return t('암호가 키 파일과 맞지 않습니다. 다시 입력하세요.', 'The passphrase does not open the key file. Enter it again.');
+/** What to say about the answer before, if it did not work. */
+function refusal(prompt: SecretPrompt): string | null {
+  if (!prompt.refused) return null;
+  switch (prompt.kind) {
+    // Some servers do not say whether it was the password or the code after it.
+    case 'password': return prompt.refused.stored ? t('저장한 비밀번호로는 로그인하지 못했습니다. 비밀번호를 입력하세요.', 'The stored password did not work. Enter the password.')
+      : t('서버가 비밀번호를 받아들이지 않았습니다. 다시 입력하세요.', 'The server did not accept the password. Enter it again.');
+    case 'passphrase': return prompt.refused.stored ? t('저장한 암호로는 키 파일을 열지 못했습니다. 암호를 입력하세요.', 'The stored passphrase does not open the key file. Enter the passphrase.')
+      : t('암호가 키 파일과 맞지 않습니다. 다시 입력하세요.', 'The passphrase does not open the key file. Enter it again.');
     // Not only servers ask here, also ssh.exe about a key file with a long path.
     case 'other': return t('앞의 답으로는 접속하지 못했습니다. 다시 입력하세요.', 'The last answer did not work. Enter it again.');
   }

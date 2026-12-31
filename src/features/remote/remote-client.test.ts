@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { LoginPrompt } from '../../shared/remote-ipc';
 import { LoginQuestions, type LoginService } from './remote-client';
 
-const question = (id: string): LoginPrompt => ({ id, server: 'test-server', address: 'deploy@web.example.com', text: 'Password: ', kind: 'password', refused: false });
+const question = (id: string): LoginPrompt => ({ id, server: 'test-server', address: 'deploy@web.example.com', text: 'Password: ', kind: 'password', refused: null });
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 /** The desktop side: `open` are the questions that are not answered yet. */

@@ -11,8 +11,8 @@
   "note": { "notStored": true },
   "prompts": [
     { "id": "1", "server": "test-server", "address": "deploy@web.example.com", "text": "Are you sure?", "kind": "host_key", "host": "web.example.com", "algorithm": "ED25519", "fingerprint": "SHA256:example" },
-    { "id": "2", "server": "test-server", "address": "deploy@web.example.com", "text": "Password: ", "kind": "password", "refused": true },
-    { "id": "3", "server": "test-server", "address": "deploy@web.example.com", "text": "Enter passphrase: ", "kind": "passphrase", "file": "C:\\keys\\id", "refused": false },
+    { "id": "2", "server": "test-server", "address": "deploy@web.example.com", "text": "Password: ", "kind": "password", "refused": { "stored": true, "save": true } },
+    { "id": "3", "server": "test-server", "address": "deploy@web.example.com", "text": "Enter passphrase: ", "kind": "passphrase", "file": "C:\\keys\\id", "refused": null },
     { "id": "4", "server": "test-server", "address": "deploy@web.example.com", "text": "Code: ", "kind": "other", "refused": false }
   ]
 }

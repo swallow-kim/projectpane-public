@@ -647,6 +647,9 @@ impl RemoteHub {
 
     async fn try_to_log_in(&self, key: &LinkKey, how: ConnectHow) -> Result<Connection, Failure> {
         let (target, login) = self.find(&key.server).await?;
+        if login.refused {
+            self.0.logins.refuse(&key.server);
+        }
         let saved = !login.credentials.is_empty();
         let mode = match how {
             ConnectHow::Ask => LoginMode::Ask,
@@ -697,12 +700,9 @@ impl RemoteHub {
             }
         };
         let login = &mut connection.login;
-        let learned = SavedLogin {
-            server,
-            credentials: login.credentials.clone(),
-            needs_person: login.typed,
-        };
-        match self.directory(move |list| list.remember(&learned)).await {
+        let learned = login.clone();
+        let worked = move |list: &Directory| list.remember(&server, &learned);
+        match self.directory(worked).await {
             Ok(Ok(all_there)) => login.typed |= !all_there,
             Ok(Err(_)) | Err(_) => {
                 for key in mem::take(&mut login.new) {

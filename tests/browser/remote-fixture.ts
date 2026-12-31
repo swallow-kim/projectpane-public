@@ -5,8 +5,11 @@ import type { Page } from '@playwright/test';
 
 /** One question of a login, as `login_prompts` gives it, without what every question has. */
 export type RemoteQuestion = { readonly kind: 'host_key'; readonly host: string; readonly algorithm: string; readonly fingerprint: string }
-  | { readonly kind: 'password' | 'other'; readonly refused?: boolean; readonly text?: string }
-  | { readonly kind: 'passphrase'; readonly file: string; readonly refused?: boolean };
+  | { readonly kind: 'password'; readonly refused?: RefusedAnswer; readonly text?: string }
+  | { readonly kind: 'passphrase'; readonly file: string; readonly refused?: RefusedAnswer }
+  | { readonly kind: 'other'; readonly refused?: boolean; readonly text?: string };
+/** The answer before, which did not work. */
+type RefusedAnswer = { readonly stored: boolean; readonly save: boolean };
 /** What the next login asks, and how it ends: with a fault, or connected. With `late` only when `endLogin` says so. */
 export type RemoteLogin = { readonly asks?: readonly RemoteQuestion[]; readonly fault?: string; readonly notStored?: boolean; readonly late?: boolean };
 export type RemoteCall = readonly [command: string, args?: Record<string, unknown>];
@@ -28,7 +31,7 @@ export async function installRemote(page: Page, { servers = true }: { readonly s
       const { asks = [], late } = state.login;
       for (const ask of asks) {
         const answer = await new Promise<string | null>(resolve => {
-          open.push({ answer: resolve, prompt: { id: `question-${++ids}`, server: server.name, address: `${server.user}@${server.host}`, text: 'Password: ', ...(ask.kind === 'host_key' ? {} : { refused: false }), ...ask } });
+          open.push({ answer: resolve, prompt: { id: `question-${++ids}`, server: server.name, address: `${server.user}@${server.host}`, text: 'Password: ', ...(ask.kind === 'host_key' ? {} : { refused: ask.kind === 'other' ? false : null }), ...ask } });
           changed();
         });
         if (answer === null) throw { code: 'cancelled' };

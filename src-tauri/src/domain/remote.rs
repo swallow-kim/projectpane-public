@@ -268,6 +268,9 @@ pub struct SavedLogin {
     /// The person had to answer something that is not stored, such as a code.
     /// There is no use in another login without them.
     pub needs_person: bool,
+    /// The server did not take its stored password. It is not given again until
+    /// the person has typed one that works.
+    pub refused: bool,
 }
 
 /// What a stored password is for. Its text is the name of the entry in Windows
@@ -653,7 +656,7 @@ mod tests {
         more["password"] = "x".into();
         assert!(serde_json::from_value::<SavedServer>(more).is_err());
         let login = serde_json::json!({
-            "server": "web", "credentials": [], "needsPerson": true, "password": "x"
+            "server": "web", "credentials": [], "needsPerson": true, "refused": false, "password": "x"
         });
         assert!(serde_json::from_value::<SavedLogin>(login).is_err());
     }

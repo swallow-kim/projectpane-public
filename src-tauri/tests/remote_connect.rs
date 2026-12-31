@@ -30,7 +30,7 @@ use projectpane_core::{
     },
     services::remote::logins::{
         Connection, Failure, LoginAnswer, LoginPrompt, LoginRecord, Logins, PromptKind,
-        PromptSender,
+        PromptSender, Refused,
     },
 };
 use russh::keys::ssh_key::{LineEnding, PrivateKey, private, public};
@@ -45,6 +45,20 @@ use tokio::{sync::mpsc, time::timeout};
 const SILENT: LoginMode = LoginMode::Silent { saved: false };
 const WITH_SAVED: LoginMode = LoginMode::Silent { saved: true };
 
+/// The answer that did not work: what was stored, or what the person typed.
+const STORED: Option<Refused> = Some(Refused {
+    stored: true,
+    save: true,
+});
+const TYPED: Option<Refused> = Some(Refused {
+    stored: false,
+    save: false,
+});
+const TYPED_TO_SAVE: Option<Refused> = Some(Refused {
+    stored: false,
+    save: true,
+});
+
 // ---------------------------------------------------------------- questions
 
 #[tokio::test]
@@ -58,7 +72,7 @@ async fn password_goes_through_the_prompt() {
         .await;
 
     let connection = connection.unwrap();
-    assert_eq!(asked, [password_question(false)]);
+    assert_eq!(asked, [password_question(None)]);
     connection.session.sftp.stat("/").await.unwrap();
     assert_eq!(connection.login, typed());
     assert_eq!(server.passwords(), 1);
@@ -74,7 +88,7 @@ async fn wrong_password_asks_again() {
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, says).await;
 
     assert!(connection.is_ok());
-    assert_eq!(asked, [password_question(false), password_question(true)]);
+    assert_eq!(asked, [password_question(None), password_question(TYPED)]);
     assert_eq!(server.passwords(), 2);
 }
 
@@ -86,7 +100,7 @@ async fn password_then_otp_asks_twice_with_the_servers_text() {
     let says = [Type("right"), Type("123456")];
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, says).await;
 
-    assert_eq!(asked, [password_question(false), code_question()]);
+    assert_eq!(asked, [password_question(None), code_question(false)]);
     assert_eq!(connection.unwrap().login, typed());
 }
 
@@ -111,7 +125,7 @@ async fn cancel_ends_ssh_at_once() {
 
     let start = Instant::now();
     assert_eq!(code(connection), FaultCode::Cancelled);
-    assert_eq!(asked, [password_question(false)]);
+    assert_eq!(asked, [password_question(None)]);
     until(|| server.connections() == 0).await;
     let took = start.elapsed();
     assert!(took < Duration::from_secs(2), "{took:?}");
@@ -268,25 +282,69 @@ async fn a_refused_saved_password_is_sent_once() {
     let (connection, _) = client.log_in(&web(), WITH_SAVED, []).await;
 
     assert_eq!(failure(connection), (FaultCode::LoginNeeded, true));
-    // It is of no use to anybody, and nobody sends it again.
-    assert_eq!(client.credentials.len(), 0);
+    assert!(client.is_refused());
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Type("right")]).await;
-    assert_eq!(asked, [password_question(true)]);
+    assert_eq!(asked, [password_question(STORED)]);
     assert_eq!(connection.unwrap().login, typed());
     assert_eq!(server.passwords(), 2);
+    // The old one is of no use any more, and this one was not to be stored.
+    assert_eq!(client.credentials.len(), 0);
+    assert!(!client.is_refused());
 }
 
 #[tokio::test]
-async fn a_refused_saved_password_is_gone_also_when_the_person_cancels() {
+async fn a_refused_saved_password_stays_until_another_one_works() {
     let (_folder, server) = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "old");
+    let old = client.credentials.get(&password_of("web"));
 
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Cancel]).await;
 
-    assert_eq!(asked, [password_question(true)]);
+    assert_eq!(asked, [password_question(STORED)]);
+    assert_eq!(failure(connection), (FaultCode::Cancelled, true));
+    assert_eq!(client.credentials.get(&password_of("web")), old);
+    // Nor do wrong ones of the person change anything.
+    let says = [Save("wrong"), Type("wrong"), Cancel];
+    let (_, asked) = client.log_in(&web(), LoginMode::Ask, says).await;
+    let wanted = [STORED, TYPED_TO_SAVE, TYPED];
+    assert_eq!(asked, wanted.map(password_question));
+    assert_eq!(client.credentials.get(&password_of("web")), old);
+    assert!(client.is_refused());
+    assert_eq!(server.passwords(), 3);
+}
+
+#[tokio::test]
+async fn a_wrong_code_is_not_held_against_the_saved_password() {
+    let (_folder, server) = server(Login::InteractiveWithOtp("right", "123456"));
+    let mut client = Client::new(&host("web", &server));
+    client.store(&server, "right");
+
+    let says = [Type("000000"), Type("right"), Type("123456")];
+    let (connection, asked) = client.log_in(&web(), LoginMode::Ask, says).await;
+
+    // It begins all over without saying which of the two was wrong.
+    let password = PromptKind::Password { refused: STORED };
+    let password = (password, "(tester@127.0.0.1) Password: ".into());
+    assert_eq!(asked, [code_question(false), password, code_question(true)]);
+    let wanted = LoginRecord {
+        credentials: vec![password_of("web")],
+        ..typed()
+    };
+    assert_eq!(connection.unwrap().login, wanted);
+    let says = [Type("123456")];
+    let (connection, asked) = client.log_in(&web(), LoginMode::Ask, says).await;
+    assert_eq!(asked, [code_question(false)]);
+    assert!(connection.is_ok());
+
+    // Nor when the person gives up.
+    let says = [Type("000000"), Cancel];
+    let (connection, _) = client.log_in(&web(), LoginMode::Ask, says).await;
     assert_eq!(failure(connection), (FaultCode::Cancelled, false));
-    assert_eq!(client.credentials.len(), 0);
+    let says = [Type("123456")];
+    let (connection, _) = client.log_in(&web(), LoginMode::Ask, says).await;
+    assert!(connection.is_ok());
+    assert_eq!(client.credentials.len(), 1);
 }
 
 #[tokio::test]
@@ -297,7 +355,7 @@ async fn a_refused_saved_password_is_replaced_by_the_one_that_works() {
 
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Save("right")]).await;
 
-    assert_eq!(asked, [password_question(true)]);
+    assert_eq!(asked, [password_question(STORED)]);
     assert_eq!(connection.unwrap().login, stored_now(password_of("web")));
     assert_eq!(server.passwords(), 2);
     let (connection, _) = client.log_in(&web(), WITH_SAVED, []).await;
@@ -313,14 +371,43 @@ async fn a_server_that_hangs_up_on_a_saved_password_asks_the_next_time() {
         server.hang_up_on_the_next_password();
         let (connection, _) = client.log_in(&web(), mode, []).await;
         assert_eq!(failure(connection), (FaultCode::RemoteDisconnected, true));
+        assert!(!client.is_refused());
 
         let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Type("right")]).await;
 
-        assert_eq!(asked, [password_question(true)]);
+        assert_eq!(asked, [password_question(STORED)]);
         // It was the right one after all, so it stays.
         assert_eq!(connection.unwrap().login, stored(password_of("web")));
         assert_eq!(client.credentials.len(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_saved_password_outlasts_every_failed_login() {
+    let (_folder, server) = server(Login::InteractiveWithOtp("right", "123456"));
+    let away = {
+        let (_folder, closed) = self::server(Login::Open);
+        host("away", &closed)
+    };
+    let mut client = Client::new(&(host("web", &server) + &away));
+    client.store(&server, "right");
+    let stored = &client.credentials;
+    stored.set(&password_of("away"), "tester@example.com", "right");
+    let away = SshTarget::ConfigHost(ServerName::parse("away").unwrap());
+
+    let (connection, _) = client.log_in(&away, LoginMode::Ask, []).await;
+    assert_eq!(code(connection), FaultCode::HostUnreachable);
+    let says = [Type("wrong"), Cancel];
+    let (connection, _) = client.log_in(&web(), LoginMode::Ask, says).await;
+    assert_eq!(code(connection), FaultCode::Cancelled);
+    server.hang_up_on_the_next_password();
+    let (connection, _) = client.log_in(&web(), WITH_SAVED, []).await;
+    assert_eq!(code(connection), FaultCode::RemoteDisconnected);
+    server.rotate_host_key();
+    let (connection, _) = client.log_in(&web(), LoginMode::Ask, []).await;
+    assert_eq!(code(connection), FaultCode::HostKeyChanged);
+
+    assert_eq!(client.credentials.len(), 2);
 }
 
 #[tokio::test]
@@ -354,7 +441,7 @@ async fn a_saved_password_that_led_to_another_question_was_good() {
         .log_in(&web(), LoginMode::Ask, [Type("123456")])
         .await;
 
-    assert_eq!(asked, [code_question()]);
+    assert_eq!(asked, [code_question(false)]);
     assert!(connection.is_ok());
 }
 
@@ -419,7 +506,7 @@ async fn a_saved_password_then_an_otp_asks_only_for_the_otp() {
         .log_in(&web(), LoginMode::Ask, [Type("123456")])
         .await;
 
-    assert_eq!(asked, [code_question()]);
+    assert_eq!(asked, [code_question(false)]);
     let wanted = LoginRecord {
         credentials: vec![password_of("web")],
         ..typed()
@@ -460,7 +547,7 @@ async fn a_jump_host_never_gets_the_saved_password() {
 
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Type("jump")]).await;
 
-    let (_, text) = password_question(false);
+    let (_, text) = password_question(None);
     let kind = PromptKind::Other { refused: false };
     assert_eq!(asked, [(kind, text)]);
     let wanted = LoginRecord {
@@ -521,7 +608,7 @@ async fn a_changed_address_does_not_get_the_old_password() {
     assert_eq!(new.passwords(), 0);
     let (connection, asked) = client.log_in(&moved, LoginMode::Ask, [Save("right")]).await;
 
-    assert_eq!(asked, [password_question(false)]);
+    assert_eq!(asked, [password_question(None)]);
     assert_eq!(connection.unwrap().login, stored_now(password_of("web")));
     // Nothing is left of the old one.
     let kept = client.credentials.get(&password_of("web"));
@@ -542,7 +629,7 @@ async fn another_server_at_the_same_address_has_a_password_of_its_own() {
 
     let (connection, asked) = client.log_in(&db, LoginMode::Ask, [Save("right")]).await;
 
-    assert_eq!(asked, [password_question(false)]);
+    assert_eq!(asked, [password_question(None)]);
     assert_eq!(connection.unwrap().login, stored_now(password_of("db")));
     assert_eq!(client.credentials.len(), 2);
 }
@@ -560,7 +647,7 @@ async fn a_new_host_key_alias_does_not_get_the_old_password() {
 
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Save("right")]).await;
 
-    assert_eq!(asked[0].0, PromptKind::Password { refused: false });
+    assert_eq!(asked[0].0, PromptKind::Password { refused: None });
     assert_eq!(connection.unwrap().login, stored_now(password_of("web")));
     let (connection, _) = client.log_in(&web(), WITH_SAVED, []).await;
     assert!(connection.is_ok());
@@ -580,7 +667,7 @@ async fn a_key_with_a_saved_passphrase_logs_in_without_a_prompt() {
     let (connection, asked) = client.log_in(&web, LoginMode::Ask, says).await;
 
     let question = |refused| passphrase_question(&file, refused);
-    assert_eq!(asked, [question(false), question(true)]);
+    assert_eq!(asked, [question(None), question(TYPED)]);
     let key = CredentialKey::key_file(file.to_str().unwrap()).unwrap();
     assert_eq!(connection.unwrap().login, stored_now(key));
     let (connection, _) = client.log_in(&web, WITH_SAVED, []).await;
@@ -600,7 +687,7 @@ async fn a_wrong_saved_passphrase_is_replaced_once_the_person_is_there() {
 
     let (connection, asked) = client.log_in(&web, LoginMode::Ask, [Save("right")]).await;
 
-    assert_eq!(asked, [passphrase_question(&file, true)]);
+    assert_eq!(asked, [passphrase_question(&file, STORED)]);
     assert_eq!(connection.unwrap().login, stored_now(key));
 }
 
@@ -876,6 +963,11 @@ impl Client {
         self.credentials.set(&web, &tester_at(server), secret);
     }
 
+    /// Whether `web` has turned the stored password down.
+    fn is_refused(&self) -> bool {
+        self.logins.is_refused(&ServerName::parse("web").unwrap())
+    }
+
     fn store_passphrase(&self, file: &Path, secret: &str) -> CredentialKey {
         let key = CredentialKey::key_file(file.to_str().unwrap()).unwrap();
         let CredentialKey::KeyFile { path } = &key else {
@@ -945,19 +1037,19 @@ fn with_key(server: &TestServer, file: &Path) -> SshTarget {
     saved(server, ServerAuth::KeyFile { path })
 }
 
-fn passphrase_question(file: &Path, refused: bool) -> Asked {
+fn passphrase_question(file: &Path, refused: Option<Refused>) -> Asked {
     let file = file.to_str().unwrap().to_owned();
     let text = format!("Enter passphrase for key '{file}': ");
     (PromptKind::Passphrase { file, refused }, text)
 }
 
-fn password_question(refused: bool) -> Asked {
+fn password_question(refused: Option<Refused>) -> Asked {
     let kind = PromptKind::Password { refused };
     (kind, "tester@127.0.0.1's password: ".into())
 }
 
-fn code_question() -> Asked {
-    let kind = PromptKind::Other { refused: false };
+fn code_question(refused: bool) -> Asked {
+    let kind = PromptKind::Other { refused };
     (kind, "(tester@127.0.0.1) Verification code: ".into())
 }
 

@@ -39,13 +39,13 @@ const question = {
   /** The question as ssh.exe or the server wrote it. */
   text: z.string(),
 };
-/** `refused`: the last answer or the stored one did not open the server. */
-const refused = z.boolean();
+/** The answer before, if it did not work: whether it was the stored one, and whether it was to be stored. */
+const refused = z.strictObject({ stored: z.boolean(), save: z.boolean() }).nullable();
 const promptSchema = z.discriminatedUnion('kind', [
   z.strictObject({ ...question, kind: z.literal('host_key'), host: z.string(), algorithm: z.string(), fingerprint: z.string() }),
   z.strictObject({ ...question, kind: z.literal('password'), refused }),
   z.strictObject({ ...question, kind: z.literal('passphrase'), file: z.string(), refused }),
-  z.strictObject({ ...question, kind: z.literal('other'), refused }),
+  z.strictObject({ ...question, kind: z.literal('other'), refused: z.boolean() }),
 ]);
 
 export type SavedServer = z.infer<typeof savedServerSchema>;
