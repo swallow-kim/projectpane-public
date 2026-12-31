@@ -68,8 +68,9 @@
 /* Dragging files. */
 .file-pointer-drag, .file-pointer-drag * { cursor: copy !important; user-select: none !important; }
 .file-pointer-drag[data-drag-effect=move], .file-pointer-drag[data-drag-effect=move] * { cursor: move !important; }
+.file-pointer-drag[data-drag-effect=none], .file-pointer-drag[data-drag-effect=none] * { cursor: not-allowed !important; }
 .file-list[data-drop-effect] { box-shadow: inset 0 0 0 2px var(--accent); }
-.file-list[data-drop-effect=move] { box-shadow: inset 0 0 0 2px var(--warn); }
+.file-list[data-drop-effect=move], .file-list[data-drop-effect=none] { box-shadow: inset 0 0 0 2px var(--warn); }
 .file-drop-hint { position: fixed; z-index: 90; padding: var(--space-2) var(--space-4); font-size: var(--fs-2); color: var(--text); background: var(--surface); border: 1px solid var(--accent); border-radius: var(--r-control); pointer-events: none; }
 
 /* Messages about the list. They are drawn over it, so they never move its rows. */

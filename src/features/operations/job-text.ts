@@ -31,7 +31,7 @@ const texts: Readonly<Record<JobKind, () => JobTexts>> = {
   upload: () => ({ name: t('올리기', 'Upload'), running: t('올리는 중', 'Uploading'), changed: t('올림', 'Uploaded'), progress: t('올리기 진행', 'Upload progress'), cancel: t('올리기 취소', 'Cancel upload'), results: t('올리기 결과 보기', 'View upload results') }),
   download: () => ({ name: t('내려받기', 'Download'), running: t('내려받는 중', 'Downloading'), changed: t('내려받음', 'Downloaded'), progress: t('내려받기 진행', 'Download progress'), cancel: t('내려받기 취소', 'Cancel download'), results: t('내려받기 결과 보기', 'View download results') }),
   server_copy: () => ({ ...texts.copy(), name: t('복사', 'Copy') }),
-  server_move: () => ({ name: t('옮기기', 'Move'), running: t('옮기는 중', 'Moving'), changed: t('옮김', 'Moved'), progress: t('옮기기 진행', 'Move progress'), cancel: t('옮기기 취소', 'Cancel move'), results: t('옮기기 결과 보기', 'View move results') }),
+  server_move: () => ({ name: t('이동', 'Move'), running: t('이동 중', 'Moving'), changed: t('이동함', 'Moved'), progress: t('이동 진행', 'Move progress'), cancel: t('이동 취소', 'Cancel move'), results: t('이동 결과 보기', 'View move results') }),
   server_delete: () => texts.delete(),
   server_mode: () => ({ name: t('권한 바꾸기', 'Change permissions'), running: t('권한 바꾸는 중', 'Changing permissions'), changed: t('권한 바꿈', 'Permissions changed'), progress: t('권한 바꾸기 진행', 'Progress of changing permissions'), cancel: t('권한 바꾸기 취소', 'Cancel changing permissions'), results: t('권한 바꾸기 결과 보기', 'View results of changing permissions') }),
 };

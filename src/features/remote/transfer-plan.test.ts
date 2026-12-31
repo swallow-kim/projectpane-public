@@ -11,8 +11,8 @@ describe('what a copy or a cut from one folder to another takes', () => {
     ['from WSL to a server', WSL, A, 'upload', { refused: 'cut_across' }],
     ['from a server to this PC', A, PC, 'download', { refused: 'cut_across' }],
     ['from a server to WSL', A, WSL, 'download', { refused: 'cut_across' }],
-    ['on one server', A, 'sftp://web/', 'server-copy', 'server-move'],
-    ['from one server to another', A, B, 'server-copy', { refused: 'cut_across' }],
+    ['on one server', A, 'sftp://web/', 'server_copy', 'server_move'],
+    ['from one server to another', A, B, 'server_copy', { refused: 'cut_across' }],
     ['on this PC', PC, 'D:\\', 'local', 'local'],
   ] as const)('%s', (_, from, to, copied, cut) => {
     expect(transferKind(from, to, 'copy')).toEqual(copied);
@@ -27,7 +27,7 @@ describe('what a copy or a cut from one folder to another takes', () => {
 describe('what can be done with names that are taken', () => {
   it('replaces files on servers, but none on this PC', () => {
     expect(choicesFor('upload')).toEqual(['skip', 'new_name', 'overwrite']);
-    expect(choicesFor('server-copy')).toEqual(['skip', 'new_name', 'overwrite']);
+    expect(choicesFor('server_copy')).toEqual(['skip', 'new_name', 'overwrite']);
     expect(choicesFor('download')).toEqual(['skip', 'new_name']);
   });
 });

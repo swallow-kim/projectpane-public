@@ -59,6 +59,8 @@ import { version as packageVersion } from '../../package.json';
 import { fileActionNow, warmShellMenu } from '../features/operations/operation-client';
 import { folderKey, ownChanges } from '../features/operations/own-changes';
 import type { StartedCopy } from '../features/operations/copy-job-client';
+import { ServerActionDialog } from '../features/remote/ServerActionDialog';
+import type { ServerAction } from '../features/remote/use-server-transfers';
 import type { Job } from '../features/operations/job-text';
 import { followCreatedEntries } from '../features/operations/created-entries';
 import { readPreference, usePreference } from '../shared/preferences';
@@ -85,6 +87,7 @@ function recordStatus(record: ClipboardRecord | null): string | null {
   if (!record) return null;
   const count = record.transfer.count.toLocaleString(locale());
   if (record.transfer.mode === 'move') return t('잘라내기 {count}개 · ProjectPane 안에서 Ctrl+V (탐색기에는 붙여넣을 수 없음)', '{count} items cut · Ctrl+V inside ProjectPane (cannot be pasted in File Explorer)', { count });
+  if ('items' in record.transfer) return t('복사 {count}개 · ProjectPane 안에서 Ctrl+V (탐색기에는 붙여넣을 수 없음)', '{count} items copied · Ctrl+V inside ProjectPane (cannot be pasted in File Explorer)', { count });
   return record.windows.kind === 'written'
     ? t('복사 {count}개 · Ctrl+V로 붙여넣기 (탐색기에서도 가능)', '{count} items copied · Ctrl+V to paste (also in File Explorer)', { count })
     : t('복사 {count}개 · 앱 안에서만 Ctrl+V (Windows 클립보드에 없음)', '{count} items copied · Ctrl+V in the app only (not on the Windows clipboard)', { count });
@@ -156,7 +159,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [treeTargets] = useState(() => new TreeTargets());
   const windowTree = treeAt(folderTrees.trees, WINDOW_TREE);
   const treeShown = desktop && windowTree?.visible === true;
-  const [fileAction, setFileAction] = useState<FileActionDraft | null>(null);
+  const [fileAction, setFileAction] = useState<FileActionDraft | ServerAction | null>(null);
   const fileActionOpen = useRef(false);
   const pendingRefresh = useRef<'all' | 'unwatched' | null>(null);
   const focusRefresh = useRef<ReturnType<typeof bindFocusRefresh> | null>(null);
@@ -180,7 +183,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const copyJobsDone = useCallback((ended: readonly Job[]) => operationDone(ended.map(job => ({ id: job.id, succeeded: job.status === 'succeeded' }))), [operationDone]);
   const paneWatchRead = useCallback((pane: number, result: Parameters<NonNullable<typeof watchBinding.current>['track']>[1]) => { watchBinding.current?.track(pane, result); }, []);
   const paneReloaded = useCallback((pane: number) => { watchBinding.current?.reloaded(pane); }, []);
-  const changeFileAction = useCallback((draft: FileActionDraft | null) => {
+  const changeFileAction = useCallback((draft: FileActionDraft | ServerAction | null) => {
     fileActionOpen.current = draft !== null;
     setFileAction(draft);
     if (draft) return;
@@ -557,7 +560,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       </div>
       {desktop && <WindowControls />}
     </header>
-    {fileAction && (fileAction.kind === 'recycle' || fileAction.kind === 'delete'
+    {fileAction && ('ask' in fileAction ? <ServerActionDialog action={fileAction} close={() => changeFileAction(null)} servers={transfer.servers} /> : fileAction.kind === 'recycle' || fileAction.kind === 'delete'
       ? <DeleteDialog draft={fileAction} mode={fileAction.kind === 'recycle' ? 'recycle' : 'permanent'} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => transfer.submitted(fileAction)} />
       : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} renamed={renameStarted} submitted={(draft, copy) => { if (copy) copyStarted(copy.job, copy.destination); transfer.submitted(draft); operations.refresh(); }} />)}
     <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")} data-tree={treeShown || undefined}>

@@ -1,11 +1,14 @@
-import type { TransferPreview } from '../../shared/operations';
+import type { TransferMode, TransferPreview } from '../../shared/operations';
+import type { ServerItems } from '../../shared/remote-files-ipc';
 import type { ClipboardState } from './clipboard-client';
 
 export type WindowsWrite =
   | { readonly kind: 'written'; readonly sequence: number }
   | { readonly kind: 'not_written'; readonly sequenceBefore: number | null };
+/** Items on a server: they are not collected, only remembered, and no other program gets them. */
+export type ServerTransfer = { readonly mode: TransferMode; readonly count: number; readonly items: ServerItems };
 export type ClipboardRecord = {
-  readonly transfer: TransferPreview;
+  readonly transfer: TransferPreview | ServerTransfer;
   readonly copyFallback?: TransferPreview;
   /** Set when a cut was switched to a copy: pasting it always asks first. */
   readonly fallbackCode?: string;

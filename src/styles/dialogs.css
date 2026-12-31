@@ -28,6 +28,10 @@
 .operation-progress { display: inline-flex; align-items: center; gap: var(--space-3); }
 .operation-progress progress { width: 96px; }
 
+/* The names that are taken where files are copied to. */
+.transfer-conflicts { max-height: 200px; margin: 0; padding: var(--space-3) var(--space-4); overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--field); }
+.transfer-conflicts li { line-height: 1.6; overflow-wrap: anywhere; }
+
 /* The file operation log and the copy and delete jobs. */
 .operation-dialog.operation-history { width: min(680px, calc(100vw - 32px)); max-width: min(680px, calc(100vw - 32px)); max-height: 80dvh; }
 .operation-history ol { max-height: 45dvh; margin: var(--space-4) 0 0; padding-left: 22px; overflow: auto; }

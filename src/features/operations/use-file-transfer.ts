@@ -10,8 +10,12 @@ import { clipboardSequence, markCutClipboard, newClipboardMarker, publishCopyCap
 import { choosePasteSource, type ClipboardRecord } from './clipboard-record';
 import { trackPointerTransfer } from './pointer-transfer';
 import { canFallbackToCopy } from './cut-fallback';
-import { faultMessage, IpcFault, toFaultCode, type FaultCode } from '../../shared/fault';
+import { faultMessage, IpcFault, serverFileFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { readPreference, writePreference } from '../../shared/preferences';
+import { isRemotePath } from '../../shared/remote-path';
+import { transferKind } from '../remote/transfer-plan';
+import { alreadyHere, cannotMoveAcross, PLANNING, refusesDrop, useServerTransfers, type PaneItems, type ServerAction } from '../remote/use-server-transfers';
+import type { ServerItems } from '../../shared/remote-files-ipc';
 
 // The Windows menu command never ran when the host failed before it, so these codes need no "check whether it ran" hint.
 const hostFailureCodes: readonly FaultCode[] = ['shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly'];
@@ -50,6 +54,7 @@ function stageLabel(stage: string | null): string {
     case 'Windows 메뉴 열기': return t('Windows 메뉴 열기', 'Opening the Windows menu');
     case 'Windows 클립보드 읽기': return t('Windows 클립보드 읽기', 'Reading Windows clipboard');
     case '끌어온 항목 수집': return t('끌어온 항목 수집', 'Collecting dropped items');
+    case PLANNING: return t('보낼 항목 확인', 'Checking what to send');
     default: return t('파일 요청', 'File request');
   }
 }
@@ -58,7 +63,7 @@ type Pasted = (job: StartedCopy, destination: string) => void;
 /** The copy or cut a waiting paste is about: one made before (`marker`, null for none in the app), or the one with number `ask`, not finished when the paste was pressed. */
 export type PasteTicket = { readonly marker: string | null } | { readonly ask: number };
 
-export function useFileTransfer(projectId: string | null, open: (draft: FileActionDraft) => void, target: (x: number, y: number) => string | null, refresh: () => void,
+export function useFileTransfer(projectId: string | null, open: (question: FileActionDraft | ServerAction) => void, target: (x: number, y: number) => string | null, refresh: () => void,
   /** A paste was asked for. What it answers is told the copy it started; `job.copyNames` are the names its copies got when new ones were chosen. */
   pasting: () => Pasted,
   /** Another project is being loaded; the one on screen stays until it can be shown. */
@@ -131,12 +136,13 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   const late = useRef(false);
   const tellError = (message: () => string) => { late.current = loading.current; setError(message); };
   const tellNotice = (message: () => string) => { late.current = loading.current; setNotice(message); };
+  const servers = useServerTransfers({ generation, ask: open, setStage, tellError, tellNotice, jobStarted: () => setCopyRevision(value => value + 1) });
   const releaseHeld = () => { if (heldCapture.current) void discardCopyCapture(heldCapture.current).catch(() => {}); heldCapture.current = null; };
   // A project switch ends drags, messages and open questions. The cut or copy stays, so it can be pasted in another project.
   useEffect(() => {
     if (!late.current) { setError(null); setNotice(null); }
     drag.current = null;
-    return () => { generation.current++; cancelPointer.current?.(); releaseHeld(); };
+    return () => { generation.current++; cancelPointer.current?.(); releaseHeld(); servers.stopPlanning(); };
   }, [projectId]);
   useEffect(() => { if (!switching) late.current = false; }, [switching]);
   useEffect(() => () => {
@@ -182,6 +188,33 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       return null;
     }
     return sequence;
+  };
+  // Keeps what only this app can paste: Windows gets nothing but the record's marker, so nothing older is pasted elsewhere.
+  const keepInApp = async (base: Omit<ClipboardRecord, 'windows'>, copyId: string | null, sequenceBefore: number, ask: number, alive: () => boolean) => {
+    keepRecord({ ...base, windows: { kind: 'not_written', sequenceBefore } }, copyId);
+    recorded(ask);
+    setStage('Windows로 선택 항목 전달');
+    try {
+      const sequence = await markCutClipboard(base.marker);
+      if (!alive() || recordRef.current?.marker !== base.marker) return;
+      keepRecord({ ...base, windows: { kind: 'written', sequence } }, copyId);
+    } catch {
+      if (!alive() || recordRef.current?.marker !== base.marker) return;
+      tellError(() => base.transfer.mode === 'move'
+        ? t('잘라냈습니다 · ProjectPane 안에서만 붙여넣을 수 있습니다. Windows 클립보드를 바꾸지 못해 탐색기에서는 이전 내용이 붙여넣어질 수 있습니다.', 'Cut · You can paste only inside ProjectPane. The Windows clipboard could not be changed, so File Explorer may paste its earlier contents.')
+        : t('복사했습니다 · ProjectPane 안에서만 붙여넣을 수 있습니다. Windows 클립보드를 바꾸지 못해 탐색기에서는 이전 내용이 붙여넣어질 수 있습니다.', 'Copied · You can paste only inside ProjectPane. The Windows clipboard could not be changed, so File Explorer may paste its earlier contents.'));
+    }
+  };
+  // Items on a server are read when they are pasted.
+  const remember = async (mode: TransferMode, items: ServerItems) => {
+    const ask = runningAsk.current ?? askCopy();
+    if (!begin()) return;
+    copying.current = ask;
+    const alive = collection();
+    try {
+      const sequenceBefore = await baseline(await readSequence(), alive, []);
+      if (sequenceBefore !== null) await keepInApp({ transfer: { mode, count: items.names.length, items }, marker: newClipboardMarker() }, null, sequenceBefore, ask, alive);
+    } finally { finish(); }
   };
   const copy = async (selection: OperationSelection) => {
     const ask = runningAsk.current ?? askCopy();
@@ -268,19 +301,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       const { result, copyFallback } = collected;
       const sequenceBefore = await baseline(firstSequence, alive, copyFallback ? [copyFallback.token] : []);
       if (sequenceBefore === null) return;
-      const marker = newClipboardMarker();
-      const base = { transfer: result, ...(copyFallback ? { copyFallback } : {}), marker };
-      keepRecord({ ...base, windows: { kind: 'not_written', sequenceBefore } }, copyFallback?.token ?? null);
-      recorded(ask);
-      setStage('Windows로 선택 항목 전달');
-      try {
-        const sequence = await markCutClipboard(marker);
-        if (!alive() || recordRef.current?.marker !== marker) return;
-        keepRecord({ ...base, windows: { kind: 'written', sequence } }, copyFallback?.token ?? null);
-      } catch {
-        if (!alive() || recordRef.current?.marker !== marker) return;
-        tellError(() => t('잘라냈습니다 · ProjectPane 안에서만 붙여넣을 수 있습니다. Windows 클립보드를 바꾸지 못해 탐색기에서는 이전 내용이 붙여넣어질 수 있습니다.', 'Cut · You can paste only inside ProjectPane. The Windows clipboard could not be changed, so File Explorer may paste its earlier contents.'));
-      }
+      await keepInApp({ transfer: result, ...(copyFallback ? { copyFallback } : {}), marker: newClipboardMarker() }, copyFallback?.token ?? null, sequenceBefore, ask, alive);
     } catch (error) { if (alive()) tellError(copyFailure(error)); }
     finally { finish(); }
   };
@@ -303,7 +324,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       return;
     }
     const record = recordRef.current;
-    if (record && record.transfer.token === transfer.token) {
+    if (record && 'token' in record.transfer && record.transfer.token === transfer.token) {
       if (id !== null) movedMarker.current = record.marker;
       dropRecord();
     }
@@ -313,16 +334,24 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     refresh();
   };
   // Panel drag and drop: never reads or changes the clipboard record or Windows.
-  const dropTransfer = async (mode: TransferMode, selection: OperationSelection, destination: string) => {
+  const dropTransfer = async (mode: TransferMode, items: PaneItems, destination: string) => {
     if (!begin()) return;
+    if (refusesDrop(items, destination, mode === 'move')) { finish(); tellError(cannotMoveAcross); return; }
+    if ('folder' in items && items.folder === destination) {
+      finish();
+      tellNotice(() => mode === 'move' ? alreadyHere() : `${alreadyHere()} ${t('사본을 만들려면 복사한 뒤 붙여넣으세요.', 'To make a copy here, copy the items and paste them.')}`);
+      return;
+    }
     // A drop on the wrong folder is easy and a move cannot be undone, so it asks first. The dialog moves
     // the selection itself, so an earlier cut stays as it is.
-    if (mode === 'move') { finish(); open({ kind: 'move', root: destination, destination, selection }); return; }
+    if (mode === 'move') { finish(); open('folder' in items ? { ask: 'move', items, target: destination } : { kind: 'move', root: destination, destination, selection: items }); return; }
     const epoch = generation.current;
     try {
+      if ('folder' in items) { await servers.copy(items, destination, items.names.length); return; }
       setStage('선택 항목 수집');
-      const result = await stageCopy(selection, () => epoch === generation.current);
+      const result = await stageCopy(items, () => epoch === generation.current);
       if (epoch !== generation.current) { await discardCopyCapture(result.id); return; }
+      if (isRemotePath(destination)) { await copyCaptured(result.id, result.count, destination, epoch); return; }
       hold(result.id); copyCount.current = result.count;
       await startCopy(result.id, destination);
     } catch (error) { if (epoch === generation.current) tellError(copyFailure(error)); }
@@ -402,11 +431,12 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     } catch (error) { if (epoch === generation.current) setError(() => extensionFailure(error)); }
     finally { finish(); }
   };
-  // Copies a capture to `root`; keeps it only while a name-conflict dialog needs it.
+  // Copies a capture to `root`; keeps it only while a name-conflict dialog needs it. What goes to a server is read by the plan for it.
   const copyCaptured = async (id: string, count: number, root: string, epoch: number, pasted?: Pasted) => {
     let retained = false;
     try {
-      if (epoch === generation.current) {
+      if (epoch === generation.current && isRemotePath(root)) await servers.copy({ capture: id }, root, count);
+      else if (epoch === generation.current) {
         copyCount.current = count;
         retained = !await startCopy(id, root, pasted);
         if (retained) hold(id);
@@ -438,6 +468,21 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   const pasteStands = (ticket: PasteTicket) => 'ask' in ticket ? ticket.ask === recordAsk.current : ticket.marker === (recordRef.current?.marker ?? null);
   // A paste waits only for the one asked for just before it, so panes never wait for each other.
   const pasteComes = (ticket: PasteTicket) => 'ask' in ticket && (copying.current === ticket.ask || [...awaited.current.values()].some(asks => asks.includes(ticket.ask)));
+  // What was copied or cut on a server, or is pasted into a folder there.
+  const pasteWithServer = async (record: ClipboardRecord, root: string) => {
+    const { transfer } = record;
+    const items = 'items' in transfer ? transfer.items : { capture: transfer.token };
+    // A cut that was switched to a copy still is one for the person.
+    const kind = transferKind('folder' in items ? items.folder : '', root, transfer.mode === 'move' || record.fallbackCode ? 'cut' : 'copy');
+    if (typeof kind !== 'string') { tellError(cannotMoveAcross); return; }
+    if (kind !== 'server_move' || !('folder' in items)) { await servers.copy(items, root, transfer.count); return; }
+    if (items.folder === root) { tellNotice(alreadyHere); return; }
+    setStage('이동 작업 시작');
+    try { await servers.move(items, root); }
+    // Told after a project switch too: the move was asked for and did not happen.
+    catch (error) { tellError(() => `${stageLabel('이동 작업 시작')}: ${serverFileFaultMessage(toFaultCode(error))}`); return; }
+    if (recordRef.current?.marker === record.marker) { movedMarker.current = record.marker; dropRecord(); }
+  };
   // What runs now has waited for its turn.
   const inTurn = useRef(false);
   const paste = async (root: string, legacy: boolean, pane?: number) => {
@@ -466,14 +511,16 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       // proves nothing about the clipboard, so the record is kept for the next try.
       if (record && source !== 'record' && source !== 'cut_expired' && source !== 'unavailable') dropRecord();
       if (source === 'record' && record) {
-        if (record.transfer.mode === 'move') await startMove(record.transfer, record.copyFallback, root);
+        if ('items' in record.transfer || isRemotePath(root)) await pasteWithServer(record, root);
+        else if (record.transfer.mode === 'move') await startMove(record.transfer, record.copyFallback, root);
         // A cut that was switched to a copy is confirmed every time it is pasted.
         else if (record.fallbackCode) open({ kind: 'copy', root, destination: root, selection: null, transfer: record.transfer, copyFallbackCode: record.fallbackCode });
         else { copyCount.current = record.transfer.count; await startCopy(record.transfer.token, root, pasted); }
       } else if (source === 'cut_expired') {
         dropRecord();
         tellError(() => t("Windows 클립보드가 바뀌어 앱 잘라내기를 취소했습니다. Ctrl+V를 다시 누르면 Windows에서 붙여넣습니다.", "The Windows clipboard changed, so the in-app cut was cancelled. Press Ctrl+V again to paste from Windows."));
-      } else if (source === 'windows_copy' || source === 'windows_cut') {
+      } else if (source === 'windows_cut' && isRemotePath(root)) tellError(cannotMoveAcross);
+      else if (source === 'windows_copy' || source === 'windows_cut') {
         setStage('Windows 클립보드 읽기');
         const result = await captureCopyClipboard(source === 'windows_cut');
         if (source === 'windows_copy') await copyCaptured(result.id, result.count, root, epoch, pasted);
@@ -485,7 +532,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
         }
       } else if (source === 'stale_marker' && state?.marker && state.marker === movedMarker.current) {
         tellError(() => t('잘라낸 항목은 이미 옮겼습니다. 다시 붙여넣으려면 새로 복사하거나 잘라내세요.', 'The cut items were already moved. Copy or cut again to paste them.'));
-      } else tellError(() => source === 'stale_marker' ? t('잘라낸 항목은 비우거나 앱을 다시 시작하면 사라집니다. 다시 잘라내세요.', 'Cut items are dropped when you clear them or restart the app. Cut them again.')
+      } else tellError(() => source === 'stale_marker' ? t('앱 안에서만 붙여넣을 수 있는 항목은 비우거나 앱을 다시 시작하면 사라집니다. 다시 복사하거나 다시 잘라내세요.', 'Items that can be pasted only in the app are dropped when you clear them or restart the app. Copy or cut them again.')
         : source === 'nothing' ? t('Windows 클립보드에 붙여넣을 파일이나 폴더가 없습니다.', 'The Windows clipboard holds no files or folders to paste.')
         : source === 'unsupported' ? t('원본 프로그램이 바로 가기 만들기로 올린 항목은 붙여넣을 수 없습니다. 원본 프로그램에서 복사한 뒤 다시 붙여넣으세요.', 'Items offered for creating shortcuts cannot be pasted. Copy them in the original program, then paste again.')
         : t('Windows 클립보드를 읽을 수 없어 붙여넣지 않았습니다. 잠시 후 다시 시도하세요.', 'The Windows clipboard could not be read, so nothing was pasted. Try again shortly.'));
@@ -503,12 +550,12 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
   };
   return {
     clipboard, busy, error: error?.() ?? null, notice: notice?.() ?? null, stage: stage === null ? null : stageLabel(stage), copyRevision,
-    canCancelPreparing: busy && ['선택 항목 수집', '끌어온 항목 수집', 'Windows 클립보드 읽기'].includes(stage ?? ''),
-    cancelPreparing: () => { generation.current++; collecting.current++; setNotice(() => t("항목 수집 취소 요청. 이미 실행한 복사는 복사·삭제 작업에서 취소하세요.", "Requested cancellation of item collection. Cancel copies already running in Copy and delete jobs.")); },
+    canCancelPreparing: busy && ['선택 항목 수집', '끌어온 항목 수집', 'Windows 클립보드 읽기', PLANNING].includes(stage ?? ''),
+    cancelPreparing: () => { generation.current++; collecting.current++; servers.stopPlanning(); setNotice(() => t("항목 수집 취소 요청. 이미 실행한 복사는 복사·삭제 작업에서 취소하세요.", "Requested cancellation of item collection. Cancel copies already running in Copy and delete jobs.")); },
     clear: () => {
       if (pending.current || !recordRef.current) return false;
       const cut = recordRef.current.transfer.mode === 'move';
-      const onWindows = recordRef.current.windows.kind === 'written';
+      const onWindows = recordRef.current.windows.kind === 'written' && 'token' in recordRef.current.transfer;
       dropRecord(); setError(null);
       setNotice(() => cut ? t("잘라내기를 취소했습니다", "Cancelled the cut")
         : onWindows ? t("앱의 복사 기록을 비웠습니다. Windows 클립보드에는 그대로 남아 있습니다.", "Cleared the app's copy record. The items are still on the Windows clipboard.")
@@ -521,18 +568,21 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
     extensionItem: (identity: Identity, entryIds: readonly string[], item: ChosenExtensionItem) => { void extensionItem(identity, entryIds, item); },
     /** Copies items dropped from outside the app; the clipboard is never read. */
     importNative: (root: string, paths: readonly string[]) => { void importNative(root, paths); },
-    beginPointerDrag: (selection: OperationSelection, event: PointerEvent, started: () => void) => {
+    beginPointerDrag: (items: PaneItems, event: PointerEvent, started: () => void) => {
       if (pending.current || event.button !== 0) return;
       cancelPointer.current?.();
       cancelPointer.current = trackPointerTransfer(event, {
         started,
         target,
-        internal: (root, move) => { void dropTransfer(move ? 'move' : 'copy', selection, root); },
-        external: () => { void exportNative(selection, 'drag'); },
+        refuses: (root, move) => refusesDrop(items, root, move),
+        internal: (root, move) => { void dropTransfer(move ? 'move' : 'copy', items, root); },
+        // Other programs cannot read what is on a server.
+        external: () => { if (!('folder' in items)) void exportNative(items, 'drag'); },
       });
     },
-    copy: (selection: OperationSelection) => { void copy(selection); },
-    cut: (selection: OperationSelection) => { void cut(selection); },
+    copy: (items: PaneItems) => { void ('folder' in items ? remember('copy', items) : copy(items)); },
+    cut: (items: PaneItems) => { void ('folder' in items ? remember('move', items) : cut(items)); },
+    servers,
     paste: (root: string, legacy = false, pane?: number) => { void paste(root, legacy, pane); },
     /** For a paste that has to wait: what it is about, and whether that still is what a paste would take. `follows` when a copy or cut waits before it. */
     pasteTicket, pasteStands,

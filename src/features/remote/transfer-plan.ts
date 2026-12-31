@@ -4,7 +4,8 @@ import { nameOfEntryId } from '../explorer/navigation';
 
 /** Why something is not done. Items are cut only on this PC or on one server. */
 export type RefusalReason = 'cut_across';
-export type TransferKind = 'local' | 'upload' | 'download' | 'server-copy' | 'server-move';
+/** `local` is for the rest of the app, the others are the kinds of jobs with servers. */
+export type TransferKind = 'local' | 'upload' | 'download' | 'server_copy' | 'server_move';
 
 /** The name of the server a folder is on, or null for one of this PC. */
 const serverOf = (folder: string) => isRemotePath(folder) ? parseRemotePath(folder)?.server ?? '' : null;
@@ -13,8 +14,8 @@ const serverOf = (folder: string) => isRemotePath(folder) ? parseRemotePath(fold
 export function transferKind(from: string, to: string, action: 'copy' | 'cut'): TransferKind | { readonly refused: RefusalReason } {
   const source = serverOf(from), target = serverOf(to);
   if (source === null && target === null) return 'local';
-  if (action === 'cut') return source === target ? 'server-move' : { refused: 'cut_across' };
-  return source === null ? 'upload' : target === null ? 'download' : 'server-copy';
+  if (action === 'cut') return source === target ? 'server_move' : { refused: 'cut_across' };
+  return source === null ? 'upload' : target === null ? 'download' : 'server_copy';
 }
 
 /** What the person can choose for names that are taken. The app replaces no file of this PC. */

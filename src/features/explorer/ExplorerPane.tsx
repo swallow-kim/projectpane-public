@@ -37,6 +37,8 @@ import { openServerTerminal } from '../../shared/remote-ipc';
 import { RemoteBanner } from '../remote/RemoteBanner';
 import { serverStatus, useServerTab } from '../remote/use-server-tab';
 import { serverPaths } from '../remote/server-paths';
+import { serverItems } from '../remote/transfer-plan';
+import type { PaneItems } from '../remote/use-server-transfers';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
@@ -359,7 +361,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     compareSource: () => !desktop || !visible || tab.source !== 'real' || !location.path || compareError ? null
       : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, server: server !== null, cut: compareCut, readAll: signal => listing.readAll(signal) },
     protectTab: nav.protect,
-    transferTarget: () => visible && filesReady && !composition.current ? location.path : null,
+    transferTarget: () => visible && itemsReady && !composition.current ? location.path : null,
     folder: () => tab.source === 'real' ? location.path : '',
     watchTarget: () => visible && tab.source === 'real' && watchablePath(location.path)
       ? { key: watchKey, path: location.path,
@@ -403,6 +405,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     && (['complete', 'capped'].includes(listing.state.status) || listing.state.refreshing === true);
   // What works with files, and all that Windows and its programs do, is for folders of this PC.
   const filesReady = rowsReady && !server && fileActionsAvailable;
+  // Copying, moving, making, renaming and deleting work on servers too, in their own way.
+  const itemsReady = server ? rowsReady : filesReady;
   const filesSteady = rowsSteady && !server && fileActionsAvailable;
   // Right after a refresh the focused index can still point at a neighbour;
   // only the row that carries the focused id describes the focused entry.
@@ -415,13 +419,22 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     try { return { identity: listing.operationIdentity(tab.id, location.path), entryIds: selected }; }
     catch { setTabNotice(["선택 항목을 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "Could not verify the selection. Refresh the list and select the items again."]); return null; }
   };
+  /** What is chosen here, for copying and moving: on a server it goes by name. */
+  const chosenItems = (draggedId?: string): PaneItems | null => {
+    if (!server) return captureSelection(draggedId);
+    const { selected } = location.position;
+    if (!rowsReady || composition.current || !(selected.size || draggedId)) return null;
+    const items = serverItems(location.path, draggedId && !selected.has(draggedId) ? [draggedId] : [...selected]);
+    if (!items) setTabNotice(["경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다. 그 항목을 빼고 다시 시도하세요.", "Nothing was done, because one of the names cannot be part of a path. Leave that item out and try again."]);
+    return items;
+  };
   const transferAction = (action: 'copy' | 'move' | 'paste' | 'paste_legacy') => {
     if (action === 'paste' || action === 'paste_legacy') {
-      if (filesReady && !composition.current) transfer?.paste(location.path, action === 'paste_legacy', pane);
+      if (itemsReady && !composition.current) transfer?.paste(location.path, action === 'paste_legacy', pane);
       return;
     }
-    const selection = captureSelection();
-    if (selection) { if (action === 'copy') transfer?.copy(selection); else transfer?.cut(selection); }
+    const items = chosenItems();
+    if (items) { if (action === 'copy') transfer?.copy(items); else transfer?.cut(items); }
   };
   const nativeAction = (action: 'reveal' | 'properties' | 'absolute_path' | 'relative_path') => {
     if (!filesReady || composition.current) return;
@@ -731,10 +744,10 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         }) : undefined}
         onSelectionPending={changeSelectionPending} onMenuWait={wait => { setMenuWait(wait); if (wait) nav.dropKept(null); }} onMenuDropped={nav.dropKept} onMenuOpenChange={setMenuOpen}
         cancelTransfer={transfer?.clear}
-        transfer={filesReady ? transferAction : undefined}
+        transfer={itemsReady ? transferAction : undefined}
         transferBusy={Boolean(transfer?.busy)} waits={transfer} pasteWaits={transfer?.awaiting.some(other => other !== pane)}
         nativeTransfer={server ? copyServerPaths : filesReady ? nativeAction : undefined}
-        beginPointerDrag={(event, id, started) => { const selection = captureSelection(id); if (selection) transfer?.beginPointerDrag(selection, event, started); }}
+        beginPointerDrag={(event, id, started) => { const items = chosenItems(id); if (items) transfer?.beginPointerDrag(items, event, started); }}
         beginDrag={() => { const selection = captureSelection(); return selection ? transfer?.beginDrag(selection) ?? null : null; }}
         canDrop={() => filesReady && !composition.current && (transfer?.canDrop() ?? false)} endDrag={() => transfer?.endDrag()}
         drop={(token, mode) => { if (filesReady && !composition.current) transfer?.drop(token, mode, location.path); }}
