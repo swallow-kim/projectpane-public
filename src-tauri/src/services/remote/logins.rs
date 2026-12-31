@@ -2,19 +2,22 @@
 //! goes to the person.
 //!
 //! A stored password is given once per connection, only to the server it was
-//! stored for, and never again after a server refused it. Everything else that
-//! ssh.exe asks is shown to the person: new host keys, codes and the passwords
-//! of jump hosts.
+//! stored for. One that a server refused is removed. When it is not clear
+//! whether it was refused, it is not given again without the person. Everything
+//! else that ssh.exe asks is shown to the person: new host keys, codes and the
+//! passwords of jump hosts.
 use crate::{
     domain::{
         Fault, FaultCode,
         remote::{CredentialKey, ServerName},
     },
     platform::{
-        credentials::{CredentialStore, Secret},
+        credentials::{CredentialStore, Secret, Stored},
         ssh::{
             askpass::Question,
-            launch::{LoginMode, RemoteRun, ResolvedTarget, SshClient, SshEnd, SshTarget},
+            launch::{
+                LoginMode, RemoteRun, ResolvedTarget, SshClient, SshEnd, SshStream, SshTarget,
+            },
         },
     },
     services::id::new_id,
@@ -100,8 +103,8 @@ pub struct LoginRecord {
     pub credentials: Vec<CredentialKey>,
     /// Those of them that this login has stored.
     pub new: Vec<CredentialKey>,
-    /// The person typed something that is not stored, so another login asks
-    /// again.
+    /// The person typed something that is not stored or touched a security
+    /// key, so another login needs them again.
     pub typed: bool,
     /// Windows did not take a password that should have been stored.
     pub not_stored: bool,
@@ -121,11 +124,36 @@ pub struct Connection {
     pub login: LoginRecord,
 }
 
+/// Why there is no connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub fault: Fault,
+    /// Without the person another login would fail as well, or give a password
+    /// again that may be wrong.
+    pub needs_person: bool,
+}
+
+impl std::convert::From<Fault> for Failure {
+    fn from(fault: Fault) -> Self {
+        Self {
+            fault,
+            needs_person: false,
+        }
+    }
+}
+
 pub struct Logins {
     credentials: Arc<dyn CredentialStore>,
-    /// Stored passwords that did not open their server. Sending them again and
-    /// again could lock the account.
-    refused: Mutex<HashSet<CredentialKey>>,
+    /// Stored passwords that did not open their server in this run of the app.
+    /// Sending them again and again could lock the account.
+    refused: Mutex<HashSet<Entry>>,
+}
+
+/// An entry of Windows. What is there for somebody else is not used.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Entry {
+    key: CredentialKey,
+    user: String,
 }
 
 impl Logins {
@@ -143,9 +171,35 @@ impl Logins {
         target: &SshTarget,
         mode: LoginMode,
         prompts: &PromptSender,
+    ) -> Result<Connection, Failure> {
+        self.log_in(ssh, target, mode, prompts, false).await
+    }
+
+    /// One more connection to a server that one is open to, without the person.
+    /// Some servers turn the second one down, so a failure says nothing about
+    /// the stored password that has opened the first.
+    pub async fn connect_again(
+        &self,
+        ssh: &SshClient,
+        target: &SshTarget,
+        saved: bool,
     ) -> Result<Connection, Fault> {
-        let (sender, mut questions) = mpsc::channel(1);
-        let (resolved, mut stream) = tokio::try_join!(
+        let (prompts, _nobody) = mpsc::channel(1);
+        let mode = LoginMode::Silent { saved };
+        let result = self.log_in(ssh, target, mode, &prompts, true).await;
+        result.map_err(|failure| failure.fault)
+    }
+
+    async fn log_in(
+        &self,
+        ssh: &SshClient,
+        target: &SshTarget,
+        mode: LoginMode,
+        prompts: &PromptSender,
+        again: bool,
+    ) -> Result<Connection, Failure> {
+        let (sender, questions) = mpsc::channel(1);
+        let (resolved, stream) = tokio::try_join!(
             ssh.resolve(target),
             ssh.open(target, mode, RemoteRun::Sftp, sender)
         )?;
@@ -153,12 +207,134 @@ impl Logins {
             logins: self,
             server: target.name(),
             target: &resolved,
-            silent: mode != LoginMode::Ask,
+            mode,
+            again,
             prompts,
             own: stream.end.process,
             answers: Vec::new(),
+            in_doubt: None,
+            touched: false,
         };
+        let result = login.get_in(stream, questions).await;
+        result.map_err(|fault| login.failure(&fault))
+    }
 
+    /// Removes a stored password.
+    pub fn forget(&self, key: &CredentialKey) -> Result<(), Fault> {
+        self.credentials.remove(key)?;
+        self.refused().retain(|entry| &entry.key != key);
+        Ok(())
+    }
+
+    /// Gives a stored password another name.
+    pub fn rename(&self, from: &CredentialKey, to: &CredentialKey) -> Result<(), Fault> {
+        if let Some(Stored { user, secret }) = self.credentials.read(from)? {
+            self.credentials.write(to, &user, &secret)?;
+        }
+        self.forget(from)
+    }
+
+    /// Whether Windows has this entry, for whomever it is.
+    pub fn has(&self, key: &CredentialKey) -> bool {
+        // One that cannot be read now is still there.
+        self.credentials
+            .read(key)
+            .map_or(true, |stored| stored.is_some())
+    }
+
+    fn refused(&self) -> MutexGuard<'_, HashSet<Entry>> {
+        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// When Windows cannot read it, the person types.
+    fn stored(&self, entry: &Entry) -> Option<Secret> {
+        let stored = self.credentials.read(&entry.key).ok()??;
+        (stored.user == entry.user).then_some(stored.secret)
+    }
+
+    /// The stored password did not open the server. A wrong one is of no use to
+    /// anybody.
+    fn refuse(&self, entry: &Entry, is_wrong: bool) {
+        if is_wrong {
+            let _ = self.credentials.remove(&entry.key);
+        }
+        self.refused().insert(entry.clone());
+    }
+
+    /// Stores a password that has just worked, if that is wanted.
+    fn keep(&self, entry: &Entry, secret: &Secret, save: bool) -> Result<Kept, Fault> {
+        let Entry { key, user } = entry;
+        let known = self.stored(entry);
+        let kept = if known.is_some_and(|known| known.expose() == secret.expose()) {
+            Kept::Before
+        } else if save {
+            self.credentials.write(key, user, secret)?;
+            Kept::Now
+        } else {
+            // What is stored did not work, or nobody would have been asked.
+            let _ = self.credentials.remove(key);
+            Kept::Not
+        };
+        self.refused().remove(entry);
+        Ok(kept)
+    }
+}
+
+/// Since when a password is stored.
+enum Kept {
+    Not,
+    Before,
+    Now,
+}
+
+/// The questions of one ssh.exe and what they were answered.
+struct Login<'a> {
+    logins: &'a Logins,
+    server: &'a ServerName,
+    target: &'a ResolvedTarget,
+    mode: LoginMode,
+    /// The server has let us in a moment ago.
+    again: bool,
+    prompts: &'a PromptSender,
+    /// The ssh.exe that logs in to the server itself. It starts others for
+    /// jump hosts.
+    own: u32,
+    answers: Vec<Answer>,
+    /// The stored password that was given last, as long as nothing shows that
+    /// the server took it.
+    in_doubt: Option<Entry>,
+    /// A security key waited for the person.
+    touched: bool,
+}
+
+struct Answer {
+    asked_by: u32,
+    text: String,
+    /// Where it can be stored.
+    entry: Option<Entry>,
+    from: From,
+}
+
+enum From {
+    Store,
+    Person { secret: Secret, save: bool },
+}
+
+impl Answer {
+    /// The same question again means that the answer was wrong. A server that
+    /// takes a password in two ways asks for it in two ways.
+    fn is_asked_again_by(&self, later: &Self) -> bool {
+        self.asked_by == later.asked_by
+            && (self.text == later.text || self.entry.is_some() && self.entry == later.entry)
+    }
+}
+
+impl Login<'_> {
+    async fn get_in(
+        &mut self,
+        mut stream: SshStream,
+        mut questions: mpsc::Receiver<Question>,
+    ) -> Result<Connection, Fault> {
         let first = Arc::new(OnceLock::new());
         let reader = FirstByte {
             inner: stream.reader,
@@ -184,7 +360,7 @@ impl Logins {
                         let secret = tokio::select! {
                             // ssh.exe is gone, so nobody needs the answer.
                             version = &mut version => break version,
-                            secret = login.answer(&question) => secret?,
+                            secret = self.answer(&question) => secret?,
                         };
                         let _ = question.answer.send(secret);
                         patience = Instant::now() + LOGIN;
@@ -200,8 +376,9 @@ impl Logins {
             if first.get().is_some_and(|byte| *byte != 0) {
                 return Err(Fault::new(FaultCode::RemoteNoise));
             }
-            return Err(Fault::new(login.failed(stream.end.reason().await)));
+            return Err(Fault::new(stream.end.reason().await));
         };
+        self.in_doubt = None;
         stream.end.logged_in();
         sftp.set_timeout(REQUEST.as_secs());
         let mut limits = Limits::default();
@@ -213,7 +390,7 @@ impl Logins {
             sftp.set_limits(limits);
         }
         // Last, so that nothing is stored for a login that is given up.
-        let record = login.succeeded();
+        let record = self.succeeded();
         Ok(Connection {
             session: Session {
                 sftp,
@@ -225,90 +402,22 @@ impl Logins {
         })
     }
 
-    /// Removes a stored password.
-    pub fn forget(&self, key: &CredentialKey) -> Result<(), Fault> {
-        self.credentials.remove(key)?;
-        self.refused().remove(key);
-        Ok(())
+    fn is_silent(&self) -> bool {
+        self.mode != LoginMode::Ask
     }
 
-    /// These are known to be right, whatever the last login looked like.
-    pub fn trust(&self, keys: &[CredentialKey]) {
-        self.refused().retain(|key| !keys.contains(key));
-    }
-
-    fn refused(&self) -> MutexGuard<'_, HashSet<CredentialKey>> {
-        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// When Windows cannot read it, the person types.
-    fn stored(&self, key: &CredentialKey) -> Option<Secret> {
-        self.credentials.read(key).ok().flatten()
-    }
-
-    /// Stores a password that has just worked, if that is wanted.
-    fn keep(&self, key: &CredentialKey, secret: &Secret, save: bool) -> Result<Kept, Fault> {
-        let known = self.stored(key);
-        let kept = if known.is_some_and(|known| known.expose() == secret.expose()) {
-            Kept::Before
-        } else if save {
-            self.credentials.write(key, secret)?;
-            Kept::Now
-        } else {
-            // What is stored did not work, or nobody would have been asked.
-            let _ = self.credentials.remove(key);
-            Kept::Not
-        };
-        self.refused().remove(key);
-        Ok(kept)
-    }
-}
-
-/// Since when a password is stored.
-enum Kept {
-    Not,
-    Before,
-    Now,
-}
-
-/// The questions of one ssh.exe and what they were answered.
-struct Login<'a> {
-    logins: &'a Logins,
-    server: &'a ServerName,
-    target: &'a ResolvedTarget,
-    silent: bool,
-    prompts: &'a PromptSender,
-    /// The ssh.exe that logs in to the server itself. It starts others for
-    /// jump hosts.
-    own: u32,
-    answers: Vec<Answer>,
-}
-
-struct Answer {
-    asked_by: u32,
-    text: String,
-    key: Option<CredentialKey>,
-    from: From,
-}
-
-enum From {
-    Store,
-    Person { secret: Secret, save: bool },
-}
-
-impl Answer {
-    /// The same question again means that the answer was wrong. A server that
-    /// takes a password in two ways asks for it in two ways.
-    fn is_asked_again_by(&self, later: &Self) -> bool {
-        self.asked_by == later.asked_by
-            && (self.text == later.text || self.key.is_some() && self.key == later.key)
-    }
-}
-
-impl Login<'_> {
     async fn answer(&mut self, question: &Question) -> Result<Secret, Fault> {
+        // It was good enough to go on, or the same is asked again.
+        self.in_doubt = None;
+        if question.text.is_empty() {
+            if self.is_silent() {
+                return Err(Fault::new(FaultCode::LoginNeeded));
+            }
+            self.touched = true;
+            return Ok(Secret::new(""));
+        }
         if let Some(host_key) = new_host_key(&question.text) {
-            if self.silent {
+            if self.is_silent() {
                 return Err(Fault::new(FaultCode::LoginNeeded));
             }
             self.ask(host_key, &question.text).await?;
@@ -318,9 +427,7 @@ impl Login<'_> {
         let mut answer = Answer {
             asked_by,
             text: question.text.clone(),
-            // A passphrase opens a file on this PC, whichever server it is for.
-            key: credential_for(&question.text, self.target)
-                .filter(|key| asked_by == self.own || matches!(key, CredentialKey::KeyFile { .. })),
+            entry: self.entry_for(question),
             from: From::Store,
         };
         let mut refused = false;
@@ -330,29 +437,46 @@ impl Login<'_> {
                 self.refuse(before);
             }
         }
-        if let Some(key) = &answer.key {
-            refused |= self.logins.refused().contains(key);
-            if !refused && let Some(secret) = self.logins.stored(key) {
+        if let Some(entry) = &answer.entry {
+            refused |= self.logins.refused().contains(entry);
+            if !refused && let Some(secret) = self.logins.stored(entry) {
+                // A passphrase only goes to ssh.exe, which asks again for a
+                // wrong one.
+                if matches!(entry.key, CredentialKey::Server(_)) {
+                    self.in_doubt = Some(entry.clone());
+                }
                 self.answers.push(answer);
                 return Ok(secret);
             }
         }
-        if self.silent {
+        if self.is_silent() {
             return Err(Fault::new(FaultCode::LoginNeeded));
         }
-        let kind = match &answer.key {
-            Some(CredentialKey::Login { .. }) => PromptKind::Password { refused },
-            Some(CredentialKey::KeyFile { path }) => PromptKind::Passphrase {
-                file: path.clone(),
+        let kind = match (&answer.entry, key_file_of(&question.text)) {
+            (None, _) => PromptKind::Other { refused },
+            (Some(_), None) => PromptKind::Password { refused },
+            (Some(_), Some(file)) => PromptKind::Passphrase {
+                file: file.to_owned(),
                 refused,
             },
-            None => PromptKind::Other { refused },
         };
         let LoginAnswer { secret, save } = self.ask(kind, &question.text).await?;
         let typed = Secret::new(secret.expose());
         answer.from = From::Person { secret, save };
         self.answers.push(answer);
         Ok(typed)
+    }
+
+    fn entry_for(&self, question: &Question) -> Option<Entry> {
+        let key = credential_for(&question.text, self.server, self.target)?;
+        let user = match &key {
+            // The one that asks can also be a jump host.
+            CredentialKey::Server(_) if question.asked_by != self.own => return None,
+            CredentialKey::Server(_) => self.target.identity(),
+            // This opens a file on this PC, whichever server it is for.
+            CredentialKey::KeyFile { path } => path.clone(),
+        };
+        Some(Entry { key, user })
     }
 
     async fn ask(&self, kind: PromptKind, text: &str) -> Result<LoginAnswer, Fault> {
@@ -377,53 +501,67 @@ impl Login<'_> {
         }
     }
 
+    /// The same was asked again after this answer.
     fn refuse(&self, answer: &Answer) {
         if let Answer {
-            key: Some(key),
+            entry: Some(entry),
             from: From::Store,
             ..
         } = answer
+            && !self.again
         {
-            self.logins.refused().insert(key.clone());
+            self.logins.refuse(entry, true);
         }
     }
 
-    /// What to tell the person. `code` is why ssh.exe ended.
-    fn failed(&self, code: FaultCode) -> FaultCode {
-        // The answers before the last one were good enough to go on. Some
-        // servers hang up after a wrong password without a word, and then the
-        // next login has to ask as well.
-        if code != FaultCode::SftpUnavailable
-            && let Some(last) = self.answers.last()
-        {
-            self.refuse(last);
+    /// What a login that did not work says about the next one, and what to tell
+    /// the person.
+    fn failure(&self, fault: &Fault) -> Failure {
+        // Here the login has worked, and something else has not.
+        let let_in = matches!(
+            fault.code,
+            FaultCode::SftpUnavailable | FaultCode::RemoteNoise
+        );
+        let in_doubt = self.in_doubt.as_ref().filter(|_| !let_in && !self.again);
+        if let Some(entry) = in_doubt {
+            // Some servers hang up after a wrong password without a word.
+            self.logins
+                .refuse(entry, fault.code == FaultCode::AuthFailed);
         }
-        match code {
+        let code = match fault.code {
             // A person can answer what was not asked.
             FaultCode::AuthFailed | FaultCode::KeyFileExposed | FaultCode::HostKeyRejected
-                if self.silent =>
+                if self.is_silent() =>
             {
                 FaultCode::LoginNeeded
             }
             code => code,
+        };
+        let is_known = self.mode == LoginMode::Silent { saved: true };
+        Failure {
+            fault: Fault::new(code),
+            needs_person: in_doubt.is_some() || is_known && code == FaultCode::LoginNeeded,
         }
     }
 
     fn succeeded(&self) -> LoginRecord {
-        let mut record = LoginRecord::default();
+        let mut record = LoginRecord {
+            typed: self.touched,
+            ..LoginRecord::default()
+        };
         for (n, answer) in self.answers.iter().enumerate() {
             let mut later = self.answers[n + 1..].iter();
             if later.any(|later| answer.is_asked_again_by(later)) {
                 continue;
             }
-            match (&answer.key, &answer.from) {
-                (Some(key), From::Store) => record.credentials.push(key.clone()),
-                (Some(key), From::Person { secret, save }) => {
-                    match self.logins.keep(key, secret, *save) {
-                        Ok(Kept::Before) => record.credentials.push(key.clone()),
+            match (&answer.entry, &answer.from) {
+                (Some(entry), From::Store) => record.credentials.push(entry.key.clone()),
+                (Some(entry), From::Person { secret, save }) => {
+                    match self.logins.keep(entry, secret, *save) {
+                        Ok(Kept::Before) => record.credentials.push(entry.key.clone()),
                         Ok(Kept::Now) => {
-                            record.credentials.push(key.clone());
-                            record.new.push(key.clone());
+                            record.credentials.push(entry.key.clone());
+                            record.new.push(entry.key.clone());
                         }
                         Ok(Kept::Not) => record.typed = true,
                         Err(_) => {
@@ -446,7 +584,9 @@ fn new_host_key(text: &str) -> Option<PromptKind> {
     }
     let rest = text.strip_prefix("The authenticity of host '")?;
     let (host, _) = rest.split_once("' can't be established")?;
-    let (before, after) = rest.split_once(" key fingerprint is ")?;
+    // Since 10.1 there is a colon behind it, and no full stop at the end.
+    let (before, after) = rest.split_once(" key fingerprint is")?;
+    let after = after.strip_prefix(':').unwrap_or(after);
     let fingerprint = after.split_whitespace().next()?.trim_end_matches('.');
     Some(PromptKind::HostKey {
         // Its address stands behind it.
@@ -456,13 +596,24 @@ fn new_host_key(text: &str) -> Option<PromptKind> {
     })
 }
 
+/// The key file whose passphrase a question asks for.
+fn key_file_of(prompt: &str) -> Option<&str> {
+    let file = prompt.strip_prefix("Enter passphrase for key '")?;
+    file.trim_end().strip_suffix("':")
+}
+
 /// What a question asks for, if that can be stored. Anything that does not
-/// clearly ask for the password of `target` or the passphrase of a key can not.
-pub fn credential_for(prompt: &str, target: &ResolvedTarget) -> Option<CredentialKey> {
-    let prompt = prompt.trim_end();
-    if let Some(rest) = prompt.strip_prefix("Enter passphrase for key '") {
-        return CredentialKey::key_file(rest.strip_suffix("':")?);
+/// clearly ask for the password of `server`, which is at `target`, or for the
+/// passphrase of a key can not.
+pub fn credential_for(
+    prompt: &str,
+    server: &ServerName,
+    target: &ResolvedTarget,
+) -> Option<CredentialKey> {
+    if let Some(file) = key_file_of(prompt) {
+        return CredentialKey::key_file(file);
     }
+    let prompt = prompt.trim_end();
     let shown = target.alias.as_deref().unwrap_or(&target.host);
     let is_target = |who: &str| {
         who.rsplit_once('@')
@@ -472,23 +623,14 @@ pub fn credential_for(prompt: &str, target: &ResolvedTarget) -> Option<Credentia
         // Names that are longer are cut off, and then they are not compared.
         is_target(who)
     } else {
-        // What the server itself asks. ssh.exe says who asks since version 8.7.
-        let words = match prompt
-            .strip_prefix('(')
-            .and_then(|text| text.split_once(") "))
-        {
-            Some((who, words)) if is_target(who) => words,
-            None if target.direct => prompt,
-            _ => return None,
-        }
-        .to_lowercase();
-        ["password:", "password for ", "암호:", "비밀번호:"]
-            .iter()
-            .any(|start| words.starts_with(start))
+        // What the server itself asks, behind the words of ssh.exe about who
+        // that is.
+        let (who, words) = prompt.strip_prefix('(')?.split_once(") ")?;
+        let words = words.to_lowercase();
+        let mut starts = ["password:", "password for ", "암호:", "비밀번호:"].iter();
+        is_target(who) && starts.any(|start| words.starts_with(start))
     };
-    asked
-        .then(|| CredentialKey::login(&target.user, &target.host, target.port))
-        .flatten()
+    asked.then(|| CredentialKey::Server(server.clone()))
 }
 
 /// Remembers the first byte of a stream.
@@ -516,85 +658,46 @@ impl<R: AsyncRead + Unpin> AsyncRead for FirstByte<R> {
 mod tests {
     use super::*;
 
-    fn target(direct: bool) -> ResolvedTarget {
+    fn target() -> ResolvedTarget {
         ResolvedTarget {
             user: "deploy".into(),
             host: "db.example.com".into(),
             alias: None,
             port: 22,
-            direct,
         }
+    }
+
+    fn web() -> ServerName {
+        ServerName::parse("web").unwrap()
     }
 
     #[test]
     fn only_a_question_for_the_target_gets_its_password() {
-        let login = CredentialKey::login("deploy", "db.example.com", 22);
+        let password = Some(CredentialKey::Server(web()));
         let key = CredentialKey::key_file(r"C:\keys\id");
-        for (prompt, jump_host, wanted) in [
-            (
-                "deploy@db.example.com's password: ",
-                "with or without",
-                &login,
-            ),
-            (
-                "(deploy@db.example.com) Password: ",
-                "with or without",
-                &login,
-            ),
+        for (prompt, wanted) in [
+            ("deploy@db.example.com's password: ", &password),
+            ("(deploy@db.example.com) Password: ", &password),
             (
                 "(deploy@db.example.com) Password for deploy@db: ",
-                "with or without",
-                &login,
+                &password,
             ),
-            ("(deploy@db.example.com) 암호: ", "with or without", &login),
-            ("Password: ", "without", &login),
-            ("Password: ", "with", &None),
-            (
-                "deploy@jump.example.com's password: ",
-                "with or without",
-                &None,
-            ),
-            (
-                "(deploy@jump.example.com) Password: ",
-                "with or without",
-                &None,
-            ),
-            ("root@db.example.com's password: ", "with or without", &None),
-            (
-                "Deploy@db.example.com's password: ",
-                "with or without",
-                &None,
-            ),
-            (
-                "(deploy@db.example.com) Verification code: ",
-                "with or without",
-                &None,
-            ),
-            (
-                "(deploy@db.example.com) New password: ",
-                "with or without",
-                &None,
-            ),
-            (
-                "(deploy@db.example.com) Password & code: ",
-                "with or without",
-                &None,
-            ),
-            ("Verification code: ", "without", &None),
-            ("", "without", &None),
-            (
-                r"Enter passphrase for key 'C:\keys\id': ",
-                "with or without",
-                &key,
-            ),
+            ("(deploy@db.example.com) 암호: ", &password),
+            ("deploy@jump.example.com's password: ", &None),
+            ("(deploy@jump.example.com) Password: ", &None),
+            ("root@db.example.com's password: ", &None),
+            ("Deploy@db.example.com's password: ", &None),
+            ("(deploy@db.example.com) Verification code: ", &None),
+            ("(deploy@db.example.com) New password: ", &None),
+            ("(deploy@db.example.com) Password & code: ", &None),
+            // ssh.exe always says who asks.
+            ("Password: ", &None),
+            ("Verification code: ", &None),
+            ("", &None),
+            (r"Enter passphrase for key 'C:\keys\id': ", &key),
         ] {
-            for direct in [true, false] {
-                let word = if direct { "without" } else { "with" };
-                if jump_host.split(" or ").any(|text| text == word) {
-                    let got = credential_for(prompt, &target(direct));
-                    assert_eq!(&got, wanted, "{prompt:?} {word} a jump host");
-                }
-            }
+            let got = credential_for(prompt, &web(), &target());
+            assert_eq!(&got, wanted, "{prompt:?}");
         }
     }
 
@@ -602,32 +705,38 @@ mod tests {
     fn a_server_with_an_alias_is_asked_for_by_that_name() {
         let target = ResolvedTarget {
             alias: Some("Main-DB".into()),
-            ..target(false)
+            ..target()
         };
+        let asked = |prompt| credential_for(prompt, &web(), &target);
         assert_eq!(
-            credential_for("deploy@main-db's password: ", &target),
-            CredentialKey::login("deploy", "db.example.com", 22)
+            asked("deploy@main-db's password: "),
+            Some(CredentialKey::Server(web()))
         );
-        assert_eq!(
-            credential_for("deploy@db.example.com's password: ", &target),
-            None
-        );
+        assert_eq!(asked("deploy@db.example.com's password: "), None);
     }
 
     #[test]
     fn the_fingerprint_is_found_in_the_question() {
-        let text = "The authenticity of host '[127.0.0.1]:2222 ([127.0.0.1]:2222)' can't be \
-            established.\nED25519 key fingerprint is SHA256:OdBNyMRYFOuWaj7Ahb+NV4huzi2iDGh0.\n\
-            This key is not known by any other names.\n\
-            Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
-        let wanted = PromptKind::HostKey {
-            host: "[127.0.0.1]:2222".into(),
-            algorithm: "ED25519".into(),
-            fingerprint: "SHA256:OdBNyMRYFOuWaj7Ahb+NV4huzi2iDGh0".into(),
-        };
-        assert_eq!(new_host_key(text), Some(wanted));
-        // A server can ask whatever it likes, but not in the name of ssh.exe.
-        assert_eq!(new_host_key(&format!("(deploy@db) {text}")), None);
+        // The second way is the one of 10.1 and newer.
+        for told in [
+            "is SHA256:OdBNyMRYFOuWaj7Ahb+NV4huzi2iDGh0.",
+            "is: SHA256:OdBNyMRYFOuWaj7Ahb+NV4huzi2iDGh0",
+        ] {
+            let text = format!(
+                "The authenticity of host '[127.0.0.1]:2222 ([127.0.0.1]:2222)' can't be \
+                 established.\nED25519 key fingerprint {told}\n\
+                 This key is not known by any other names.\n\
+                 Are you sure you want to continue connecting (yes/no/[fingerprint])? "
+            );
+            let wanted = PromptKind::HostKey {
+                host: "[127.0.0.1]:2222".into(),
+                algorithm: "ED25519".into(),
+                fingerprint: "SHA256:OdBNyMRYFOuWaj7Ahb+NV4huzi2iDGh0".into(),
+            };
+            assert_eq!(new_host_key(&text), Some(wanted));
+            // A server can ask whatever it likes, but not in the name of ssh.exe.
+            assert_eq!(new_host_key(&format!("(deploy@db) {text}")), None);
+        }
         assert_eq!(new_host_key("(deploy@db) Continue (yes/no)? "), None);
     }
 }

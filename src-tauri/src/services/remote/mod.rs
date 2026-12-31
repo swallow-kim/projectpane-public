@@ -15,11 +15,14 @@ use crate::{
     persistence::servers::ServerStore,
     platform::{
         credentials::CredentialStore,
-        ssh::launch::{LoginMode, SshClient, SshEnd, SshTarget},
+        ssh::{
+            askpass::MAX_ANSWER_BYTES,
+            launch::{LoginMode, SshClient, SshEnd, SshTarget},
+        },
     },
 };
 use directory::Directory;
-use logins::{Connection, LoginAnswer, LoginPrompt, Logins, Prompt, Session};
+use logins::{Connection, Failure, LoginAnswer, LoginPrompt, Logins, Prompt, Session};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -344,9 +347,11 @@ impl RemoteHub {
             Some(tried) if is_same_login(&tried, &server) => {
                 // The connection has the old name, but what is stored is right.
                 self.leave(&tried.name).await;
-                let moved =
-                    move |directory: &Directory| directory.move_login(&tried.name, &server.name);
-                let _ = self.directory(moved).await;
+                let names = (tried.name.clone(), server.name);
+                let moved = self.directory(move |list| list.move_login(&names.0, &names.1));
+                if !matches!(moved.await, Ok(Ok(()))) {
+                    let _ = self.leave_for_good(&tried.name).await;
+                }
             }
             Some(tried) => {
                 let _ = self.leave_for_good(&tried.name).await;
@@ -359,12 +364,13 @@ impl RemoteHub {
 
     /// Removes a server that was added in the app, with its stored password.
     pub async fn remove_server(&self, server: &ServerName) -> Result<(), Fault> {
-        self.leave(server).await;
         let name = server.clone();
         self.directory(move |directory| directory.remove(&name))
             .await??;
         self.0.changed.notify_one();
-        Ok(())
+        // No login begins any more. One that had begun can have stored its
+        // password after that.
+        self.leave_for_good(server).await
     }
 
     /// Removes the stored passwords of a server, for all servers that open with
@@ -379,10 +385,10 @@ impl RemoteHub {
                 .await;
         }
         let name = server.clone();
-        self.directory(move |directory| directory.forget_login(&name))
-            .await??;
+        let changed = self.directory(move |directory| directory.forget_login(&name));
+        let changed = changed.await??;
         let mut state = self.0.lock();
-        for server in &sharing {
+        for server in &changed {
             if let Some(Link::Up(live)) = state.links.get_mut(&browse(server)) {
                 live.entered.typed = true;
             }
@@ -502,15 +508,19 @@ impl RemoteHub {
         }
     }
 
-    /// Ends every connection, and refuses new ones.
+    /// Ends every connection, and refuses new ones. Nothing stays of a server
+    /// that was only tried.
     pub async fn shutdown(&self) {
-        let mut tasks = {
+        let (mut tasks, tried) = {
             let mut state = self.0.lock();
             state.shut = true;
             state.links.clear();
-            mem::take(&mut state.tasks)
+            (mem::take(&mut state.tasks), state.end_trials())
         };
         while tasks.join_next().await.is_some() {}
+        if let Some(tried) = tried {
+            let _ = self.leave_for_good(&tried.name).await;
+        }
     }
 
     // --------------------------------------------------------- the questions
@@ -524,6 +534,10 @@ impl RemoteHub {
 
     /// `None` cancels the login.
     pub fn answer(&self, id: &str, answer: Option<LoginAnswer>) -> Result<(), Fault> {
+        let is_long = |answer: &LoginAnswer| answer.secret.expose().len() > MAX_ANSWER_BYTES;
+        if answer.as_ref().is_some_and(is_long) {
+            return Err(Fault::new(FaultCode::PayloadLimit));
+        }
         let late = || Fault::new(FaultCode::StaleRequest);
         let asked = {
             let mut state = self.0.lock();
@@ -605,22 +619,13 @@ impl RemoteHub {
         how: ConnectHow,
         mut unwanted: oneshot::Receiver<()>,
     ) -> Result<Entered, Fault> {
-        let (mut connection, learned) = tokio::select! {
+        let tried = tokio::select! {
             tried = self.try_to_log_in(&key, how) => tried,
-            _ = &mut unwanted => (Err(Fault::new(FaultCode::Cancelled)), None),
+            _ = &mut unwanted => Err(Fault::new(FaultCode::Cancelled).into()),
         };
         // Also when nobody wants the login any more, as Windows has the
         // password by now.
-        if let Some(learned) = learned
-            && let Ok(Err(_)) | Err(_) = self.directory(|list| list.remember(learned)).await
-            && let Ok(Connection { login, .. }) = &mut connection
-        {
-            for key in mem::take(&mut login.new) {
-                // Nobody would know that it is there.
-                let _ = self.0.logins.forget(&key);
-                (login.typed, login.not_stored) = (true, true);
-            }
-        }
+        let connection = self.learn(&key, tried).await;
         let mut state = self.0.lock();
         // Those of a login that has ended.
         state.prompts.retain(|asked| !asked.answer.is_closed());
@@ -640,61 +645,74 @@ impl RemoteHub {
         result
     }
 
-    /// Gives the connection, and what to write down about the login.
-    async fn try_to_log_in(
-        &self,
-        key: &LinkKey,
-        how: ConnectHow,
-    ) -> (Result<Connection, Fault>, Option<SavedLogin>) {
-        let (target, login) = match self.find(&key.server).await {
-            Ok(found) => found,
-            Err(fault) => return (Err(fault), None),
-        };
+    async fn try_to_log_in(&self, key: &LinkKey, how: ConnectHow) -> Result<Connection, Failure> {
+        let (target, login) = self.find(&key.server).await?;
         let saved = !login.credentials.is_empty();
         let mode = match how {
             ConnectHow::Ask => LoginMode::Ask,
             ConnectHow::Silent if login.needs_person => {
-                return (Err(Fault::new(FaultCode::LoginNeeded)), None);
+                return Err(Fault::new(FaultCode::LoginNeeded).into());
             }
             ConnectHow::Silent => LoginMode::Silent { saved },
         };
-        let ssh = match (self.0.find_ssh)() {
-            Ok(ssh) => ssh,
-            Err(fault) => return (Err(fault), None),
-        };
+        let ssh = (self.0.find_ssh)()?;
+        if key.purpose == Purpose::Transfer {
+            let connection = self.0.logins.connect_again(&ssh, &target, saved).await;
+            return Ok(connection?);
+        }
         let (prompts, mut asked) = mpsc::channel(1);
         let connect = self.0.logins.connect(&ssh, &target, mode, &prompts);
         tokio::pin!(connect);
-        let result = loop {
+        loop {
             tokio::select! {
-                result = &mut connect => break result,
+                result = &mut connect => return result,
                 Some(prompt) = asked.recv() => {
                     self.0.lock().prompts.push(prompt);
                     self.0.changed.notify_one();
                 }
             }
-        };
-        let learned = match &result {
-            Ok(connection) => Some(SavedLogin {
-                server: login.server,
-                credentials: connection.login.credentials.clone(),
-                needs_person: connection.login.typed,
-            }),
-            // What is stored does not open it any more. Nobody sends that again
-            // until the person is there, also not after a restart.
-            Err(fault) if saved && fault.code == FaultCode::LoginNeeded => Some(SavedLogin {
-                needs_person: true,
-                ..login
-            }),
-            Err(_) => {
-                if key.purpose == Purpose::Transfer {
-                    // The same password has opened the first connection.
-                    self.0.logins.trust(&login.credentials);
-                }
-                None
+        }
+    }
+
+    /// Writes down what a login says about the next one.
+    async fn learn(
+        &self,
+        key: &LinkKey,
+        tried: Result<Connection, Failure>,
+    ) -> Result<Connection, Fault> {
+        if key.purpose == Purpose::Transfer {
+            // The first connection has said it all.
+            return tried.map_err(|failure| failure.fault);
+        }
+        let server = key.server.clone();
+        let mut connection = match tried {
+            Ok(connection) => connection,
+            Err(Failure {
+                fault,
+                needs_person,
+            }) => {
+                let failed = move |list: &Directory| list.remember_failure(&server, needs_person);
+                let _ = self.directory(failed).await;
+                return Err(fault);
             }
         };
-        (result, learned)
+        let login = &mut connection.login;
+        let learned = SavedLogin {
+            server,
+            credentials: login.credentials.clone(),
+            needs_person: login.typed,
+        };
+        match self.directory(move |list| list.remember(&learned)).await {
+            Ok(Ok(all_there)) => login.typed |= !all_there,
+            Ok(Err(_)) | Err(_) => {
+                for key in mem::take(&mut login.new) {
+                    // Nobody would know that it is there.
+                    let _ = self.0.logins.forget(&key);
+                    (login.typed, login.not_stored) = (true, true);
+                }
+            }
+        }
+        Ok(connection)
     }
 
     async fn find(&self, server: &ServerName) -> Result<(SshTarget, SavedLogin), Fault> {

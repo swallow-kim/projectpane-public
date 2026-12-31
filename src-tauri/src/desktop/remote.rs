@@ -13,7 +13,7 @@ use projectpane_core::{
     persistence::{resolve_data_root, servers::ServerStore},
     platform::{
         credentials::{Secret, WindowsCredentials},
-        ssh::launch::SshClient,
+        ssh::{installed, launch::SshClient},
     },
     services::remote::{
         ConnectHow, LoginNote, RemoteHub, ServerList,
@@ -23,10 +23,13 @@ use projectpane_core::{
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 const REMOTE_EVENT: &str = "projectpane-remote";
+/// As long as the app may wait for the end of its connections when it closes.
+const CLOSING: Duration = Duration::from_secs(2);
 
 pub struct DesktopRemote {
     /// `projectpane-read-worker.exe`, which ssh.exe starts to ask something.
@@ -63,6 +66,16 @@ impl DesktopRemote {
     pub fn last(&self) -> Option<&RemoteHub> {
         let closed = || Err(Fault::new(FaultCode::WorkerUnavailable));
         self.hub.get_or_init(closed).as_ref().ok()
+    }
+
+    /// The app is about to end. Windows would end ssh.exe with it, but would
+    /// keep the password of a server that was only tried.
+    pub fn close(&self) {
+        if let Some(hub) = self.last() {
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(CLOSING, hub.shutdown()).await;
+            });
+        }
     }
 }
 
@@ -210,6 +223,13 @@ pub async fn answer_login_prompt(
     main_window(&window)?;
     let answer = secret.map(|secret| LoginAnswer { secret, save });
     remote.hub(window.app_handle())?.answer(&id, answer)
+}
+
+/// The version of OpenSSH on this PC that is too old, for `ssh_outdated`.
+#[tauri::command]
+pub async fn outdated_ssh_version(window: WebviewWindow) -> Result<Option<String>, Fault> {
+    main_window(&window)?;
+    Ok(installed::outdated_version())
 }
 
 /// Where Windows adds the OpenSSH client.

@@ -5,7 +5,7 @@
 //! % codes. `src/shared/remote-path.ts` follows the same rules and test table.
 use super::{AbsolutePath, Fault, FaultCode};
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::fmt::{self, Write};
 
 const PREFIX: &str = "sftp://";
 /// Many write the whole address behind `Host` in the ssh config.
@@ -275,37 +275,30 @@ pub struct SavedLogin {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(try_from = "String", into = "String")]
 pub enum CredentialKey {
-    Login {
-        user: String,
-        host: String,
-        port: u16,
-    },
-    /// The passphrase of a key file.
+    /// The password of one server in the list. Two of them at the same address
+    /// have one each: behind another jump host it can be another computer.
+    Server(ServerName),
+    /// The passphrase of a key file, for every server that it opens.
     KeyFile { path: String },
 }
 
-const LOGIN_ENTRY: &str = "ProjectPane/ssh/";
+const SERVER_ENTRY: &str = "ProjectPane/ssh/";
 const KEY_ENTRY: &str = "ProjectPane/key/";
+/// Stands before every capital letter of a server name, where it cannot occur
+/// otherwise: `Web` and `web` are two servers, but one name to Windows.
+const CAPITAL: char = '^';
 /// ssh.exe cuts a longer path off when it asks for the passphrase, and then
 /// two keys can look alike.
 const MAX_KEY_PATH_BYTES: usize = 99;
 
 impl CredentialKey {
-    /// `None` when ssh.exe would not take the names either.
-    pub fn login(user: &str, host: &str, port: u16) -> Option<Self> {
-        (good_user(user) && good_host(host) && port != 0).then(|| Self::Login {
-            user: user.to_owned(),
-            host: host.to_ascii_lowercase(),
-            port,
-        })
-    }
-
-    /// `path` as ssh.exe writes it in its question.
+    /// `path` as ssh.exe writes it in its question. However that is, one file
+    /// has one entry.
     pub fn key_file(path: &str) -> Option<Self> {
         let good = (1..=MAX_KEY_PATH_BYTES).contains(&path.len())
             && !path.contains(|c: char| c.is_control() || c == '\u{fffd}');
         good.then(|| Self::KeyFile {
-            path: path.to_owned(),
+            path: path.replace('/', "\\").to_ascii_lowercase(),
         })
     }
 }
@@ -314,11 +307,9 @@ impl TryFrom<String> for CredentialKey {
     type Error = &'static str;
 
     fn try_from(entry: String) -> Result<Self, Self::Error> {
-        let key = if let Some(login) = entry.strip_prefix(LOGIN_ENTRY) {
-            login.rsplit_once(':').and_then(|(who, port)| {
-                let (user, host) = who.rsplit_once('@')?;
-                Self::login(user, host, port.parse().ok()?)
-            })
+        let key = if let Some(name) = entry.strip_prefix(SERVER_ENTRY) {
+            let name = ServerName::parse(&name.replace(CAPITAL, ""));
+            name.ok().map(Self::Server)
         } else {
             entry.strip_prefix(KEY_ENTRY).and_then(Self::key_file)
         };
@@ -337,7 +328,16 @@ impl From<CredentialKey> for String {
 impl fmt::Display for CredentialKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Login { user, host, port } => write!(f, "{LOGIN_ENTRY}{user}@{host}:{port}"),
+            Self::Server(name) => {
+                f.write_str(SERVER_ENTRY)?;
+                for letter in name.as_str().chars() {
+                    if letter.is_ascii_uppercase() {
+                        f.write_char(CAPITAL)?;
+                    }
+                    f.write_char(letter)?;
+                }
+                Ok(())
+            }
             Self::KeyFile { path } => write!(f, "{KEY_ENTRY}{path}"),
         }
     }
@@ -578,21 +578,15 @@ mod tests {
 
     #[test]
     fn a_stored_password_is_named_after_what_it_opens() {
+        let server = |name| CredentialKey::Server(ServerName::parse(name).unwrap());
         for (key, entry) in [
+            (server("test-server"), "ProjectPane/ssh/test-server"),
+            (server("Prod-DB.2"), "ProjectPane/ssh/^Prod-^D^B.2"),
             (
-                CredentialKey::login("deploy", "DB.example.com", 22),
-                "ProjectPane/ssh/deploy@db.example.com:22",
-            ),
-            (
-                CredentialKey::login("me@office", "::1", 2222),
-                "ProjectPane/ssh/me@office@::1:2222",
-            ),
-            (
-                CredentialKey::key_file("C:\\keys\\내 키"),
-                "ProjectPane/key/C:\\keys\\내 키",
+                CredentialKey::key_file("C:\\Keys\\내 키").unwrap(),
+                "ProjectPane/key/c:\\keys\\내 키",
             ),
         ] {
-            let key = key.unwrap();
             assert_eq!(key.to_string(), entry);
             assert_eq!(serde_json::to_value(&key).unwrap(), entry);
             assert_eq!(
@@ -604,22 +598,39 @@ mod tests {
         for entry in [
             "git:https://example.com",
             "ProjectPane/ssh/",
+            "ProjectPane/ssh/-v",
             "ProjectPane/ssh/deploy@db",
-            "ProjectPane/ssh/deploy@db:0",
-            "ProjectPane/ssh/deploy@db:022",
-            "ProjectPane/ssh/deploy@DB:22",
-            "ProjectPane/ssh/-v@db:22",
+            "ProjectPane/ssh/Web",
+            "ProjectPane/ssh/^web",
+            "ProjectPane/ssh/web^",
+            "ProjectPane/ssh/^^Web",
             "ProjectPane/key/",
             "ProjectPane/key/a\nb",
+            "ProjectPane/key/C:\\keys\\id",
+            "ProjectPane/key/c:/keys/id",
         ] {
             assert!(
                 CredentialKey::try_from(entry.to_owned()).is_err(),
                 "{entry:?}"
             );
         }
-        assert_eq!(CredentialKey::login("deploy", "a b", 22), None);
         assert!(CredentialKey::key_file(&"k".repeat(99)).is_some());
         assert_eq!(CredentialKey::key_file(&"k".repeat(100)), None);
+    }
+
+    /// Windows takes `A` and `a` for the same letter in the name of an entry.
+    #[test]
+    fn servers_never_share_an_entry_and_one_key_file_has_one() {
+        let entry = |name| {
+            let key = CredentialKey::Server(ServerName::parse(name).unwrap());
+            key.to_string().to_lowercase()
+        };
+        let names = ["web", "Web", "wEb", "WEB", "web1", "web-1"];
+        let entries: std::collections::HashSet<_> = names.into_iter().map(entry).collect();
+        assert_eq!(entries.len(), names.len());
+        // ssh.exe writes `~/.ssh/id` like this.
+        let key = |path| CredentialKey::key_file(path).unwrap();
+        assert_eq!(key("C:\\Keys/.ssh/ID"), key("c:\\keys\\.ssh\\id"));
     }
 
     #[test]

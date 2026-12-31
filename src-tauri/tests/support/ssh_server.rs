@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -114,7 +114,8 @@ impl TestServer {
             down: Throttle::new(options.rate),
             requests: Mutex::default(),
             passwords: AtomicUsize::new(0),
-            hang_up: AtomicBool::new(false),
+            next_password: Mutex::default(),
+            offered_keys: Mutex::default(),
             largest_piece: AtomicUsize::new(0),
             options,
         });
@@ -168,7 +169,13 @@ impl TestServer {
 
     /// Hangs up without a word when the next password arrives, right or wrong.
     pub fn hang_up_on_the_next_password(&self) {
-        self.shared.hang_up.store(true, Ordering::SeqCst);
+        *self.shared.next_password.lock().unwrap() = Some(Turn::HangUp);
+    }
+
+    /// Turns down the next password, also the right one, as some servers do for
+    /// a second login.
+    pub fn refuse_the_next_password(&self) {
+        *self.shared.next_password.lock().unwrap() = Some(Turn::Refuse);
     }
 
     /// The SFTP requests so far, as `<operation> <path>`. An operation on an
@@ -180,6 +187,12 @@ impl TestServer {
     /// How many passwords arrived, right or wrong. Codes do not count.
     pub fn passwords(&self) -> usize {
         self.shared.passwords.load(Ordering::SeqCst)
+    }
+
+    /// The kinds of the keys that clients had, also of those that it did not
+    /// take.
+    pub fn offered_keys(&self) -> Vec<String> {
+        self.shared.offered_keys.lock().unwrap().clone()
     }
 
     /// How many clients are connected now.
@@ -217,8 +230,15 @@ struct Shared {
     down: Throttle,
     requests: Mutex<Vec<String>>,
     passwords: AtomicUsize,
-    hang_up: AtomicBool,
+    next_password: Mutex<Option<Turn>>,
+    offered_keys: Mutex<Vec<String>>,
     largest_piece: AtomicUsize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    HangUp,
+    Refuse,
 }
 
 impl Shared {
@@ -423,12 +443,13 @@ impl Connection {
         }
     }
 
-    fn count_password(&self) -> Result<(), russh::Error> {
+    /// Counts a password, and tells whether it gets a chance.
+    fn count_password(&self) -> Result<bool, russh::Error> {
         self.shared.passwords.fetch_add(1, Ordering::SeqCst);
-        if self.shared.hang_up.swap(false, Ordering::SeqCst) {
-            return Err(russh::Error::Disconnect);
+        match self.shared.next_password.lock().unwrap().take() {
+            Some(Turn::HangUp) => Err(russh::Error::Disconnect),
+            turn => Ok(turn.is_none()),
         }
-        Ok(())
     }
 
     fn check_key(&self, given: &PublicKey) -> Auth {
@@ -460,7 +481,9 @@ impl server::Handler for Connection {
     }
 
     async fn auth_password(&mut self, _: &str, given: &str) -> Result<Auth, Self::Error> {
-        self.count_password()?;
+        if !self.count_password()? {
+            return Ok(self.refuse(false));
+        }
         Ok(match self.shared.options.login {
             Login::Password(right) | Login::PasswordOrInteractive(right) if given == right => {
                 Auth::Accept
@@ -488,8 +511,7 @@ impl server::Handler for Connection {
             },
             (Login::PasswordOrInteractive(_), None) => question("Password: "),
             (Login::PasswordOrInteractive(right), Some(given)) => {
-                self.count_password()?;
-                if given == right.as_bytes() {
+                if self.count_password()? && given == right.as_bytes() {
                     Auth::Accept
                 } else {
                     self.refuse(false)
@@ -505,6 +527,8 @@ impl server::Handler for Connection {
         _: &str,
         offer: PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
+        let kind = offer.public_key.algorithm().to_string();
+        self.shared.offered_keys.lock().unwrap().push(kind);
         Ok(self.check_key(offer.public_key))
     }
 

@@ -33,6 +33,8 @@ pub enum FaultCode {
     // the project files or the operation log.
     /// The OpenSSH client of Windows is not installed.
     SshMissing,
+    /// It is, but too old to be used safely.
+    SshOutdated,
     SshConfigInvalid,
     /// Only a person can answer what the server asks.
     LoginNeeded,
@@ -86,6 +88,7 @@ impl FaultCode {
             Self::ShellHostExitsRepeatedly => "shell_host_exits_repeatedly",
             Self::ShellCommandInterrupted => "shell_command_interrupted",
             Self::SshMissing => "ssh_missing",
+            Self::SshOutdated => "ssh_outdated",
             Self::SshConfigInvalid => "ssh_config_invalid",
             Self::LoginNeeded => "login_needed",
             Self::AuthFailed => "auth_failed",
@@ -149,6 +152,7 @@ mod tests {
     fn server_fault_codes_have_stable_names() {
         for (code, name) in [
             (FaultCode::SshMissing, "ssh_missing"),
+            (FaultCode::SshOutdated, "ssh_outdated"),
             (FaultCode::SshConfigInvalid, "ssh_config_invalid"),
             (FaultCode::LoginNeeded, "login_needed"),
             (FaultCode::NewerData, "newer_data"),

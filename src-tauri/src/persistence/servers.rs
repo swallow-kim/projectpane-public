@@ -243,7 +243,7 @@ mod tests {
             favorites: vec![favorite("웹 폴더", "sftp://test-server/var/www")],
             logins: vec![SavedLogin {
                 server: name("db"),
-                credentials: Vec::from_iter(CredentialKey::login("deploy", "127.0.0.1", 22)),
+                credentials: vec![CredentialKey::Server(name("db"))],
                 needs_person: true,
             }],
         };

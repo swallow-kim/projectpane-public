@@ -109,6 +109,7 @@
     "allow-end-server-trial",
     "allow-login-prompts",
     "allow-answer-login-prompt",
+    "allow-outdated-ssh-version",
     "allow-open-optional-features",
     "core:event:allow-listen",
     "core:event:allow-unlisten",

@@ -35,6 +35,8 @@ use windows_sys::Win32::{
 
 pub(super) const PIPE_ENV: &str = "PROJECTPANE_ASKPASS_PIPE";
 const MAX_QUESTION_BYTES: usize = 64 * 1024;
+/// ssh.exe reads no more of an answer, and would send what it has read.
+pub const MAX_ANSWER_BYTES: usize = 1023;
 /// For the steps between the two programs, where nobody has to think.
 const SOON: Duration = Duration::from_secs(5);
 
@@ -43,8 +45,9 @@ const SOON: Duration = Duration::from_secs(5);
 pub fn helper_main() -> Option<i32> {
     let pipe = env::var_os(PIPE_ENV)?;
     // Not a question: ssh.exe says that a security key waits for a touch, and
-    // Windows shows its own window for that.
+    // Windows shows its own window for that. The app only hears that it is so.
     if env::var_os("SSH_ASKPASS_PROMPT").is_some_and(|kind| kind == "none") {
+        let _ = ask(&pipe, b"");
         return Some(0);
     }
     let question = env::args_os().nth(1).unwrap_or_default();
@@ -92,6 +95,7 @@ fn ask(pipe: &OsStr, question: &[u8]) -> io::Result<Secret> {
 /// that.
 #[derive(Debug)]
 pub struct Question {
+    /// Empty when a security key waits for a touch. Any answer will do then.
     pub text: String,
     /// The process that asks: the ssh.exe the app started, or one that this
     /// one started for a jump host.

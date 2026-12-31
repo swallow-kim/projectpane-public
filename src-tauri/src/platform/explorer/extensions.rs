@@ -6,12 +6,9 @@
 use super::static_verbs::Key;
 use crate::{
     domain::{Fault, FaultCode},
-    platform::{activation::wide, programs},
+    platform::{programs, version_info::VersionInfo},
 };
-use std::{
-    ffi::OsStr,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
 };
@@ -227,74 +224,13 @@ fn dll_path(server: &str) -> Option<PathBuf> {
 /// The names in the version information of the file at `path`: all unknown
 /// where it has none, and nothing where there is no such file.
 fn dll_names(path: &Path) -> Option<DllNames> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
-    };
     if !path.is_file() {
         return None;
     }
-    let path = wide(path.as_os_str());
-    // SAFETY: the path is NUL-terminated and the unused handle output may be null.
-    let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut()) };
-    if size == 0 {
+    let Some(information) = VersionInfo::read(path) else {
         return Some(DllNames::default());
-    }
-    let mut information = vec![0u8; size as usize];
-    // SAFETY: the path is NUL-terminated and the buffer holds the `size` bytes
-    // passed with it.
-    let read =
-        unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, information.as_mut_ptr().cast()) };
-    if read == 0 {
-        return Some(DllNames::default());
-    }
-    // The value at `block` as UTF-16 units, or as pairs of them for the
-    // translations.
-    let query = |block: &str| -> Option<Vec<u16>> {
-        let block = wide(OsStr::new(block));
-        let mut value = std::ptr::null_mut();
-        let mut length = 0u32;
-        // SAFETY: the buffer was filled by GetFileVersionInfoW, the block name
-        // is NUL-terminated and both outputs outlive the call.
-        let found = unsafe {
-            VerQueryValueW(
-                information.as_ptr().cast(),
-                block.as_ptr(),
-                &mut value,
-                &mut length,
-            )
-        };
-        let start = (value as usize).checked_sub(information.as_ptr() as usize)?;
-        // A text's length is in units, that of the translations in bytes; the
-        // slice ends with the information in either case.
-        let bytes = information.get(start..)?;
-        (found != 0 && length > 0).then(|| {
-            bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .take(length as usize)
-                .map(|unit| u16::from_le_bytes(*unit))
-                .collect()
-        })
     };
-    let mut languages: Vec<(u16, u16)> = query(r"\VarFileInfo\Translation")
-        .and_then(|units| Some((*units.first()?, *units.get(1)?)))
-        .into_iter()
-        .collect();
-    // English in Unicode or Windows' code page, where the list is missing or wrong.
-    languages.extend([(0x0409, 0x04b0), (0x0409, 0x04e4), (0, 0x04b0)]);
-    let text = |name: &str| {
-        languages.iter().find_map(|(language, code_page)| {
-            let units = query(&format!(
-                r"\StringFileInfo\{language:04x}{code_page:04x}\{name}"
-            ))?;
-            let end = units
-                .iter()
-                .position(|&unit| unit == 0)
-                .unwrap_or(units.len());
-            tidy(&String::from_utf16_lossy(&units[..end]))
-        })
-    };
+    let text = |name: &str| information.texts(name).find_map(|text| tidy(&text));
     Some(DllNames {
         product: text("ProductName"),
         description: text("FileDescription"),

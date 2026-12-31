@@ -120,6 +120,7 @@ fn main() {
             "end_server_trial",
             "login_prompts",
             "answer_login_prompt",
+            "outdated_ssh_version",
             "open_optional_features",
         ]),
     ))

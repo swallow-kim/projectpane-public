@@ -164,6 +164,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             remote::end_server_trial,
             remote::login_prompts,
             remote::answer_login_prompt,
+            remote::outdated_ssh_version,
             remote::open_optional_features
         ])
         .setup(move |app| {
@@ -287,6 +288,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             && let Some(watch) = app.try_state::<projectpane_core::services::watch::WatchHub>()
         {
             watch.close();
+        }
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit)
+            && let Some(remote) = app.try_state::<remote::DesktopRemote>()
+        {
+            remote.close();
         }
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit)
             && let Some(state) = app.try_state::<DesktopState>()

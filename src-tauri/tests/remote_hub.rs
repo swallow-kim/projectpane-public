@@ -10,9 +10,14 @@ mod ssh_client;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
-use std::{fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
-use credentials::MemoryCredentials;
+use credentials::{MemoryCredentials, Step, password_of};
 use projectpane_core::{
     domain::{
         Fault, FaultCode,
@@ -30,7 +35,7 @@ use projectpane_core::{
         logins::{LoginAnswer, Prompt, PromptKind},
     },
 };
-use ssh_client::{HELPER, SOON, careful_host, home, host, login_key, server, until};
+use ssh_client::{HELPER, SOON, careful_host, home, host, key_file, server, tester_at, until};
 use ssh_server::{Login, TestServer};
 use tempfile::TempDir;
 use tokio::{
@@ -46,7 +51,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 async fn two_connects_share_one_login() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
-    app.credentials.set(&login_key(&server), "right");
+    app.store(&web(), &server, "right");
 
     let web = web();
     let (one, two, three) = tokio::join!(
@@ -121,23 +126,29 @@ async fn transfer_gets_its_own_connection_with_a_saved_password() {
 
 #[tokio::test]
 async fn transfer_shares_the_connection_of_a_server_that_allows_only_one() {
-    let (_folder, server) = server(Login::Password("right"));
-    let app = App::new(&host("web", &server));
-    app.log_in(&web(), "right", true).await;
-    server.hang_up_on_the_next_password();
+    for turn_down in [
+        TestServer::hang_up_on_the_next_password,
+        TestServer::refuse_the_next_password,
+    ] {
+        let (_folder, server) = server(Login::Password("right"));
+        let app = App::new(&host("web", &server));
+        app.log_in(&web(), "right", true).await;
+        turn_down(&server);
 
-    let link = app.hub.transfer(&web()).await.unwrap();
-    assert!(link.shared);
+        let link = app.hub.transfer(&web()).await.unwrap();
+        assert!(link.shared);
 
-    // It is not tried again for every file.
-    assert!(app.hub.transfer(&web()).await.unwrap().shared);
-    assert_eq!((server.passwords(), server.connections()), (2, 1));
-    // The password was good a moment ago, so it is not to blame.
-    server.drop_connections();
-    app.becomes(ServerState::Lost).await;
-    assert_eq!(app.hub.connect(&web(), Silent).await, Ok(ENTERED));
-    // With a new connection it is worth another try.
-    assert!(!app.hub.transfer(&web()).await.unwrap().shared);
+        // It is not tried again for every file.
+        assert!(app.hub.transfer(&web()).await.unwrap().shared);
+        assert_eq!((server.passwords(), server.connections()), (2, 1));
+        // The password was good a moment ago, so it is not to blame.
+        assert!(app.row(&web()).await.saved_login);
+        server.drop_connections();
+        app.becomes(ServerState::Lost).await;
+        assert_eq!(app.hub.connect(&web(), Silent).await, Ok(ENTERED));
+        // With a new connection it is worth another try.
+        assert!(!app.hub.transfer(&web()).await.unwrap().shared);
+    }
 }
 
 // ----------------------------------------------------------- stored passwords
@@ -146,33 +157,93 @@ async fn transfer_shares_the_connection_of_a_server_that_allows_only_one() {
 async fn a_refused_saved_password_is_not_sent_again_until_it_changes() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
-    app.credentials.set(&login_key(&server), "old");
-    app.save_logins(vec![SavedLogin {
-        server: web(),
-        credentials: vec![login_key(&server)],
-        needs_person: false,
-    }]);
+    app.store(&web(), &server, "old");
+    app.save_logins(vec![opens_with(&web(), password_of("web"))]);
     for _ in 0..5 {
         let refused = app.hub.connect(&web(), Silent).await;
         assert_eq!(code(refused), FaultCode::LoginNeeded);
         assert_eq!(code(app.hub.transfer(&web()).await), FaultCode::LoginNeeded);
     }
     assert_eq!(server.passwords(), 1);
-    // Not after a restart either.
+    assert!(!app.row(&web()).await.saved_login);
+    // Not after a restart either, and not for the person.
     let app = app.restart();
     let refused = app.hub.connect(&web(), Silent).await;
     assert_eq!(code(refused), FaultCode::LoginNeeded);
-    assert_eq!(server.passwords(), 1);
+    app.log_in(&web(), "right", true).await;
+    assert_eq!(server.passwords(), 2);
 
-    let person = app.connect(&web(), Ask);
-    app.answer(password(true), Some(("right", true))).await;
-    assert_eq!(ended(person).await, Ok(ENTERED));
-
-    // The stored one, tried once for the person, and the right one.
-    assert_eq!(server.passwords(), 3);
     app.hub.disconnect(&web());
     let silent = app.hub.connect(&web(), Silent).await;
     assert_eq!(silent, Ok(ENTERED));
+}
+
+#[tokio::test]
+async fn a_refused_password_is_not_in_the_list_when_the_person_cancels() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.store(&web(), &server, "old");
+    app.save_logins(vec![opens_with(&web(), password_of("web"))]);
+
+    let person = app.connect(&web(), Ask);
+    app.answer(password(true), None).await;
+
+    assert_eq!(code(ended(person).await), FaultCode::Cancelled);
+    assert!(!app.row(&web()).await.saved_login);
+}
+
+#[tokio::test]
+async fn a_server_that_hangs_up_is_not_tried_silently_after_a_restart() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.log_in(&web(), "right", true).await;
+    app.hub.disconnect(&web());
+    server.hang_up_on_the_next_password();
+    let silent = app.hub.connect(&web(), Silent).await;
+    assert_eq!(code(silent), FaultCode::RemoteDisconnected);
+    assert_eq!(server.passwords(), 2);
+
+    let app = app.restart();
+    let silent = app.hub.connect(&web(), Silent).await;
+    assert_eq!(code(silent), FaultCode::LoginNeeded);
+    assert_eq!(server.passwords(), 2);
+
+    // Nobody knows whether it is wrong, so the person need not type it yet.
+    assert_eq!(app.hub.connect(&web(), Ask).await, Ok(ENTERED));
+    app.hub.disconnect(&web());
+    assert_eq!(app.hub.connect(&web(), Silent).await, Ok(ENTERED));
+}
+
+#[tokio::test]
+async fn a_login_that_did_not_need_a_stored_password_does_not_lose_it() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    let passphrase = CredentialKey::key_file(r"C:\keys\id").unwrap();
+    app.credentials.set(&passphrase, r"c:\keys\id", "opens it");
+    app.store(&web(), &server, "right");
+    let both = SavedLogin {
+        credentials: vec![passphrase, password_of("web")],
+        ..opens_with(&web(), password_of("web"))
+    };
+    app.save_logins(vec![both.clone()]);
+
+    assert_eq!(app.hub.connect(&web(), Silent).await, Ok(ENTERED));
+
+    assert_eq!(app.document().logins, [both]);
+    app.hub.forget_login(&web()).await.unwrap();
+    assert_eq!(app.credentials.len(), 0);
+}
+
+#[tokio::test]
+async fn a_password_that_windows_lost_is_not_in_the_list() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.save_logins(vec![opens_with(&web(), password_of("web"))]);
+    assert!(app.row(&web()).await.saved_login);
+
+    app.log_in(&web(), "right", false).await;
+
+    assert!(!app.row(&web()).await.saved_login);
 }
 
 #[tokio::test]
@@ -260,15 +331,20 @@ async fn removing_a_server_removes_its_saved_password() {
 }
 
 #[tokio::test]
-async fn a_password_two_servers_share_stays_until_the_last_is_removed() {
-    let (_folder, server) = server(Login::Password("right"));
+async fn a_passphrase_two_servers_share_stays_until_the_last_is_removed() {
+    let keys = tempfile::tempdir().unwrap();
+    let file = key_file(keys.path(), "opens it");
+    let (_folder, server) = server(Login::Key(file.with_extension("pub")));
     let app = App::new("");
     for name in ["web", "same"] {
-        let server = saved(name, &server);
+        let server = with_key(&file, saved(name, &server));
         app.hub.save_server(server, false).await.unwrap();
     }
-    app.log_in(&web(), "right", true).await;
-    // It is stored for the address, so the other one opens with it as well.
+    let person = app.connect(&web(), Ask);
+    let kind = app.prompt().await.kind;
+    app.answer(kind, Some(("opens it", true))).await;
+    assert_eq!(ended(person).await, Ok(ENTERED));
+    // It is stored for the file, so the other one opens with it as well.
     let same = name("same");
     assert_eq!(app.hub.connect(&same, Ask).await, Ok(ENTERED));
 
@@ -307,11 +383,10 @@ async fn a_forgotten_password_is_asked_for_again() {
 async fn forgetting_a_password_ends_a_login_that_would_store_it_again() {
     let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
     let app = App::new(&host("web", &server));
-    app.credentials.set(&login_key(&server), "right");
+    app.store(&web(), &server, "right");
     app.save_logins(vec![SavedLogin {
-        server: web(),
-        credentials: vec![login_key(&server)],
         needs_person: true,
+        ..opens_with(&web(), password_of("web"))
     }]);
     let person = app.connect(&web(), Ask);
     app.prompt().await;
@@ -324,43 +399,37 @@ async fn forgetting_a_password_ends_a_login_that_would_store_it_again() {
 }
 
 #[tokio::test]
-async fn a_forgotten_password_is_forgotten_for_every_server_that_uses_it() {
-    let (_folder, server) = server(Login::Password("right"));
-    let app = App::new("");
+async fn a_forgotten_passphrase_is_forgotten_for_every_server_that_uses_it() {
+    let (_folder, server) = server(Login::Open);
+    let app = App::new(&(host("web", &server) + &host("same", &server)));
     let same = name("same");
-    app.save_servers(vec![saved("web", &server), saved("same", &server)]);
-    app.log_in(&web(), "right", true).await;
-    let key_file = CredentialKey::key_file(r"C:\keys\id").unwrap();
-    app.credentials.set(&key_file, "opens a key");
-    app.save(|next| {
-        next.logins.push(SavedLogin {
-            server: same.clone(),
-            credentials: vec![login_key(&server), key_file.clone()],
-            needs_person: false,
-        });
-    });
+    let passphrase = CredentialKey::key_file(r"C:\keys\id").unwrap();
+    app.credentials.set(&passphrase, r"c:\keys\id", "opens it");
+    app.store(&same, &server, "right");
+    let both = SavedLogin {
+        credentials: vec![password_of("same"), passphrase.clone()],
+        ..opens_with(&same, passphrase.clone())
+    };
+    app.save_logins(vec![opens_with(&web(), passphrase.clone()), both]);
 
     app.hub.forget_login(&web()).await.unwrap();
 
     // Otherwise the next login to `web` would not ask, although it was said.
-    assert_eq!(app.credentials.get(&login_key(&server)), None);
-    let mut left = app.document().logins;
-    left.sort_by(|one, other| other.server.cmp(&one.server));
-    let needs_person = |server, credentials| SavedLogin {
-        server,
+    assert_eq!(app.credentials.get(&passphrase), None);
+    let needs_person = |server: &ServerName, credentials| SavedLogin {
+        server: server.clone(),
         credentials,
         needs_person: true,
     };
     assert_eq!(
-        left,
+        app.document().logins,
         [
-            needs_person(web(), vec![]),
+            needs_person(&web(), vec![]),
             // What else opens it is still there.
-            needs_person(same.clone(), vec![key_file.clone()]),
+            needs_person(&same, vec![password_of("same")]),
         ]
     );
-    assert!(app.credentials.get(&key_file).is_some());
-    app.hub.disconnect(&web());
+    assert!(app.credentials.get(&password_of("same")).is_some());
     for name in [web(), same] {
         let silent = app.hub.connect(&name, Silent).await;
         assert_eq!(code(silent), FaultCode::LoginNeeded);
@@ -368,20 +437,18 @@ async fn a_forgotten_password_is_forgotten_for_every_server_that_uses_it() {
 }
 
 #[tokio::test]
-async fn forgetting_a_password_ends_the_login_of_another_server_that_uses_it() {
-    let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
-    let app = App::new("");
+async fn forgetting_a_passphrase_ends_the_login_of_another_server_that_uses_it() {
+    let (_folder, server) = server(Login::Open);
+    let app = App::new(&(careful_host("web", &server) + &careful_host("same", &server)));
     let same = name("same");
-    app.save_servers(vec![saved("web", &server), saved("same", &server)]);
-    app.credentials.set(&login_key(&server), "right");
-    app.save_logins(Vec::from([web(), same.clone()].map(|server_name| {
-        SavedLogin {
-            server: server_name,
-            credentials: vec![login_key(&server)],
-            needs_person: true,
-        }
-    })));
+    let passphrase = CredentialKey::key_file(r"C:\keys\id").unwrap();
+    app.credentials.set(&passphrase, r"c:\keys\id", "opens it");
+    app.save_logins(vec![
+        opens_with(&web(), passphrase.clone()),
+        opens_with(&same, passphrase),
+    ]);
     let person = app.connect(&same, Ask);
+    // Whether to trust the server.
     app.prompt().await;
 
     app.hub.forget_login(&web()).await.unwrap();
@@ -393,11 +460,67 @@ async fn forgetting_a_password_ends_the_login_of_another_server_that_uses_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_passphrase_that_is_forgotten_during_a_login_is_not_written_down_again() {
+    let keys = tempfile::tempdir().unwrap();
+    let file = key_file(keys.path(), "opens it");
+    let (_folder, server) = server(Login::Key(file.with_extension("pub")));
+    let app = App::new("");
+    let same = name("same");
+    app.save_servers(vec![
+        with_key(&file, saved("web", &server)),
+        with_key(&file, saved("same", &server)),
+    ]);
+    let person = app.connect(&same, Ask);
+    let kind = app.prompt().await.kind;
+    app.answer(kind, Some(("opens it", true))).await;
+    assert_eq!(ended(person).await, Ok(ENTERED));
+    // Nothing says yet that this one opens with it as well.
+    let pause = app.credentials.pause_at_the_next(Step::Read);
+    let person = app.connect(&web(), Ask);
+    until(|| pause.is_reached()).await;
+
+    app.hub.forget_login(&same).await.unwrap();
+    drop(pause);
+
+    assert_eq!(ended(person).await, Ok(ENTERED));
+    assert_eq!(app.credentials.len(), 0);
+    assert!(!app.row(&web()).await.saved_login);
+    // Another login would ask, so there is only this connection.
+    assert!(app.hub.transfer(&web()).await.unwrap().shared);
+    assert!(app.hub.prompts().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_begins_while_its_server_is_removed_ends_with_it() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new("");
+    app.save_servers(vec![saved("web", &server)]);
+    app.store(&web(), &server, "right");
+    app.save_logins(vec![opens_with(&web(), password_of("web"))]);
+    let pause = app.credentials.pause_at_the_next(Step::Remove);
+    let removed = tokio::spawn({
+        let hub = app.hub.clone();
+        async move { hub.remove_server(&web()).await }
+    });
+    until(|| pause.is_reached()).await;
+    // Such as a tab that is opened at this moment.
+    let login = app.connect(&web(), Silent);
+    until(|| server.passwords() == 1).await;
+    drop(pause);
+
+    assert_eq!(ended(removed).await, Ok(()));
+
+    let _ = ended(login).await;
+    until(|| server.connections() == 0).await;
+    assert_eq!((app.credentials.len(), app.document().logins.len()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn removing_a_server_waits_for_a_login_that_is_just_ending() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new("");
     app.save_servers(vec![saved("web", &server)]);
-    let pause = app.credentials.pause_at_the_next_write();
+    let pause = app.credentials.pause_at_the_next(Step::Write);
     let person = app.connect(&web(), Ask);
     app.answer(password(false), Some(("right", true))).await;
     // The server is open, and the password is on its way into Windows.
@@ -419,9 +542,7 @@ async fn removing_a_server_waits_for_a_login_that_is_just_ending() {
 async fn a_password_that_windows_does_not_take_is_reported() {
     let (_folder, server) = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
-    app.credentials
-        .full
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    app.credentials.full.store(true, Ordering::SeqCst);
 
     let person = app.connect(&web(), Ask);
     app.answer(password(false), Some(("right", true))).await;
@@ -480,6 +601,25 @@ async fn a_question_says_who_logs_in_where() {
     };
     assert_eq!(serde_json::to_value(prompt).unwrap(), wanted);
     app.hub.answer(&id, Some(typed("", false))).unwrap();
+    assert_eq!(ended(person).await, Ok(ENTERED));
+}
+
+#[tokio::test]
+async fn an_answer_that_ssh_would_cut_is_not_sent() {
+    // It reads 1,023 bytes.
+    let longest = "가".repeat(341).leak();
+    let (_folder, server) = server(Login::Password(longest));
+    let app = App::new(&host("web", &server));
+    let person = app.connect(&web(), Ask);
+    let prompt = app.prompt().await;
+
+    let longer = typed(&format!("{longest}."), false);
+    let refused = app.hub.answer(&prompt.id, Some(longer));
+
+    assert_eq!(code(refused), FaultCode::PayloadLimit);
+    assert_eq!(app.hub.prompts(), std::slice::from_ref(&prompt));
+    let answer = typed(longest, false);
+    app.hub.answer(&prompt.id, Some(answer)).unwrap();
     assert_eq!(ended(person).await, Ok(ENTERED));
 }
 
@@ -975,12 +1115,33 @@ async fn a_tried_server_keeps_its_password_when_it_is_added_with_another_name() 
 
     let shop = name("shop");
     assert!(app.row(&shop).await.saved_login);
+    let kept = app.credentials.get(&password_of("shop"));
+    assert_eq!(kept, Some((tester_at(&server), "right".into())));
     assert_eq!(app.credentials.len(), 1);
-    let logins = app.document().logins;
-    assert_eq!(logins.len(), 1);
-    assert_eq!(logins[0].server, shop);
+    assert_eq!(
+        app.document().logins,
+        [opens_with(&shop, password_of("shop"))]
+    );
     assert_eq!(app.hub.connect(&shop, Silent).await, Ok(ENTERED));
     until(|| server.connections() == 1).await;
+}
+
+#[tokio::test]
+async fn a_tried_password_that_cannot_get_the_new_name_is_not_left_behind() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new("");
+    let trial = app.try_server(saved("web", &server));
+    app.answer(password(false), Some(("right", true))).await;
+    assert_eq!(ended(trial).await, Ok(ENTERED));
+    app.credentials.full.store(true, Ordering::SeqCst);
+
+    app.hub
+        .save_server(saved("shop", &server), false)
+        .await
+        .unwrap();
+
+    assert_eq!((app.credentials.len(), app.document().logins.len()), (0, 0));
+    app.log_in(&name("shop"), "right", false).await;
 }
 
 #[tokio::test]
@@ -997,6 +1158,23 @@ async fn a_tried_server_that_is_not_added_leaves_nothing() {
     until(|| server.connections() == 0).await;
     assert_eq!((app.credentials.len(), app.document().logins.len()), (0, 0));
     assert_eq!(code(app.hub.browse(&web()).await), FaultCode::NotFound);
+}
+
+#[tokio::test]
+async fn closing_the_app_leaves_nothing_of_a_tried_server() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("db", &server));
+    let db = name("db");
+    app.log_in(&db, "right", true).await;
+    let trial = app.try_server(saved("web", &server));
+    app.answer(password(false), Some(("right", true))).await;
+    assert_eq!(ended(trial).await, Ok(ENTERED));
+    assert_eq!(app.credentials.len(), 2);
+
+    app.hub.shutdown().await;
+
+    assert_eq!(app.document().logins, [opens_with(&db, password_of("db"))]);
+    assert_eq!(app.credentials.len(), 1);
 }
 
 #[tokio::test]
@@ -1022,23 +1200,22 @@ async fn another_server_than_the_tried_one_begins_anew() {
 #[tokio::test]
 async fn a_new_server_does_not_get_what_was_known_under_its_name() {
     let (_folder, server) = server(Login::Password("right"));
-    let app = App::new("");
-    let old = CredentialKey::login("someone", "example.com", 22).unwrap();
-    app.credentials.set(&old, "secret");
-    // Such as the app that ended while a server was tried.
-    app.save_logins(vec![SavedLogin {
-        server: web(),
-        credentials: vec![old],
-        needs_person: false,
-    }]);
+    // Such as when the app ended while a server was tried.
+    for is_known in [true, false] {
+        let app = App::new("");
+        app.store(&web(), &server, "right");
+        if is_known {
+            app.save_logins(vec![opens_with(&web(), password_of("web"))]);
+        }
 
-    app.hub
-        .save_server(saved("web", &server), false)
-        .await
-        .unwrap();
+        app.hub
+            .save_server(saved("web", &server), false)
+            .await
+            .unwrap();
 
-    assert!(!app.row(&web()).await.saved_login);
-    assert_eq!((app.credentials.len(), app.document().logins.len()), (0, 0));
+        assert!(!app.row(&web()).await.saved_login);
+        assert_eq!((app.credentials.len(), app.document().logins.len()), (0, 0));
+    }
 }
 
 #[tokio::test]
@@ -1214,6 +1391,12 @@ impl App {
         self.data.path().to_owned()
     }
 
+    /// Only the password. Nothing says yet that it is there.
+    fn store(&self, name: &ServerName, server: &TestServer, secret: &str) {
+        let key = password_of(name.as_str());
+        self.credentials.set(&key, &tester_at(server), secret);
+    }
+
     fn connect(
         &self,
         server: &ServerName,
@@ -1327,6 +1510,23 @@ fn saved(name: &str, server: &TestServer) -> SavedServer {
         user: "tester".into(),
         start_path: String::new(),
         auth: ServerAuth::Auto,
+    }
+}
+
+fn with_key(file: &Path, server: SavedServer) -> SavedServer {
+    let path = file.to_str().unwrap().to_owned();
+    SavedServer {
+        auth: ServerAuth::KeyFile { path },
+        ..server
+    }
+}
+
+/// What is known about a server that opens with this.
+fn opens_with(server: &ServerName, key: CredentialKey) -> SavedLogin {
+    SavedLogin {
+        server: server.clone(),
+        credentials: vec![key],
+        needs_person: false,
     }
 }
 

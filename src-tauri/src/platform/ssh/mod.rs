@@ -2,5 +2,6 @@
 pub mod askpass;
 pub mod config;
 mod failure;
+pub mod installed;
 pub mod launch;
 mod pipe;

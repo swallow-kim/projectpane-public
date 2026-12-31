@@ -13,19 +13,35 @@ use std::{
 };
 
 use projectpane_core::{
-    domain::{Fault, FaultCode, remote::CredentialKey},
-    platform::credentials::{CredentialStore, Secret},
+    domain::{
+        Fault, FaultCode,
+        remote::{CredentialKey, ServerName},
+    },
+    platform::credentials::{CredentialStore, Secret, Stored},
 };
+
+/// Whom a password is for, and the password.
+type Entry = (String, String);
 
 #[derive(Default)]
 pub struct MemoryCredentials {
-    stored: Mutex<HashMap<CredentialKey, String>>,
+    stored: Mutex<HashMap<String, Entry>>,
     /// Takes nothing more.
     pub full: AtomicBool,
-    paused: Mutex<Option<(Arc<AtomicBool>, mpsc::Receiver<()>)>>,
+    paused: Mutex<Option<Paused>>,
 }
 
-/// A write waits until this is dropped. Only for a runtime with more threads.
+type Paused = (Step, Arc<AtomicBool>, mpsc::Receiver<()>);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Step {
+    /// Has read it already, so whatever happens now is not known to the reader.
+    Read,
+    Write,
+    Remove,
+}
+
+/// A step waits until this is dropped. Only for a runtime with more threads.
 pub struct Pause {
     reached: Arc<AtomicBool>,
     _goes_on: mpsc::Sender<()>,
@@ -37,22 +53,41 @@ impl Pause {
     }
 }
 
+/// The entry for the password of a server in the list.
+pub fn password_of(server: &str) -> CredentialKey {
+    CredentialKey::Server(ServerName::parse(server).unwrap())
+}
+
+/// As Windows compares the names of entries.
+fn folded(key: &CredentialKey) -> String {
+    key.to_string().to_lowercase()
+}
+
 impl MemoryCredentials {
-    pub fn get(&self, key: &CredentialKey) -> Option<String> {
-        self.stored.lock().unwrap().get(key).cloned()
+    pub fn get(&self, key: &CredentialKey) -> Option<Entry> {
+        self.stored.lock().unwrap().get(&folded(key)).cloned()
     }
 
-    pub fn set(&self, key: &CredentialKey, secret: &str) {
-        self.write(key, &Secret::new(secret)).unwrap();
+    pub fn set(&self, key: &CredentialKey, user: &str, secret: &str) {
+        self.write(key, user, &Secret::new(secret)).unwrap();
     }
 
-    pub fn pause_at_the_next_write(&self) -> Pause {
+    pub fn pause_at_the_next(&self, step: Step) -> Pause {
         let (goes_on, waits) = mpsc::channel();
         let reached = Arc::default();
-        *self.paused.lock().unwrap() = Some((Arc::clone(&reached), waits));
+        *self.paused.lock().unwrap() = Some((step, Arc::clone(&reached), waits));
         Pause {
             reached,
             _goes_on: goes_on,
+        }
+    }
+
+    fn pause_at(&self, step: Step) {
+        let paused = self.paused.lock().unwrap().take_if(|(at, ..)| *at == step);
+        if let Some((_, reached, waits)) = paused {
+            reached.store(true, Ordering::SeqCst);
+            // Ends with an error when the other end is dropped.
+            let _ = tokio::task::block_in_place(|| waits.recv());
         }
     }
 
@@ -62,27 +97,28 @@ impl MemoryCredentials {
 }
 
 impl CredentialStore for MemoryCredentials {
-    fn read(&self, key: &CredentialKey) -> Result<Option<Secret>, Fault> {
-        Ok(self.get(key).map(Secret::new))
+    fn read(&self, key: &CredentialKey) -> Result<Option<Stored>, Fault> {
+        let found = self.get(key).map(|(user, secret)| Stored {
+            user,
+            secret: Secret::new(secret),
+        });
+        self.pause_at(Step::Read);
+        Ok(found)
     }
 
-    fn write(&self, key: &CredentialKey, secret: &Secret) -> Result<(), Fault> {
+    fn write(&self, key: &CredentialKey, user: &str, secret: &Secret) -> Result<(), Fault> {
         if self.full.load(Ordering::SeqCst) {
             return Err(Fault::new(FaultCode::PayloadLimit));
         }
-        let paused = self.paused.lock().unwrap().take();
-        if let Some((reached, waits)) = paused {
-            reached.store(true, Ordering::SeqCst);
-            // Ends with an error when the other end is dropped.
-            let _ = tokio::task::block_in_place(|| waits.recv());
-        }
-        let secret = secret.expose().to_owned();
-        self.stored.lock().unwrap().insert(key.clone(), secret);
+        self.pause_at(Step::Write);
+        let entry = (user.to_owned(), secret.expose().to_owned());
+        self.stored.lock().unwrap().insert(folded(key), entry);
         Ok(())
     }
 
     fn remove(&self, key: &CredentialKey) -> Result<(), Fault> {
-        self.stored.lock().unwrap().remove(key);
+        self.pause_at(Step::Remove);
+        self.stored.lock().unwrap().remove(&folded(key));
         Ok(())
     }
 }

@@ -139,19 +139,48 @@ impl Directory {
         })
     }
 
-    /// Writes down what another login takes, if it is news.
-    pub fn remember(&self, login: SavedLogin) -> Result<(), Fault> {
+    /// Writes down what a login that has worked says about the next one. Gives
+    /// `false` when a password it used is not stored any more.
+    pub fn remember(&self, login: &SavedLogin) -> Result<bool, Fault> {
+        let mut all_there = true;
+        self.change_login(&login.server, |known| {
+            // The person can have removed it in the meantime.
+            all_there = login.credentials.iter().all(|key| self.logins.has(key));
+            known.needs_person = login.needs_person || !all_there;
+            for key in &login.credentials {
+                if !known.credentials.contains(key) {
+                    known.credentials.push(key.clone());
+                }
+            }
+        })?;
+        Ok(all_there)
+    }
+
+    /// Writes down what a login that has not worked says about the next one.
+    pub fn remember_failure(&self, server: &ServerName, needs_person: bool) -> Result<(), Fault> {
+        self.change_login(server, |known| known.needs_person |= needs_person)
+    }
+
+    /// Whatever is stored stays in the list as long as Windows has it, also when
+    /// a login did not need it. Otherwise nobody could remove it any more.
+    fn change_login(
+        &self,
+        server: &ServerName,
+        change: impl FnOnce(&mut SavedLogin),
+    ) -> Result<(), Fault> {
         self.edit(|next| {
-            let place = next
-                .logins
-                .iter()
-                .position(|old| old.server == login.server);
-            let old = place.map(|place| next.logins.remove(place));
-            let nothing = nothing_about(&login.server);
-            let is_news = old.as_ref().unwrap_or(&nothing) != &login;
+            let place = next.logins.iter().position(|login| &login.server == server);
+            let nothing = nothing_about(server);
+            let mut login = place.map_or(&nothing, |place| &next.logins[place]).clone();
+            change(&mut login);
+            login.credentials.retain(|key| self.logins.has(key));
+            let is_news = place.map_or(&nothing, |place| &next.logins[place]) != &login;
             // Most servers open with a key, and then there is nothing to say.
-            if login != nothing {
-                next.logins.push(login);
+            match (place, login == nothing) {
+                (Some(place), false) => next.logins[place] = login,
+                (Some(place), true) => drop(next.logins.remove(place)),
+                (None, false) => next.logins.push(login),
+                (None, true) => {}
             }
             Ok(is_news)
         })
@@ -169,9 +198,11 @@ impl Directory {
     }
 
     /// Removes the stored passwords of a server, for all that open with them.
-    /// Their logins take the person again.
-    pub fn forget_login(&self, server: &ServerName) -> Result<(), Fault> {
+    /// Gives those servers. Their logins take the person again.
+    pub fn forget_login(&self, server: &ServerName) -> Result<Vec<ServerName>, Fault> {
+        let mut changed = Vec::new();
         self.edit(|next| {
+            self.forget_password(server)?;
             let own = credentials_of(&next.logins, server);
             for key in &own {
                 self.logins.forget(key)?;
@@ -179,22 +210,32 @@ impl Directory {
             for login in &mut next.logins {
                 let before = login.credentials.len();
                 login.credentials.retain(|key| !own.contains(key));
-                login.needs_person |= login.credentials.len() < before;
+                if login.credentials.len() < before {
+                    login.needs_person = true;
+                    changed.push(login.server.clone());
+                }
             }
-            Ok(!own.is_empty())
-        })
+            Ok(!changed.is_empty())
+        })?;
+        Ok(changed)
     }
 
-    /// What is known about the login of one server is about another one now.
+    /// Gives a server another name, for all that is known about its login.
     pub fn move_login(&self, from: &ServerName, to: &ServerName) -> Result<(), Fault> {
+        let old = CredentialKey::Server(from.clone());
+        let new = CredentialKey::Server(to.clone());
         self.edit(|next| {
+            self.logins.rename(&old, &new)?;
             let mut logins = next.logins.iter_mut();
-            let login = logins.find(|login| &login.server == from);
-            let is_known = login.is_some();
-            if let Some(login) = login {
-                login.server = to.clone();
+            let Some(login) = logins.find(|login| &login.server == from) else {
+                return Ok(false);
+            };
+            login.server = to.clone();
+            let mut keys = login.credentials.iter_mut();
+            if let Some(key) = keys.find(|key| **key == old) {
+                *key = new;
             }
-            Ok(is_known)
+            Ok(true)
         })
     }
 
@@ -210,6 +251,7 @@ impl Directory {
         next: &mut ServersChange,
         server: &ServerName,
     ) -> Result<Option<SavedLogin>, Fault> {
+        self.forget_password(server)?;
         let place = next.logins.iter().position(|login| &login.server == server);
         let Some(old) = place.map(|place| next.logins.remove(place)) else {
             return Ok(None);
@@ -221,6 +263,12 @@ impl Directory {
             }
         }
         Ok(Some(old))
+    }
+
+    /// Also when the list does not say that there is one, as the app can end
+    /// before that is written.
+    fn forget_password(&self, server: &ServerName) -> Result<(), Fault> {
+        self.logins.forget(&CredentialKey::Server(server.clone()))
     }
 
     /// Changes the file, unless `change` gives `false`.

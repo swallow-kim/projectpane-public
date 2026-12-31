@@ -7,10 +7,11 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
-use projectpane_core::{domain::remote::CredentialKey, platform::ssh::launch::SshClient};
+use projectpane_core::platform::ssh::launch::SshClient;
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 
@@ -60,8 +61,28 @@ pub fn careful_host(name: &str, server: &TestServer) -> String {
     host(name, server) + "  StrictHostKeyChecking ask\n"
 }
 
-pub fn login_key(server: &TestServer) -> CredentialKey {
-    CredentialKey::login("tester", "127.0.0.1", server.port).unwrap()
+/// Whom a password for this server is for.
+pub fn tester_at(server: &TestServer) -> String {
+    format!("tester@127.0.0.1:{}", server.port)
+}
+
+/// A new key that only the user can read, and its public half in `id.pub`.
+pub fn key_file(folder: &Path, passphrase: &str) -> PathBuf {
+    let file = folder.join("id");
+    run(Command::new(keygen())
+        .args(["-q", "-t", "ed25519", "-N", passphrase, "-f"])
+        .arg(&file));
+    file
+}
+
+pub fn keygen() -> PathBuf {
+    let system = std::env::var_os("SystemRoot").unwrap();
+    Path::new(&system).join(r"System32\OpenSSH\ssh-keygen.exe")
+}
+
+pub fn run(command: &mut Command) {
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
 
 pub async fn until(mut done: impl FnMut() -> bool) {

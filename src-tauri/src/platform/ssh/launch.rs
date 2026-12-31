@@ -3,6 +3,7 @@
 use super::{
     askpass::{Asking, PIPE_ENV, Question},
     failure::classify,
+    installed::find_ssh,
     pipe::{OwnerOnly, for_child},
 };
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
         Fault, FaultCode,
         remote::{SavedServer, ServerAuth, ServerName},
     },
-    platform::{programs::system_folder, worker_job::WorkerJob},
+    platform::worker_job::WorkerJob,
 };
 use std::{
     env,
@@ -77,11 +78,14 @@ pub fn ssh_arguments(target: &SshTarget, mode: LoginMode, run: RemoteRun) -> Vec
     add(&["-o", "PermitLocalCommand=no"]);
     add(&["-o", "RemoteCommand=none"]);
     add(&["-o", "ControlMaster=no"]);
-    match mode {
-        LoginMode::Silent { saved: false } => add(&["-o", "BatchMode=yes"]),
-        // BatchMode would also keep the stored password from being asked for.
-        LoginMode::Silent { saved: true } => add(&["-o", "NumberOfPasswordPrompts=1"]),
-        LoginMode::Ask => {}
+    if let LoginMode::Silent { saved } = mode {
+        // Windows shows a window of its own for a security key.
+        add(&["-o", "SecurityKeyProvider=none"]);
+        add(match saved {
+            false => &["-o", "BatchMode=yes"],
+            // BatchMode would also keep the stored password from being asked for.
+            true => &["-o", "NumberOfPasswordPrompts=1"],
+        });
     }
     let host = match target {
         SshTarget::ConfigHost(name) => name.as_str(),
@@ -114,11 +118,10 @@ pub fn ssh_arguments(target: &SshTarget, mode: LoginMode, run: RemoteRun) -> Vec
 pub struct ResolvedTarget {
     pub user: String,
     pub host: String,
-    /// The name ssh.exe shows instead of the host (`HostKeyAlias`).
+    /// The name ssh.exe shows instead of the host, and under which it looks for
+    /// the host key (`HostKeyAlias`).
     pub alias: Option<String>,
     pub port: u16,
-    /// Without another server or program in between.
-    pub direct: bool,
 }
 
 impl ResolvedTarget {
@@ -134,6 +137,19 @@ impl ResolvedTarget {
         }
     }
 
+    /// Whom a stored password is for. Any other login does not get it.
+    pub fn identity(&self) -> String {
+        let address = Self {
+            host: self.host.to_ascii_lowercase(),
+            ..self.clone()
+        }
+        .address();
+        match &self.alias {
+            None => address,
+            Some(alias) => format!("{address} ({alias})"),
+        }
+    }
+
     /// Reads the settings that `ssh -G` prints, one per line.
     fn parse(settings: &str) -> Option<Self> {
         let find = |name: &str| {
@@ -142,13 +158,12 @@ impl ResolvedTarget {
                 key.eq_ignore_ascii_case(name).then_some(value)
             })
         };
-        let given = |name: &str| find(name).filter(|value| !value.eq_ignore_ascii_case("none"));
+        let alias = find("hostkeyalias").filter(|alias| !alias.eq_ignore_ascii_case("none"));
         Some(Self {
             user: find("user")?.to_owned(),
             host: find("hostname")?.to_owned(),
-            alias: given("hostkeyalias").map(str::to_owned),
+            alias: alias.map(str::to_owned),
             port: find("port")?.parse().ok()?,
-            direct: given("proxyjump").is_none() && given("proxycommand").is_none(),
         })
     }
 }
@@ -164,12 +179,8 @@ pub struct SshClient {
 impl SshClient {
     /// `helper` is `projectpane-read-worker.exe` beside the app.
     pub fn installed(helper: PathBuf) -> Result<Self, Fault> {
-        // The one of Windows, or the one of the installer. Never one that is
-        // only in PATH.
-        let mut folders = vec![system_folder()?];
-        folders.extend(env::var_os("ProgramFiles").map(PathBuf::from));
         Ok(Self {
-            program: find_ssh(&folders)?,
+            program: find_ssh()?,
             helper,
             options: Vec::new(),
         })
@@ -268,12 +279,14 @@ impl SshClient {
     /// ssh.exe reads `SSH_ASKPASS` in the code page of Windows but takes it for
     /// UTF-8, so a path with other letters is not found. The bare file name
     /// has none, and Windows looks it up in `PATH`, where every letter works.
+    /// First it looks beside ssh.exe, in the home folder and in its own folders.
+    /// Only this user or an administrator can put a program there.
     fn name_helper(&self, command: &mut Command) -> Result<(), Fault> {
         let missing = || Fault::new(FaultCode::WorkerUnavailable);
         let name = self.helper.file_name().ok_or_else(missing)?;
         let folder = self.helper.parent().ok_or_else(missing)?;
         let old = env::var_os("PATH").unwrap_or_default();
-        // In front, so that no other program of this name is taken.
+        // Before the other folders of `PATH`.
         let folders = std::iter::once(folder.to_owned()).chain(env::split_paths(&old));
         let path = env::join_paths(folders).map_err(|_| missing())?;
         command.env("SSH_ASKPASS", name).env("PATH", path);
@@ -345,14 +358,6 @@ const SOON: Duration = Duration::from_secs(5);
 const OWN_FAILURE: i32 = 255;
 const MAX_ERROR_BYTES: usize = 64 * 1024;
 
-fn find_ssh(folders: &[PathBuf]) -> Result<PathBuf, Fault> {
-    folders
-        .iter()
-        .map(|folder| folder.join(r"OpenSSH\ssh.exe"))
-        .find(|program| program.is_file())
-        .ok_or(Fault::new(FaultCode::SshMissing))
-}
-
 /// Reads to the end. The last words tell why it ended, so those are kept.
 async fn read_errors(mut errors: impl AsyncRead + Unpin) -> String {
     let mut kept = Vec::new();
@@ -414,17 +419,33 @@ mod tests {
                 host: host.into(),
                 alias: None,
                 port,
-                direct: true,
             };
             assert_eq!(target.address(), wanted);
         }
     }
 
     #[test]
+    fn a_stored_password_is_for_one_login_at_one_address() {
+        let target = ResolvedTarget {
+            user: "Deploy".into(),
+            host: "DB.example.com".into(),
+            alias: None,
+            port: 2222,
+        };
+        assert_eq!(target.identity(), "Deploy@db.example.com:2222");
+        // The host key of another name can be the one of another computer.
+        let alias = ResolvedTarget {
+            alias: Some("main".into()),
+            ..target
+        };
+        assert_eq!(alias.identity(), "Deploy@db.example.com:2222 (main)");
+    }
+
+    #[test]
     fn arguments_never_let_a_name_become_an_option() {
         assert_eq!(
             arguments(&config("web"), SILENT, RemoteRun::Sftp),
-            "-o BatchMode=yes -s -- web sftp"
+            "-o SecurityKeyProvider=none -o BatchMode=yes -s -- web sftp"
         );
         assert_eq!(
             arguments(&config("web"), LoginMode::Ask, RemoteRun::Shell),
@@ -438,7 +459,7 @@ mod tests {
         let mode = LoginMode::Silent { saved: true };
         assert_eq!(
             arguments(&config("web"), mode, RemoteRun::Sftp),
-            "-o NumberOfPasswordPrompts=1 -s -- web sftp"
+            "-o SecurityKeyProvider=none -o NumberOfPasswordPrompts=1 -s -- web sftp"
         );
     }
 
@@ -468,23 +489,15 @@ mod tests {
     fn the_settings_of_ssh_tell_where_it_goes() {
         let settings = "host web\r\nuser deploy\r\nhostname db.example.com\r\nport 2222\r\n\
             addressfamily any\r\nidentityfile ~/.ssh/id_ed25519\r\n";
-        let direct = ResolvedTarget {
+        let target = ResolvedTarget {
             user: "deploy".into(),
             host: "db.example.com".into(),
             alias: None,
             port: 2222,
-            direct: true,
         };
         let parse = |more: &str| ResolvedTarget::parse(&format!("{settings}{more}"));
-        assert_eq!(parse(""), Some(direct.clone()));
-        assert_eq!(
-            parse("proxyjump none\r\nproxycommand none\r\n"),
-            Some(direct.clone())
-        );
-        for between in ["proxyjump jump", "proxycommand connect.exe %h %p"] {
-            let target = parse(&format!("{between}\r\n")).unwrap();
-            assert!(!target.direct, "{between}");
-        }
+        assert_eq!(parse(""), Some(target.clone()));
+        assert_eq!(parse("hostkeyalias none\r\n"), Some(target));
         assert_eq!(
             parse("hostkeyalias main-db\r\n").unwrap().alias.as_deref(),
             Some("main-db")
@@ -500,18 +513,5 @@ mod tests {
         let kept = read_errors(said.as_bytes()).await;
         assert!(kept.ends_with("x끝"));
         assert!((MAX_ERROR_BYTES..3 * MAX_ERROR_BYTES).contains(&kept.len()));
-    }
-
-    #[test]
-    fn the_ssh_of_windows_comes_before_another_one() {
-        let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-        let paths = folders.each_ref().map(|folder| folder.path().to_owned());
-        assert_eq!(find_ssh(&paths), Err(Fault::new(FaultCode::SshMissing)));
-        for folder in paths.iter().rev() {
-            let program = folder.join(r"OpenSSH\ssh.exe");
-            std::fs::create_dir(folder.join("OpenSSH")).unwrap();
-            std::fs::write(&program, "").unwrap();
-            assert_eq!(find_ssh(&paths), Ok(program));
-        }
     }
 }
