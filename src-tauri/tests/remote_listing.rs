@@ -587,7 +587,8 @@ async fn a_link_is_followed_again_when_it_is_opened() {
     let nas = &rows.iter().find(|row| row.name == "nas").unwrap().id;
     let open = async || app.listings.activate(id.clone(), nas.clone()).await;
 
-    let (dead, ()) = tokio::join!(open(), time_goes_by(Duration::from_secs(20)));
+    // Not so long that ssh.exe would be late with the connection that follows.
+    let (dead, ()) = tokio::join!(open(), time_goes_by(Duration::from_secs(10)));
     assert_eq!(dead.unwrap_err().code, FaultCode::Timeout);
 
     // Its server is back.

@@ -160,6 +160,7 @@ async fn a_whole_drive_or_the_home_folder_cannot_be_removed() {
         assert_eq!(done.err(), Some(Fault::new(ProtectedFolder)), "{path}");
     }
 
+    assert_eq!(count(&server, "remove") + count(&server, "rmdir"), 0);
     assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
 }
 
