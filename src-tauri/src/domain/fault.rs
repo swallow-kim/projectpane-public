@@ -83,6 +83,14 @@ pub enum FaultCode {
     SourceGrew,
     /// It has been copied without its permissions or without its time.
     NotAllKept,
+    /// The server has not said whether it was done.
+    OutcomeUnknown,
+    /// Nobody tells how large the file is, and it has no end soon.
+    SizeUnknown,
+    /// A file that could not be removed is not read-only any more.
+    ModeNotRestored,
+    /// There was nothing to change.
+    AlreadySo,
     /// The name stands for another server, or for another user of it, since the
     /// work was prepared.
     ServerChanged,
@@ -148,6 +156,10 @@ impl FaultCode {
             Self::FolderKept => "folder_kept",
             Self::SourceGrew => "source_grew",
             Self::NotAllKept => "not_all_kept",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::SizeUnknown => "size_unknown",
+            Self::ModeNotRestored => "mode_not_restored",
+            Self::AlreadySo => "already_so",
             Self::ServerChanged => "server_changed",
             Self::NewerData => "newer_data",
         }
@@ -228,6 +240,10 @@ mod tests {
             (FaultCode::FolderKept, "folder_kept"),
             (FaultCode::SourceGrew, "source_grew"),
             (FaultCode::NotAllKept, "not_all_kept"),
+            (FaultCode::OutcomeUnknown, "outcome_unknown"),
+            (FaultCode::SizeUnknown, "size_unknown"),
+            (FaultCode::ModeNotRestored, "mode_not_restored"),
+            (FaultCode::AlreadySo, "already_so"),
             (FaultCode::ServerChanged, "server_changed"),
         ] {
             assert_eq!(code.as_str(), name);

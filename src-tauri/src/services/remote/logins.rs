@@ -40,7 +40,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, ReadBuf},
     join,
-    sync::{mpsc, oneshot},
+    sync::{OnceCell, mpsc, oneshot},
     time::{Instant, sleep_until, timeout},
 };
 
@@ -138,6 +138,9 @@ pub struct Session {
     pub has_windows: bool,
     /// It can only change permissions by following links, whatever it offers.
     pub(super) is_old: AtomicBool,
+    /// Whether it takes what a new link says before the path of that, as OpenSSH
+    /// does, once somebody has made one.
+    pub(super) says_first: OnceCell<bool>,
     /// Who has logged in where. The name in the list can be given to another
     /// server while this one is still connected.
     pub(super) address: String,
@@ -195,6 +198,7 @@ impl Session {
             extensions: version.extensions,
             has_windows: false,
             is_old: AtomicBool::new(false),
+            says_first: OnceCell::new(),
             address: String::new(),
             turns: Arc::default(),
             budget: Arc::new(Budget::new(true, None)),
@@ -531,6 +535,7 @@ impl Login<'_> {
                 extensions: version.extensions,
                 has_windows,
                 is_old: AtomicBool::new(false),
+                says_first: OnceCell::new(),
                 address: self.target.identity(),
                 turns: self.logins.turns.clone(),
                 // Another one is only for jobs.

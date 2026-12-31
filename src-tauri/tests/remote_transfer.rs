@@ -1366,6 +1366,8 @@ async fn a_link_copied_on_one_server_stays_a_link() {
         assert_eq!(link.unwrap(), target.as_bytes(), "{path}");
     }
     assert_eq!(server.names("/backup"), ["round", "site"]);
+    // How the server takes the two paths is only tried out once.
+    assert_eq!(count(&server, "symlink "), 3 + 1);
 }
 
 #[tokio::test]

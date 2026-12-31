@@ -197,6 +197,115 @@ async fn of_two_names_that_lead_to_one_file_only_one_changes_it() {
     }
 }
 
+/// So do some servers move a file: it gets its new name, and then it loses the
+/// old one.
+fn that_moves_by_two_names() -> TestServer {
+    TestServer::start(TestServerOptions {
+        rename_replaces: true,
+        ..Default::default()
+    })
+}
+
+/// Holds back an answer until something has happened, or for a while.
+fn hold_until(has_happened: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !has_happened() && start.elapsed() < Duration::from_millis(1_500) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(50));
+}
+
+#[tokio::test]
+async fn a_move_does_not_take_away_what_another_job_puts_at_its_old_place() {
+    let server = that_moves_by_two_names();
+    write(&server, "/in/report", "old");
+    server.make_folder("/backup");
+    let app = App::new([("web", &server), ("web2", &server)]);
+    let request = TransferRequest::Upload {
+        sources: vec![app.file("report", "a new one")],
+        target: on("web2/in"),
+    };
+    let plan = app.plan(request).await.unwrap();
+    server.when("hardlink /in/report", 1, |server| {
+        hold_until(|| count(server, "write /in/.projectpane-") > 0);
+    });
+    server.when("remove /in/report", 1, |server| {
+        hold_until(|| count(server, "posix-rename /in/") > 0);
+    });
+
+    let upload = async {
+        until(|| count(&server, "hardlink /in/report") > 0).await;
+        app.start(&plan, Overwrite).await
+    };
+    let (moved, done) = join!(move_into(&app, ["web/in/report"], "web/backup"), upload);
+
+    assert!(is_whole(&moved.unwrap()));
+    assert_eq!(server.read("/backup/report"), b"old");
+    assert_eq!(done.problems(), [("report", RemoteChanged)]);
+}
+
+#[tokio::test]
+async fn a_move_that_finds_something_else_at_its_old_place_leaves_both() {
+    // Of the same size, or nobody tells it.
+    for hides in [&[][..], &["size"], &["time"]] {
+        let server = TestServer::start(TestServerOptions {
+            rename_replaces: true,
+            hides,
+            ..Default::default()
+        });
+        write(&server, "/in/report", "old");
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+        server.when("lstat /in/report", 2, |server| {
+            server.write("/in/report", "new");
+        });
+
+        let done = move_into(&app, ["web/in/report"], "web/backup").await;
+        let done = done.unwrap();
+
+        if hides.is_empty() {
+            let unknown = done.sources(ItemStatus::Unknown);
+            assert_eq!(unknown, ["sftp://web/in/report"]);
+            assert_eq!(done.problems(), [("report", RemoteChanged)]);
+            assert_eq!(server.read("/in/report"), b"new");
+        } else {
+            // It is not moved by two names then.
+            assert_eq!(count(&server, "hardlink "), 0);
+        }
+        assert_eq!(server.read("/backup/report"), b"old");
+    }
+}
+
+/// The folder that it is in takes no changes any more.
+#[tokio::test]
+async fn a_move_that_does_not_work_takes_away_only_its_own_new_name() {
+    for is_theirs in [false, true] {
+        let server = that_moves_by_two_names();
+        write(&server, "/in/report", "old");
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+        server.when("remove /in/report", 1, move |server| {
+            server.change("/in", |folder| folder.mode = 0o040_555);
+            if is_theirs {
+                server.write("/backup/report", "of somebody else");
+            }
+        });
+
+        let done = move_into(&app, ["web/in/report"], "web/backup").await;
+        let done = done.unwrap();
+
+        assert_eq!(server.read("/in/report"), b"old");
+        assert_eq!(done.problems(), [("report", AccessDenied)]);
+        if is_theirs {
+            assert_eq!(server.read("/backup/report"), b"of somebody else");
+            assert_eq!(done.sources(ItemStatus::Unknown).len(), 1);
+        } else {
+            assert_eq!(server.names("/backup"), [""; 0]);
+            assert_eq!(done.sources(ItemStatus::Failed).len(), 1);
+        }
+    }
+}
+
 // ------------------------------------------------------- a name that is taken
 
 /// That nobody can tell what has a name does not make it free.
@@ -216,6 +325,37 @@ async fn a_name_that_cannot_be_looked_up_at_last_is_not_taken_for_a_free_one() {
         assert_eq!(done.problems(), [("a.txt", IoError)]);
         assert_eq!(server.read("/srv/a.txt"), b"of somebody else");
         assert_eq!(server.names("/srv"), ["a.txt"]);
+    }
+}
+
+/// The second way to give a file its name would replace what has it.
+#[tokio::test]
+async fn no_second_way_is_tried_when_nobody_can_tell_whether_a_name_is_free() {
+    for is_move in [false, true] {
+        let server = that_moves_by_two_names();
+        write(&server, "/srv/a.txt", "a");
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+        let file = app.file("a.txt", "a");
+        let request = match is_move {
+            true => "hardlink /srv/a.txt",
+            false => "hardlink /backup/.projectpane-",
+        };
+        server.when(request, 1, |server| {
+            server.write("/backup/a.txt", "of somebody else");
+            server.fail_to_tell("/backup/a.txt");
+        });
+
+        let done = match is_move {
+            true => move_into(&app, ["web/srv/a.txt"], "web/backup").await,
+            false => Ok(app.upload([file], "/backup", Overwrite).await),
+        };
+
+        assert_eq!(done.unwrap().problems(), [("a.txt", IoError)]);
+        assert_eq!(server.read("/backup/a.txt"), b"of somebody else");
+        assert_eq!(count(&server, "rename "), 0);
+        assert_eq!(server.names("/backup"), ["a.txt"]);
+        assert_eq!(server.read("/srv/a.txt"), b"a");
     }
 }
 
@@ -343,6 +483,26 @@ async fn a_link_does_not_replace_a_file_where_nobody_tells_where_it_leads() {
 
     assert_eq!(done.problems(), [("a.txt", DestinationExists)]);
     assert_eq!(server.read("/backup/a.txt"), b"the only one");
+}
+
+/// The server tells it for others.
+#[tokio::test]
+async fn a_link_does_not_replace_a_file_when_nobody_can_tell_where_this_one_leads() {
+    // From where it is now, and from its new place.
+    for path in ["/srv/a", "/backup/new/site"] {
+        let server = server(Login::Open);
+        write(&server, "/srv/site", "where it leads now");
+        write(&server, "/backup/new/a", "the only one");
+        server.link("/srv/a", "site");
+        server.fail_to_resolve(path);
+        let app = App::new([("web", &server)]);
+
+        let done = app.copy(["web/srv/a"], "web/backup/new", Overwrite).await;
+
+        assert_eq!(done.problems(), [("a", DestinationExists)], "{path}");
+        assert_eq!(server.read("/backup/new/a"), b"the only one");
+        assert_eq!(server.names("/backup/new"), ["a"]);
+    }
 }
 
 #[tokio::test]
@@ -495,11 +655,20 @@ async fn a_part_file_that_somebody_has_exchanged_meanwhile_gets_no_name() {
 
         let done = app.upload(files, "/srv", Overwrite).await;
 
+        let problems = done.problems();
+        let (parts, files) = problems.split_at(2);
         let changed = [("a.txt", RemoteChanged), ("b.txt", RemoteChanged)];
-        assert_eq!(done.problems(), changed, "{link:?}");
+        assert_eq!(files, changed, "{link:?}");
         assert_eq!(server.read("/srv/a.txt"), b"old");
         assert!(server.inode("/srv/b.txt").is_none());
         assert_eq!(server.read("/data/theirs"), b"bad");
+        // What is there by now is not of the app.
+        for (part, reason) in parts {
+            let there = server.inode(&format!("/srv/{part}")).unwrap();
+            assert_eq!(there.data, link.unwrap_or("bad").as_bytes());
+            assert_eq!(*reason, PartLeft);
+        }
+        assert_eq!(server.names("/srv").len(), 3);
     }
 }
 
@@ -600,6 +769,58 @@ async fn a_server_that_takes_a_new_link_for_its_target_gets_none() {
     assert_eq!(server.names("/backup"), ["there"]);
     let there = server.inode("/backup/there").unwrap();
     assert_eq!(there.target().unwrap(), b"/old");
+}
+
+/// It comes there while the app makes its own.
+#[tokio::test]
+async fn a_link_of_somebody_else_is_not_removed_when_the_own_one_is_missing() {
+    for (links_the_other_way, request, reason) in [
+        (false, "readlink /backup/a", RemoteChanged),
+        (true, "symlink ", UnsupportedProvider),
+    ] {
+        let server = TestServer::start(TestServerOptions {
+            links_the_other_way,
+            ..Default::default()
+        });
+        server.link("/srv/a", "site");
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+        server.when(request, 1, |server| server.link("/backup/a", "/theirs"));
+
+        let done = app.copy(["web/srv/a"], "web/backup", Overwrite).await;
+
+        assert_eq!(done.problems(), [("a", reason)]);
+        let there = server.inode("/backup/a").unwrap();
+        assert_eq!(there.target().unwrap(), b"/theirs");
+        assert_eq!(server.names("/backup"), ["a"]);
+        assert_eq!(server.names("/"), ["backup", "srv"]);
+    }
+}
+
+/// How a server takes the two paths is only tried out once, with names of the
+/// app.
+#[tokio::test]
+async fn a_link_that_only_tries_something_out_does_not_stay_unnoticed() {
+    for (links_the_other_way, reason) in [(false, AccessDenied), (true, UnsupportedProvider)] {
+        let server = TestServer::start(TestServerOptions {
+            links_the_other_way,
+            ..Default::default()
+        });
+        server.link("/srv/a", "site");
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+        server.when("readlink /backup/.projectpane-", 1, |server| {
+            server.change("/backup", |folder| folder.mode = 0o040_555);
+        });
+
+        let done = app.copy(["web/srv/a"], "web/backup", Overwrite).await;
+
+        let names = server.names("/backup");
+        let [part] = &names[..] else {
+            panic!("{names:?}");
+        };
+        assert_eq!(done.problems(), [(&**part, PartLeft), ("a", reason)]);
+    }
 }
 
 // --------------------------------------------- what is copied changes meanwhile
@@ -1791,6 +2012,144 @@ async fn a_file_that_has_not_got_its_name_is_told_as_not_copied() {
     assert_eq!(server.names("/srv"), ["a.txt"]);
 }
 
+/// Somebody else was faster with the name, and nobody has heard that either.
+#[tokio::test]
+async fn a_file_of_somebody_else_is_not_taken_for_one_that_has_arrived() {
+    for (hides, status) in [
+        (&[][..], ItemStatus::Failed),
+        (&["size", "time"], ItemStatus::Unknown),
+    ] {
+        let server = TestServer::start(TestServerOptions {
+            hides,
+            ..Default::default()
+        });
+        server.make_folder("/srv");
+        let app = App::new([("web", &server)]);
+        server.when("rename /srv/.projectpane-", 1, |server| {
+            server.drop_connections();
+            write(server, "/srv/a.txt", "theirs");
+        });
+
+        let done = app.upload([app.file("a.txt", "new")], "/srv", Overwrite);
+        let done = done.await;
+
+        assert_eq!(server.read("/srv/a.txt"), b"theirs");
+        assert_eq!(server.names("/srv"), ["a.txt"]);
+        assert_eq!(done.problems(), [("a.txt", RemoteDisconnected)]);
+        assert_eq!(done.sources(status).len(), 1, "without {hides:?}");
+    }
+}
+
+/// It has got its name, and then somebody else has put another one there.
+#[tokio::test]
+async fn a_file_that_is_another_one_by_now_is_not_told_as_copied() {
+    for is_there in [true, false] {
+        let server = server(Login::Open);
+        server.make_folder("/srv");
+        if is_there {
+            write(&server, "/srv/a.txt", "old");
+        }
+        let app = App::new([("web", &server)]);
+        let request = match is_there {
+            true => "posix-rename /srv/.projectpane-",
+            false => "rename /srv/.projectpane-",
+        };
+        server.when(request, 1, |server| server.drop_connections());
+        server.when("lstat /srv/.projectpane-", 2, |server| {
+            write(server, "/srv/a.txt", "theirs");
+        });
+
+        let done = app.upload([app.file("a.txt", "new")], "/srv", Overwrite);
+        let done = done.await;
+
+        assert_eq!(server.read("/srv/a.txt"), b"theirs");
+        assert_eq!(done.sources(ItemStatus::Unknown).len(), 1, "{is_there}");
+        assert_eq!(done.problems(), [("a.txt", RemoteDisconnected)]);
+    }
+}
+
+#[tokio::test]
+async fn what_is_amiss_with_a_file_is_told_also_when_no_answer_came() {
+    let server = TestServer::start(TestServerOptions {
+        changes: Changes::Ignored,
+        ..Default::default()
+    });
+    server.make_folder("/srv");
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.txt", "new");
+    set_time(&file, BEFORE.into());
+    server.when("rename /srv/.projectpane-", 1, |server| {
+        server.drop_connections();
+    });
+
+    let done = app.upload([file], "/srv", Overwrite).await;
+
+    assert_eq!(done.problems(), []);
+    assert_eq!(done.notes(), [("a.txt", NotAllKept)]);
+}
+
+#[tokio::test]
+async fn a_part_file_that_stays_is_told_also_when_its_end_is_unclear() {
+    let server = server(Login::Open);
+    server.make_folder("/srv");
+    let app = App::new([("web", &server)]);
+    server.when("rename /srv/.projectpane-", 1, |server| {
+        server.drop_connections();
+        server.change("/srv", |folder| folder.mode = 0o040_555);
+    });
+
+    let done = app.upload([app.file("a.txt", "new")], "/srv", Overwrite);
+    let done = done.await;
+
+    let part = &server.names("/srv")[0];
+    assert!(part.starts_with(".projectpane-"));
+    let why = [(&**part, PartLeft), ("a.txt", RemoteDisconnected)];
+    assert_eq!(done.problems(), why);
+    assert_eq!(done.sources(ItemStatus::Unknown).len(), 1);
+}
+
+/// An answer without sense does not say that nothing was done.
+#[tokio::test]
+async fn what_was_done_is_not_told_as_failed_when_the_answer_has_no_sense() {
+    let server = that_moves_by_two_names();
+    for path in ["/srv/a.txt", "/srv/b.txt", "/in/c.txt", "/in/d.txt"] {
+        write(&server, path, "old");
+    }
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    let files = [app.file("a.txt", "new"), app.file("b.txt", "new")];
+    server.answer_strangely("posix-rename /srv/.projectpane-");
+    server.answer_strangely("hardlink /in/c.txt");
+
+    let copied = app.upload(files, "/srv", Overwrite).await;
+    let sources = ["web/in/c.txt", "web/in/d.txt"];
+    let moved = move_into(&app, sources, "web/backup").await.unwrap();
+
+    // That can be looked up.
+    assert_eq!(copied.problems(), []);
+    assert!(is_whole(&copied));
+    for path in ["/srv/a.txt", "/srv/b.txt"] {
+        assert_eq!(server.read(path), b"new");
+    }
+    assert_eq!(moved.problems(), [("c.txt", ProtocolError)]);
+    assert_eq!(moved.sources(ItemStatus::Unknown).len(), 1);
+    assert_eq!(server.read("/in/c.txt"), b"old");
+    assert_eq!(server.names("/in"), ["c.txt"]);
+}
+
+#[tokio::test]
+async fn a_file_that_is_emptied_with_an_answer_without_sense_is_told_as_partial() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/a.txt", "an old one");
+    let app = App::new([("web", &server)]);
+    server.answer_strangely("truncate /srv/a.txt");
+
+    let done = app.upload([app.file("a.txt", "new")], "/srv", Overwrite);
+
+    assert_eq!(done.await.problems(), [("a.txt", PartlyWritten)]);
+    assert_eq!(server.read("/srv/a.txt"), b"");
+}
+
 /// Nobody can look afterwards when the app has to ask for a password again.
 #[tokio::test]
 async fn nobody_claims_to_know_what_became_of_a_file_without_an_answer() {
@@ -1823,7 +2182,7 @@ async fn new_folders_and_links_without_an_answer_are_told_as_unclear() {
         server.link("/srv/link", "site");
         server.make_folder("/backup");
         let app = App::new([("web", &server)]);
-        server.when(&format!("{request} /backup/"), 1, |server| {
+        server.when(&format!("{request} /backup/{name}"), 1, |server| {
             server.drop_connections();
         });
 

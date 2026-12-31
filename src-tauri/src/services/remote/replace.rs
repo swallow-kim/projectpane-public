@@ -5,9 +5,13 @@
 //! have changed it since the person was asked. An answer that nobody understands
 //! never means that a name is free, or that two files are the same.
 use super::{
+    changes::{self, Left, WriteError, permissions},
     files::{End, Flow},
     logins::Session,
-    names::{Free, Left, Unheard, WriteError, refusal, rename_new, swap},
+    names::{
+        Found, Free, Ours, Removal, Unheard, What, look, refusal, remove_found, remove_ours,
+        rename_new,
+    },
     paths::ServerPath,
     scan::{Leads, There, folded, there_at},
     sftp::{Opened, POSIX_RENAME, fault, is_about_all, is_file, text},
@@ -17,10 +21,7 @@ use crate::{
     domain::{Fault, FaultCode},
     services::id::new_id,
 };
-use russh_sftp::{
-    client::error::Error,
-    protocol::{FileAttributes, Name, OpenFlags, SftpString},
-};
+use russh_sftp::protocol::{FileAttributes, SftpString};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -64,13 +65,6 @@ fn besides(modified: Option<SystemTime>, mode: Option<u32>) -> FileAttributes {
         atime: modified,
         mtime: modified,
         ..permissions(mode)
-    }
-}
-
-fn permissions(mode: Option<u32>) -> FileAttributes {
-    FileAttributes {
-        permissions: mode,
-        ..FileAttributes::empty()
     }
 }
 
@@ -123,7 +117,7 @@ struct Old<'a> {
 }
 
 /// The same file as it is now.
-struct Found {
+struct Now {
     /// Without links, unless the server does not tell that.
     path: ServerPath,
     about: FileAttributes,
@@ -183,7 +177,7 @@ impl Old<'_> {
 
     /// Fails when it is another file than the one that the person was asked
     /// about, also when that is because a link leads somewhere else.
-    async fn find(&self, server: &Session) -> Result<Found, Fault> {
+    async fn find(&self, server: &Session) -> Result<Now, Fault> {
         let sftp = &server.sftp;
         let (path, leads, about) = match self.leads {
             None => {
@@ -213,7 +207,7 @@ impl Old<'_> {
             return Err(Fault::new(FaultCode::RemoteChanged));
         }
         let path = path.clone();
-        Ok(Found { path, about })
+        Ok(Now { path, about })
     }
 
     /// Writes into the file that is there. The content can be from this very
@@ -232,7 +226,7 @@ impl Old<'_> {
             _ => self.target,
         };
         // Until all of it is written.
-        let _turn = server.turns.take(path, stop).await?;
+        let _turn = server.turns.take([path], stop).await?;
         // What fails already now has changed nothing.
         content.take_in(flow, server.piece()).await?;
         // After the content, as it can be this file and grow all the time.
@@ -241,15 +235,10 @@ impl Old<'_> {
             return Err(Fault::new(FaultCode::UnsupportedProvider).into());
         };
         let modified = content.modified().and_then(seconds);
-        let open = async |flags| {
-            let nothing = FileAttributes::empty();
-            stop.check()?;
-            Opened::file(server.clone(), path, flags, nothing).await
-        };
         let times = now.mtime.zip(modified);
         let is_other = size != new_size || times.is_some_and(|(there, new)| there != new);
         if !is_other {
-            let there = open(OpenFlags::READ).await.map_err(gone)?;
+            let there = Opened::file(server.clone(), path).await.map_err(gone)?;
             let there = End::Server(Arc::new(there));
             if flow.is_same(&content, &there).await? {
                 return Ok(note(false, times.is_some()));
@@ -263,7 +252,7 @@ impl Old<'_> {
         let mut full = None;
         if size == new_size {
             let write_into = async {
-                let file = open(OpenFlags::WRITE).await?;
+                let file = changes::write_into(server, path, stop).await?;
                 stop.check()?;
                 file.write(0, Vec::new()).await?;
                 Ok(file)
@@ -281,14 +270,10 @@ impl Old<'_> {
         let file = match full {
             Some(file) => file,
             None => {
-                let empty = open(OpenFlags::WRITE | OpenFlags::TRUNCATE).await;
-                empty.map_err(|fault| WriteError {
-                    // Without an answer it can be empty by now.
-                    left: match is_about_all(&fault) {
-                        true => Left::Partly,
-                        false => Left::Same,
-                    },
+                let empty = changes::write_anew(server, path, stop).await;
+                empty.map_err(|WriteError { fault, left }| WriteError {
                     fault: gone(fault),
+                    left,
                 })?
             }
         };
@@ -299,7 +284,8 @@ impl Old<'_> {
             // It is whole by now, but nothing else is changed after a cancel.
             let modified = content.modified().filter(|_| !stop.has_come());
             let besides = besides(modified, None);
-            let is_kept = finish(&file, path, self.is_behind_a_link(), written, besides).await?;
+            let is_link = self.is_behind_a_link();
+            let (is_kept, _) = finish(&file, path, is_link, written, besides).await?;
             match content.has_grown().await? {
                 false => Ok(note(false, is_kept)),
                 true => Err(content.end.changed()),
@@ -335,14 +321,14 @@ impl Rights {
 /// The last requests about a file that has all its content, and a look at what
 /// has its path then, or what a link there leads to. Some servers only store it
 /// when it is closed. Tells whether it has got a time, and all that it was given
-/// `besides`.
+/// `besides`, and how it looks now.
 async fn finish(
     file: &Opened,
     path: &ServerPath,
     is_link: bool,
     written: u64,
     besides: FileAttributes,
-) -> Result<bool, Fault> {
+) -> Result<(bool, FileAttributes), Fault> {
     let sftp = &file.session.sftp;
     let look = async {
         match is_link {
@@ -376,7 +362,7 @@ async fn finish(
         (Some(mode), Some(there)) => mode == there & MODE,
         (mode, _) => mode.is_none() || given.is_ok(),
     };
-    Ok(has_time && has_mode)
+    Ok((has_time && has_mode, there))
 }
 
 /// A file on the server that has another name until it is whole.
@@ -396,24 +382,24 @@ impl Part {
         mode: Option<u32>,
     ) -> Result<Self, Fault> {
         let path = beside.beside(part_name()?)?;
-        flow.stop().check()?;
         // Whoever cleans up has to know it also when no answer comes.
-        flow.parts().insert(path.clone());
-        let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
+        let (owner, size) = (None, 0);
+        flow.parts()
+            .insert(path.clone(), Ours::Begun { owner, size });
         // Never open to more people than the file will be in the end.
-        let attributes = permissions(mode.map(|mode| mode | 0o600));
-        match Opened::file(server.clone(), &path, flags, attributes).await {
+        let private = mode.map(|mode| mode | 0o600);
+        match changes::make_file(server, &path, private, flow.stop()).await {
             Ok(file) => Ok(Self {
                 flow: flow.clone(),
                 file: Arc::new(file),
                 path,
                 mode,
             }),
-            Err(fault) => {
-                if !is_about_all(&fault) {
+            Err(error) => {
+                if !error.is_unclear() {
                     flow.parts().remove(&path);
                 }
-                Err(fault)
+                Err(error.fault)
             }
         }
     }
@@ -451,13 +437,9 @@ impl Part {
         gets_mode: bool,
     ) -> Result<Option<FaultCode>, WriteError> {
         let done = self.try_fill(content, path, old, gets_mode).await;
-        match &done {
-            Ok(_) => {
-                self.flow.parts().remove(&self.path);
-            }
-            // Whoever cleans up finds out whether it is still there.
-            Err(error) if matches!(error.left, Left::Unclear(_)) => {}
-            Err(_) => self.remove().await,
+        // If nobody knows, whoever cleans up finds out whether it is still there.
+        if done.as_ref().is_err_and(|error| !error.is_unclear()) {
+            self.remove().await;
         }
         done
     }
@@ -480,41 +462,89 @@ impl Part {
             self.file.set(permissions(Some(mode | 0o600))).await?;
         }
         let to = End::Server(self.file.clone());
+        let size = content.size().filter(|size| *size > 0);
+        self.is_ours_with(size.unwrap_or(u64::MAX));
         let written = self.flow.copy_all(&mut content, &to, false).await?;
         let besides = besides(content.modified(), mode);
         let finish = finish(&self.file, &self.path, false, written, besides);
         let Some(old) = old else {
             let free = Free::at(server, path, stop);
             let (kept, grown, free) = join!(biased; finish, content.has_grown(), free);
-            let is_kept = kept? && gets_mode == mode.is_some();
-            let has_grown = grown?;
-            let named = rename_new(server, &self.path, &free?, true, stop).await;
-            named.map_err(|error| error.about(|| unheard(&self.path, path, true)))?;
-            return Ok(note(has_grown, is_kept));
+            let (is_kept, seen) = kept?;
+            let note = note(grown?, is_kept && gets_mode == mode.is_some());
+            let named = rename_new(server, &self.path, &free?, What::Part, stop).await;
+            let is_alone =
+                named.map_err(|error| error.about(|| self.unheard(path, true, seen, note)))?;
+            if is_alone {
+                self.flow.parts().remove(&self.path);
+            }
+            return Ok(note);
         };
         let look = async {
-            let turn = server.turns.take(path, stop).await?;
+            let turn = server.turns.take([path], stop).await?;
             old.find(server).await.map(|_| turn)
         };
         let (kept, grown, turn) = join!(biased; finish, content.has_grown(), look);
-        let is_kept = kept?;
+        let (is_kept, seen) = kept?;
         if grown? {
             return Err(content.end.changed().into());
         }
         let _turn = turn?;
-        let swapped = swap(server, &self.path, path, stop).await;
-        swapped.map_err(|error| error.about(|| unheard(&self.path, path, false)))?;
-        Ok(note(false, is_kept))
+        let note = note(false, is_kept);
+        let swapped = changes::swap(server, &self.path, path, stop).await;
+        swapped.map_err(|error| error.about(|| self.unheard(path, false, seen, note)))?;
+        self.flow.parts().remove(&self.path);
+        Ok(note)
     }
 
+    /// It never has more than so much in it.
+    fn is_ours_with(&self, size: u64) {
+        let owner = self.file.owner();
+        let ours = Ours::Begun { owner, size };
+        self.flow.parts().insert(self.path.clone(), ours);
+    }
+
+    fn unheard(
+        &self,
+        name: &ServerPath,
+        is_new: bool,
+        seen: FileAttributes,
+        note: Option<FaultCode>,
+    ) -> Unheard {
+        Unheard {
+            part: self.path.clone(),
+            name: name.clone(),
+            is_new,
+            ours: Ours::Whole(Box::new(seen)),
+            note,
+        }
+    }
+
+    /// Closes and removes it, unless something else has come into its place. As
+    /// long as anything can be there it stays in the list of the flow.
     async fn remove(&self) {
-        remove_part(
-            &self.flow,
-            &self.file.session,
-            &self.path,
-            self.file.close(),
-        )
-        .await;
+        let server = &self.file.session;
+        let close = async {
+            if self.file.is_open() {
+                let _ = join!(biased; self.file.stat(), self.file.close());
+            }
+        };
+        let ((), there) = join!(biased; close, look(server, &self.path));
+        let Some(mut ours) = self.flow.parts().get(&self.path).cloned() else {
+            return;
+        };
+        if let Ours::Begun { owner, .. } = &mut ours {
+            *owner = self.file.owner();
+        }
+        self.flow.parts().insert(self.path.clone(), ours.clone());
+        let Ok(there) = there else {
+            return;
+        };
+        let found = ours.found(there.as_ref());
+        let removed = remove_found(server, &self.path, found).await;
+        if removed.is_ok_and(|removal| removal != Removal::Other) {
+            self.flow.parts().remove(&self.path);
+        }
     }
 }
 
@@ -522,26 +552,6 @@ impl Part {
 pub(super) fn part_name() -> Result<String, Fault> {
     let id = new_id()?.replace('-', "");
     Ok(format!(".projectpane-{}.part", &id[..16]))
-}
-
-fn unheard(part: &ServerPath, name: &ServerPath, is_new: bool) -> Unheard {
-    let (part, name) = (part.clone(), name.clone());
-    Unheard { part, name, is_new }
-}
-
-/// Closes and removes a file that did not become whole. It stays in the list of
-/// `flow` when that does not work.
-async fn remove_part(
-    flow: &Flow,
-    server: &Session,
-    path: &ServerPath,
-    close: impl Future<Output = Result<(), Fault>>,
-) {
-    let (_, removed) = join!(biased; close, server.sftp.remove(path));
-    let left = removed.map_err(fault).err();
-    if left.is_none_or(|fault| fault.code == FaultCode::NotFound) {
-        flow.parts().remove(path);
-    }
 }
 
 // ---------------------------------------------------------------- the links
@@ -557,9 +567,7 @@ pub(super) async fn put_link(
     let stop = flow.stop();
     let says = text(server.sftp.readlink(source).await.map_err(fault)?)?;
     if *there == There::Nothing {
-        stop.check()?;
-        let made = make_link(server, &says, target).await;
-        return made.map_err(WriteError::after);
+        return make_link(flow, server, &says, target).await;
     }
     let (now, would_end) = join!(
         biased;
@@ -582,24 +590,37 @@ pub(super) async fn put_link(
         return Err(Fault::new(FaultCode::DestinationExists).into());
     }
     let part = target.beside(part_name()?)?;
-    stop.check()?;
-    flow.parts().insert(part.clone());
+    let ours = Ours::Link(says.clone());
+    flow.parts().insert(part.clone(), ours.clone());
     let put = async {
-        make_link(server, &says, &part).await?;
-        let _turn = server.turns.take(target, stop).await?;
+        let made = make_link(flow, server, &says, &part).await;
+        made.map_err(|error| error.fault)?;
+        let _turn = server.turns.take([target], stop).await?;
         if there_at(server, target, true).await? != *there {
             return Err(Fault::new(FaultCode::RemoteChanged).into());
         }
-        let swapped = swap(server, &part, target, stop).await;
-        swapped.map_err(|error| error.about(|| unheard(&part, target, false)))
+        let swapped = changes::swap(server, &part, target, stop).await;
+        swapped.map_err(|error| {
+            error.about(|| Unheard {
+                part: part.clone(),
+                name: target.clone(),
+                is_new: false,
+                ours: ours.clone(),
+                note: None,
+            })
+        })
     };
     let done = put.await;
-    match &done {
-        Ok(()) => {
-            flow.parts().remove(&part);
+    let is_gone = match &done {
+        Ok(()) => true,
+        Err(error) if error.is_unclear() => false,
+        Err(_) => {
+            let removed = remove_ours(server, &part, &ours).await;
+            removed.is_ok_and(|removal| removal != Removal::Other)
         }
-        Err(error) if matches!(error.left, Left::Unclear(_)) => {}
-        Err(_) => remove_part(flow, server, &part, async { Ok(()) }).await,
+    };
+    if is_gone {
+        flow.parts().remove(&part);
     }
     done
 }
@@ -616,6 +637,7 @@ async fn leads_back(
     there: &There,
 ) -> Result<Option<bool>, Fault> {
     let mut way = target.above().leads_to(says).into_bytes();
+    // What is there goes, so only the folder can be asked for.
     let name = match there {
         There::Link(_) => {
             let slash = way.iter().rposition(|byte| *byte == b'/');
@@ -625,44 +647,78 @@ async fn leads_back(
     };
     let (sftp, way) = (&server.sftp, SftpString::from(way));
     let (now, then) = join!(biased; sftp.realpath(source), sftp.realpath(way));
-    let (now, mut then) = (real_path(now)?, real_path(then)?);
-    if let Some(name) = name {
-        then = then.and_then(|folder| folder.inside(name).ok());
+    let then = then.map_err(fault).and_then(ServerPath::told);
+    let then = then.and_then(|then| match name {
+        Some(name) => then.inside(name),
+        None => Ok(then),
+    });
+    let mut is_told = !server.has_windows;
+    for way in [now.map_err(fault).and_then(ServerPath::told), then] {
+        match way {
+            Ok(way) if folded(&way, true) == folded(target, true) => return Ok(Some(true)),
+            // It only looks at the text of a path.
+            Ok(way) if way == *source => is_told = false,
+            Ok(_) => {}
+            Err(fault) if is_about_all(&fault) => return Err(fault),
+            // It leads nowhere.
+            Err(fault) if fault.code == FaultCode::NotFound => {}
+            Err(_) => is_told = false,
+        }
     }
-    let is_told = !server.has_windows && now.as_ref() != Some(source);
-    let is_target = |path: ServerPath| folded(&path, true) == folded(target, true);
-    let is_back = [now, then].into_iter().flatten().any(is_target);
-    Ok((is_back || is_told).then_some(is_back))
+    Ok(is_told.then_some(false))
 }
 
 /// Makes a link that says `says`, where nothing is.
-async fn make_link(server: &Session, says: &SftpString, at: &ServerPath) -> Result<(), Fault> {
-    let sftp = &server.sftp;
-    if let Err(error) = sftp.symlink(says, at).await {
+async fn make_link(
+    flow: &Flow,
+    server: &Session,
+    says: &SftpString,
+    at: &ServerPath,
+) -> Result<(), WriteError> {
+    let says_first = server
+        .says_first
+        .get_or_try_init(|| says_first(flow, server, at));
+    if !*says_first.await? {
+        return Err(Fault::new(FaultCode::UnsupportedProvider).into());
+    }
+    if let Err(error) = changes::make_link(server, says, at, flow.stop()).await {
         return Err(refusal(server, at, error).await);
     }
-    let read = async |path: SftpString| sftp.readlink(path).await.map_err(fault).and_then(text);
-    // Some servers take the two paths in the other order. Then it is where it
-    // should lead.
-    let wrong = match read(at.into()).await {
-        Ok(there) if there == *says => return Ok(()),
-        Ok(_) => Some(SftpString::from(at)),
-        Err(fault) if is_about_all(&fault) => return Err(fault),
-        Err(_) => {
-            let is_there = read(says.clone()).await.is_ok_and(|it| *it == **at);
-            is_there.then(|| says.clone())
-        }
-    };
-    if let Some(wrong) = wrong {
-        let _ = sftp.remove(wrong).await;
+    match Ours::Link(says.clone()).at(server, at).await {
+        Ok(Found::Ours) => Ok(()),
+        // Somebody else can have put something there.
+        Ok(_) => Err(WriteError::unclear(Fault::new(FaultCode::RemoteChanged))),
+        Err(fault) => Err(WriteError::unclear(fault)),
     }
-    Err(Fault::new(FaultCode::UnsupportedProvider))
 }
 
-/// `None` for a link that leads nowhere.
-fn real_path(told: Result<Name, Error>) -> Result<Option<ServerPath>, Fault> {
-    match told.map_err(fault).and_then(ServerPath::told) {
-        Err(fault) if is_about_all(&fault) => Err(fault),
-        told => Ok(told.ok()),
+/// Finds out in which order the server takes what a link says and the path of
+/// it. In the wrong order it would be where it should lead. So this is done
+/// with two names that nobody else has.
+async fn says_first(flow: &Flow, server: &Session, beside: &ServerPath) -> Result<bool, Fault> {
+    let one = beside.beside(part_name()?)?;
+    let other = beside.beside(part_name()?)?;
+    let says = |path: &ServerPath| Ours::Link(path.into());
+    let both = [(&other, &one), (&one, &other)];
+    for (path, there) in both {
+        flow.parts().insert(path.clone(), says(there));
     }
+    let made = changes::make_link(server, &SftpString::from(&one), &other, flow.stop()).await;
+    if let Err(error) = made {
+        if !error.is_unclear() {
+            flow.parts()
+                .retain(|path, _| *path != one && *path != other);
+        }
+        return Err(error.fault);
+    }
+    for (path, there) in both {
+        if says(there).at(server, path).await? == Found::Ours {
+            flow.parts().remove(there);
+            if remove_found(server, path, Found::Ours).await.is_ok() {
+                flow.parts().remove(path);
+            }
+            return Ok(*path == other);
+        }
+    }
+    Err(Fault::new(FaultCode::UnsupportedProvider))
 }

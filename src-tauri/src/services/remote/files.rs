@@ -2,6 +2,7 @@
 use super::{
     budget::{Budgets, Gate, Turns},
     logins::Session,
+    names::Ours,
     paths::ServerPath,
     sftp::{FSYNC, Opened},
     source::{Content, copies_itself},
@@ -9,7 +10,7 @@ use super::{
 };
 use crate::domain::{Fault, FaultCode};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs::File,
     os::windows::fs::FileExt,
     pin::pin,
@@ -39,8 +40,9 @@ pub(super) struct Flow {
     chunk: u64,
     copied: AtomicU64,
     stop: Stop,
-    /// The files on the server that have another name until they are whole.
-    parts: Mutex<HashSet<ServerPath>>,
+    /// The files on the server that have another name until they are whole, and
+    /// the links that wait to take the place of another.
+    parts: Mutex<HashMap<ServerPath, Ours>>,
 }
 
 /// What a piece has as long as it is on its way. It must be given back as a
@@ -77,7 +79,7 @@ impl Flow {
     }
 
     /// Those that have been begun and neither finished nor removed.
-    pub(super) fn parts(&self) -> MutexGuard<'_, HashSet<ServerPath>> {
+    pub(super) fn parts(&self) -> MutexGuard<'_, HashMap<ServerPath, Ours>> {
         self.parts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

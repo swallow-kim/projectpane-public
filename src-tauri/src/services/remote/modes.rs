@@ -1,5 +1,6 @@
 //! Permissions of files and folders on servers.
 use super::{
+    changes::{self, LSETSTAT, WriteError},
     logins::Session,
     paths::ServerPath,
     sftp::{fault, stat},
@@ -9,15 +10,8 @@ use crate::{
     domain::{EntryKind, Fault, FaultCode},
     platform::worker::RemoteStat,
 };
-use russh_sftp::{
-    client::error::Error,
-    protocol::{FileAttributes, Packet, StatusCode},
-};
 use std::sync::atomic::Ordering;
 use tokio::join;
-
-/// The usual request is about what a link leads to, and this one never is.
-const LSETSTAT: &str = "lsetstat@openssh.com";
 
 /// Something that is to get other permissions.
 pub(super) struct Permissions<'a> {
@@ -73,7 +67,7 @@ impl Permissions<'_> {
         now: Now,
         to: impl Fn(Option<u32>) -> Option<u32>,
         stop: &Stop,
-    ) -> Result<bool, Fault> {
+    ) -> Result<bool, WriteError> {
         let session = self.session;
         let has_way =
             session.extensions.contains_key(LSETSTAT) && !session.is_old.load(Ordering::Relaxed);
@@ -81,7 +75,7 @@ impl Permissions<'_> {
             return self.set(now, &to, stop, false).await;
         }
         match self.set(now, &to, stop, true).await {
-            Err(fault) if fault.code == FaultCode::IoError => {}
+            Err(error) if !error.is_unclear() && error.fault.code == FaultCode::IoError => {}
             done => return done,
         }
         // An old system has no way to do that. It says the same when a link has
@@ -100,18 +94,17 @@ impl Permissions<'_> {
         to: &impl Fn(Option<u32>) -> Option<u32>,
         stop: &Stop,
         never_follows: bool,
-    ) -> Result<bool, Fault> {
+    ) -> Result<bool, WriteError> {
         let refusal = || Fault::new(FaultCode::UnsupportedProvider);
         let mode = to(now.mode).ok_or_else(refusal)?;
         if now.mode.is_some_and(|now| now & 0o7_777 == mode) {
             return Ok(false);
         }
-        stop.check()?;
         let (session, path) = (self.session, self.path);
         let set = async {
             match never_follows {
-                true => lsetstat(session, path, mode).await,
-                false => set_mode(session, path, mode).await,
+                true => changes::set_own_mode(session, path, mode, stop).await,
+                false => changes::set_mode(session, path, mode, stop).await,
             }
         };
         let after = self.stat(now.is_link);
@@ -130,34 +123,7 @@ impl Permissions<'_> {
         let after = after.ok().and_then(|after| after.mode);
         match after.is_none_or(|after| after & 0o777 == mode & 0o777) {
             true => Ok(true),
-            false => Err(refusal()),
+            false => Err(refusal().into()),
         }
-    }
-}
-
-/// Of a link it is what that leads to.
-pub(super) async fn set_mode(session: &Session, path: &ServerPath, mode: u32) -> Result<(), Fault> {
-    let set = session.sftp.setstat(path, attributes(mode)).await;
-    set.map(drop).map_err(fault)
-}
-
-async fn lsetstat(session: &Session, path: &ServerPath, mode: u32) -> Result<(), Fault> {
-    let attributes = russh_sftp::ser::to_bytes(&attributes(mode));
-    let attributes = attributes.map_err(|_| Fault::new(FaultCode::ProtocolError))?;
-    let mut request = (path.len() as u32).to_be_bytes().to_vec();
-    request.extend_from_slice(path);
-    request.extend_from_slice(&attributes);
-    match session.sftp.extended(LSETSTAT, request).await {
-        Ok(Packet::Status(status)) if status.status_code == StatusCode::Ok => Ok(()),
-        Ok(Packet::Status(status)) => Err(fault(status.into())),
-        Ok(_) => Err(fault(Error::UnexpectedPacket)),
-        Err(error) => Err(fault(error)),
-    }
-}
-
-fn attributes(mode: u32) -> FileAttributes {
-    FileAttributes {
-        permissions: Some(mode),
-        ..FileAttributes::empty()
     }
 }

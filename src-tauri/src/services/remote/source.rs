@@ -12,7 +12,7 @@ use crate::{
     domain::{Fault, FaultCode},
     platform::file_operations::PlannedPath,
 };
-use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use russh_sftp::protocol::FileAttributes;
 use std::{
     fs::File,
     sync::Arc,
@@ -101,8 +101,7 @@ impl Source {
         let piece = piece.min(session.piece());
         let stays = to.is_some_and(|to| copies_itself(session, to));
         let most = if stays { 0 } else { piece };
-        let nothing = FileAttributes::empty();
-        let file = Opened::file(session.clone(), path, OpenFlags::READ, nothing).await?;
+        let file = Opened::file(session.clone(), path).await?;
         let file = Arc::new(file);
         if size > most || !session.answers_in_order() {
             let first = file.stat().await?;

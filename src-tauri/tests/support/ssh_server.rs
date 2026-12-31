@@ -233,6 +233,8 @@ impl TestServer {
             waits: Mutex::default(),
             hangs_at: Mutex::default(),
             unclear: Mutex::default(),
+            unresolved: Mutex::default(),
+            strange: Mutex::default(),
             fails_after_the_end: AtomicBool::new(false),
             requests: Mutex::default(),
             passwords: AtomicUsize::new(0),
@@ -423,6 +425,22 @@ impl Shared {
         self.unclear.lock().unwrap().push(path.to_owned());
     }
 
+    /// Whoever asks which path `path` has without links does not learn it.
+    pub fn fail_to_resolve(&self, path: &str) {
+        self.unresolved.lock().unwrap().push(path.to_owned());
+    }
+
+    /// Does what requests that begin like this ask for, and answers with
+    /// something that has no sense.
+    pub fn answer_strangely(&self, request: &str) {
+        self.strange.lock().unwrap().push(request.to_owned());
+    }
+
+    fn is_strange(&self, request: &str) -> bool {
+        let strange = self.strange.lock().unwrap();
+        strange.iter().any(|strange| request.starts_with(strange))
+    }
+
     /// Fails to tell the names that the `number`th request from now on is
     /// about. Whoever goes on asking gets those after them.
     pub fn leave_out_names(&self, number: usize) {
@@ -508,6 +526,9 @@ pub struct Shared {
     waits: Mutex<Vec<Wait>>,
     hangs_at: Mutex<String>,
     unclear: Mutex<Vec<String>>,
+    unresolved: Mutex<Vec<String>>,
+    /// The requests that get an answer without sense.
+    strange: Mutex<Vec<String>>,
     fails_after_the_end: AtomicBool,
     requests: Mutex<Vec<String>>,
     passwords: AtomicUsize,
@@ -1060,6 +1081,17 @@ impl Sftp {
         self.shared.disk().rename(from, to, replaces)
     }
 
+    /// The answer to a request that has worked.
+    fn done(&self, id: u32, request: &str) -> Packet {
+        match self.shared.is_strange(request) {
+            true => Packet::Handle(Handle {
+                id,
+                handle: vec![0].into(),
+            }),
+            false => Packet::Status(done(id)),
+        }
+    }
+
     async fn hang(&self, path: &str) {
         let hangs = *self.shared.hangs_at.lock().unwrap() == path;
         if hangs {
@@ -1218,7 +1250,7 @@ impl russh_sftp::server::Handler for Sftp {
                 let from = fields.bytes().ok_or(StatusCode::BadMessage)?;
                 let to = fields.bytes().ok_or(StatusCode::BadMessage)?;
                 self.rename_to("posix-rename", from, to, true)?;
-                Ok(Packet::Status(done(id)))
+                Ok(self.done(id, &format!("posix-rename {}", said(from))))
             }
             "hardlink@openssh.com" if !options.no_hardlink => {
                 let mut fields = Fields(&data);
@@ -1227,7 +1259,7 @@ impl russh_sftp::server::Handler for Sftp {
                 let paths = format!("{} {}", said(from), said(to));
                 self.shared.log("hardlink", &paths);
                 self.shared.disk().give_another_name(from, to)?;
-                Ok(Packet::Status(done(id)))
+                Ok(self.done(id, &format!("hardlink {paths}")))
             }
             // Never about what a link leads to.
             "lsetstat@openssh.com" if options.is_openssh() => {
@@ -1243,7 +1275,7 @@ impl russh_sftp::server::Handler for Sftp {
                     return Err(StatusCode::Failure);
                 }
                 self.set(&disk, &found, &attributes)?;
-                Ok(Packet::Status(done(id)))
+                Ok(self.done(id, &format!("lsetstat {}", said(path))))
             }
             _ => Err(StatusCode::OpUnsupported),
         }
@@ -1253,7 +1285,13 @@ impl russh_sftp::server::Handler for Sftp {
         let is_in_top = path.as_bytes().iter().rposition(|byte| *byte == b'/') == Some(0);
         let path = match path.as_bytes() {
             b"." => self.shared.options.home.to_vec(),
-            path => self.disk("realpath", path).real(path)?,
+            path => {
+                let disk = self.disk("realpath", path);
+                if self.shared.unresolved.lock().unwrap().contains(&said(path)) {
+                    return Err(StatusCode::Failure);
+                }
+                disk.real(path)?
+            }
         };
         if is_in_top && self.shared.options.closed_top {
             return Err(StatusCode::PermissionDenied);
@@ -1381,6 +1419,9 @@ impl russh_sftp::server::Handler for Sftp {
         let file = self.disk("open", &path).open(&path, flags, mode)?;
         if flags.contains(OpenFlags::TRUNCATE) {
             self.shared.log("truncate", &said(&path));
+            if self.shared.is_strange(&format!("truncate {}", said(&path))) {
+                return Err(StatusCode::Ok);
+            }
         }
         let handle = self.handle();
         if self.shared.options.stores_at_close {

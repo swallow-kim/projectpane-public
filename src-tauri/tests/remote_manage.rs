@@ -122,6 +122,27 @@ async fn a_connection_that_has_ended_is_made_again_first() {
     assert_eq!(count(&server, "mkdir /srv/two"), 1);
 }
 
+#[tokio::test]
+async fn nobody_claims_to_know_what_has_become_of_it_without_an_answer() {
+    let server = server(Login::Open);
+    server.write("/srv/a.txt", "x");
+    let app = App::new([("web", &server)]);
+    let requests = ["mkdir /srv/new", "open /srv/new.txt", "rename /srv/a.txt"];
+    for request in requests {
+        server.when(request, 1, |server| server.drop_connections());
+    }
+    let create = async |name: &str, kind| app.files.create(&on("web/srv"), name, kind).await;
+
+    let folder = create("new", NewKind::Folder).await;
+    let file = create("new.txt", NewKind::File).await;
+    let renamed = app.rename(&on("web/srv/a.txt"), "b.txt").await;
+
+    assert_eq!(code(folder), OutcomeUnknown);
+    assert_eq!(code(file), OutcomeUnknown);
+    assert_eq!(code(renamed), OutcomeUnknown);
+    assert_eq!(server.names("/srv"), ["b.txt", "new", "new.txt"]);
+}
+
 // ------------------------------------------------------------------ renaming
 
 #[tokio::test]
@@ -179,7 +200,6 @@ async fn rename_onto_an_existing_name_is_refused() {
     }
 }
 
-/// Nothing but a server that takes both names for one would do it.
 /// Read as a path of Windows this one would lead to the other file.
 #[tokio::test]
 async fn a_name_that_looks_like_a_path_of_windows_is_only_a_name() {
@@ -213,25 +233,60 @@ async fn a_name_changes_in_its_case_also_without_a_way_to_replace_files() {
     assert_eq!(server.read("/srv/README.md"), b"text");
 }
 
-/// Its folder had no such name a moment ago, so it seemed to be the same file.
+/// There is nothing in the folder but this one, and its name has only one
+/// letter that can be another one.
 #[tokio::test]
-async fn a_name_in_other_letters_that_comes_up_in_the_last_moment_is_not_replaced() {
-    let server = server(Login::Open);
-    server.write("/srv/readme.md", "one");
-    server.write("/srv/README.md", "another");
-    let app = App::new([("web", &server)]);
-    server.when("opendir /srv", 1, |server| {
-        server.disk().remove(b"/srv/README.md", false).unwrap();
-    });
-    server.when("lstat /srv/readme.md", 1, |server| {
-        server.write("/srv/README.md", "of somebody else");
-    });
+async fn a_name_of_one_letter_changes_in_its_case_too() {
+    for others in [&["b.txt"][..], &["1"], &[]] {
+        for hides in [&[][..], &["size", "time"]] {
+            let server = TestServer::start(TestServerOptions {
+                hides,
+                ..Default::default()
+            });
+            server.disk().ignores_case = true;
+            server.write("/srv/a", "text");
+            for name in others {
+                server.write(&format!("/srv/{name}"), "another");
+            }
+            let app = App::new([("web", &server)]);
 
-    let refused = app.rename(&on("web/srv/readme.md"), "README.md").await;
+            app.rename(&on("web/srv/a"), "A").await.unwrap();
 
-    assert_eq!(refused.unwrap_err().code, DestinationExists);
-    assert_eq!(server.read("/srv/readme.md"), b"one");
-    assert_eq!(server.read("/srv/README.md"), b"of somebody else");
+            assert!(server.names("/srv").contains(&"A".into()));
+            assert_eq!(server.names("/srv").len(), 1 + others.len());
+            assert_eq!(server.read("/srv/A"), b"text");
+        }
+    }
+}
+
+/// A list can be older than what is there. The other one looks just the same.
+#[tokio::test]
+async fn a_name_in_other_letters_that_its_folder_did_not_show_is_not_replaced() {
+    for hides in [&[][..], &["size", "time"]] {
+        let server = TestServer::start(TestServerOptions {
+            hides,
+            ..Default::default()
+        });
+        let write = |server: &ssh_server::Shared, name: &str, content: &str| {
+            server.write(&format!("/srv/{name}"), content);
+            server.change(&format!("/srv/{name}"), |file| file.time = 1_600_000_000);
+        };
+        write(&server, "readme.md", "one");
+        write(&server, "README.md", "two");
+        let app = App::new([("web", &server)]);
+        server.when("opendir /srv", 1, |server| {
+            server.disk().remove(b"/srv/README.md", false).unwrap();
+        });
+        server.when("readdir /srv", 1, move |server| {
+            write(server, "README.md", "two");
+        });
+
+        let refused = app.rename(&on("web/srv/readme.md"), "README.md").await;
+
+        assert_eq!(code(refused), DestinationExists);
+        assert_eq!(server.read("/srv/readme.md"), b"one");
+        assert_eq!(server.read("/srv/README.md"), b"two");
+    }
 }
 
 // -------------------------------------------------------------------- moving

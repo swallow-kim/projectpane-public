@@ -2,11 +2,12 @@
 //! permissions, and removes them for good.
 use super::{
     RemoteHub,
+    changes::{self, WriteError},
     jobs::{About, Items, NewJob, RemoteJobs, Work},
     links::{self, Crew, Host, Links, Route},
     logins::Session,
-    modes::{Permissions, set_mode},
-    names::{Left, WriteError, put_at, refusal},
+    modes::Permissions,
+    names::{put_at, refusal},
     paths::{ServerPath, show_all},
     scan::{Lies, find_itself, folded, is_in, name_refusal, real_folder, real_folders},
     sftp::{Opened, all_names, fault, is_about_all, room, stat},
@@ -23,7 +24,6 @@ use crate::{
     platform::worker::{RemoteRow, RemoteStat, show_name},
     services::copy_jobs::JobKind,
 };
-use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -84,17 +84,17 @@ impl RemoteFiles {
         let path = ServerPath::from(&new);
         let make = |session: Arc<Session>| async move {
             can_stand_for(&session, name.as_bytes())?;
-            let (sftp, attributes) = (&session.sftp, FileAttributes::empty());
+            let never = Stop::never();
             let made = match kind {
-                NewKind::Folder => sftp.mkdir(&path, attributes).await.map(|_| None),
+                NewKind::Folder => changes::make_folder(&session, &path, None, &never).await,
+                // It is closed as soon as nobody needs it.
                 NewKind::File => {
-                    let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
-                    sftp.open(&path, flags, attributes).await.map(Some)
+                    let made = changes::make_file(&session, &path, None, &never).await;
+                    made.map(drop)
                 }
             };
             match made {
-                Ok(None) => Ok(()),
-                Ok(Some(file)) => sftp.close(file.handle).await.map(drop).map_err(fault),
+                Ok(()) => Ok(()),
                 Err(error) => Err(refusal(&session, &path, error).await),
             }
         };
@@ -116,8 +116,7 @@ impl RemoteFiles {
                 for path in [&from, &to] {
                     can_stand_for(&session, path.name())?;
                 }
-                let renamed = put_at(&session, &from, &to, &Stop::never()).await;
-                renamed.map_err(|error| error.fault)
+                put_at(&session, &from, &to, &Stop::never()).await
             };
             self.hub.once(folder.server(), rename).await?;
         }
@@ -395,18 +394,20 @@ async fn move_all(
         let Some((item, moved)) = crew.next().await else {
             return crew.end();
         };
-        let Err(WriteError { fault, left }) = moved else {
+        let Err(error) = moved else {
             tell(item, ItemStatus::Changed, None);
             continue;
         };
+        let (is_unclear, fault) = (error.is_unclear(), error.fault);
         crew.failed(&fault);
-        match left {
-            Left::Unclear(_) => {
-                work.record(About::Item(item), ItemStatus::Unknown, Some(fault.code));
-            }
+        match is_unclear {
+            true => work.record(About::Item(item), ItemStatus::Unknown, Some(fault.code)),
             // Nobody wants it any more, and it is where it was.
-            _ if crew.is_given_up(&fault) => {}
-            _ => tell(item, ItemStatus::Failed, Some(fault.code)),
+            false if crew.is_given_up(&fault) => continue,
+            false => work.record(About::Item(item), ItemStatus::Failed, Some(fault.code)),
+        };
+        if !is_unclear {
+            work.root_done();
         }
     }
 }
@@ -442,7 +443,7 @@ struct Windows {
 
 /// A way through chosen files and folders.
 struct Walk<'a> {
-    crew: Crew<Step, Answer, Fault>,
+    crew: Crew<Step, Answer, WriteError>,
     session: Arc<Session>,
     chosen: Arc<Chosen>,
     task: Task,
@@ -571,15 +572,21 @@ impl Walk<'_> {
             let Some((step, answer)) = self.crew.next().await else {
                 return self.crew.end();
             };
-            match answer {
-                Ok(answer) => self.answered(step, answer),
-                Err(fault) if is_about_all(&fault) => {
-                    self.crew.failed(&fault);
-                    self.unclear(&step, &fault);
+            let error = match answer {
+                Ok(answer) => {
+                    self.answered(step, answer);
+                    continue;
                 }
-                // Nobody wants it any more, and nothing was changed.
-                Err(fault) if fault.code == FaultCode::Cancelled => {}
-                Err(fault) => self.refused(step, fault),
+                Err(error) => error,
+            };
+            let (is_unclear, fault) = (error.is_unclear(), error.fault);
+            self.crew.failed(&fault);
+            if is_unclear {
+                self.unclear(step, &fault);
+            // Nothing was changed, and either nobody wants it any more or nobody
+            // can go on.
+            } else if fault.code != FaultCode::Cancelled && !is_about_all(&fault) {
+                self.refused(step, fault);
             }
         }
     }
@@ -962,18 +969,21 @@ impl Walk<'_> {
         self.finish(entry.above, false);
     }
 
-    /// The connection has ended before the server has said whether it has done
-    /// something.
-    fn unclear(&self, step: &Step, fault: &Fault) {
+    /// The server has not said whether it has done something.
+    fn unclear(&mut self, step: Step, fault: &Fault) {
         let entry = match step {
             Step::File(entry) => Some(entry),
             Step::Open(number) | Step::Folder(number) => {
-                self.folders.get(number).map(|folder| &folder.entry)
+                self.folders.remove(&number).map(|folder| folder.entry)
             }
             Step::Look(_) | Step::Read(_) | Step::More(_) => None,
         };
         if let Some(entry) = entry {
-            self.record(self.about(entry), ItemStatus::Unknown, fault);
+            self.record(self.about(&entry), ItemStatus::Unknown, fault);
+            // The folder that it is in has to stay.
+            if self.crew.goes_on() && !entry.is_chosen() {
+                self.finish(entry.above, false);
+            }
         }
     }
 
@@ -1037,11 +1047,11 @@ async fn ask(
     request: Request,
     room: Arc<Semaphore>,
     stop: Stop,
-) -> Result<Answer, Fault> {
+) -> Result<Answer, WriteError> {
     let sftp = &session.sftp;
     match request {
         Request::Nothing => Ok(Answer::AsItWas),
-        Request::Refused(code) => Err(Fault::new(code)),
+        Request::Refused(code) => Err(Fault::new(code).into()),
         Request::Look(path) => {
             let told = sftp.lstat(&path).await.map_err(fault)?;
             Ok(Answer::Is(path, stat(&told.attrs)))
@@ -1061,7 +1071,7 @@ async fn ask(
             // A server can have very many of them.
             let (names, taken) = select! {
                 read = read => read?,
-                fault = stop.comes() => return Err(fault),
+                fault = stop.comes() => return Err(fault.into()),
             };
             Ok(Answer::Names(names, taken))
         }
@@ -1083,7 +1093,7 @@ async fn ask(
                 return Ok(Answer::Lost(fault));
             }
             if is_home? {
-                return Err(Fault::new(FaultCode::ProtectedFolder));
+                return Err(Fault::new(FaultCode::ProtectedFolder).into());
             }
             let removed = remove(&session, &path, kind, mode, &stop).await;
             removed.map(|()| Answer::Done)
@@ -1123,27 +1133,26 @@ async fn remove(
     kind: EntryKind,
     mode: Option<u32>,
     stop: &Stop,
-) -> Result<(), Fault> {
-    let remove = async |is_folder: bool| {
-        stop.check()?;
-        let removed = match is_folder {
-            true => session.sftp.rmdir(path).await,
-            false => session.sftp.remove(path).await,
-        };
-        removed.map(drop).map_err(fault)
+) -> Result<(), WriteError> {
+    let remove = async |is_folder: bool| match is_folder {
+        true => changes::remove_folder(session, path, stop).await,
+        false => changes::remove(session, path, stop).await,
     };
     let is_folder = kind == EntryKind::Folder;
-    let refused = match (remove(is_folder).await, mode) {
-        (Err(refused), Some(mode)) if refused.code == FaultCode::AccessDenied => (refused, mode),
+    let (refused, mode) = match (remove(is_folder).await, mode) {
+        (Err(refused), Some(mode)) if refused.fault.code == FaultCode::AccessDenied => {
+            (refused, mode)
+        }
         (removed, _) => return removed,
     };
-    let (refused, mode) = refused;
     stop.check()?;
     if kind == EntryKind::Link {
-        return remove(true).await.map_err(|_| refused);
+        let removed = remove(true).await;
+        return removed.map_err(|error| if error.is_unclear() { error } else { refused });
     }
+    let writable = mode & 0o7_777 | 0o200;
     if mode & 0o200 != 0
-        || set_mode(session, path, mode & 0o7_777 | 0o200)
+        || changes::set_mode(session, path, writable, stop)
             .await
             .is_err()
     {
@@ -1151,7 +1160,7 @@ async fn remove(
     }
     let removed = remove(is_folder).await;
     if removed.is_err() {
-        let _ = set_mode(session, path, mode & 0o7_777).await;
+        let _ = changes::set_mode(session, path, mode & 0o7_777, &Stop::never()).await;
     }
     removed
 }

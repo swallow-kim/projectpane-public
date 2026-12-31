@@ -5,6 +5,7 @@
 //! goes on as a job, whatever becomes of the single files.
 use super::{
     RemoteHub,
+    changes::{self, Left, WriteError},
     fetch::fetch,
     files::Flow,
     jobs::{About, Items, NewJob, RemoteJobs, Work},
@@ -14,11 +15,11 @@ use super::{
     },
     logins::Session,
     modes::Permissions,
-    names::{Left, Unheard, WriteError, refusal},
+    names::{Removal, Unheard, refusal, remove_ours},
     paths::ServerPath,
     replace::{put, put_link},
     scan::{Item, Kind, Scan, Sources, Target, There, folded, scan, there_at},
-    sftp::{Opened, all_names, fault, is_about_all, room},
+    sftp::{Opened, all_names, is_about_all, room},
     source::Source,
     turns::Stop,
 };
@@ -27,7 +28,6 @@ use crate::{
     platform::file_operations::PlannedPath,
     services::copy_jobs::{JobKind, NameLanguage, Units, new_name},
 };
-use russh_sftp::protocol::FileAttributes;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -501,7 +501,7 @@ struct Unclear {
     item: u32,
     fault: Fault,
     /// When it can be found out afterwards.
-    file: Option<Unheard>,
+    file: Option<Box<Unheard>>,
     has_worked: Option<bool>,
 }
 
@@ -621,12 +621,9 @@ impl<'a> Copying<'a> {
             has_worked,
         } in unclear
         {
-            if let Some(file) = file {
-                // If it is still there nobody knows.
-                flow.parts().remove(&file.part);
-            }
+            let note = file.and_then(|file| file.note);
             match has_worked {
-                Some(true) => self.record((item, Ok(Made::new()))),
+                Some(true) => self.record((item, Ok(Made { is_new: true, note }))),
                 Some(false) => self.record((item, Err(fault.into()))),
                 None => {
                     self.is_lost = true;
@@ -635,7 +632,8 @@ impl<'a> Copying<'a> {
                 }
             }
         }
-        let mut left: Vec<_> = flow.parts().iter().cloned().collect();
+        // Nobody was able to remove these, or to look whether they are there.
+        let mut left: Vec<_> = flow.parts().keys().cloned().collect();
         left.sort_unstable();
         for part in left {
             let address = format!("sftp://{}{}", server.name, part.show());
@@ -766,14 +764,9 @@ impl<'a> Copying<'a> {
                 return Ok(Made::new());
             };
             let path = named.target_on_server(item)?;
-            let attributes = FileAttributes {
-                permissions: mode,
-                ..FileAttributes::empty()
-            };
-            stop.check()?;
-            match session.sftp.mkdir(&path, attributes).await {
-                Ok(_) => Ok(Made::new()),
-                Err(error) => Err(WriteError::after(refusal(&session, &path, error).await)),
+            match changes::make_folder(&session, &path, mode, &stop).await {
+                Ok(()) => Ok(Made::new()),
+                Err(error) => Err(refusal(&session, &path, error).await),
             }
         }
     }
@@ -935,7 +928,8 @@ async fn set_mode(
         may_be_link: false,
     };
     let to = |now: Option<u32>| Some(now.unwrap_or_default() & 0o7_000 | mode & 0o777);
-    folder.change(folder.now().await?, to, stop).await
+    let changed = folder.change(folder.now().await?, to, stop).await;
+    changed.map_err(|error| error.fault)
 }
 
 /// Removes the files that did not become whole and are still there, and finds
@@ -949,17 +943,17 @@ async fn look_after(
 ) -> Result<(), Fault> {
     let links = Links::to_work(hub, &Route::only(server)).await?;
     let session = links.to()?;
+    let mut parts = flow.parts().clone();
     for item in unclear {
         if let Some(file) = &item.file {
-            item.has_worked = file.settle(session).await.ok();
+            parts.remove(&file.part);
+            item.has_worked = file.settle(session, flow).await.unwrap_or_default();
         }
     }
-    let parts: Vec<_> = flow.parts().iter().cloned().collect();
-    for part in &parts {
-        let removed = session.sftp.remove(part).await.map_err(fault);
-        let is_gone = |fault: Fault| fault.code == FaultCode::NotFound;
-        if removed.err().is_none_or(is_gone) {
-            flow.parts().remove(part);
+    for (part, ours) in parts {
+        let removed = remove_ours(session, &part, &ours).await;
+        if removed.is_ok_and(|removal| removal != Removal::Other) {
+            flow.parts().remove(&part);
         }
     }
     Ok(())

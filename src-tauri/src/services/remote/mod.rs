@@ -5,6 +5,7 @@
 //! connected again by itself. Otherwise it waits until the person wants it, so
 //! a dialog never comes up on its own.
 mod budget;
+mod changes;
 mod directory;
 mod fetch;
 mod files;
@@ -43,6 +44,7 @@ use crate::{
         },
     },
 };
+use changes::WriteError;
 use directory::{Directory, Listing};
 use logins::{Connection, Failure, LoginAnswer, LoginPrompt, Logins, Prompt, Session};
 use russh_sftp::protocol::Name;
@@ -632,9 +634,9 @@ impl RemoteHub {
         done
     }
 
-    /// Does something quick on a server that must not be done twice. So it is
-    /// certain before that the connection has not ended.
-    async fn once<T, F: Future<Output = Result<T, Fault>>>(
+    /// Changes something on a server by something quick that must not be done
+    /// twice. So it is certain before that the connection has not ended.
+    async fn once<T, F: Future<Output = Result<T, WriteError>>>(
         &self,
         server: &ServerName,
         work: impl FnOnce(Arc<Session>) -> F,
@@ -646,10 +648,12 @@ impl RemoteHub {
         };
         let session = self.with_session(server, ask).await?;
         let done = work(session.clone()).await;
-        if is(&done, FaultCode::Timeout) {
+        if let Err(WriteError { fault, .. }) = &done
+            && fault.code == FaultCode::Timeout
+        {
             self.give_up(server, &session);
         }
-        done
+        done.map_err(WriteError::into_fault)
     }
 
     /// The connection for folders after `gone` has turned out to have ended.

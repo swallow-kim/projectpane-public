@@ -60,10 +60,10 @@ pub(super) struct Turns {
     given_back: Notify,
 }
 
-/// Nobody else in this app puts something at a path as long as this lives.
+/// Nobody else in this app puts something at these paths as long as this lives.
 pub(super) struct Turn {
     turns: Arc<Turns>,
-    path: Vec<u8>,
+    paths: HashSet<Vec<u8>>,
 }
 
 impl Turns {
@@ -71,20 +71,30 @@ impl Turns {
         self.taken.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits until it is free. Whoever has one never waits for another.
-    pub(super) async fn take(
+    /// Waits until all of them are free. It gets none before that, and whoever
+    /// has some never waits for more. So nobody waits in a circle.
+    pub(super) async fn take<const N: usize>(
         self: &Arc<Self>,
-        path: &ServerPath,
+        paths: [&ServerPath; N],
         stop: &Stop,
     ) -> Result<Turn, Fault> {
         // Not every server says that it takes upper and lower case for the same.
-        let path = folded(path.trimmed(), true);
+        let paths = paths.map(|path| folded(path.trimmed(), true));
+        let paths = HashSet::from(paths);
         loop {
             // It hears of all that come from now on.
             let given_back = self.given_back.notified();
-            if self.taken().insert(path.clone()) {
+            let is_free = {
+                let mut taken = self.taken();
+                let is_free = taken.is_disjoint(&paths);
+                if is_free {
+                    taken.extend(paths.iter().cloned());
+                }
+                is_free
+            };
+            if is_free {
                 let turns = self.clone();
-                return Ok(Turn { turns, path });
+                return Ok(Turn { turns, paths });
             }
             select! {
                 () = given_back => {}
@@ -96,7 +106,7 @@ impl Turns {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        self.turns.taken().remove(&self.path);
+        self.turns.taken().retain(|path| !self.paths.contains(path));
         self.turns.given_back.notify_waiters();
     }
 }
@@ -116,11 +126,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_one_at_a_time_is_at_a_path() {
         let (turns, never) = (Arc::<Turns>::default(), Stop::never());
-        let first = turns.take(&at("/srv/a"), &never).await.unwrap();
-        let _other = turns.take(&at("/srv/b"), &never).await.unwrap();
+        let first = turns.take([&at("/srv/a")], &never).await.unwrap();
+        let _other = turns.take([&at("/srv/b")], &never).await.unwrap();
 
         let path = at("/srv/A");
-        let second = turns.take(&path, &never);
+        let second = turns.take([&path], &never);
         tokio::pin!(second);
         let wait = Duration::from_secs(60);
         assert!(timeout(wait, &mut second).await.is_err());
@@ -128,20 +138,45 @@ mod tests {
         let second = timeout(wait, second).await.unwrap().unwrap();
 
         // All that wait get it, one after the other.
-        let next = || async { drop(turns.take(&path, &never).await) };
+        let next = || async { drop(turns.take([&path], &never).await) };
         let all = async { join!(next(), next(), next(), async { drop(second) }) };
         assert!(timeout(wait, all).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
+    async fn whoever_needs_two_paths_keeps_nobody_away_from_one_while_it_waits() {
+        let (turns, never) = (Arc::<Turns>::default(), Stop::never());
+        let (a, b) = (at("/a"), at("/b"));
+        let first = turns.take([&a], &never).await.unwrap();
+        let both = turns.take([&b, &a], &never);
+        tokio::pin!(both);
+        let wait = Duration::from_secs(60);
+        assert!(timeout(wait, &mut both).await.is_err());
+
+        // It would wait for this one, which would wait for it.
+        let other = timeout(wait, turns.take([&b], &never)).await.unwrap();
+        drop(first);
+        assert!(timeout(wait, &mut both).await.is_err());
+        drop(other);
+
+        let both = timeout(wait, both).await.unwrap().unwrap();
+        for path in [&a, &b] {
+            assert!(timeout(wait, turns.take([path], &never)).await.is_err());
+        }
+        drop(both);
+        // A name that only changes in its case is one path.
+        assert!(turns.take([&a, &at("/A")], &never).await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn nobody_waits_for_a_turn_after_a_cancel() {
         let turns = Arc::<Turns>::default();
-        let _first = turns.take(&at("/a"), &Stop::never()).await.unwrap();
+        let _first = turns.take([&at("/a")], &Stop::never()).await.unwrap();
         let (cancel, stopped) = watch::channel(false);
         let (stop, path) = (Stop::when(stopped), at("/a"));
         let cancel = async { cancel.send_replace(true) };
 
-        let (second, _) = join!(turns.take(&path, &stop), cancel);
+        let (second, _) = join!(turns.take([&path], &stop), cancel);
 
         assert_eq!(second.err(), Some(Fault::new(FaultCode::Cancelled)));
         assert!(stop.has_come() && !Stop::never().has_come());

@@ -47,9 +47,9 @@ pub(super) fn fault(error: Error) -> Fault {
             StatusCode::PermissionDenied => FaultCode::AccessDenied,
             StatusCode::OpUnsupported => FaultCode::UnsupportedProvider,
             StatusCode::NoConnection | StatusCode::ConnectionLost => FaultCode::RemoteDisconnected,
-            StatusCode::Ok | StatusCode::Eof | StatusCode::Failure | StatusCode::BadMessage => {
-                FaultCode::IoError
-            }
+            // That is no answer to a question.
+            StatusCode::Ok => FaultCode::ProtocolError,
+            StatusCode::Eof | StatusCode::Failure | StatusCode::BadMessage => FaultCode::IoError,
         },
         Error::Timeout => FaultCode::Timeout,
         Error::Limited(_) => FaultCode::PayloadLimit,
@@ -57,6 +57,22 @@ pub(super) fn fault(error: Error) -> Fault {
         // The client says both when the connection is gone.
         Error::IO(_) | Error::UnexpectedBehavior(_) => FaultCode::RemoteDisconnected,
     })
+}
+
+/// Whether the server has clearly not done what it was asked for. After anything
+/// else nobody knows.
+pub(super) fn is_refusal(error: &Error) -> bool {
+    match error {
+        Error::Status(status) => !matches!(
+            status.status_code,
+            StatusCode::Ok | StatusCode::NoConnection | StatusCode::ConnectionLost
+        ),
+        // The client has not even sent it.
+        Error::Limited(_) => true,
+        Error::IO(_) | Error::Timeout | Error::UnexpectedPacket | Error::UnexpectedBehavior(_) => {
+            false
+        }
+    }
 }
 
 /// The same for the name that something new should get.
@@ -141,6 +157,8 @@ pub(super) struct Opened {
     handle: SftpHandle,
     is_closed: AtomicBool,
     is_changed: AtomicBool,
+    /// Who owns it, when the server has told that.
+    owner: Mutex<Option<(u32, u32)>>,
 }
 
 impl Opened {
@@ -150,40 +168,43 @@ impl Opened {
     ) -> Result<Self, Fault> {
         let (asked, path) = (session.clone(), path.into());
         let folder = path.clone();
-        let open = async move { asked.sftp.opendir(folder).await };
+        let open = async move { asked.sftp.opendir(folder).await.map_err(fault) };
         Self::when(session, path, open).await
     }
 
+    /// Opens a file to read it.
     pub(super) async fn file(
         session: Arc<Session>,
         path: impl Into<SftpString>,
-        flags: OpenFlags,
-        attributes: FileAttributes,
     ) -> Result<Self, Fault> {
         let (asked, path) = (session.clone(), path.into());
         let file = path.clone();
-        let open = async move { asked.sftp.open(file, flags, attributes).await };
+        let open = async move {
+            let (read, nothing) = (OpenFlags::READ, FileAttributes::empty());
+            asked.sftp.open(file, read, nothing).await.map_err(fault)
+        };
         Self::when(session, path, open).await
     }
 
     /// This can be given up at any time. The server may still open it then, and
     /// it is closed at once.
-    async fn when(
+    pub(super) async fn when<E: From<Fault> + Send + 'static>(
         session: Arc<Session>,
         path: SftpString,
-        open: impl Future<Output = Result<Handle, Error>> + Send + 'static,
-    ) -> Result<Self, Fault> {
+        open: impl Future<Output = Result<Handle, E>> + Send + 'static,
+    ) -> Result<Self, E> {
         let opening = tokio::spawn(async move {
-            let handle = open.await.map_err(fault)?.handle;
+            let handle = open.await?.handle;
             Ok(Self {
                 session,
                 path,
                 handle,
                 is_closed: AtomicBool::new(false),
                 is_changed: AtomicBool::new(false),
+                owner: Mutex::default(),
             })
         });
-        let gone = |_| Fault::new(FaultCode::Cancelled);
+        let gone = |_| E::from(Fault::new(FaultCode::Cancelled));
         opening.await.map_err(gone)?
     }
 
@@ -263,7 +284,18 @@ impl Opened {
 
     pub(super) async fn stat(&self) -> Result<FileAttributes, Fault> {
         let told = self.session.sftp.fstat(self.handle.clone()).await;
-        Ok(told.map_err(fault)?.attrs)
+        let told = told.map_err(fault)?.attrs;
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = told.uid.zip(told.gid);
+        Ok(told)
+    }
+
+    /// As it was told the last time.
+    pub(super) fn owner(&self) -> Option<(u32, u32)> {
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        !self.is_closed.load(Ordering::Relaxed)
     }
 
     pub(super) async fn set(&self, attributes: FileAttributes) -> Result<(), Fault> {
