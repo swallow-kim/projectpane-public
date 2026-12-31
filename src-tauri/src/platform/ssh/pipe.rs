@@ -167,10 +167,49 @@ mod tests {
         DACL_SECURITY_INFORMATION,
     };
 
-    /// Who may do what with the pipe, in the short form of Windows.
+    /// Who may do what, in the short form of Windows.
+    fn text_of(descriptor: *mut c_void) -> String {
+        let mut text = ptr::null_mut();
+        // SAFETY: a live descriptor and a place for the text, which is freed once.
+        unsafe {
+            let made = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                ptr::null_mut(),
+            );
+            assert_ne!(made, 0);
+            let length = (0..).take_while(|&n| *text.add(n) != 0).count();
+            let access = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            LocalFree(text.cast());
+            access
+        }
+    }
+
+    /// The same as Windows writes it. It has short names for some users, such
+    /// as LA for the administrator every PC has.
+    fn as_written(access: &str) -> String {
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: a NUL-terminated text and a place for the result, which is freed
+        // once.
+        unsafe {
+            let made = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide(access).as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                ptr::null_mut(),
+            );
+            assert_ne!(made, 0);
+            let access = text_of(descriptor);
+            LocalFree(descriptor);
+            access
+        }
+    }
+
     fn access(pipe: &NamedPipeServer) -> String {
-        let (mut descriptor, mut text) = (ptr::null_mut(), ptr::null_mut());
-        // SAFETY: a live handle and places for the results, which are freed once.
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: a live handle and a place for the result, which is freed once.
         unsafe {
             let failed = GetSecurityInfo(
                 pipe.as_raw_handle(),
@@ -183,17 +222,7 @@ mod tests {
                 &mut descriptor,
             );
             assert_eq!(failed, 0);
-            let made = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor,
-                SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &mut text,
-                ptr::null_mut(),
-            );
-            assert_ne!(made, 0);
-            let length = (0..).take_while(|&n| *text.add(n) != 0).count();
-            let access = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
-            LocalFree(text.cast());
+            let access = text_of(descriptor);
             LocalFree(descriptor);
             access
         }
@@ -202,7 +231,7 @@ mod tests {
     #[tokio::test]
     async fn only_the_user_and_windows_may_open_a_pipe() {
         let security = OwnerOnly::new().unwrap();
-        let wanted = format!("D:P(A;;FA;;;SY)(A;;FA;;;{})", own_sid().unwrap());
+        let wanted = as_written(&format!("D:P(A;;FA;;;SY)(A;;FA;;;{})", own_sid().unwrap()));
         for child_reads in [true, false] {
             let (ours, _theirs) = for_child(&security, child_reads).await.unwrap();
             assert_eq!(access(&ours), wanted);
