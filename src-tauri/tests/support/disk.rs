@@ -4,6 +4,10 @@
 //!
 //! The faults are the ones that OpenSSH makes out of those of the system. Many
 //! of them say nothing but `Failure`.
+//!
+//! With `has_windows` it does what the server of Windows does, as far as that
+//! is different for whoever copies and removes files. That was looked up with
+//! OpenSSH for Windows 9.5.
 
 use std::{
     collections::BTreeMap,
@@ -60,9 +64,15 @@ impl Inode {
         self.is(LINK).then(|| self.data.clone())
     }
 
+    /// A folder of Windows that leads to another one. Nobody is told that.
+    fn is_junction(&self) -> bool {
+        self.is(FOLDER) && !self.data.is_empty()
+    }
+
     pub fn attributes(&self) -> FileAttributes {
+        let size = if self.is(FOLDER) { 0 } else { self.data.len() };
         FileAttributes {
-            size: Some(self.data.len() as u64),
+            size: Some(size as u64),
             uid: Some(self.uid),
             gid: Some(self.gid),
             permissions: Some(self.mode),
@@ -100,6 +110,9 @@ pub struct Disk {
     pub groups: Vec<u32>,
     /// How many bytes still fit.
     pub room: usize,
+    /// Names that only differ in case are the same.
+    pub ignores_case: bool,
+    pub has_windows: bool,
 }
 
 impl Disk {
@@ -110,6 +123,8 @@ impl Disk {
             is_root: false,
             groups: Vec::new(),
             room: usize::MAX,
+            ignores_case: false,
+            has_windows: false,
         }
     }
 
@@ -151,10 +166,11 @@ impl Disk {
                 return Err(StatusCode::NoSuchFile);
             }
             self.check(&folder, 1)?;
-            let next = [&path[..], b"/", &part].concat();
+            let next = self.spelled([&path[..], b"/", &part].concat());
             let node = self.nodes.get(&next).map(Node::lock);
+            let leads_on = |node: &Inode| node.is(LINK) || node.is_junction();
             match node {
-                Some(node) if node.is(LINK) && (follow || !left.is_empty()) => {
+                Some(node) if leads_on(&node) && (follow || !left.is_empty()) => {
                     links += 1;
                     if links > 40 {
                         return Err(StatusCode::NoSuchFile);
@@ -168,6 +184,46 @@ impl Disk {
             }
         }
         Ok(path)
+    }
+
+    /// The path as it is on the disk, if something has it.
+    fn spelled(&self, path: Vec<u8>) -> Vec<u8> {
+        if !self.ignores_case || self.nodes.contains_key(&path) {
+            return path;
+        }
+        let same = |other: &&Vec<u8>| folded(other) == folded(&path);
+        self.nodes.keys().find(same).cloned().unwrap_or(path)
+    }
+
+    /// The answer about the real path. Windows only looks at the text.
+    pub fn real(&self, path: &[u8]) -> Result<Vec<u8>> {
+        let mut real = match self.has_windows {
+            true => {
+                let mut real = Vec::new();
+                for part in parts(path).into_iter().rev() {
+                    match &part[..] {
+                        b".." => real.truncate(parent(&real).len()),
+                        part => real.extend([b"/", part].concat()),
+                    }
+                }
+                real
+            }
+            false => self.resolve(path, true)?,
+        };
+        if real.is_empty() || self.has_windows && real.ends_with(b":") {
+            real.push(b'/');
+        }
+        Ok(real)
+    }
+
+    /// Where a link leads.
+    pub fn target(&self, path: &[u8]) -> Result<Vec<u8>> {
+        let node = self.find(path, false)?;
+        let node = node.lock();
+        node.target().ok_or(match node.is_junction() {
+            false if self.has_windows => StatusCode::Failure,
+            _ => StatusCode::BadMessage,
+        })
     }
 
     pub fn find(&self, path: &[u8], follow: bool) -> Result<Node> {
@@ -218,7 +274,7 @@ impl Disk {
             self.check(&inode, 2)?;
             inode.data.resize(size as usize, 0);
         }
-        if inode.uid != USER && !self.is_root {
+        if inode.uid != USER && !self.is_root && !self.has_windows {
             return Err(StatusCode::PermissionDenied);
         }
         if let Some(mode) = attributes.permissions {
@@ -276,7 +332,9 @@ impl Disk {
     pub fn remove(&mut self, path: &[u8], is_folder: bool) -> Result<()> {
         let path = self.resolve(path, false)?;
         let node = self.nodes.get(&path).ok_or(StatusCode::NoSuchFile)?;
-        match (is_folder, node.lock().is(FOLDER)) {
+        let inode = node.lock().clone();
+        match (is_folder, inode.is(FOLDER)) {
+            _ if self.has_windows => self.check_on_windows(&path, &inode, is_folder)?,
             (true, false) => return Err(StatusCode::NoSuchFile),
             (false, true) => return Err(StatusCode::Failure),
             _ if self.inside(&path).next().is_some() => return Err(StatusCode::Failure),
@@ -287,12 +345,28 @@ impl Disk {
         Ok(())
     }
 
+    /// Whether Windows removes it by this request.
+    fn check_on_windows(&self, path: &[u8], inode: &Inode, is_folder: bool) -> Result<()> {
+        let is_one = match inode.is(LINK) {
+            true => self.find(path, true).is_ok_and(|it| it.lock().is(FOLDER)),
+            false => inode.is(FOLDER),
+        };
+        match (is_folder, is_one) {
+            (true, false) => Err(StatusCode::BadMessage),
+            (false, true) => Err(StatusCode::PermissionDenied),
+            _ if inode.mode & 0o200 == 0 || inode.uid != USER => Err(StatusCode::PermissionDenied),
+            _ if self.inside(path).next().is_some() => Err(StatusCode::Failure),
+            _ => Ok(()),
+        }
+    }
+
     /// `replaces` as rename() does. Without it nothing is replaced, except that
     /// OpenSSH takes a link that leads nowhere for nothing when it moves a
     /// folder or a link.
     pub fn rename(&mut self, from: &[u8], to: &[u8], replaces: bool) -> Result<()> {
         let to_target = self.find(to, true);
-        let (from, to) = (self.resolve(from, false)?, self.resolve(to, false)?);
+        let name = parts(to).into_iter().next().unwrap_or_default();
+        let (from, mut to) = (self.resolve(from, false)?, self.resolve(to, false)?);
         let node = self.nodes.get(&from).ok_or(StatusCode::NoSuchFile)?.clone();
         let kind = node.lock().mode & TYPE;
         let (is_file, is_folder) = (kind == FILE, kind == FOLDER);
@@ -300,10 +374,19 @@ impl Disk {
             if !replaces && (is_file || to_target.is_ok()) {
                 return Err(StatusCode::Failure);
             }
-            if from == to {
-                return Ok(());
-            }
-            match (is_folder, there.lock().is(FOLDER)) {
+            let there = there.lock();
+            match (is_folder, there.is(FOLDER)) {
+                _ if from == to => {
+                    // The name can still be spelled in another way.
+                    to.truncate(parent(&to).len());
+                    to.extend([b"/", &name[..]].concat());
+                    if from == to {
+                        return Ok(());
+                    }
+                }
+                _ if self.has_windows && there.mode & 0o200 == 0 => {
+                    return Err(StatusCode::PermissionDenied);
+                }
                 (true, false) => return Err(StatusCode::NoSuchFile),
                 (false, true) => return Err(StatusCode::Failure),
                 _ if self.inside(&to).next().is_some() => return Err(StatusCode::Failure),
@@ -348,7 +431,9 @@ impl Disk {
             _ if self.is_in(inode.gid) => 3,
             _ => 0,
         };
-        if self.is_root || inode.mode >> shift & bits == bits {
+        // To Windows a read-only folder is one that cannot be removed itself.
+        let is_open = self.is_root || self.has_windows && inode.is(FOLDER);
+        if is_open || inode.mode >> shift & bits == bits {
             Ok(())
         } else {
             Err(StatusCode::PermissionDenied)
@@ -365,6 +450,10 @@ fn parts(path: &[u8]) -> Vec<Vec<u8>> {
     let parts = path.split(|byte| *byte == b'/').rev();
     let parts = parts.filter(|part| !part.is_empty() && *part != b".");
     parts.map(<[u8]>::to_vec).collect()
+}
+
+fn folded(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).to_lowercase()
 }
 
 fn parent(path: &[u8]) -> &[u8] {

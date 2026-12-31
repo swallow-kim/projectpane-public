@@ -261,6 +261,11 @@ impl Shared {
         self.disk().put(path, 0o120_777, target.as_bytes());
     }
 
+    /// Only Windows has these.
+    pub fn junction(&self, path: &str, target: &str) {
+        self.disk().put(path, 0o040_707, target.as_bytes());
+    }
+
     /// Something else changes what is there.
     pub fn change(&self, path: &str, change: impl FnOnce(&mut Inode)) {
         change(&mut self.disk().get(path).expect(path).lock());
@@ -1048,10 +1053,7 @@ impl russh_sftp::server::Handler for Sftp {
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
         let path = match path.as_bytes() {
             b"." => self.shared.options.home.to_vec(),
-            path => match self.disk("realpath", path).resolve(path, true)? {
-                top if top.is_empty() => b"/".to_vec(),
-                path => path,
-            },
+            path => self.disk("realpath", path).real(path)?,
         };
         Ok(Name {
             id,
@@ -1233,8 +1235,7 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
-        let link = self.disk("readlink", &path).find(&path, false)?;
-        let target = link.lock().target().ok_or(StatusCode::BadMessage)?;
+        let target = self.disk("readlink", &path).target(&path)?;
         Ok(Name {
             id,
             files: vec![File::dummy(target)],

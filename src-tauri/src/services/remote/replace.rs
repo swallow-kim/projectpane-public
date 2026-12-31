@@ -4,10 +4,10 @@ use super::{
     files::{End, Flow},
     logins::Session,
     scan::{There, first, there_at},
-    sftp::{Opened, POSIX_RENAME, fault, is_about_all},
+    sftp::{Opened, POSIX_RENAME, fault, is_about_all, stat},
 };
 use crate::{
-    domain::{Fault, FaultCode},
+    domain::{EntryKind, Fault, FaultCode, remote::drive},
     services::id::new_id,
 };
 use russh_sftp::{
@@ -189,16 +189,26 @@ impl Place {
         target: &SftpString,
         expected: RemoteStamp,
     ) -> Result<Self, Fault> {
-        let (path, about) = join!(
+        // Windows does not tell the path of what a link leads to, so the link
+        // would be replaced.
+        let is_link = async {
+            let link = match drive(target) {
+                Some(_) => server.sftp.lstat(target).await.ok(),
+                None => None,
+            };
+            link.is_some_and(|link| stat(&link.attrs).kind == EntryKind::Link)
+        };
+        let (path, about, is_link) = join!(
             biased;
             server.sftp.realpath(target),
             server.sftp.stat(target),
+            is_link,
         );
         let about = about.map_err(gone)?.attrs;
         let path = first(path.map_err(fault)?)?;
         let there = Original { path, about };
         there.is_still(expected, &there.about)?;
-        if !server.extensions.contains_key(POSIX_RENAME) {
+        if is_link || !server.extensions.contains_key(POSIX_RENAME) {
             return Ok(Self::Itself(there));
         }
         let mode = there.about.permissions.map(|mode| mode & MODE);

@@ -18,6 +18,7 @@ pub mod replace;
 mod scan;
 mod sftp;
 pub mod transfer;
+mod windows;
 
 use crate::{
     domain::{

@@ -4,6 +4,7 @@ use super::{
     logins::Session,
     replace::RemoteStamp,
     sftp::{Names, Opened, fault, is_about_all, stat},
+    windows::Junctions,
 };
 use crate::{
     domain::{
@@ -343,7 +344,10 @@ impl Tree {
     }
 
     fn fail(&mut self, item: u32, fault: &Fault) {
-        self.items[item as usize].trouble = Some(Trouble::failed(fault));
+        self.items[item as usize].trouble = Some(match fault.code {
+            FaultCode::LinkSkipped => Trouble::skipped(fault.code),
+            _ => Trouble::failed(fault),
+        });
     }
 }
 
@@ -468,19 +472,25 @@ pub(super) fn is_in(path: &[u8], folder: &[u8]) -> bool {
 /// A folder on a server that is to be read.
 struct Folder {
     item: u32,
+    is_chosen: bool,
     path: SftpString,
     /// Only when links are followed.
     way: Option<Arc<Way>>,
 }
 
 /// Looks at files and folders of a server that are to be copied to `target`.
-/// With `follow` it goes where the links lead.
+/// With `follow` it goes where the links lead. On a server with Windows it only
+/// goes into the folders themselves, as nobody can see there what leads back.
 async fn walk_server(
     session: &Arc<Session>,
     sources: &[RemotePath],
     target: &Place,
     follow: bool,
 ) -> Result<Tree, Fault> {
+    let junctions = match sources.first() {
+        Some(source) => Junctions::beside(session, source).await?,
+        None => None,
+    };
     let mut tree = Tree::new();
     let mut folders = Vec::new();
     let mut asked = JoinSet::new();
@@ -521,7 +531,7 @@ async fn walk_server(
             {
                 let (session, rules) = (session.clone(), Rules::new(target));
                 asked.spawn(async move {
-                    let inside = read_folder(&session, &folder, rules).await;
+                    let inside = read_folder(&session, &folder, rules, junctions).await;
                     (place, folder, inside)
                 });
             }
@@ -582,7 +592,13 @@ fn add(
         },
     )?;
     if kind == Kind::Folder {
-        folders.push(Folder { item, path, way });
+        let is_chosen = parent.is_none();
+        folders.push(Folder {
+            item,
+            is_chosen,
+            path,
+            way,
+        });
     }
     Ok(())
 }
@@ -592,9 +608,20 @@ async fn read_folder(
     session: &Arc<Session>,
     folder: &Folder,
     mut rules: Rules,
+    junctions: Option<Junctions>,
 ) -> Result<Vec<(Box<[u8]>, Looked)>, Fault> {
-    let opened = Opened::folder(session.clone(), &folder.path).await?;
-    let mut names = Names::of(opened, ASKS);
+    let is_junction = async {
+        match junctions {
+            Some(junctions) if !folder.is_chosen => junctions.is_one(session, &folder.path).await,
+            _ => Ok(false),
+        }
+    };
+    let opened = Opened::folder(session.clone(), &folder.path);
+    let (opened, is_junction) = join!(biased; opened, is_junction);
+    if is_junction? {
+        return Err(Fault::new(FaultCode::LinkSkipped));
+    }
+    let mut names = Names::of(opened?, ASKS);
     let (mut rows, mut seen) = (Vec::new(), 0);
     while let Some(new) = names.next().await? {
         // Also of a server that says the same without an end.
@@ -646,7 +673,12 @@ async fn read_folder(
             return Ok(inside);
         };
         let (place, looked) = looked.map_err(|_| Fault::new(FaultCode::IoError))?;
-        inside[place].1 = looked?;
+        inside[place].1 = match looked? {
+            Ok((Kind::Folder, ..)) if junctions.is_some() => {
+                Err(Trouble::skipped(FaultCode::LinkSkipped))
+            }
+            looked => looked,
+        };
     }
 }
 

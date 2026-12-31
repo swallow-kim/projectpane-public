@@ -10,12 +10,13 @@ use super::{
         Lies, MOST, find_itself, first, folded, is_in, name_refusal, real_folder, real_folders,
     },
     sftp::{Names, Opened, POSIX_RENAME, fault, is_about_all, stat},
+    windows::Junctions,
 };
 use crate::{
     domain::{
         EntryKind, Fault, FaultCode,
         operations::ItemStatus,
-        remote::{RemotePath, ServerName},
+        remote::{RemotePath, ServerName, drive},
     },
     platform::worker::{RemoteRow, RemoteStat, show_name},
     services::copy_jobs::JobKind,
@@ -140,13 +141,21 @@ impl RemoteFiles {
         let server = one_server(&paths)?;
         let names: Option<Vec<_>> = paths.iter().map(RemotePath::name).collect();
         let names = names.ok_or_else(protected)?;
+        let is_drive = |path: &RemotePath| {
+            let path = path.path().as_bytes();
+            drive(path) == Some(path)
+        };
+        if paths.iter().any(is_drive) {
+            return Err(protected());
+        }
         let links = Links::to_work(&self.hub, &Route::only(server)).await?;
         let find = async {
             let session = links.to()?;
             let home = first(session.sftp.realpath(".").await.map_err(fault)?)?;
-            Ok((home, real_folders(session, &paths).await?))
+            let above = real_folders(session, &paths).await?;
+            Ok((home, above, Junctions::beside(session, &paths[0]).await?))
         };
-        let (home, above) = self.answer(&links, find.await)?;
+        let (home, above, junctions) = self.answer(&links, find.await)?;
         // Without the home folder nobody may be able to log in any more.
         let has_windows = paths.iter().any(RemotePath::has_drive);
         let home = folded(&home, has_windows);
@@ -157,7 +166,13 @@ impl RemoteFiles {
         if real.any(|path| is_in(&home, &folded(&path, has_windows))) {
             return Err(protected());
         }
-        self.walk(id, JobKind::ServerDelete, paths, Task::Remove, links)
+        self.walk(
+            id,
+            JobKind::ServerDelete,
+            paths,
+            Task::Remove(junctions),
+            links,
+        )
     }
 
     /// Changes the permissions, with `recursive` also of everything in the
@@ -174,6 +189,10 @@ impl RemoteFiles {
             return Err(invalid());
         }
         let server = one_server(&paths)?;
+        if paths.iter().any(RemotePath::has_drive) {
+            // Windows has other ones, and only makes files read-only by these.
+            return Err(Fault::new(FaultCode::UnsupportedProvider));
+        }
         let links = Links::to_work(&self.hub, &Route::only(server)).await?;
         let task = Task::SetMode { change, recursive };
         self.walk(id, JobKind::ServerMode, paths, task, links)
@@ -261,23 +280,31 @@ fn named(folder: &RemotePath, name: &str) -> Result<RemotePath, Fault> {
 }
 
 /// Gives something another path on its server, where nothing is.
-async fn put_at(session: &Session, from: &RemotePath, to: &RemotePath) -> Result<(), Fault> {
+async fn put_at(session: &Arc<Session>, from: &RemotePath, to: &RemotePath) -> Result<(), Fault> {
     let (old, new) = (SftpString::from(from.path()), SftpString::from(to.path()));
-    let same = |path: &RemotePath| folded(path.path().as_bytes(), true);
-    if from.has_drive() && same(from) == same(to) {
-        // To Windows it has this name already, so the usual way is refused.
-        let renamed = match session.extensions.contains_key(POSIX_RENAME) {
-            true => session.sftp.posix_rename(old, new).await.map(drop),
-            false => session.sftp.rename(old, new).await.map(drop),
-        };
-        return renamed.map_err(fault);
-    }
     // Some servers would replace what is there.
     match session.sftp.lstat(&new).await.map_err(fault) {
-        Ok(_) => Err(Fault::new(FaultCode::DestinationExists)),
-        Err(fault) if fault.code != FaultCode::NotFound => Err(fault),
-        Err(_) => rename_new(session, &old, &new).await,
+        Err(fault) if fault.code != FaultCode::NotFound => return Err(fault),
+        Err(_) => return rename_new(session, &old, &new).await,
+        Ok(_) => {}
     }
+    // Windows and macOS find a file also by its name in other letters. Then it
+    // is this one, and has the name already for the usual way to rename it.
+    let lower = |path: &RemotePath| path.path().to_lowercase();
+    let is_itself = lower(from) == lower(to) && !is_listed(session, to).await?;
+    if is_itself && session.extensions.contains_key(POSIX_RENAME) {
+        let renamed = session.sftp.posix_rename(old, new).await;
+        return renamed.map(drop).map_err(fault);
+    }
+    Err(Fault::new(FaultCode::DestinationExists))
+}
+
+/// Whether its folder has the name exactly so.
+async fn is_listed(session: &Arc<Session>, path: &RemotePath) -> Result<bool, Fault> {
+    let (folder, name) = path.parent().zip(path.name()).ok_or_else(invalid)?;
+    let folder = Opened::folder(session.clone(), folder.path()).await?;
+    let names = read(folder).await?;
+    Ok(names.iter().any(|row| row.name == name.as_bytes()))
 }
 
 /// What a job is about.
@@ -352,8 +379,12 @@ async fn move_all(
 /// What is done with each file, and with each folder after everything in it.
 #[derive(Clone, Copy)]
 enum Task {
-    Remove,
-    SetMode { change: ModeChange, recursive: bool },
+    /// With this on a server with Windows.
+    Remove(Option<Junctions>),
+    SetMode {
+        change: ModeChange,
+        recursive: bool,
+    },
 }
 
 /// A way through chosen files and folders.
@@ -382,6 +413,7 @@ enum Above {
 struct Entry {
     above: Above,
     path: SftpString,
+    kind: EntryKind,
     mode: u32,
 }
 
@@ -393,6 +425,8 @@ struct Folder {
     is_kept: bool,
     /// It has its new permissions already.
     is_changed: bool,
+    /// There is something in it.
+    is_full: bool,
     /// Why nobody knows what is in it.
     trouble: Option<Fault>,
 }
@@ -417,17 +451,28 @@ enum Request {
         path: SftpString,
         follow: bool,
     },
-    /// The names in a folder, with `follow` also in the one a link leads to.
+    /// The names in a folder.
     Read {
         path: SftpString,
-        follow: bool,
+        enter: Enter,
     },
-    Remove(SftpString),
-    RemoveFolder(SftpString),
+    Remove {
+        path: SftpString,
+        kind: EntryKind,
+        /// Only for Windows.
+        mode: Option<u32>,
+    },
     SetMode(SftpString, u32),
     Nothing,
     /// The server does not tell what would have to be known for it.
     Impossible,
+}
+
+/// Which folders are read.
+enum Enter {
+    Any,
+    /// None that lead to another one.
+    Itself(Option<Junctions>),
 }
 
 enum Answer {
@@ -460,9 +505,9 @@ impl Walk<'_> {
         match (step, self.task) {
             (Step::Look(item), task) => Request::Look {
                 path: self.chosen.paths[*item as usize].path().into(),
-                follow: !matches!(task, Task::Remove),
+                follow: !matches!(task, Task::Remove(_)),
             },
-            (Step::File(entry), Task::Remove) => Request::Remove(entry.path.clone()),
+            (Step::File(entry), Task::Remove(junctions)) => entry.removed(junctions.is_some()),
             (Step::File(entry), Task::SetMode { change, .. }) => entry.changed(change),
             (Step::Read(number) | Step::Open(number) | Step::Folder(number), task) => {
                 let Some(Folder { entry, .. }) = self.folders.get(number) else {
@@ -471,10 +516,14 @@ impl Walk<'_> {
                 match (step, task) {
                     (Step::Read(_), task) => Request::Read {
                         path: entry.path.clone(),
-                        follow: entry.is_chosen() && !matches!(task, Task::Remove),
+                        enter: match task {
+                            Task::Remove(junctions) => Enter::Itself(junctions),
+                            Task::SetMode { .. } if entry.is_chosen() => Enter::Any,
+                            Task::SetMode { .. } => Enter::Itself(None),
+                        },
                     },
                     (_, Task::SetMode { change, .. }) => entry.changed(change),
-                    (_, Task::Remove) => Request::RemoveFolder(entry.path.clone()),
+                    (_, Task::Remove(junctions)) => entry.removed(junctions.is_some()),
                 }
             }
         }
@@ -512,8 +561,12 @@ impl Walk<'_> {
 
     /// Something was found, and what is to be done with it comes next.
     fn add(&mut self, above: Above, path: SftpString, told: RemoteStat) {
-        let mode = told.mode;
-        let entry = Entry { above, path, mode };
+        let entry = Entry {
+            above,
+            path,
+            kind: told.kind,
+            mode: told.mode,
+        };
         let goes_in = !matches!(
             self.task,
             Task::SetMode {
@@ -533,10 +586,15 @@ impl Walk<'_> {
                 left: 0,
                 is_kept: false,
                 is_changed: false,
+                is_full: false,
                 trouble: None,
             },
         );
-        self.steps.push(Step::Read(self.count));
+        self.steps.push(match self.task {
+            // That is all for a junction. Nobody goes into one that has to stay.
+            Task::Remove(Some(_)) => Step::Folder(self.count),
+            _ => Step::Read(self.count),
+        });
     }
 
     fn go_in(&mut self, number: u32, mut names: Vec<RemoteRow>) {
@@ -565,7 +623,7 @@ impl Walk<'_> {
             return;
         };
         let is_over = match self.task {
-            Task::Remove => folder.is_kept,
+            Task::Remove(_) => folder.is_kept,
             Task::SetMode { .. } => folder.is_changed,
         };
         if !is_over {
@@ -579,7 +637,7 @@ impl Walk<'_> {
     fn close(&mut self, folder: Folder) {
         match (folder.trouble, self.task) {
             // It has been empty.
-            (_, Task::Remove) => self.finish(folder.entry.above, !folder.is_kept),
+            (_, Task::Remove(_)) => self.finish(folder.entry.above, !folder.is_kept),
             (Some(fault), _) => self.fail(folder.entry, fault),
             (None, _) => self.finish(folder.entry.above, true),
         }
@@ -597,7 +655,7 @@ impl Walk<'_> {
                     return;
                 };
                 let may_help = match self.task {
-                    Task::Remove => false,
+                    Task::Remove(_) => false,
                     Task::SetMode { change, .. } => {
                         change.of(folder.entry.mode) != folder.entry.mode & 0o7_777
                     }
@@ -610,9 +668,18 @@ impl Walk<'_> {
                 self.leave(number);
             }
             Step::Open(number) | Step::Folder(number) => {
-                if let Some(folder) = self.folders.remove(&number) {
-                    self.fail(folder.entry, folder.trouble.unwrap_or(fault));
+                let Some(mut folder) = self.folders.remove(&number) else {
+                    return;
+                };
+                // So says Windows about one that is not empty.
+                let is_full = fault.code == FaultCode::IoError && !folder.is_full;
+                if matches!(self.task, Task::Remove(Some(_))) && is_full {
+                    folder.is_full = true;
+                    self.folders.insert(number, folder);
+                    self.steps.push(Step::Read(number));
+                    return;
                 }
+                self.fail(folder.entry, folder.trouble.unwrap_or(fault));
             }
         }
     }
@@ -668,6 +735,14 @@ impl Entry {
         matches!(self.above, Above::Nothing(_))
     }
 
+    fn removed(&self, has_windows: bool) -> Request {
+        Request::Remove {
+            path: self.path.clone(),
+            kind: self.kind,
+            mode: has_windows.then_some(self.mode),
+        }
+    }
+
     fn changed(&self, change: ModeChange) -> Request {
         match change.of(self.mode) {
             // Those that are to stay as they are would be lost.
@@ -690,27 +765,81 @@ async fn ask(session: Arc<Session>, request: Request) -> Result<Answer, Fault> {
             };
             return Ok(Answer::Is(stat(&told.map_err(fault)?.attrs)));
         }
-        Request::Read { path, follow } => {
+        Request::Read { path, enter } => {
             let folder = Opened::folder(session.clone(), &path).await?;
-            let (told, names) = join!(sftp.lstat(&path), read(folder));
-            // Something else can have put a link in the place of the folder,
-            // and nobody has chosen what is there.
-            if !follow && stat(&told.map_err(fault)?.attrs).kind != EntryKind::Folder {
-                return Err(Fault::new(FaultCode::RemoteChanged));
-            }
+            let (may_enter, names) = join!(biased; check(&session, &path, enter), read(folder));
+            may_enter?;
             return Ok(Answer::Names(names?));
         }
-        Request::Remove(path) => sftp.remove(path).await,
-        Request::RemoveFolder(path) => sftp.rmdir(path).await,
-        Request::SetMode(path, mode) => {
-            let attributes = FileAttributes {
-                permissions: Some(mode),
-                ..FileAttributes::empty()
-            };
-            sftp.setstat(path, attributes).await
-        }
+        Request::Remove { path, kind, mode } => remove(&session, &path, kind, mode).await,
+        Request::SetMode(path, mode) => set_mode(&session, &path, mode).await,
     };
-    done.map(|_| Answer::Done).map_err(fault)
+    done.map(|()| Answer::Done)
+}
+
+/// Something else can have put a link in the place of a folder meanwhile, and
+/// nobody has chosen what is there.
+async fn check(session: &Session, path: &SftpString, enter: Enter) -> Result<(), Fault> {
+    let Enter::Itself(junctions) = enter else {
+        return Ok(());
+    };
+    let told = session.sftp.lstat(path).await.map_err(fault)?;
+    let is_other = match junctions {
+        _ if stat(&told.attrs).kind != EntryKind::Folder => true,
+        Some(junctions) => junctions.is_one(session, path).await?,
+        None => false,
+    };
+    match is_other {
+        true => Err(Fault::new(FaultCode::RemoteChanged)),
+        false => Ok(()),
+    }
+}
+
+async fn set_mode(session: &Session, path: &SftpString, mode: u32) -> Result<(), Fault> {
+    let attributes = FileAttributes {
+        permissions: Some(mode),
+        ..FileAttributes::empty()
+    };
+    let set = session.sftp.setstat(path, attributes).await;
+    set.map(drop).map_err(fault)
+}
+
+/// With the `mode` of a server with Windows it also removes what is marked as
+/// read-only there, as on this PC, and links to folders.
+async fn remove(
+    session: &Session,
+    path: &SftpString,
+    kind: EntryKind,
+    mode: Option<u32>,
+) -> Result<(), Fault> {
+    let remove = async |is_folder: bool| {
+        let removed = match is_folder {
+            true => session.sftp.rmdir(path).await,
+            false => session.sftp.remove(path).await,
+        };
+        removed.map(drop).map_err(fault)
+    };
+    let is_folder = kind == EntryKind::Folder;
+    let refused = match (remove(is_folder).await, mode) {
+        (Err(refused), Some(mode)) if refused.code == FaultCode::AccessDenied => (refused, mode),
+        (removed, _) => return removed,
+    };
+    let (refused, mode) = refused;
+    if kind == EntryKind::Link {
+        return remove(true).await.map_err(|_| refused);
+    }
+    if mode & 0o200 != 0
+        || set_mode(session, path, mode & 0o7_777 | 0o200)
+            .await
+            .is_err()
+    {
+        return Err(refused);
+    }
+    let removed = remove(is_folder).await;
+    if removed.is_err() {
+        let _ = set_mode(session, path, mode & 0o7_777).await;
+    }
+    removed
 }
 
 /// All names in a folder. They are read before the first one is removed, as a
