@@ -27,7 +27,10 @@ use projectpane_core::{
         },
     },
     persistence::servers::{ServerStore, ServersChange, ServersDocument},
-    platform::credentials::{CredentialStore, Secret},
+    platform::{
+        credentials::{CredentialStore, Secret},
+        ssh::launch::SshTarget,
+    },
     services::remote::{
         ConnectHow::{self, Ask, Silent},
         IDLE_CLOSE, LoginNote, RemoteHub, ServerList, ServerRow, ServerState, ServerUse,
@@ -854,6 +857,24 @@ async fn a_server_opens_at_its_first_folder() {
     assert_eq!(start("own").await, Ok("sftp://own/srv/www".into()));
     assert_eq!(app.state(&name("own")).await, ServerState::Idle);
     assert_eq!(start("gone").await, Err(FaultCode::NotFound));
+}
+
+#[tokio::test]
+async fn a_terminal_can_ask_where_a_server_is_without_a_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let server = TestServer::start(TestServerOptions::new(root.path()));
+    let app = App::new(&host("web", &server));
+    let own = saved("own", &server);
+    app.hub.save_server(own.clone(), false).await.unwrap();
+
+    let target = async |server| app.hub.target(&name(server)).await;
+    assert_eq!(target("web").await, Ok(SshTarget::ConfigHost(web())));
+    assert_eq!(target("own").await, Ok(SshTarget::Saved(own)));
+    let gone = target("gone").await.unwrap_err();
+    assert_eq!(gone.code, FaultCode::NotFound);
+    for server in ["web", "own"] {
+        assert_eq!(app.state(&name(server)).await, ServerState::Idle);
+    }
 }
 
 // ---------------------------------------------------- how long it stays open

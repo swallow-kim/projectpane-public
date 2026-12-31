@@ -13,12 +13,15 @@ use projectpane_core::{
     persistence::{resolve_data_root, servers::ServerStore},
     platform::{
         credentials::{Secret, WindowsCredentials},
-        ssh::{installed, launch::SshClient},
+        ssh::{installed, launch::SshClient, terminal},
     },
-    services::remote::{
-        ConnectHow, LoginNote, RemoteHub, ServerList,
-        listing::RemoteListings,
-        logins::{LoginAnswer, Prompt},
+    services::{
+        Broker,
+        remote::{
+            ConnectHow, LoginNote, RemoteHub, ServerList,
+            listing::RemoteListings,
+            logins::{LoginAnswer, Prompt},
+        },
     },
 };
 use std::{
@@ -187,6 +190,24 @@ pub async fn server_start_folder(
 ) -> Result<RemotePath, Fault> {
     main_window(&window)?;
     remote.hub(window.app_handle())?.start_folder(&name).await
+}
+
+/// Opens a terminal of Windows in a folder on a server. ssh.exe logs in there by
+/// itself, so the server does not have to be connected.
+#[tauri::command]
+pub async fn open_server_terminal(
+    window: WebviewWindow,
+    broker: State<'_, Broker>,
+    remote: State<'_, DesktopRemote>,
+    path: RemotePath,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    let hub = remote.hub(window.app_handle())?;
+    let target = hub.target(path.server()).await?;
+    let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
+    broker
+        .launch_unlisted(move || terminal::open(&target, &path, owner))
+        .await
 }
 
 /// `active` are the servers in the tabs of the project on the screen, `parked`

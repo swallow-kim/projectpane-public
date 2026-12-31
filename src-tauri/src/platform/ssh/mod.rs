@@ -5,3 +5,4 @@ mod failure;
 pub mod installed;
 pub mod launch;
 mod pipe;
+pub mod terminal;

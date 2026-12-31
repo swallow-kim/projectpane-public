@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => tauri);
 import replies from '../../tests/fixtures/remote-replies.json';
 import { resetClientLogForTest } from './client-log';
 import { IpcFault } from './fault';
-import { answerLoginPrompt, connectServer, disconnectServer, endServerTrial, forgetServerLogin, listServers, loginPrompts, openOptionalFeatures, outdatedSshVersion, removeServer, saveServer, serverStartFolder, setServerTabs, tryServer, type SavedServer } from './remote-ipc';
+import { answerLoginPrompt, connectServer, disconnectServer, endServerTrial, forgetServerLogin, listServers, loginPrompts, openOptionalFeatures, outdatedSshVersion, removeServer, saveServer, openServerTerminal, serverStartFolder, setServerTabs, tryServer, type SavedServer } from './remote-ipc';
 
 const server: SavedServer = { name: 'test-server', host: 'web.example.com', port: 22, user: 'deploy', startPath: '/var/www', auth: { kind: 'key_file', path: 'C:\\keys\\id' } };
 const question = { id: 'q-1', server: 'test-server', address: 'deploy@web.example.com', text: 'Password: ' };
@@ -57,6 +57,12 @@ describe('the commands for servers', () => {
     tauri.invoke.mockResolvedValueOnce('sftp://test-server/var/www');
     expect(await serverStartFolder('test-server')).toBe('sftp://test-server/var/www');
     expect(tauri.invoke.mock.calls).toEqual([['server_start_folder', { name: 'test-server' }]]);
+  });
+
+  it('opens a terminal in a folder', async () => {
+    tauri.invoke.mockResolvedValueOnce(null);
+    await openServerTerminal('sftp://test-server/var/www');
+    expect(tauri.invoke.mock.calls).toEqual([['open_server_terminal', { path: 'sftp://test-server/var/www' }]]);
   });
 
   it('reads the version of an old OpenSSH, which can be unknown', async () => {

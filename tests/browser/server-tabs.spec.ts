@@ -127,6 +127,25 @@ test('paths are copied as they are on the server', async ({ page }) => {
   await expect(said).not.toContainText('복사했습니다');
 });
 
+test('a terminal opens in the folder that is shown', async ({ page }) => {
+  await start(page);
+  await go(page, 'sftp://test-server/srv');
+  const terminal = page.getByRole('menuitem', { name: '여기서 SSH 터미널 열기', exact: true });
+  const terminals = async () => (await remoteCalls(page)).filter(([command]) => command === 'open_server_terminal').map(([, args]) => args);
+  await row(page, 'site').click({ button: 'right' });
+  await terminal.click();
+  await expect.poll(terminals).toEqual([{ path: 'sftp://test-server/srv' }]);
+  await expect(pane(page).getByRole('alert')).toHaveCount(0);
+  await remoteFault(page, 'open_server_terminal', 'ssh_missing');
+  await files(page).click({ button: 'right', position: { x: 200, y: 300 } });
+  await terminal.click();
+  await expect(pane(page).getByRole('alert')).toContainText('OpenSSH 클라이언트가 없습니다');
+  // It is not about the next folder.
+  await go(page, 'sftp://test-server/etc');
+  await expect(row(page, 'hosts')).toBeVisible();
+  await expect(pane(page).getByRole('alert')).toHaveCount(0);
+});
+
 test('two folders on servers are compared by exact names, and one on this PC as Windows does', async ({ page }) => {
   await installProjects(page);
   await installFeatures(page, { folders: { 'C:\\Alpha\\left': [{ name: 'readme', modifiedAtMs: 0, sizeBytes: 12 }, { name: 'notes', modifiedAtMs: 0, sizeBytes: 12 }] } });

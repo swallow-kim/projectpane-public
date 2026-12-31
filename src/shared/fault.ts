@@ -102,6 +102,21 @@ export function folderLaunchFaultMessage(code: FaultCode): string {
     default: return t("이 폴더를 열지 못했습니다.", "This folder could not be opened.");
   }
 }
+/** Why a terminal for a server did not open. */
+export function terminalFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'launch_cancelled':
+    case 'busy':
+    case 'timeout': return launchFaultMessage(code);
+    case 'not_found':
+    case 'ssh_missing':
+    case 'ssh_outdated':
+    case 'newer_data':
+    case 'invalid_state': return serverFaultMessage(code);
+    case 'resource_limit': return t('폴더의 경로가 너무 길어 터미널을 열 수 없습니다.', 'The path of the folder is too long to open a terminal in it.');
+    default: return t('터미널을 열지 못했습니다.', 'The terminal could not be opened.');
+  }
+}
 /** Why the selected items did not open in `program`. */
 export function itemsLaunchFaultMessage(code: FaultCode, program: ItemProgram): string {
   if (code === 'invalid_request' && program === 'visual_studio') return t("Visual Studio는 폴더를 하나씩만 열 수 있습니다.", "Visual Studio can open only one folder at a time.");

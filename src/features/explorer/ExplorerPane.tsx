@@ -1,7 +1,7 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
 import { desktop, listExtensionItems, listStaticVerbs, openFolderIn, openItemsIn, runStaticVerb } from '../../shared/ipc';
-import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, terminalFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { HOME, homeLabel } from '../places/places';
@@ -33,6 +33,7 @@ import { CompareStrip, type PaneCompare } from '../compare/CompareStrip';
 import type { CompareSource } from '../compare/compare-runner';
 import { MAX_COMPARE_ENTRIES } from '../compare/compare-diff';
 import type { TreeTarget } from '../tree/tree-targets';
+import { openServerTerminal } from '../../shared/remote-ipc';
 import { RemoteBanner } from '../remote/RemoteBanner';
 import { serverStatus, useServerTab } from '../remote/use-server-tab';
 import { serverPaths } from '../remote/server-paths';
@@ -143,12 +144,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const [verbError, setVerbError] = useState<FaultCode | null>(null);
   const [folderError, setFolderError] = useState<FaultCode | null>(null);
   const [itemsError, setItemsError] = useState<{ readonly code: FaultCode; readonly program: ItemProgram } | null>(null);
+  const [terminalError, setTerminalError] = useState<{ readonly code: FaultCode; readonly path: string } | null>(null);
   // The back and forward buttons' history menu, and the button that opened it.
   const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
   const historyOpener = useRef<HTMLButtonElement | null>(null);
   const closeHistory = useCallback(() => { setHistoryMenu(null); historyOpener.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => { setTabNotice(null); setHistoryMenu(null); }, [tab.id, nav.generation]);
-  useEffect(() => { setVerbError(null); setFolderError(null); setItemsError(null); }, [tab.id, nav.generation, location.path]);
+  useEffect(() => { setVerbError(null); setFolderError(null); setItemsError(null); setTerminalError(null); }, [tab.id, nav.generation, location.path]);
   useEffect(() => {
     if (!tabNotice) return;
     const timer = setTimeout(() => setTabNotice(null), STATUS_NOTICE_MS);
@@ -465,6 +467,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       if (code !== 'cancelled' && code !== 'stale_request') setFolderError(code);
     });
   };
+  const openTerminal = () => {
+    const { path } = location;
+    setTerminalError(null);
+    void openServerTerminal(path).catch((error: unknown) => { setTerminalError({ code: toFaultCode(error), path }); });
+  };
   const openItems = (program: ItemProgram) => {
     const selection = captureSelection();
     if (!selection) return;
@@ -620,6 +627,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     folderError && alertNotice(folderLaunchFaultMessage(folderError), () => setFolderError(null)),
     renameRefusal && alertNotice(renameRefusal(), () => setRenameRefusal(null)),
     itemsError && alertNotice(itemsLaunchFaultMessage(itemsError.code, itemsError.program), () => setItemsError(null)),
+    terminalError?.path === location.path && alertNotice(terminalFaultMessage(terminalError.code), () => setTerminalError(null)),
     nav.keptDropped && alertNotice(nav.keptDropped === 'changed'
       ? t("목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "The list or the selection changed, so the requested action was not run. Try again.")
       : nav.keptDropped === 'elsewhere' ? t("다른 곳을 사용하는 중이라 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.", "Something else was in use, so the requested action was not run. Try again.")
@@ -710,6 +718,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, locked: focusedEntry?.remote?.locked, ...(verb ? { verb } : {}) }); },
             native: (action: NativeMenuAction) => { if (server) copyServerPaths(); else nativeAction(action); },
             windowsMenu: at => { if (location.position.selected.size) openNativeMenu(at ?? focusedRowPoint()); else openFolderMenu(at ?? focusedRowPoint()); },
+            terminal: openTerminal,
             openFolderIn: openFolder,
             openItemsIn: openItems,
             transfer: transferAction,

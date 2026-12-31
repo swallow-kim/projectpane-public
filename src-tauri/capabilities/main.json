@@ -104,6 +104,7 @@
     "allow-connect-server",
     "allow-disconnect-server",
     "allow-server-start-folder",
+    "allow-open-server-terminal",
     "allow-set-server-tabs",
     "allow-forget-server-login",
     "allow-try-server",

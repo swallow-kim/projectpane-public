@@ -267,6 +267,17 @@ impl Broker {
     }
 }
 
+impl Broker {
+    /// Runs a native launch that belongs to no listing of this PC.
+    pub async fn launch_unlisted<T, F>(&self, job: F) -> Result<T, Fault>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, Fault> + Send + 'static,
+    {
+        self.native_launch.run(self.deadline, move |_| job()).await
+    }
+}
+
 // Only read-only broker resolution is retried, never a filesystem mutation.
 async fn resolve_bounded<T, F, Fut>(ids: Vec<String>, mut resolve: F) -> Result<Vec<T>, Fault>
 where

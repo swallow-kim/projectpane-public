@@ -479,6 +479,13 @@ impl RemoteHub {
         Ok(entered.session)
     }
 
+    /// Where a server is, for a program that logs in there by itself.
+    pub async fn target(&self, server: &ServerName) -> Result<SshTarget, Fault> {
+        let name = server.clone();
+        let found = self.directory(move |directory| directory.find(&name));
+        Ok(found.await??.0)
+    }
+
     /// Where a server opens. Nobody is asked anything for it.
     pub async fn start_folder(&self, server: &ServerName) -> Result<RemotePath, Fault> {
         let name = server.clone();

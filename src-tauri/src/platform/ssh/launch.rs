@@ -87,30 +87,35 @@ pub fn ssh_arguments(target: &SshTarget, mode: LoginMode, run: RemoteRun) -> Vec
             true => &["-o", "NumberOfPasswordPrompts=1"],
         });
     }
-    let host = match target {
-        SshTarget::ConfigHost(name) => name.as_str(),
-        SshTarget::Saved(server) => {
-            add(&["-p", &server.port.to_string(), "-l", &server.user]);
-            match &server.auth {
-                ServerAuth::Auto => {}
-                ServerAuth::Password => {
-                    add(&[
-                        "-o",
-                        "PreferredAuthentications=password,keyboard-interactive",
-                    ]);
-                }
-                ServerAuth::KeyFile { path } => {
-                    add(&["-i", path, "-o", "IdentitiesOnly=yes"]);
-                }
-            }
-            &server.host
-        }
-    };
+    let (own, host) = own_arguments(target);
+    own.iter().for_each(|argument| add(&[argument]));
     match run {
         RemoteRun::Sftp => add(&["-s", "--", host, "sftp"]),
         RemoteRun::Shell => add(&["--", host, "sh", "-s"]),
     }
     arguments
+}
+
+/// What the server itself brings, and the name to put behind `--`.
+pub(super) fn own_arguments(target: &SshTarget) -> (Vec<String>, &str) {
+    let server = match target {
+        SshTarget::ConfigHost(name) => return (Vec::new(), name.as_str()),
+        SshTarget::Saved(server) => server,
+    };
+    let port = server.port.to_string();
+    let mut arguments = vec!["-p", &port, "-l", &server.user];
+    match &server.auth {
+        ServerAuth::Auto => {}
+        ServerAuth::Password => arguments.extend([
+            "-o",
+            "PreferredAuthentications=password,keyboard-interactive",
+        ]),
+        ServerAuth::KeyFile { path } => {
+            arguments.extend(["-i", path, "-o", "IdentitiesOnly=yes"]);
+        }
+    }
+    let arguments = arguments.into_iter().map(str::to_owned).collect();
+    (arguments, &server.host)
 }
 
 /// Where ssh.exe really goes for a target.
