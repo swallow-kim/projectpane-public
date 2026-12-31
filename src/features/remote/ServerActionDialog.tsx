@@ -39,7 +39,7 @@ function MoveDialog({ items, target, servers, close }: { readonly items: ServerI
     <dl className="operation-paths" tabIndex={0}><ItemNames names={items.names} /><dt>{t('대상', 'Destination')}</dt><dd>{target}</dd></dl>
     {dialog.alert}
     <div className="operation-dialog__actions">
-      <button type="button" ref={move} aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => servers.move(items, target))}>{t('이동', 'Move')}</button>
+      <button type="button" ref={move} aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.runJob(left => servers.move(items, target, left))}>{t('이동', 'Move')}</button>
       <button type="button" onClick={dialog.leave}>{t('취소', 'Cancel')}</button>
     </div>
   </dialog>;
@@ -58,7 +58,7 @@ function DeleteDialog({ items, servers, close }: { readonly items: ServerItems; 
     <dl className="operation-paths" tabIndex={0}><ItemNames names={items.names} /></dl>
     {dialog.alert}
     <div className="operation-dialog__actions">
-      <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => servers.remove(items))}>{t('영구 삭제', 'Delete permanently')}</button>
+      <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.runJob(left => servers.remove(items, left))}>{t('영구 삭제', 'Delete permanently')}</button>
       <button type="button" ref={cancel} onClick={dialog.leave}>{t('취소', 'Cancel')}</button>
     </div>
   </dialog>;

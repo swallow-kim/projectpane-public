@@ -5,6 +5,8 @@ import { t, useLanguage } from '../../shared/i18n';
 import { removeServer } from '../../shared/remote-ipc';
 import { useImeDialog } from '../../shared/use-ime-dialog';
 import { useModal } from '../../shared/use-modal';
+import { tellServerChange } from './server-changes';
+import { rowOf, servers } from './server-list';
 
 /** Asks before a server that was added in the app leaves the list. */
 export function RemoveServerDialog({ name, close }: { readonly name: string; readonly close: () => void }) {
@@ -20,7 +22,12 @@ export function RemoveServerDialog({ name, close }: { readonly name: string; rea
   const remove = () => {
     if (isBusy) return;
     setBusy(true); setFault(null);
-    removeServer(name).then(close, (error: unknown) => { setFault(toFaultCode(error)); setBusy(false); });
+    removeServer(name).then(() => { tellServerChange(name); close(); }, async (error: unknown) => {
+      setFault(toFaultCode(error)); setBusy(false);
+      // It is gone all the same when only its stored password could not be removed.
+      await servers.refresh();
+      if (!rowOf(servers.current(), name)?.saved) tellServerChange(name);
+    });
   };
   return createPortal(<dialog ref={dialog} className="operation-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`} {...ime.props}>
     <h2 id={`${id}-title`}>{t('서버를 목록에서 제거', 'Remove the server from the list')}</h2>

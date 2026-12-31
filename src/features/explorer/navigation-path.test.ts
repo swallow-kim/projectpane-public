@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseRemotePath } from '../../shared/remote-path';
 import { resolveNavigationPath } from './navigation-path';
 
 describe('project relative navigation', () => {
@@ -32,6 +33,14 @@ describe('project relative navigation', () => {
     expect(resolveNavigationPath('src', 'C:\\Project', false, 'sftp://web/var')).toBe('C:\\Project\\src');
     expect(resolveNavigationPath('//nas/share', 'C:\\Project', false, 'sftp://web/var')).toBe('//nas/share');
     expect(() => resolveNavigationPath('/etc', 'C:\\Project', false, 'C:\\Project')).toThrow();
+  });
+  it('takes a path of Windows for a server as it is typed, and a folder that is known as it is', () => {
+    for (const root of ['C:\\Project', undefined]) {
+      expect(resolveNavigationPath('sftp://web/C:\\Users\\..\\Work', root)).toBe('sftp://web/C:/Work');
+      expect(resolveNavigationPath('/C:\\Users', root, false, 'sftp://web/C:/Work')).toBe('sftp://web/C:/Users');
+      // A folder on Linux can have this name.
+      expect(resolveNavigationPath('sftp://web/C:\\Users', root, false, 'sftp://web/', parseRemotePath)).toBe('sftp://web/C:\\Users');
+    }
   });
   it('takes only full paths in a project rooted at This PC', () => {
     expect(resolveNavigationPath('D:\\Work', undefined, true)).toBe('D:\\Work');

@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => tauri);
 import replies from '../../../tests/fixtures/remote-replies.json';
 import { resetClientLogForTest } from '../../shared/client-log';
 import { IpcFault } from '../../shared/fault';
-import { listServerJobs, readServerOutcomes, serverJobKinds } from './server-job-client';
+import { findUnclear, listServerJobs, readServerOutcomes, serverJobKinds, type ServerOutcomePage } from './server-job-client';
 
 beforeEach(() => { tauri.invoke.mockReset(); resetClientLogForTest(); });
 afterEach(() => vi.clearAllMocks());
@@ -29,6 +29,46 @@ describe('the jobs with servers', () => {
       ['read_transfer_outcomes', { id: 'job-1', offset: 0, limit: 16, filter: 'all' }],
       ['read_transfer_outcomes', { id: 'job-1', offset: 16, limit: 16, filter: 'problems' }],
     ]);
+  });
+
+  it('reads results that are done and still have something to say, and those nobody knows', async () => {
+    const [item] = replies.outcomes.items;
+    const items = [{ ...item, reason: 'source_grew' }, { ...item, reason: 'not_all_kept' }, { ...item, status: 'unknown', reason: 'remote_disconnected' }, { ...item, status: 'failed', reason: 'server_changed' }];
+    tauri.invoke.mockResolvedValueOnce({ ...replies.outcomes, items });
+    expect((await readServerOutcomes('job-1', 0, 'problems')).items).toEqual(items);
+  });
+
+  describe('that have left a file on a server which is not whole, or which nobody knows about', () => {
+    type Item = ServerOutcomePage['items'][number];
+    const item = (source: string, reason: Item['reason'], status: Item['status'] = 'failed'): Item => ({ source, destination: null, status, reason });
+    const denied = (count: number) => Array.from({ length: count }, (_, index) => item(`${index}`, 'access_denied'));
+    /** Answers as the core does. */
+    const core = (jobs: Readonly<Record<string, { readonly status?: string; readonly items: readonly Item[] }>>) => tauri.invoke.mockImplementation(async (command: string, args?: { id: string; offset: number; limit: number }) => {
+      if (command === 'list_transfers' || !args) return Object.entries(jobs).map(([id, { status = 'cancelled', items }]) => ({ ...replies.jobs[1], id, status, counts: { changed: 0, skipped: 0, failed: items.length, unknown: 0 }, outcomeCount: items.length }));
+      const { id, offset, limit } = args, { items } = jobs[id]!, nextOffset = Math.min(offset + limit, items.length);
+      return { items: items.slice(offset, nextOffset), nextOffset, done: nextOffset === items.length };
+    });
+
+    it.each<[string, Item]>([
+      ['a file that was written into', item('half', 'partly_written')], ['a temporary file', item('part', 'part_left')], ['one whose last answer never came', item('?', 'remote_disconnected', 'unknown')],
+    ])('are found by %s', async (_, left) => {
+      core({ before: { items: denied(1) }, it: { items: [...denied(2), left] }, after: { items: denied(3) }, whole: { items: [] } });
+      expect(await findUnclear()).toMatchObject({ job: { id: 'it' }, offset: 0, value: { items: [...denied(2), left], done: true } });
+      expect(tauri.invoke.mock.calls.filter(([, args]) => (args as { id?: string } | undefined)?.id === 'whole')).toEqual([]);
+    });
+
+    it('are shown from the page on that tells of it, the last job first', async () => {
+      const left = item('part', 'part_left');
+      core({ first: { items: [left] }, last: { items: [...denied(1000), left] }, running: { status: 'running', items: [left] } });
+      expect(await findUnclear()).toMatchObject({ job: { id: 'last' }, offset: 992, value: { items: [...denied(1000).slice(992), left], done: true } });
+      // Not as many times as there are pages.
+      expect(tauri.invoke.mock.calls.length).toBeLessThan(20);
+    });
+
+    it('are none when every problem is clear', async () => {
+      core({ one: { items: denied(200) } });
+      expect(await findUnclear()).toBeNull();
+    });
   });
 
   it('refuses what is not a job with a server', async () => {

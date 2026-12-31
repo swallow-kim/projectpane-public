@@ -28,6 +28,19 @@ test('paste reads Windows after another program changed the clipboard', async ({
   await expect.poll(async () => calls(page, 'capture_copy_clipboard')).toHaveLength(1);
   await expect(page.locator('.transfer-status')).not.toContainText('복사 1개');
 });
+for (const intent of ['copy', 'move'] as const) test(`files that take the place of others while a paste begins are not pasted (${intent})`, async ({ page }) => {
+  await page.evaluate(intent => { Reflect.set(window, 'p4ClipboardIntent', intent); Reflect.set(window, 'p4ClipboardReplaced', true); }, intent);
+  await list(page).press('Control+v');
+  await expect(page.getByRole('alert')).toContainText('Windows 클립보드가 바뀌어 붙여넣지 않았습니다. 다시 붙여넣으세요.');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
+  expect(await page.evaluate(() => Reflect.get(window, 'p4CopyCaptures').size)).toBe(0);
+  // The next paste is about what is there now.
+  await list(page).press('Control+v');
+  await expect.poll(async () => (await calls(page, 'capture_copy_clipboard')).map(call => call.args)).toEqual([{ acceptCut: intent === 'move', sequence: 1 }, { acceptCut: intent === 'move', sequence: 2 }]);
+  if (intent === 'copy') await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
+  else await expect(page.getByRole('dialog')).toContainText('다른 프로그램에서 잘라낸 항목입니다');
+});
 test('a cut puts only a marker on Windows and pastes as a move inside the app', async ({ page }) => {
   await list(page).press('Control+x');
   await expect(page.locator('.transfer-status')).toContainText('ProjectPane 안에서 Ctrl+V');

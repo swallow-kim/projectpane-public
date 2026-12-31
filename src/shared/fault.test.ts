@@ -18,7 +18,7 @@ beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi
 afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
 
 describe('server fault messages', () => {
-  const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'part_left', 'partly_written',
+  const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'server_changed', 'source_grew', 'not_all_kept', 'part_left', 'partly_written',
     'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data'] as const;
 
   it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
@@ -89,10 +89,16 @@ describe('messages for files on servers', () => {
   });
 
   it('tell what is left on the server when a file was not finished', () => {
-    expect(serverFileFaultMessage('part_left')).toContain('.projectpane-');
+    // Another transfer can be writing a file with such a name just now, so it is only about the one that is shown.
+    expect(serverFileFaultMessage('part_left')).toBe('쓰다 만 임시 파일을 지우지 못해 위 경로에 남아 있습니다. 그곳에 쓰고 있는 다른 전송이 없으면 이 파일만 지워도 됩니다.');
     expect(serverFileFaultMessage('partly_written')).toContain('덜 써진 채');
     setLanguage('en');
-    expect(serverFileFaultMessage('part_left')).toContain('.projectpane-');
+    expect(serverFileFaultMessage('part_left')).toMatch(/at the path above.*this one file if no other transfer/);
+  });
+
+  it('say what a copy is short of when it was made all the same', () => {
+    expect(serverFileFaultMessage('source_grew')).toBe('복사하는 동안 원본이 커졌습니다. 사본에는 처음 본 크기까지만 있습니다.');
+    expect(serverFileFaultMessage('not_all_kept')).toBe('내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다.');
   });
 
   it('speak of the name when one was typed', () => {

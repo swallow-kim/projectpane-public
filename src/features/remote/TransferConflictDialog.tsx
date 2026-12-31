@@ -25,7 +25,7 @@ export function TransferConflictDialog({ planned, servers, close }: { readonly p
     chosen.current = true;
     try { await servers.start(planned, choice); } catch (error) { chosen.current = false; throw error; }
   });
-  const choices = choicesFor(kind), number = (value: number) => value.toLocaleString(locale());
+  const choices = choicesFor(kind), canOverwrite = choices.includes('overwrite'), number = (value: number) => value.toLocaleString(locale());
   return <dialog {...dialog.props} aria-labelledby={`${id}-title`} aria-describedby={`${id}-body`}>
     <h2 id={`${id}-title`}>{t('이름이 같은 항목이 있습니다', 'Some names are taken')}</h2>
     <p id={`${id}-body`}>{t('이름이 같은 항목 {count}개가 이미 있습니다. 어떻게 할까요?', 'Names that are taken already: {count}. What should be done with them?', { count: number(plan.conflictCount) })}</p>
@@ -34,8 +34,9 @@ export function TransferConflictDialog({ planned, servers, close }: { readonly p
       {plan.conflicts.map(({ name }, index) => <li key={index}>{name}</li>)}
       {plan.conflictCount > plan.conflicts.length && <li>{t('외 {rest}개', 'and {rest} more', { rest: number(plan.conflictCount - plan.conflicts.length) })}</li>}
     </ul>
-    {plan.conflicts.some(({ folder }) => folder) && <p>{t('이름이 같은 폴더는 하나로 합칩니다. ‘새 이름으로 복사’를 고르면 따로 만듭니다.', 'Folders with the same name become one, unless you copy with new names.')}</p>}
-    {choices.includes('overwrite') && <p>{t('덮어쓴 파일은 되돌릴 수 없습니다.', 'Files that are overwritten cannot be restored.')}</p>}
+    {plan.conflicts.some(({ folder }) => folder) && <p>{t('‘건너뛰기’를 고르면 이름이 같은 폴더는 안에 있는 항목까지 모두 건너뜁니다.', 'With ‘Skip’, a folder whose name is taken is left out with everything in it.')}
+      {canOverwrite && ` ${t('‘덮어쓰기’를 고르면 이름이 같은 폴더를 하나로 합칩니다.', 'With ‘Overwrite’, folders with the same name become one.')}`}</p>}
+    {canOverwrite && <p>{t('덮어쓴 파일은 되돌릴 수 없습니다.', 'Files that are overwritten cannot be restored.')}</p>}
     {dialog.alert}
     <div className="operation-dialog__actions">
       {choices.map((choice, index) => <button type="button" key={choice} ref={index === 0 ? first : undefined} aria-disabled={dialog.isBusy || undefined} onClick={() => choose(choice)}>{labels[choice]()}</button>)}

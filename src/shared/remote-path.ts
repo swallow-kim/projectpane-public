@@ -13,16 +13,21 @@ export interface RemotePath { readonly server: string; readonly path: string }
 /** Whether the text names a place on a server; it may still be wrong, see `parseRemotePath`. */
 export const isRemotePath = (text: string): boolean => text.startsWith(PREFIX);
 
-export function parseRemotePath(text: string): RemotePath | null {
+/** Reads a path that was told or made here. A backslash is a letter like any other: Linux has names with it. */
+export const parseRemotePath = (text: string): RemotePath | null => parse(text, () => '/');
+
+/** Reads what a person has typed. After a drive a backslash stands between two folders too, as Windows writes it. */
+export const typedRemotePath = (text: string): RemotePath | null => parse(text, path => /^\/[A-Za-z]:([/\\]|$)/.test(path) ? /[/\\]/ : '/');
+
+function parse(text: string, between: (path: string) => string | RegExp): RemotePath | null {
   if (!isRemotePath(text)) return null;
   const rest = text.slice(PREFIX.length);
   const slash = rest.indexOf('/');
   const server = slash < 0 ? rest : rest.slice(0, slash);
-  const typed = slash < 0 ? '/' : rest.slice(slash);
-  if (!SERVER.test(server) || typed.includes('\0') || bytes.encode(typed).length > MAX_PATH_BYTES) return null;
+  const path = slash < 0 ? '/' : rest.slice(slash);
+  if (!SERVER.test(server) || path.includes('\0') || bytes.encode(path).length > MAX_PATH_BYTES) return null;
   const parts: string[] = [];
-  // After a drive a backslash stands between two folders too, as Windows writes it.
-  for (const part of typed.split(/^\/[A-Za-z]:([/\\]|$)/.test(typed) ? /[/\\]/ : '/')) {
+  for (const part of path.split(between(path))) {
     if (part === '..') parts.pop();
     else if (part !== '' && part !== '.') parts.push(part);
   }

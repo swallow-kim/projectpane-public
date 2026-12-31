@@ -31,9 +31,9 @@ async function go(page: Page, path: string, number = 1) {
   await expect(address).toHaveValue(path);
   await expect(list(page, number)).toHaveAttribute('aria-busy', 'false');
 }
-async function start(page: Page, folder = SRV, beside = FILES) {
+async function start(page: Page, folder = SRV, beside = FILES, folders: RemoteWorld['folders'] = {}) {
   await installOperations(page);
-  await installRemote(page, WORLD);
+  await installRemote(page, { ...WORLD, folders: { ...WORLD.folders, ...folders } });
   await page.goto('/');
   await pane(page, 2).locator('[role="tab"][data-source="real"]').click();
   await go(page, beside, 2);
@@ -215,13 +215,45 @@ test('a name is changed in the list', async ({ page }) => {
   await expect(list(page)).toBeFocused();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await remoteReads(page)).toHaveLength(reads + 1);
-  expect(await callsOf(page, 'remote_rename')).toEqual([{ path: `${SRV}/notes.txt`, name: 'site' }, { path: `${SRV}/notes.txt`, name: 'aux.md' }]);
+  expect(await callsOf(page, 'remote_rename')).toEqual([{ folder: SRV, name: 'notes.txt', newName: 'site' }, { folder: SRV, name: 'notes.txt', newName: 'aux.md' }]);
   // A link and a folder have names like files.
   await choose(page, 'latest');
   await button(page, '패널 1 이름 변경').click();
   await field.fill('newest');
   await field.press('Enter');
   await expect(row(page, 'newest')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('names that look like paths of Windows are those of the server', async ({ page }) => {
+  const top = 'sftp://test-server/', users = `${top}C:\\Users`, address = page.getByRole('textbox', { name: '패널 1 주소', exact: true });
+  await start(page, top, FILES, {
+    [top]: [remoteFolder('C:\\Users'), remoteFile('C:\\..\\report'), remoteFile('report')],
+    [users]: [remoteFile('inside.txt')], [`${top}C:/Users`]: [remoteFile('windows.txt')],
+  });
+  await row(page, 'C:\\Users').dblclick();
+  await expect(row(page, 'inside.txt')).toBeVisible();
+  // Nobody has edited this address.
+  await address.press('Enter');
+  await expect.poll(() => remoteReads(page)).toEqual([[top, true], [users, true], [users, true]]);
+  await expect(address).toHaveValue(users);
+  await list(page).press('Alt+ArrowUp');
+  await expect(row(page, 'C:\\Users')).toHaveAttribute('aria-selected', 'true');
+
+  // The one beside it has the name that Windows would make of this one.
+  await choose(page, 'C:\\..\\report');
+  await page.keyboard.press('F2');
+  const field = pane(page).getByRole('textbox', { name: '새 이름', exact: true });
+  await field.fill('old');
+  await field.press('Enter');
+  await expect(row(page, 'old')).toHaveAttribute('aria-selected', 'true');
+  await expect(row(page, 'report')).toBeVisible();
+  expect(await callsOf(page, 'remote_rename')).toEqual([{ folder: top, name: 'C:\\..\\report', newName: 'old' }]);
+
+  // Somebody who types such a path means the folders of Windows.
+  await address.fill('/C:\\Users');
+  await address.press('Enter');
+  await expect(address).toHaveValue(`${top}C:/Users`);
+  await expect(row(page, 'windows.txt')).toBeVisible();
 });
 
 test('an answer about a name leaves the next one alone, and says what it is about', async ({ page }) => {
@@ -317,6 +349,7 @@ test('Del asks for the same while the folder is still read', async ({ page }) =>
 const box = (page: Page, who: string, what: string) => dialog(page, '권한 바꾸기').getByRole('checkbox', { name: `${who} ${what}`, exact: true });
 const change = (page: Page) => dialog(page, '권한 바꾸기').getByRole('button', { name: '바꾸기', exact: true });
 const digits = (page: Page) => dialog(page, '권한 바꾸기').getByRole('textbox', { name: '숫자로', exact: true });
+const note = (page: Page) => dialog(page, '권한 바꾸기').getByText('0부터 7까지의 숫자 세 자리로 입력하세요. setuid, setgid, sticky는 여기서 바꿀 수 없습니다.');
 const inBetween = (page: Page, who: string, what: string) => box(page, who, what).evaluate((input: HTMLInputElement) => input.indeterminate);
 
 test('permissions that differ stay as they are unless somebody changes them', async ({ page }) => {
@@ -352,20 +385,22 @@ test('permissions can be typed as a number of three octal digits', async ({ page
   await expect(digits(page)).toHaveValue('644');
   await digits(page).fill('');
   await expect(change(page)).toHaveAttribute('aria-disabled', 'true');
-  await digits(page).pressSequentially('9a7x5');
-  await expect(digits(page)).toHaveValue('75');
+  await digits(page).pressSequentially('75');
   await expect(change(page)).toHaveAttribute('aria-disabled', 'true');
+  // Whoever is still typing is only told when that is to be applied.
+  await expect(note(page)).toHaveCount(0);
+  await digits(page).press('Enter');
+  await expect(note(page)).toBeVisible();
   await digits(page).pressSequentially('5');
+  await expect(note(page)).toHaveCount(0);
   await expect(change(page)).not.toHaveAttribute('aria-disabled');
   // The special bits are not changed here.
-  const note = dialog(page, '권한 바꾸기').getByText('세 자리로 입력하세요. setuid, setgid, sticky는 여기서 바꿀 수 없습니다.');
-  await expect(note).toHaveCount(0);
   await digits(page).pressSequentially('1');
   await expect(digits(page)).toHaveValue('7551');
-  await expect(note).toBeVisible();
+  await expect(note(page)).toBeVisible();
   await expect(change(page)).toHaveAttribute('aria-disabled', 'true');
   await digits(page).press('Backspace');
-  await expect(note).toHaveCount(0);
+  await expect(note(page)).toHaveCount(0);
   await expect(digits(page)).toHaveValue('755');
   await expect(box(page, '소유자', '실행')).toBeChecked();
   await expect(box(page, '그 외', '쓰기')).not.toBeChecked();
@@ -376,6 +411,84 @@ test('permissions can be typed as a number of three octal digits', async ({ page
   await expect(page.getByRole('dialog')).toHaveCount(0);
   // A number is about all nine of them.
   expect(await callsOf(page, 'remote_set_mode')).toMatchObject([{ change: { set: 0o751, clear: 0o026 }, recursive: false }]);
+});
+
+for (const text of ['6784', '07550', '9a7x5', '7 5 5', '755 ', '2775']) test(`permissions are not made up out of ${JSON.stringify(text)}`, async ({ page }) => {
+  await start(page);
+  await fromMenu(page, 'notes.txt', '권한 바꾸기…');
+  await digits(page).fill(text);
+  await expect(digits(page)).toHaveValue(text);
+  await expect(digits(page)).toHaveAttribute('aria-invalid', 'true');
+  await expect(note(page)).toBeVisible();
+  // They are still what they were.
+  await expect(box(page, '소유자', '읽기')).toBeChecked();
+  await expect(box(page, '소유자', '실행')).not.toBeChecked();
+  await expect(change(page)).toHaveAttribute('aria-disabled', 'true');
+  await digits(page).press('Enter');
+  await change(page).click({ force: true });
+  await nothingComes(page);
+  expect(await asked(page)).toEqual([]);
+  await digits(page).fill('0755');
+  await expect(digits(page)).toHaveValue('0755');
+  await expect(note(page)).toHaveCount(0);
+  await expect(box(page, '소유자', '실행')).toBeChecked();
+  await digits(page).press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await callsOf(page, 'remote_set_mode')).toMatchObject([{ change: { set: 0o755, clear: 0o022 } }]);
+});
+
+for (const { what, command, title, confirm, open } of [
+  { what: 'a deletion', command: 'remote_delete', title: '서버에서 영구 삭제', confirm: '영구 삭제', open: (page: Page) => list(page).press('Delete') },
+  { what: 'a change of permissions', command: 'remote_set_mode', title: '권한 바꾸기', confirm: '바꾸기', open: async (page: Page) => { await fromMenu(page, 'notes.txt', '권한 바꾸기…'); await box(page, '그 외', '쓰기').click(); } },
+]) {
+  const send = async (page: Page) => {
+    await start(page);
+    await choose(page, 'notes.txt');
+    await open(page);
+    await holdAnswers(page, command);
+    const button = dialog(page, title).getByRole('button', { name: confirm, exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+  };
+
+  for (const leave of ['Cancel', 'Escape']) test(`${what} that waits for the server does not begin any more after ${leave}`, async ({ page }) => {
+    await send(page);
+    if (leave === 'Escape') await page.keyboard.press('Escape'); else await dialog(page, title).getByRole('button', { name: '취소', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(list(page)).toBeFocused();
+    await expect.poll(() => callsOf(page, 'cancel_transfer')).toHaveLength(1);
+    await answerNext(page);
+    await nothingComes(page);
+    expect(await callsOf(page, 'cancel_transfer')).toEqual((await callsOf(page, command)).map(args => ({ id: args!.id })));
+    // The person knows that already.
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(told(page)).not.toContainText('시작');
+    await expect(told(page)).not.toContainText('취소');
+  });
+
+  test(`${what} that has begun before it was cancelled says so`, async ({ page }) => {
+    await send(page);
+    await remoteFault(page, 'cancel_transfer', 'io_error');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await answerNext(page);
+    await expect(told(page)).toContainText(`${what === 'a deletion' ? '영구 삭제' : '권한 바꾸기'}: 취소하기 전에 이미 시작되었습니다. 복사·삭제 작업에서 결과를 확인하세요.`);
+  });
+}
+
+test('a link is warned about also when it is far away from what is on the screen', async ({ page }) => {
+  const names = Array.from({ length: 900 }, (_, index) => `${String(index).padStart(3, '0')}.txt`);
+  await start(page, SRV, FILES, { [SRV]: [remoteFile('000', 0o777, { link: true }), ...names.map(name => remoteFile(name))] });
+  await row(page, '000').click();
+  // Only some of the rows that were read are kept.
+  for (let at = 64; at < names.length; at += 64) {
+    await list(page).evaluate((element, top) => { element.scrollTop = top; }, at * 26);
+    await expect(row(page, names[at]!)).toBeVisible();
+  }
+  await row(page, '896.txt').click({ modifiers: ['Control'] });
+  await fromMenu(page, '896.txt', '권한 바꾸기…');
+  await expect(dialog(page, '권한 바꾸기')).toContainText('000 외 1개');
+  await expect(dialog(page, '권한 바꾸기')).toContainText('링크를 고르면 링크가 가리키는 항목의 권한을 바꿉니다.');
 });
 
 test('permissions can be changed for everything in the folders', async ({ page }) => {

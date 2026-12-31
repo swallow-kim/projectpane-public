@@ -44,6 +44,16 @@ test('manual check, separate download/install choices, escaped notes and no unso
   await expect(dialog).toContainText('설정 저장을 확인');
   await expect(dialog.getByRole('button', { name: '닫기', exact: true })).toBeDisabled();
 });
+for (const { state, stay } of [{ state: 'results_unsaved', stay: '창 유지' }, { state: 'servers_unclear', stay: '결과 보기' }]) {
+  test(`an update does not close the app over what somebody has to look at (${state})`, async ({ page }) => {
+    await updates(page);
+    const dialog = page.getByRole('dialog', { name: 'ProjectPane 업데이트' });
+    for (const name of ['업데이트 확인', '다운로드', '설치 후 다시 시작']) await dialog.getByRole('button', { name, exact: true }).click();
+    await expect(dialog).toContainText('설정 저장을 확인');
+    await page.evaluate(state => Reflect.get(window, 'p3OperationClose')(state), state);
+    await expect(page.getByRole('dialog', { name: '파일 작업을 마친 뒤 닫기' }).getByRole('button')).toHaveText([stay]);
+  });
+}
 test('the update button checks at once, and opening it again keeps a version already found', async ({ page }) => {
   await updates(page);
   const dialog = page.getByRole('dialog', { name: 'ProjectPane 업데이트' });

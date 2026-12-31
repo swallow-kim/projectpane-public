@@ -65,12 +65,15 @@ describe('why something was not done', () => {
     expect(jobFailure(onServer('server_delete', { status: 'failed', failure: { code: 'access_denied' } }))).toContain('파일과 폴더의 권한을 확인하세요');
   });
 
-  it('tells the reason for each item, and nothing for those that are done', () => {
+  it('tells the reason for each item, and nothing for those that are done as they were meant', () => {
     const place = { source: 'a', destination: 'b' };
     expect(outcomeReason({ ...place, status: 'changed', hresult: 0 }, 'copy')).toBeNull();
     expect(outcomeReason({ ...place, status: 'skipped', hresult: 0 }, 'copy')).toBe('기존 항목을 보존하고 건너뛰었습니다.');
     expect(outcomeReason({ ...place, status: 'failed', hresult: 0x80070005 | 0 }, 'delete')).toContain('권한');
     expect(outcomeReason({ ...place, status: 'changed', reason: null }, 'upload')).toBeNull();
+    expect(outcomeReason({ ...place, status: 'changed', reason: 'source_grew' }, 'upload')).toContain('복사하는 동안 원본이 커졌습니다');
+    expect(outcomeReason({ ...place, status: 'changed', reason: 'not_all_kept' }, 'server_copy')).toContain('권한이나 수정 시각을 그대로 옮기지 못했습니다');
+    expect(outcomeReason({ ...place, status: 'unknown', reason: 'remote_disconnected' }, 'upload')).toBe('서버와 연결이 끊어졌습니다.');
     expect(outcomeReason({ ...place, status: 'skipped', reason: 'link_skipped' }, 'upload')).toContain('링크라서 복사하지 않았습니다');
     expect(outcomeReason({ ...place, status: 'failed', reason: 'access_denied' }, 'download')).toContain('파일과 폴더의 권한을 확인하세요');
   });

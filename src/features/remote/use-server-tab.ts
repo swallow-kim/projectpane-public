@@ -7,6 +7,7 @@ import { parseRemotePath } from '../../shared/remote-path';
 import { listingStatus } from '../explorer/ListingFeedback';
 import type { ListingState } from '../explorer/listing';
 import { connect } from './remote-client';
+import { onServerChange } from './server-changes';
 import { rowOf, useServers } from './server-list';
 
 /** The server of the folder a pane shows. */
@@ -56,6 +57,7 @@ export function useServerTab(path: string, state: ListingState | null, reload: (
     reload();
   }, [name, isUp, isReading, isCut, row?.state, row?.fault]);
   useEffect(() => { if (isUp) setFailure(null); }, [name, isUp]);
+  useEffect(() => onServerChange(changed => setFailure(failure => failure?.name === changed ? null : failure)), []);
 
   if (name === undefined) return null;
   const isMissing = known.list !== null && known.list.fault === null && !row;

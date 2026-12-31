@@ -126,10 +126,11 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
       return page(listing, 0);
     };
     // As the core: what takes long is a job under the id that the window gives it, and what it changes is there when it ends.
-    const plans = new Map<string, Job & { done: () => void }>(), ends = new Map<string, () => void>();
+    const plans = new Map<string, Job & { done: () => void }>(), ends = new Map<string, () => void>(), givenUp = new Set<string>();
     const tellJobs = () => (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-copy-jobs', null);
     const beginJob = (job: Job, done: () => void) => {
       if (state.jobs.some(({ id }) => id === job.id)) throw { code: 'invalid_request' };
+      if (givenUp.has(job.id)) throw { code: 'cancelled' };
       state.jobs.push(job); ends.set(job.id, done); tellJobs();
       return null;
     };
@@ -158,7 +159,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const isAllowed = (name: string) => name !== '' && !name.includes('/');
     const isTaken = (folder: string, name: string) => state.folders[folder]?.some(isIn([name])) ?? false;
     const onFiles = (command: string, args: Record<string, unknown>) => {
-      const { id, folder, name, path, target } = args as Record<string, string>, items = args.items as { folder: string; names: string[] };
+      const { id, folder, name, newName, target } = args as Record<string, string>, items = args.items as { folder: string; names: string[] };
       const job = (kind: ServerJob['kind'], done: () => void) => beginJob(newJob({ id: id!, kind, server: serverOf(items.folder), rootsTotal: items.names.length }), done);
       switch (command) {
         case 'plan_transfer': return planned(args as Parameters<typeof planned>[0]);
@@ -170,14 +171,15 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
           return beginJob(job, done);
         }
         case 'cancel_transfer':
-          plans.delete(id!);
+          // One that nobody knows yet can be a command that still comes.
+          if (!plans.delete(id!) && !state.jobs.some(job => job.id === id)) givenUp.add(id!);
           for (const job of state.jobs) if (job.id === id && job.status === 'running') job.status = 'cancelled';
           tellJobs();
           return null;
         case 'list_transfers': return structuredClone(state.jobs);
         case 'read_transfer_outcomes': {
           const { offset, limit, filter } = args as { offset: number; limit: number; filter: string }, all = state.outcomes[id!] ?? [];
-          const kept = all.slice(offset).filter(({ status }) => filter === 'all' || status !== 'changed').slice(0, limit);
+          const kept = all.slice(offset).filter(({ status, reason }) => filter === 'all' || status !== 'changed' || reason !== null).slice(0, limit);
           const nextOffset = kept.length === limit ? all.indexOf(kept[limit - 1]!) + 1 : all.length;
           return { items: kept, nextOffset, done: nextOffset >= all.length };
         }
@@ -188,12 +190,11 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
           return pathIn(folder!, name!);
         }
         case 'remote_rename': {
-          const folder = path!.slice(0, path!.lastIndexOf('/')) || '/', old = path!.slice(path!.lastIndexOf('/') + 1), at = /^sftp:\/\/[^/]+$/.test(folder) ? `${folder}/` : folder;
-          if (!isAllowed(name!)) throw { code: 'name_not_allowed' };
-          if (!isTaken(at, old)) throw { code: 'not_found' };
-          if (isTaken(at, name!)) throw { code: 'destination_exists' };
-          change(at, before => before.map(entry => entry.name === old ? { ...entry, name: name!, id: idOf(name!) } : entry));
-          return pathIn(at, name!);
+          if (!isAllowed(newName!)) throw { code: 'name_not_allowed' };
+          if (!isTaken(folder!, name!)) throw { code: 'not_found' };
+          if (isTaken(folder!, newName!)) throw { code: 'destination_exists' };
+          change(folder!, before => before.map(entry => entry.name === name ? { ...entry, name: newName!, id: idOf(newName!) } : entry));
+          return pathIn(folder!, newName!);
         }
         case 'remote_move': return job('server_move', () => { const moved = state.folders[items.folder]?.filter(isIn(items.names)) ?? []; change(items.folder, before => before.filter(entry => !moved.includes(entry))); add(target!, moved); });
         case 'remote_delete': return job('server_delete', () => change(items.folder, before => before.filter(entry => !isIn(items.names)(entry))));
@@ -262,7 +263,10 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         case 'disconnect_server': Object.assign(known(args.name as string), { state: 'idle', fault: 'remote_disconnected' }); state.end(); end(); return null;
         case 'save_server': {
           const saved = args.server as NonNullable<ServerRow['saved']>, row = rows.find(row => row.name === saved.name);
-          if (row) row.saved = saved; else rows.unshift({ name: saved.name, saved, state: 'idle', fault: null, savedLogin: false });
+          const login = (server: ServerRow['saved']) => server && JSON.stringify([server.host, server.port, server.user, server.auth]);
+          if (!row) rows.unshift({ name: saved.name, saved, state: 'idle', fault: null, savedLogin: false });
+          // As the core: the connection and the stored password are only for this login.
+          else Object.assign(row, { saved }, login(row.saved) === login(saved) ? {} : { state: 'idle', fault: null, savedLogin: false });
           changed();
           return null;
         }

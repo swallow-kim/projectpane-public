@@ -120,6 +120,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const closeUpdate = useCallback(() => setShowUpdate(false), []);
   const [showJobs, setShowJobs] = useState(false);
   const closeJobs = useCallback(() => setShowJobs(false), []);
+  // Raised to show the results that tell which files on servers are not whole.
+  const [unclear, setUnclear] = useState(0);
   const [update, setUpdate] = useState<UpdateSummary>({ currentVersion: null, available: false });
   const [projectAction, setProjectAction] = useState<ProjectAction | null>(null);
   const [copyJobs, setCopyJobs] = useState<JobsState>({ present: false, attention: false, running: null });
@@ -541,7 +543,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   return <FavoritesContext.Provider value={favorites}><main data-switching={projects.switching || undefined} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => event.preventDefault()}>
     {shellMenuPending && <div className="shell-menu-pending" role="status" style={{ left: shellMenuPending.x, top: shellMenuPending.y }}>{t("Windows 메뉴 준비 중…", "Preparing the Windows menu…")}</div>}
-    {desktop && <OperationCloseDialog updating={updatePreparing} />}
+    {desktop && <OperationCloseDialog updating={updatePreparing} showResults={() => setUnclear(count => count + 1)} />}
     {addingServer && <ServerDialog close={() => setAddingServer(false)} />}
     {desktop && REMOTE_SERVERS && <LoginDialog />}
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
@@ -575,7 +577,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
           <MenuButton className="icon-button more-button" label={t("더 보기", "More")} title={jobsAttention ? t("더 보기 · 진행 중이거나 확인이 필요한 작업이 있습니다", "More · A job is running or needs review") : t("더 보기", "More")} describedBy="jobs-state" items={moreItems} align="end">
             <MoreIcon />{jobsAttention && <span className="attention-dot" aria-hidden="true" />}</MenuButton>
           <span id="jobs-state" className="sr-only">{jobsAttention ? t("진행 중이거나 확인이 필요한 작업이 있습니다.", "A job is running or needs review.") : ''}</span></>}>
-          {desktop && <CopyJobTray revision={transfer.copyRevision} servers={serversShown} refresh={copyJobsDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />}
+          {desktop && <CopyJobTray revision={transfer.copyRevision} servers={serversShown} unclear={unclear} refresh={copyJobsDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />}
           {desktop && <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} onState={setOperationJobs} />}
         </JobsPanel>
       </div>

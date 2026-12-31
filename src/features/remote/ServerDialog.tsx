@@ -8,6 +8,7 @@ import { useImeDialog } from '../../shared/use-ime-dialog';
 import { useModal } from '../../shared/use-modal';
 import { tryLogin } from './remote-client';
 import { RemoteFault } from './RemoteFault';
+import { isSameLogin, tellServerChange } from './server-changes';
 import { draftOf, draftProblems, EMPTY_DRAFT, keyFileOf, serverOf, suggestedName, type ServerDraft } from './server-draft';
 
 type Result = { readonly kind: 'connected'; readonly notStored: boolean } | { readonly kind: 'unanswered' | 'forgotten' } | { readonly kind: 'fault'; readonly code: FaultCode };
@@ -42,7 +43,12 @@ export function ServerDialog({ row = null, added, close }: { readonly row?: Serv
   };
   const submit = () => {
     if (!server || work || ime.busy()) return;
-    void run('saving', () => saveServer(server, row !== null), () => { if (!row) added?.(server.name); close(); });
+    void run('saving', () => saveServer(server, row !== null), () => {
+      // A new one can take the place of a host of the ssh config.
+      if (!row?.saved || !isSameLogin(row.saved, server)) tellServerChange(server.name);
+      if (!row) added?.(server.name);
+      close();
+    });
   };
   const forget = () => { if (row && !work) void run('forgetting', () => forgetServerLogin(row.name), () => setResult({ kind: 'forgotten' })); };
   const startTrial = async () => {

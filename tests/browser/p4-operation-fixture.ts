@@ -42,6 +42,9 @@ export async function installOperations(page: Page, entryCount = 1) {
       if (command === 'begin_copy_capture' || command === 'capture_copy_clipboard') {
         if (command === 'capture_copy_clipboard' && Reflect.get(window, 'p4RejectExternal')) throw { code: 'invalid_request' };
         if (command === 'capture_copy_clipboard' && Reflect.get(window, 'p4ClipboardIntent') === 'move' && !(args as { acceptCut?: boolean } | undefined)?.acceptCut) throw { code: 'invalid_request' };
+        // As the core: only the clipboard that the window has looked at.
+        const seen = (args as { sequence?: number | null } | undefined)?.sequence ?? null;
+        if (command === 'capture_copy_clipboard' && seen !== null && seen !== (Reflect.get(window, 'p4ClipboardSequence') ?? 1)) throw { code: 'stale_request' };
         const capture = { id: `capture-${++next}`, count: command === 'capture_copy_clipboard' ? Reflect.get(window, 'p4ClipboardCount') ?? 1 : 0, sealed: command === 'capture_copy_clipboard' };
         captures.set(capture.id, capture);
         if (command === 'capture_copy_clipboard' && Reflect.get(window, 'p4HoldCopyCapture')) await new Promise<void>(resolve => { release = resolve; });
@@ -136,7 +139,10 @@ export async function installOperations(page: Page, entryCount = 1) {
       }
       if (command === 'clipboard_state') {
         if (Reflect.get(window, 'p4ClipboardUnreadable')) throw { code: 'access_denied' };
-        return { sequence: Reflect.get(window, 'p4ClipboardSequence') ?? 1, marker: Reflect.get(window, 'p4ClipboardMarker') ?? null, files: Reflect.get(window, 'p4ClipboardFiles') ?? true, intent: Reflect.get(window, 'p4ClipboardIntent') ?? 'unspecified' };
+        const sequence: number = Reflect.get(window, 'p4ClipboardSequence') ?? 1;
+        // Another program is quick: what the window is told is old right away, once.
+        if (Reflect.get(window, 'p4ClipboardReplaced')) { Reflect.set(window, 'p4ClipboardReplaced', false); Reflect.set(window, 'p4ClipboardSequence', sequence + 1); }
+        return { sequence, marker: Reflect.get(window, 'p4ClipboardMarker') ?? null, files: Reflect.get(window, 'p4ClipboardFiles') ?? true, intent: Reflect.get(window, 'p4ClipboardIntent') ?? 'unspecified' };
       }
       if (command === 'prepare_shell_menu') { if (Reflect.get(window, 'p4PrepareShellMenuError')) throw { code: Reflect.get(window, 'p4PrepareShellMenuError') }; return null; }
       if (command === 'export_to_explorer') {

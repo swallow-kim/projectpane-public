@@ -1,11 +1,20 @@
-import { describe, expect, it } from 'vitest';
-import { favoriteKey, favoriteName, parseFavorites } from './favorites';
+import { describe, expect, it, vi } from 'vitest';
+import { favoriteKey, favoriteName, parseFavorites, typedFavorite } from './favorites';
+
+vi.mock('../../shared/features', () => ({ REMOTE_SERVERS: true }));
 
 describe('favorites on servers', () => {
   it('are two folders when only upper and lower case differ', () => {
     expect(favoriteKey('sftp://web/var//www/')).toBe('sftp://web/var/www');
     expect(favoriteKey('sftp://web/var/WWW')).not.toBe(favoriteKey('sftp://web/var/www'));
     expect(() => favoriteKey('sftp://not a name/var')).toThrow();
+  });
+  it('can be typed as Windows writes them, and stay as they are while nobody edits the path', () => {
+    const typed = 'sftp://web/C:\\Users';
+    expect(typedFavorite(' Users ', typed)).toEqual({ name: 'Users', path: 'sftp://web/C:/Users' });
+    // A folder on Linux with this name.
+    expect(typedFavorite('Users', typed, typed)).toEqual({ name: 'Users', path: typed });
+    expect(favoriteKey(typed)).toBe(typed);
   });
   it('are never in the document with the folders of this PC, which older versions read', () => {
     expect(() => parseFavorites({ schemaVersion: 1, revision: 0, folders: [{ name: 'Web', path: 'sftp://web/var/www' }] })).toThrow();

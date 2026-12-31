@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import table from '../../src-tauri/tests/fixtures/remote-paths.json';
 import { IpcFault } from './fault';
-import { hasDrive, isRemotePath, joinRemote, parseRemotePath, remoteParent } from './remote-path';
+import { hasDrive, isRemotePath, joinRemote, parseRemotePath, remoteParent, typedRemotePath } from './remote-path';
 
 const code = (run: () => unknown) => { try { run(); } catch (error) { if (error instanceof IpcFault) return error.code; throw error; } return null; };
 const text = (parsed: ReturnType<typeof parseRemotePath>) => parsed && `sftp://${parsed.server}${parsed.path}`;
@@ -11,6 +11,19 @@ describe('paths on a server', () => {
   it.each(table)('reads $in as $out', ({ in: input, out }) => {
     expect(isRemotePath(input)).toBe(out !== 'local');
     expect(text(parseRemotePath(input))).toBe(out === 'local' ? null : out);
+  });
+  // `typed` is there where it is another place than `out`.
+  it.each(table)('takes $in for a place that somebody has typed', ({ in: input, out, typed = out }) => {
+    expect(text(typedRemotePath(input))).toBe(typed === 'local' ? null : typed);
+  });
+
+  // Names on Linux can look like paths of Windows.
+  it('reads a path that was told as the same one', () => {
+    for (const name of ['C:\\..\\report', 'C:\\', 'C:', 'a\\..\\b']) {
+      const path = joinRemote('sftp://web/', name);
+      expect(text(parseRemotePath(path))).toBe(path);
+      expect(remoteParent(joinRemote(path, 'x'))).toBe(path);
+    }
   });
 
   it('takes a server name of 255 characters and a path of 32768 bytes, and no more', () => {
@@ -38,6 +51,6 @@ describe('paths on a server', () => {
 
   it('knows a server with Windows by the drive in its paths', () => {
     for (const path of ['sftp://web/C:', 'sftp://web/C:/', 'sftp://web/d:/Users/deploy']) expect(hasDrive(path), path).toBe(true);
-    for (const path of ['sftp://web/', 'sftp://web/C', 'sftp://web/C:x/y', 'sftp://web/1:/x', 'sftp://web/srv/C:/x', 'sftp://web', 'C:/Users', 'C:\\Users']) expect(hasDrive(path), path).toBe(false);
+    for (const path of ['sftp://web/', 'sftp://web/C', 'sftp://web/C:x/y', 'sftp://web/C:\\x', 'sftp://web/1:/x', 'sftp://web/srv/C:/x', 'sftp://web', 'C:/Users', 'C:\\Users']) expect(hasDrive(path), path).toBe(false);
   });
 });

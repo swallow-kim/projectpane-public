@@ -706,7 +706,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       const read = new Map(listing.cache.entries().flatMap(([, entries]) => entries.map(entry => [entry.id, entry] as const)));
       const entries = [...location.position.selected].map(id => read.get(id));
       onFileAction?.({ ask: 'mode', items, modes: entries.map(entry => entry?.remote && !entry.remote.link ? entry.remote.mode : null),
-        folders: entries.some(entry => !entry || entry.kind === 'folder'), links: entries.some(entry => entry?.remote?.link) });
+        // Only some of the rows are kept: any other one can be a folder or a link.
+        folders: entries.some(entry => !entry || entry.kind === 'folder'), links: entries.some(entry => !entry || entry.remote?.link) });
       return;
     }
     if (items.names.length !== 1 || !focusedEntry || !location.position.selected.has(focusedEntry.id)) return;
@@ -755,7 +756,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       move={direction => nav.setState(value => moveTab(value, value.activeId, direction))} />
       <div className="pane-bar"><form className="navigation-toolbar" onSubmit={event => {
         event.preventDefault();
-        if (!composition.current) nav.navigate(tab.draft);
+        if (!composition.current) nav.openAddress(tab.draft);
       }}>
         <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace) · 우클릭: 탐색 기록", "Back (Alt+← · Backspace) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)} onContextMenu={openHistory}><BackIcon /></button>
         <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→) · 우클릭: 탐색 기록", "Forward (Alt+→) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)} onContextMenu={openHistory}><ForwardIcon /></button>

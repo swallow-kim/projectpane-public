@@ -6,7 +6,7 @@ import { IpcFault, nativeFaultCodes } from './fault';
 
 const token = z.string().regex(/^[A-Za-z0-9-]{1,80}$/);
 export const operationStatusSchema = z.enum(['queued', 'awaiting_user_decision', 'running', 'cancel_requested', 'succeeded', 'partially_succeeded', 'cancelled', 'failed', 'interrupted_unknown']);
-export const operationCloseSchema = z.enum(['open', 'deciding', 'waiting', 'stopping', 'stopped', 'blocked', 'results_unsaved']);
+export const operationCloseSchema = z.enum(['open', 'deciding', 'waiting', 'stopping', 'stopped', 'blocked', 'results_unsaved', 'servers_unclear']);
 export type OperationCloseState = z.infer<typeof operationCloseSchema>;
 export const operationCountsSchema = z.strictObject({ changed: z.number().int().min(0).max(4_294_967_295), skipped: z.number().int().min(0).max(4_294_967_295), failed: z.number().int().min(0).max(4_294_967_295), unknown: z.number().int().min(0).max(4_294_967_295) });
 export const operationSnapshotSchema = z.strictObject({ id: token, projectId: token.nullable(), status: operationStatusSchema, counts: operationCountsSchema, journalSaved: z.boolean() });

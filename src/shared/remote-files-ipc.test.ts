@@ -50,10 +50,10 @@ describe('the commands for files on servers', () => {
   it('answers the path of what was made or renamed', async () => {
     tauri.invoke.mockResolvedValue('sftp://test-server/srv/b.txt');
     expect(await createOnServer('sftp://test-server/srv', 'b.txt', 'file')).toBe('sftp://test-server/srv/b.txt');
-    expect(await renameOnServer('sftp://test-server/srv/a.txt', 'b.txt')).toBe('sftp://test-server/srv/b.txt');
+    expect(await renameOnServer('sftp://test-server/srv', 'C:\\..\\a.txt', 'b.txt')).toBe('sftp://test-server/srv/b.txt');
     expect(tauri.invoke.mock.calls).toEqual([
       ['remote_create', { folder: 'sftp://test-server/srv', name: 'b.txt', kind: 'file' }],
-      ['remote_rename', { path: 'sftp://test-server/srv/a.txt', name: 'b.txt' }],
+      ['remote_rename', { folder: 'sftp://test-server/srv', name: 'C:\\..\\a.txt', newName: 'b.txt' }],
     ]);
   });
 });

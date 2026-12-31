@@ -1,6 +1,7 @@
 import { useOperationMessage } from './use-operation-message';
 import { t, locale, useLanguage } from '../../shared/i18n';
-import { beginCopyJob, captureCopyClipboard, discardCopyCapture, exportCopyCapture, stageCopy, type StartedCopy } from './copy-job-client';
+import { beginCopyJob, captureCopyClipboard, copyJobActive, discardCopyCapture, exportCopyCapture, stageCopy, type StartedCopy } from './copy-job-client';
+import { listServerJobs } from './server-job-client';
 import { useEffect, useRef, useState } from 'react';
 import type { FileActionDraft, OperationSelection, TransferMode, TransferPreview } from '../../shared/operations';
 import type { ChosenExtensionItem, Identity } from '../../shared/contracts';
@@ -12,7 +13,8 @@ import { trackPointerTransfer } from './pointer-transfer';
 import { canFallbackToCopy } from './cut-fallback';
 import { faultMessage, IpcFault, serverFileFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { readPreference, writePreference } from '../../shared/preferences';
-import { isRemotePath } from '../../shared/remote-path';
+import { isRemotePath, parseRemotePath } from '../../shared/remote-path';
+import { onServerChange } from '../remote/server-changes';
 import { transferKind } from '../remote/transfer-plan';
 import { alreadyHere, cannotMoveAcross, PLANNING, refusesDrop, useServerTransfers, type Naming, type PaneItems, type ServerAction } from '../remote/use-server-transfers';
 import { pickFolder } from '../../shared/BrowseFolderButton';
@@ -59,6 +61,18 @@ function stageLabel(stage: string | null): string {
     default: return t('파일 요청', 'File request');
   }
 }
+/** What a paste says of a copy or cut that nothing is pasted from any more. */
+type Why = () => string;
+const alreadyMoved: Why = () => t('잘라낸 항목은 이미 옮겼습니다. 다시 붙여넣으려면 새로 복사하거나 잘라내세요.', 'The cut items were already moved. Copy or cut again to paste them.');
+/** What has become of cut items on a server, which the job `id` moves. */
+async function movedOnServer(id: string): Promise<Why> {
+  const job = (await listServerJobs().catch(() => [])).find(job => job.id === id);
+  // The core only keeps the latest jobs.
+  if (!job) return () => t('잘라낸 항목을 모두 옮겼는지 확인할 수 없습니다. 원래 폴더와 대상 폴더를 확인한 뒤 남은 항목을 다시 잘라내세요.', 'It is not known whether all of the cut items were moved. Check both folders, then cut the rest again.');
+  if (copyJobActive(job)) return () => t('잘라낸 항목을 아직 옮기는 중입니다. 복사·삭제 작업에서 진행 상황을 확인하세요.', 'The cut items are still being moved. Check Copy and delete jobs for progress.');
+  return job.status === 'succeeded' && job.counts.changed === job.rootsTotal ? alreadyMoved
+    : () => t('잘라낸 항목을 모두 옮기지는 못했습니다. 복사·삭제 작업에서 결과를 확인한 뒤 남은 항목을 다시 잘라내세요.', 'Not all of the cut items were moved. Check the results in Copy and delete jobs, then cut the rest again.');
+}
 export const INTERNAL_TRANSFER = 'application/x-projectpane-transfer';
 type Pasted = (job: StartedCopy, destination: string) => void;
 /** The copy or cut a waiting paste is about: one made before (`marker`, null for none in the app), or the one with number `ask`, not finished when the paste was pressed. */
@@ -83,8 +97,9 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
   // The copy capture owned by the clipboard record (a copy's items or a cut's copy fallback).
   const copyCapture = useRef<string | null>(null);
   const heldCapture = useRef<string | null>(null);
-  // The marker of the last cut whose move was accepted; Windows may still hold it.
-  const movedMarker = useRef<string | null>(null);
+  // The last copy or cut that came to its end here, and why nothing is pasted from it. A paste is still about that
+  // one while the clipboard holds nothing newer.
+  const ended = useRef<{ readonly record: ClipboardRecord; readonly why: () => Why | Promise<Why> } | null>(null);
   const copyCount = useRef(0);
   const dispatchUncertain = useRef(false);
   // Only a paste copies an item into the folder it is in at once, under a new name. A drag that
@@ -172,8 +187,19 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
   };
   const keepRecord = (record: ClipboardRecord, copyId: string | null) => {
     if (copyCapture.current && copyCapture.current !== copyId) void discardCopyCapture(copyCapture.current).catch(() => {});
-    copyCapture.current = copyId; recordRef.current = record; setClipboard(record);
+    copyCapture.current = copyId; recordRef.current = record; ended.current = null; setClipboard(record);
   };
+  const endRecord = (record: ClipboardRecord, why: () => Why | Promise<Why>) => {
+    if (recordRef.current?.marker !== record.marker) return;
+    dropRecord();
+    ended.current = { record, why };
+  };
+  // Items on a server go by its name, which can stand for another one now.
+  useEffect(() => onServerChange(server => {
+    const record = recordRef.current;
+    if (!record || !('items' in record.transfer) || parseRemotePath(record.transfer.items.folder)?.server !== server) return;
+    endRecord(record, () => () => t('{server} 서버의 설정이 바뀌었거나 목록에서 제거되어, 그 서버에서 복사하거나 잘라낸 항목을 붙여넣지 않았습니다. 다시 복사하거나 잘라내세요.', 'The settings of {server} have changed or it was removed from the list, so what was copied or cut there was not pasted. Copy or cut again.', { server }));
+  }), []);
   // Copy and cut read only the clipboard number, never its content, so a clipboard another
   // program left unreadable cannot block them. Paste reads the full state and fails closed.
   const readSequence = () => clipboardSequence().catch(() => null);
@@ -328,8 +354,7 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
     }
     const record = recordRef.current;
     if (record && 'token' in record.transfer && record.transfer.token === transfer.token) {
-      if (id !== null) movedMarker.current = record.marker;
-      dropRecord();
+      if (id !== null) endRecord(record, () => alreadyMoved); else dropRecord();
     }
     if (id === null) tellError(() => t("작업 접수 상태를 확인하지 못했습니다. 상단 파일 작업 버튼을 확인하세요. 자동으로 다시 실행하지 않습니다.", "The request status could not be confirmed. Check File operations at the top. It will not run again automatically."));
     else tellNotice(() => t('이동 작업 {count}개 시작. 파일 작업에서 진행 상황과 결과를 확인하세요.', 'Started moving {count} items. Check File operations for progress and results.', { count: transfer.count.toLocaleString(locale()) }));
@@ -490,10 +515,11 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
     if (kind !== 'server_move' || !('folder' in items)) { await servers.copy(items, root, transfer.count); return; }
     if (items.folder === root) { tellNotice(alreadyHere); return; }
     setStage('이동 작업 시작');
-    try { await servers.move(items, root); }
+    let id: string;
+    try { id = await servers.move(items, root); }
     // Told after a project switch too: the move was asked for and did not happen.
     catch (error) { tellError(() => `${stageLabel('이동 작업 시작')}: ${serverFileFaultMessage(toFaultCode(error))}`); return; }
-    if (recordRef.current?.marker === record.marker) { movedMarker.current = record.marker; dropRecord(); }
+    endRecord(record, () => movedOnServer(id));
   };
   // What runs now has waited for its turn.
   const inTurn = useRef(false);
@@ -519,6 +545,11 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
           return;
         }
       }
+      if (!record && ended.current && choosePasteSource(ended.current.record, state) === 'record') {
+        const why = await ended.current.why();
+        if (epoch === generation.current) tellError(why);
+        return;
+      }
       // A record Windows no longer matches is not offered again. A failed read
       // proves nothing about the clipboard, so the record is kept for the next try.
       if (record && source !== 'record' && source !== 'cut_expired' && source !== 'unavailable') dropRecord();
@@ -532,9 +563,9 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
         dropRecord();
         tellError(() => t("Windows 클립보드가 바뀌어 앱 잘라내기를 취소했습니다. Ctrl+V를 다시 누르면 Windows에서 붙여넣습니다.", "The Windows clipboard changed, so the in-app cut was cancelled. Press Ctrl+V again to paste from Windows."));
       } else if (source === 'windows_cut' && isRemotePath(root)) tellError(cannotMoveAcross);
-      else if (source === 'windows_copy' || source === 'windows_cut') {
+      else if (state && (source === 'windows_copy' || source === 'windows_cut')) {
         setStage('Windows 클립보드 읽기');
-        const result = await captureCopyClipboard(source === 'windows_cut');
+        const result = await captureCopyClipboard(state.sequence, source === 'windows_cut');
         if (source === 'windows_copy') await copyCaptured(result.id, result.count, root, epoch, pasted);
         else if (epoch !== generation.current) await discardCopyCapture(result.id).catch(() => {});
         else {
@@ -542,15 +573,14 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
           open({ kind: 'copy', root, destination: root, selection: null, transfer: { token: result.id, mode: 'copy', count: result.count },
             copyFallbackReason: t('다른 프로그램에서 잘라낸 항목입니다. ProjectPane은 다른 프로그램의 항목을 옮기지 않고 복사만 합니다. 원본은 그대로 남습니다. 대상 폴더를 확인한 뒤 복사를 누르세요.', "These items were cut in another program. ProjectPane does not move another program's items; it only copies them. The originals will remain. Check the destination folder, then click Copy.") });
         }
-      } else if (source === 'stale_marker' && state?.marker && state.marker === movedMarker.current) {
-        tellError(() => t('잘라낸 항목은 이미 옮겼습니다. 다시 붙여넣으려면 새로 복사하거나 잘라내세요.', 'The cut items were already moved. Copy or cut again to paste them.'));
       } else tellError(() => source === 'stale_marker' ? t('앱 안에서만 붙여넣을 수 있는 항목은 비우거나 앱을 다시 시작하면 사라집니다. 다시 복사하거나 다시 잘라내세요.', 'Items that can be pasted only in the app are dropped when you clear them or restart the app. Copy or cut them again.')
         : source === 'nothing' ? t('Windows 클립보드에 붙여넣을 파일이나 폴더가 없습니다.', 'The Windows clipboard holds no files or folders to paste.')
         : source === 'unsupported' ? t('원본 프로그램이 바로 가기 만들기로 올린 항목은 붙여넣을 수 없습니다. 원본 프로그램에서 복사한 뒤 다시 붙여넣으세요.', 'Items offered for creating shortcuts cannot be pasted. Copy them in the original program, then paste again.')
         : t('Windows 클립보드를 읽을 수 없어 붙여넣지 않았습니다. 잠시 후 다시 시도하세요.', 'The Windows clipboard could not be read, so nothing was pasted. Try again shortly.'));
     } catch (error) {
-      if (epoch === generation.current) tellError(stageRef.current === 'Windows 클립보드 읽기' && toFaultCode(error) === 'invalid_request'
-        ? () => t("Windows 클립보드가 바뀌어 붙여넣지 않았습니다. 다시 시도하세요.", "The Windows clipboard changed, so nothing was pasted. Try again.")
+      // It holds something else than a moment ago, or something that cannot be pasted this way.
+      if (epoch === generation.current) tellError(stageRef.current === 'Windows 클립보드 읽기' && ['stale_request', 'invalid_request'].includes(toFaultCode(error))
+        ? () => t("Windows 클립보드가 바뀌어 붙여넣지 않았습니다. 다시 붙여넣으세요.", "The Windows clipboard changed, so nothing was pasted. Paste again.")
         : copyFailure(error));
     } finally {
       finish();

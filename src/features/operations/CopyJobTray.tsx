@@ -3,7 +3,7 @@ import { t, useLanguage } from '../../shared/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { cancelCopyJob, copyJobActive, jobFinishes, listCopyJobs, readCopyOutcomes, type CopyOutcomeFilter, type CopyOutcomePage } from './copy-job-client';
-import { listServerJobs, readServerOutcomes, type ServerOutcomePage } from './server-job-client';
+import { findUnclear, listServerJobs, readServerOutcomes, type ServerOutcomePage } from './server-job-client';
 import { jobDetail, jobFailure, jobProgress, jobTexts, outcomeReason, outcomeTarget, runningText, type Job } from './job-text';
 import { operationError } from './operation-client';
 import { operationStatusText } from '../../shared/operations';
@@ -23,13 +23,14 @@ type JobList = { readonly source: OwnChangeSource; readonly read: () => Promise<
 /** What the top bar and the status bar show of the tray: whether it holds anything, whether something runs or needs a look, and the running job. */
 export type JobsState = { readonly present: boolean; readonly attention: boolean; readonly running: { readonly text: string; readonly value: number; readonly max: number } | null };
 
-export function CopyJobTray({ revision, servers = false, refresh, push = false, onState }: { readonly revision: number; /** A folder on a server was shown, so there can be jobs with servers. */ readonly servers?: boolean; /** Called with the jobs that just ended. */ readonly refresh: (ended: readonly Job[]) => void; readonly push?: boolean; readonly onState?: (state: JobsState) => void }) {
+export function CopyJobTray({ revision, servers = false, unclear = 0, refresh, push = false, onState }: { readonly revision: number; /** A folder on a server was shown, so there can be jobs with servers. */ readonly servers?: boolean; /** Raised when somebody wants to see which files on servers are not whole. */ readonly unclear?: number; /** Called with the jobs that just ended. */ readonly refresh: (ended: readonly Job[]) => void; readonly push?: boolean; readonly onState?: (state: JobsState) => void }) {
   useLanguage();
   const outcomeLabels = { skipped: t("건너뜀", "Skipped"), failed: t("실패", "Failed"), unknown: t("확인 필요", "Needs review") };
   const [jobs, setJobs] = useState<readonly Job[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useOperationMessage();
   const [pollError, setPollError] = useOperationMessage();
+  // Raised when a cancel is asked for and when it is answered. A list that was asked for before is older than that.
   const actionRevision = useRef(0);
   const [page, setPage] = useState<{ job: Job; offset: number; filter: CopyOutcomeFilter; value: CopyOutcomePage | ServerOutcomePage } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,7 +71,7 @@ export function CopyJobTray({ revision, servers = false, refresh, push = false, 
         });
         const next = lists.flatMap(list => list.jobs), now = Date.now();
         samples.current = new Map(next.map(job => [job.id, [...(samples.current.get(job.id) ?? []), { at: now, bytes: job.bytesCopied }].filter(sample => now - sample.at <= RATE_WINDOW_MS)]));
-        if (version === actionRevision.current && !pending.current) setJobs(next);
+        if (version === actionRevision.current) setJobs(next);
         if (!pushing && next.some(copyJobActive)) delay = 500;
         const refused = replies.find(reply => reply.status === 'rejected');
         if (refused) throw refused.reason;
@@ -94,22 +95,29 @@ export function CopyJobTray({ revision, servers = false, refresh, push = false, 
     readRevision.current = revision; read.current?.();
   }, [revision]);
   useEffect(() => { if (servers) read.current?.(); }, [servers]);
-  const load = async (job: Job, offset: number, filter: CopyOutcomeFilter) => {
+  const show = async (find: () => Promise<typeof page>) => {
     if (pending.current) return; pending.current = true; setBusy(true);
-    try { const value = await ('server' in job ? readServerOutcomes : readCopyOutcomes)(job.id, offset, filter); setPage({ job, offset, filter, value }); setError(null); }
+    try { setPage(await find()); setError(null); }
     catch (error) { setError(() => t('결과 조회: {error}', 'Reading results: {error}', { error: operationError(error) })); }
     finally { pending.current = false; setBusy(false); }
   };
+  const load = (job: Job, offset: number, filter: CopyOutcomeFilter) => show(async () => ({ job, offset, filter, value: await ('server' in job ? readServerOutcomes : readCopyOutcomes)(job.id, offset, filter) }));
+  useEffect(() => {
+    if (unclear === 0) return;
+    setExpanded(true);
+    void show(async () => { const found = await findUnclear(); return found && { ...found, filter: 'problems' }; });
+  }, [unclear]);
   const cancel = async (job: Job) => {
     if (pending.current) return; pending.current = true; setBusy(true); actionRevision.current++;
     try {
-      // The core does not answer what has become of a job with a server, so the list is read below.
+      // The core does not answer what has become of a job with a server: the list that is read below tells.
       const next = 'server' in job ? (await cancelTransfer(job.id), job) : await cancelCopyJob(job.id);
       actionRevision.current++; setJobs(values => values.map(value => value.id === job.id ? next : value)); setError(null);
     }
     catch (error) { setError(() => t('취소 요청: {error} 상태를 확인한 뒤 다시 시도하세요.', 'Requesting cancellation: {error} Check the status before trying again.', { error: operationError(error) })); }
     finally { pending.current = false; setBusy(false); }
-    if ('server' in job) read.current?.();
+    // A list that was left out meanwhile may have told of another job.
+    read.current?.();
   };
   const present = jobs.length > 0 || Boolean(error) || Boolean(pollError);
   const active = jobs.find(copyJobActive), rate = active ? transferRate(samples.current.get(active.id) ?? []) : 0;

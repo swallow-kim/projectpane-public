@@ -34,12 +34,7 @@ export function modeDigits(boxes: readonly Box[]): string {
   return BITS.reduce((sum, bit, place) => boxes[place] ? sum | bit : sum, 0).toString(8).padStart(3, '0');
 }
 
-export function stateOfDigits(digits: string): readonly Box[] | null {
-  return /^[0-7]{3}$/.test(digits) ? modeState([Number.parseInt(digits, 8)]) : null;
-}
-
-/** What stays of a typed text. `0755` means the same as `755`. Another fourth digit stays too, as `2775` is not `277`. */
-export function typedDigits(text: string): string {
-  const digits = text.replace(/[^0-7]/g, '').slice(0, 4);
-  return digits.length === 4 && digits.startsWith('0') ? digits.slice(1) : digits;
+/** The boxes for a typed number such as `755` or `0755`; null for any other text, as nobody has asked for what could be made of it. */
+export function stateOfDigits(text: string): readonly Box[] | null {
+  return /^0?[0-7]{3}$/.test(text) ? modeState([Number.parseInt(text, 8)]) : null;
 }

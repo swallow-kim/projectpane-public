@@ -9,7 +9,7 @@ import { call, run } from './remote-ipc';
 export interface ServerItems { readonly folder: string; readonly names: readonly string[] }
 /** What is copied: items on a server, or those of this PC in a sealed capture. */
 export type TransferItems = ServerItems | { readonly capture: string };
-/** What to do with names that are taken. Folders become one unless there are new names. */
+/** What to do with names that are taken. `skip` leaves out what they are of, a folder with everything in it. Folders only become one with `overwrite`, which there is not on this PC. */
 export type TransferChoice = 'overwrite' | 'skip' | 'new_name';
 
 const count = z.number().int().nonnegative();
@@ -27,7 +27,7 @@ export type TransferPlan = z.infer<typeof planSchema>;
 export const planTransfer = (id: string, items: TransferItems, target: string) => call(planSchema, 'plan_transfer', { id, items, target });
 /** Copies what was planned. */
 export const startTransfer = (id: string, choice: TransferChoice) => run('start_transfer', { id, choice, language: getLanguage() });
-/** Ends a job, or gives up a plan. */
+/** Ends a job, or gives up a plan or a job that was asked for and has not begun. */
 export const cancelTransfer = (id: string) => run('cancel_transfer', { id });
 /** Moves items into another folder of their server. Those whose name is taken there stay where they are. */
 export const moveOnServer = (id: string, items: ServerItems, target: string) => run('remote_move', { id, items, target });
@@ -37,5 +37,5 @@ export const deleteOnServer = (id: string, items: ServerItems) => run('remote_de
 export const setServerMode = (id: string, items: ServerItems, change: { readonly set: number; readonly clear: number }, recursive: boolean) => run('remote_set_mode', { id, items, change, recursive });
 /** Makes an empty file or folder; its path is the answer. */
 export const createOnServer = (folder: string, name: string, kind: 'file' | 'folder') => call(z.string(), 'remote_create', { folder, name, kind });
-/** Gives an item another name in its folder; the new path is the answer. */
-export const renameOnServer = (path: string, name: string) => call(z.string(), 'remote_rename', { path, name });
+/** Gives the item `name` of a folder another name; the new path is the answer. */
+export const renameOnServer = (folder: string, name: string, newName: string) => call(z.string(), 'remote_rename', { folder, name, newName });

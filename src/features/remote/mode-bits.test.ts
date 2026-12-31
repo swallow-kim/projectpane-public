@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { modeChange, modeDigits, modeState, nextBox, stateOfDigits, typedDigits, type Box } from './mode-bits';
+import { modeChange, modeDigits, modeState, nextBox, stateOfDigits, type Box } from './mode-bits';
 
 const boxes = (text: string): Box[] => [...text].map(char => char === '?' ? 'mixed' : char !== '-');
 
@@ -49,23 +49,13 @@ describe('the same as a number', () => {
     expect(modeDigits(boxes('---------'))).toBe('000');
     expect(modeDigits(boxes('rw?r-xr-x'))).toBe('');
   });
-  it('fills the boxes once there are three', () => {
+  it('fills the boxes once there are three, also with the usual 0 before them', () => {
     expect(stateOfDigits('640')).toEqual(boxes('rw-r-----'));
-    for (const text of ['', '6', '64', '6400', '648', '-64', '0x1']) expect(stateOfDigits(text), text).toBeNull();
+    expect(stateOfDigits('0640')).toEqual(boxes('rw-r-----'));
+    expect(stateOfDigits('075')).toEqual(boxes('---rwxr-x'));
   });
-  it('takes only digits from 0 to 7, and four of them', () => {
-    expect(typedDigits('755')).toBe('755');
-    expect(typedDigits('7 5-5')).toBe('755');
-    expect(typedDigits('75512')).toBe('7551');
-    expect(typedDigits('rwx89')).toBe('');
-  });
-  it('is the usual one also when it is written with a 0 before it', () => {
-    expect(typedDigits('0755')).toBe('755');
-    expect(typedDigits('075')).toBe('075');
-  });
-  it('is not taken for another number when it has a fourth digit', () => {
-    // The first digit is about more than who may do what.
-    expect(typedDigits('2775')).toBe('2775');
-    expect(stateOfDigits(typedDigits('2775'))).toBeNull();
+  // The first digit of `2775` is about more than who may do what.
+  it.each(['', '6', '64', '6400', '648', '-64', '0x1', '2775', '6784', '07550', '00755', '9a7x5', '7 5 5', '755 ', '755\n', '７５５', 'rwx'])('is not made up out of %j', text => {
+    expect(stateOfDigits(text)).toBeNull();
   });
 });
