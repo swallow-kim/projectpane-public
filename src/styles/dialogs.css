@@ -139,8 +139,8 @@
 .server-dialog__line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-4); }
 .server-dialog__result:empty { display: none; }
 /* It cannot be pressed now, but keeps the focus. */
-.server-dialog button[aria-disabled=true] { opacity: .45; background: var(--surface); cursor: default; }
-@media (forced-colors: active) { .server-dialog button[aria-disabled=true] { opacity: 1; color: GrayText; } }
+:is(.server-dialog, .remote-banner) button[aria-disabled=true] { opacity: .45; background: var(--surface); cursor: default; }
+@media (forced-colors: active) { :is(.server-dialog, .remote-banner) button[aria-disabled=true] { opacity: 1; color: GrayText; } }
 .remote-fault { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-4); }
 .login-dialog [id$="-hint"] { display: flex; flex-direction: column; gap: var(--space-4); }
 /* What a server or ssh.exe wrote: as it came, and it can be copied to compare it. */

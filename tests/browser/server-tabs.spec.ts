@@ -312,6 +312,7 @@ test('one more click or Enter does not give up the login that has just begun', a
   await go(page, 'sftp://test-server/srv');
   await connect(page).dblclick();
   await expect(status(page)).toContainText('test-server에 연결하는 중…');
+  await expect(connect(page)).toHaveCSS('opacity', '0.45');
   expect(await stopped()).toEqual([]);
   await endLogin(page, { fault: 'host_unreachable' });
   await expect(pane(page).getByRole('alert')).toContainText('서버가 응답하지 않습니다.');
