@@ -82,12 +82,13 @@ pub fn redact_detail(text: &str) -> String {
     let mut out = String::new();
     let mut index = 0;
     // A path runs to the next character that cannot follow it in a message.
-    let path_end = |mut at: usize| {
+    let path_end = |mut at: usize, has_colons: bool| {
         while at < chars.len()
             && !matches!(
                 chars[at],
-                '"' | '\'' | '<' | '>' | '|' | ':' | '\n' | '\r' | '\t' | '`'
+                '"' | '\'' | '<' | '>' | '|' | '\n' | '\r' | '\t' | '`'
             )
+            && (has_colons || chars[at] != ':')
         {
             at += 1;
         }
@@ -102,7 +103,10 @@ pub fn redact_detail(text: &str) -> String {
             && (index == 0 || !chars[index - 1].is_alphanumeric());
         if drive {
             out.push_str("<path>");
-            index = path_end(index + 2);
+            index = path_end(index + 2, false);
+        } else if rest.to_ascii_lowercase().starts_with("sftp://") {
+            out.push_str("<path>");
+            index = path_end(index + 7, true);
         } else if rest.to_ascii_lowercase().starts_with("file://") {
             out.push_str("<path>");
             // A URL has no spaces; it ends at the first one.
@@ -115,7 +119,7 @@ pub fn redact_detail(text: &str) -> String {
             }
         } else if c == '\\' && chars.get(index + 1) == Some(&'\\') {
             out.push_str("<path>");
-            index = path_end(index + 2);
+            index = path_end(index + 2, false);
         } else if c == '"' || c == '\'' || c == '`' {
             match chars[index + 1..].iter().position(|other| *other == c) {
                 Some(length) => {
@@ -334,6 +338,11 @@ mod tests {
             "TypeError: cannot read <path>: denied"
         );
         assert_eq!(redact_detail("at \\\\server\\share\\a b"), "at <path>");
+        // Anything can be in a name on a server.
+        assert_eq!(
+            redact_detail("no tab SFTP://web/srv/a b:c"),
+            "no tab <path>"
+        );
         assert_eq!(
             redact_detail("load file:///D:/x/y.js failed"),
             "load <path> failed"
