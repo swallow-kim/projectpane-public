@@ -13,18 +13,22 @@ use serde::Serialize;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 use tokio::{
     select,
     sync::{Notify, watch},
+    time::Instant,
 };
 
 /// As many go on at once.
 const ACTIVE: usize = 8;
 /// As many are kept after their end, as long as all of them together have no
-/// more outcomes than this.
+/// more items or outcomes than this.
 const ENDED: usize = 64;
 const OUTCOMES: usize = 1_000_000;
+/// Who closes the app after this time has seen what a job has told at its end.
+const TO_BE_SEEN: Duration = Duration::from_secs(60);
 /// So many cancels are remembered that came before what they are about.
 const EARLY: usize = 64;
 
@@ -74,6 +78,11 @@ struct State {
     early: VecDeque<String>,
     /// Nothing begins any more.
     is_closing: bool,
+    /// How many have ended.
+    ends: u64,
+    /// When the last one has ended that somebody has to hear of before the app
+    /// closes.
+    unclear: Option<Instant>,
 }
 
 struct Job {
@@ -83,6 +92,14 @@ struct Job {
     stop: watch::Sender<bool>,
     outcomes: Vec<Outcome>,
     items: Arc<dyn Items>,
+    end: Option<End>,
+}
+
+struct End {
+    /// Its place among all that have ended.
+    number: u64,
+    /// See `Outcome::is_unclear`.
+    is_unclear: bool,
 }
 
 struct Outcome {
@@ -102,6 +119,8 @@ pub(super) enum About {
 /// Knows the items of a job by their numbers, so that a text is only made for
 /// those that are looked at.
 pub(super) trait Items: Send + Sync {
+    /// How many there are. They are kept as long as the job.
+    fn count(&self) -> usize;
     fn source(&self, item: u32) -> String;
     fn destination(&self, item: u32) -> Option<String>;
 }
@@ -129,6 +148,12 @@ impl Job {
         self.shown.job.status.active()
     }
 
+    /// How much there is to keep. It has all of its items also when nothing has
+    /// become of most of them.
+    fn size(&self) -> usize {
+        self.outcomes.len().max(self.items.count())
+    }
+
     fn cancel(&mut self) {
         if self.is_active() {
             self.shown.job.status = CopyStatus::CancelRequested;
@@ -143,6 +168,13 @@ impl Outcome {
     fn is_kept(&self, filter: OutcomeFilter) -> bool {
         let is_unwanted = self.reason == Some(FaultCode::DestinationExists);
         filter.keeps(self.status) || (self.reason.is_some() && !is_unwanted)
+    }
+
+    /// A file on a server is not whole, something is left there, or nobody knows
+    /// what has become of it. Nothing tells of that after the app has ended.
+    fn is_unclear(&self) -> bool {
+        let reasons = [FaultCode::PartlyWritten, FaultCode::PartLeft];
+        self.status == ItemStatus::Unknown || self.reason.is_some_and(|it| reasons.contains(&it))
     }
 }
 
@@ -221,6 +253,10 @@ impl RemoteJobs {
     /// its end, or is cancelled as well.
     pub fn close(&self, cancel: bool) {
         let mut state = self.lock();
+        if !state.is_closing {
+            let unclear = state.unclear.take();
+            state.unclear = unclear.filter(|since| since.elapsed() < TO_BE_SEEN);
+        }
         state.is_closing = true;
         if cancel {
             state.jobs.iter_mut().for_each(Job::cancel);
@@ -229,9 +265,25 @@ impl RemoteJobs {
         self.0.changed.notify_one();
     }
 
-    /// The app does not close after all.
+    /// Whether the app should not close before somebody has heard of files that
+    /// are not whole, or that nobody knows about. Only once nothing goes on any
+    /// more.
+    pub fn has_unclear(&self) -> bool {
+        let state = self.lock();
+        state.unclear.is_some() && !state.jobs.iter().any(Job::is_active)
+    }
+
+    /// Somebody has heard of them. Tells whether there were some.
+    pub fn acknowledge(&self) -> bool {
+        self.lock().unclear.take().is_some()
+    }
+
+    /// The app does not close after all. Whoever wants that can look at the
+    /// results now.
     pub fn keep_open(&self) {
-        self.lock().is_closing = false;
+        let mut state = self.lock();
+        state.is_closing = false;
+        state.unclear = None;
     }
 
     /// The outcomes from `offset` on that `filter` keeps, `limit` at most.
@@ -315,6 +367,7 @@ impl RemoteJobs {
                     roots_total: new.roots as u64,
                     roots_completed: 0,
                     outcome_count: 0,
+                    // Nothing is to be written down, so nothing is missing there.
                     journal_saved: true,
                     failure: None,
                     bytes_copied: 0,
@@ -329,6 +382,7 @@ impl RemoteJobs {
             stop,
             outcomes: Vec::new(),
             items,
+            end: None,
         });
         drop(state);
         self.0.changed.notify_one();
@@ -340,17 +394,24 @@ impl RemoteJobs {
         })
     }
 
-    /// Those that ended first go first.
-    fn forget_old(jobs: &mut Vec<Job>) {
+    /// Those that ended first go first. What tells of files that are not whole
+    /// goes after all others.
+    fn forget_old(state: &mut State) {
         loop {
-            let ended = jobs.iter().filter(|job| !job.is_active()).count();
-            let outcomes: usize = jobs.iter().map(|job| job.outcomes.len()).sum();
-            // The newest one is what the person wants to see.
-            if ended <= 1 || (ended <= ENDED && outcomes <= OUTCOMES) {
+            let ended = state.jobs.iter().filter(|job| job.end.is_some()).count();
+            let size: usize = state.jobs.iter().map(Job::size).sum();
+            if ended <= ENDED && size <= OUTCOMES {
                 return;
             }
-            let oldest = jobs.iter().position(|job| !job.is_active());
-            jobs.remove(oldest.unwrap_or_default());
+            // The newest one is what the person wants to see.
+            let places = state.jobs.iter().enumerate().filter_map(|(place, job)| {
+                let end = job.end.as_ref()?;
+                (end.number != state.ends).then_some((end.is_unclear, end.number, place))
+            });
+            let Some((.., oldest)) = places.min() else {
+                return;
+            };
+            state.jobs.remove(oldest);
         }
     }
 }
@@ -456,7 +517,11 @@ impl Drop for Work {
     fn drop(&mut self) {
         let failure = self.failure.take();
         let mut state = self.jobs.lock();
+        state.ends += 1;
+        let number = state.ends;
         if let Some(job) = state.job(&self.id) {
+            let is_unclear = job.outcomes.iter().any(Outcome::is_unclear);
+            job.end = Some(End { number, is_unclear });
             if let Some(flow) = job.flow.take() {
                 job.shown.job.bytes_copied = flow.copied();
             }
@@ -470,8 +535,11 @@ impl Drop for Work {
             } else {
                 job.status = CopyStatus::Succeeded;
             }
+            if is_unclear {
+                state.unclear = Some(Instant::now());
+            }
         }
-        RemoteJobs::forget_old(&mut state.jobs);
+        RemoteJobs::forget_old(&mut state);
         drop(state);
         self.jobs.0.changed.notify_one();
     }
@@ -480,10 +548,16 @@ impl Drop for Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::FaultCode::*;
+    use tokio::time::advance;
 
-    struct Nothing;
+    /// So many of them.
+    struct Some(usize);
 
-    impl Items for Nothing {
+    impl Items for Some {
+        fn count(&self) -> usize {
+            self.0
+        }
         fn source(&self, _: u32) -> String {
             String::new()
         }
@@ -493,6 +567,10 @@ mod tests {
     }
 
     fn begin(jobs: &RemoteJobs, id: &str) -> Result<Work, Fault> {
+        begin_with(jobs, id, 1)
+    }
+
+    fn begin_with(jobs: &RemoteJobs, id: &str, items: usize) -> Result<Work, Fault> {
         let new = NewJob {
             id: id.to_owned(),
             kind: JobKind::Upload,
@@ -500,7 +578,7 @@ mod tests {
             roots: 1,
             bytes: 0,
         };
-        jobs.begin(new, Arc::new(Nothing))
+        jobs.begin(new, Arc::new(Some(items)))
     }
 
     fn status(jobs: &RemoteJobs, id: &str) -> CopyStatus {
@@ -576,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_jobs_are_kept_after_their_end() {
+    fn a_job_that_went_on_for_long_is_not_forgotten_at_its_end() {
         let jobs = RemoteJobs::default();
         let work = begin(&jobs, "goes-on").unwrap();
         for n in 0..=ENDED {
@@ -586,7 +664,76 @@ mod tests {
         assert!(has(&jobs, "job-1") && has(&jobs, "goes-on"));
         assert_eq!(jobs.list().len(), ENDED + 1);
         work.end(None);
-        assert!(!has(&jobs, "goes-on"));
+        assert!(!has(&jobs, "job-1"));
+        assert!(has(&jobs, "job-2") && has(&jobs, "goes-on"));
+        assert_eq!(jobs.list().len(), ENDED);
+    }
+
+    #[test]
+    fn what_tells_of_a_file_that_is_not_whole_is_forgotten_last() {
+        let jobs = RemoteJobs::default();
+        leave(&jobs, "damage", ItemStatus::Failed, PartlyWritten);
+        for n in 0..=ENDED {
+            begin(&jobs, &format!("job-{n}")).unwrap().end(None);
+        }
+        assert!(has(&jobs, "damage") && !has(&jobs, "job-1"));
+        for n in 0..ENDED {
+            leave(&jobs, &format!("more-{n}"), ItemStatus::Unknown, Timeout);
+        }
+        assert!(!has(&jobs, "damage") && has(&jobs, "more-0"));
+        assert_eq!(jobs.list().len(), ENDED);
+    }
+
+    /// A job that ends with this outcome.
+    fn leave(jobs: &RemoteJobs, id: &str, status: ItemStatus, reason: FaultCode) {
+        let work = begin(jobs, id).unwrap();
+        work.record(About::Item(0), status, Option::Some(reason));
+        work.end(None);
+    }
+
+    /// The results are gone with the app.
+    #[tokio::test(start_paused = true)]
+    async fn the_app_waits_until_somebody_has_heard_of_what_is_not_whole() {
+        for (status, reason) in [
+            (ItemStatus::Failed, PartlyWritten),
+            (ItemStatus::Failed, PartLeft),
+            (ItemStatus::Unknown, RemoteDisconnected),
+        ] {
+            let jobs = RemoteJobs::default();
+            let (first, second) = (begin(&jobs, "first"), begin(&jobs, "second"));
+            let first = first.unwrap();
+            first.record(About::Item(0), status, Option::Some(reason));
+            jobs.close(true);
+            // It may be about to clean up.
+            assert!(!jobs.has_unclear());
+            drop(first);
+            // The other one needs its time.
+            advance(Duration::from_secs(600)).await;
+            drop(second);
+            jobs.close(true);
+            assert!(jobs.has_unclear(), "{reason:?}");
+            assert!(jobs.acknowledge());
+            assert!(!jobs.has_unclear() && !jobs.acknowledge());
+
+            jobs.keep_open();
+            leave(&jobs, "third", status, reason);
+            jobs.close(false);
+            assert!(jobs.has_unclear());
+            // Somebody looks which ones they are, and closes the app then.
+            jobs.keep_open();
+            jobs.close(false);
+            assert!(!jobs.has_unclear());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_app_does_not_ask_about_what_was_there_to_be_seen() {
+        let jobs = RemoteJobs::default();
+        leave(&jobs, "first", ItemStatus::Failed, PartlyWritten);
+        advance(Duration::from_secs(61)).await;
+        leave(&jobs, "second", ItemStatus::Failed, IoError);
+        jobs.close(false);
+        assert!(!jobs.has_unclear());
     }
 
     #[test]
@@ -608,5 +755,17 @@ mod tests {
         fill("fourth", OUTCOMES + 1);
         assert_eq!(jobs.list().len(), 1);
         assert!(has(&jobs, "fourth"));
+    }
+
+    /// A job knows the names of everything, however little it has done.
+    #[test]
+    fn what_was_planned_takes_memory_too() {
+        let jobs = RemoteJobs::default();
+        let give_up = |id, items| begin_with(&jobs, id, items).unwrap().end(None);
+        give_up("first", OUTCOMES / 2);
+        give_up("second", OUTCOMES / 2);
+        assert!(has(&jobs, "first"));
+        give_up("third", 1);
+        assert!(!has(&jobs, "first") && has(&jobs, "second"));
     }
 }

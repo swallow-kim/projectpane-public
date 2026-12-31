@@ -807,6 +807,49 @@ async fn a_file_that_is_written_in_place_is_told_as_partial_when_the_new_one_cha
     assert_eq!(done.problems(), [("a.bin", PartlyWritten)]);
 }
 
+/// The results are gone with the app, and nothing else tells of such a file.
+#[tokio::test]
+async fn closing_waits_for_somebody_to_hear_of_a_file_that_is_not_whole() {
+    for by_closing in [true, false] {
+        // Nobody knows whose file it is, so nothing else takes its place.
+        let server = TestServer::start(TestServerOptions {
+            hides: &["owner"],
+            ..Default::default()
+        });
+        write(&server, "/srv/a.bin", "old");
+        let app = App::new([("web", &server)]);
+        let file = app.file("a.bin", vec![1; LARGE]);
+        let jobs = app.jobs.clone();
+        server.when("write /srv/a.bin", 3, move |server| match by_closing {
+            true => jobs.close(true),
+            false => server.drop_connections(),
+        });
+
+        let done = app.upload([file], "/srv", Overwrite).await;
+        app.jobs.close(false);
+
+        assert_eq!(done.problems(), [("a.bin", PartlyWritten)]);
+        assert!(app.jobs.has_unclear(), "{by_closing}");
+    }
+}
+
+#[tokio::test]
+async fn closing_needs_nobody_when_a_cancelled_upload_leaves_nothing() {
+    let server = server(Login::Open);
+    write(&server, "/srv/a.bin", "old");
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.bin", vec![1; LARGE]);
+    let jobs = app.jobs.clone();
+    server.when("write /srv/.projectpane-", 3, move |_| jobs.close(true));
+
+    let done = app.upload([file], "/srv", Overwrite).await;
+
+    assert_eq!(done.job.status, CopyStatus::Cancelled);
+    assert_eq!(server.names("/srv"), ["a.bin"]);
+    assert_eq!(server.read("/srv/a.bin"), b"old");
+    assert!(!app.jobs.has_unclear());
+}
+
 /// What was looked at for the question is no measure for that.
 #[tokio::test]
 async fn a_file_that_has_changed_since_the_question_is_copied_as_it_is_now() {

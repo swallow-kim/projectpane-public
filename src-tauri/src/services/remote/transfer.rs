@@ -338,6 +338,10 @@ impl Named {
 }
 
 impl Items for Named {
+    fn count(&self) -> usize {
+        self.scan.items.len()
+    }
+
     fn source(&self, item: u32) -> String {
         self.scan.show_source(item)
     }

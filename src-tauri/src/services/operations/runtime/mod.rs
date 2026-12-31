@@ -30,6 +30,9 @@ pub enum OperationCloseState {
     Stopped,
     Blocked,
     ResultsUnsaved,
+    /// Not of these operations: jobs with servers have left files there that are
+    /// not whole, or nobody knows what has become of them.
+    ServersUnclear,
 }
 
 #[derive(Clone, Debug, Serialize)]

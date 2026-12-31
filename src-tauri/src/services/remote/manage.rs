@@ -349,6 +349,10 @@ impl Chosen {
 }
 
 impl Items for Chosen {
+    fn count(&self) -> usize {
+        self.paths.len()
+    }
+
     fn source(&self, item: u32) -> String {
         self.paths[item as usize].to_string()
     }

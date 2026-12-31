@@ -32,6 +32,16 @@ trait Closing: Sync {
     /// No job starts any more. With `cancel` those that run are cancelled.
     fn close(&self, cancel: bool) -> Result<(), Fault>;
     fn keep_open(&self) -> Result<(), Fault>;
+    /// Whether something is not whole or not clear after a job, and nobody has
+    /// heard of it yet. Those that write down their results have nothing to
+    /// tell here.
+    fn has_unclear(&self) -> bool {
+        false
+    }
+    /// Somebody has heard of it now. Tells whether there was something.
+    fn acknowledge(&self) -> bool {
+        false
+    }
 }
 
 impl Closing for CopyJobs {
@@ -58,6 +68,12 @@ impl Closing for RemoteJobs {
         RemoteJobs::keep_open(self);
         Ok(())
     }
+    fn has_unclear(&self) -> bool {
+        RemoteJobs::has_unclear(self)
+    }
+    fn acknowledge(&self) -> bool {
+        RemoteJobs::acknowledge(self)
+    }
 }
 
 /// Those of this PC, and those with servers once one was used.
@@ -75,6 +91,14 @@ impl Jobs<'_> {
     fn keep_open(&self) -> Result<(), Fault> {
         let opened = self.0.iter().map(|jobs| jobs.keep_open());
         opened.fold(Ok(()), Result::and)
+    }
+    fn has_unclear(&self) -> bool {
+        self.0.iter().any(|jobs| jobs.has_unclear())
+    }
+    fn acknowledge(&self) -> bool {
+        self.0
+            .iter()
+            .fold(false, |any, jobs| jobs.acknowledge() || any)
     }
 }
 
@@ -145,6 +169,34 @@ fn menu_wait_step(waited: Duration, host_ended: bool, update_pending: bool) -> M
     }
 }
 
+/// Waits for the end of all jobs, and then until somebody has heard of what is
+/// not whole after them. `tell` gets what the window shows meanwhile. `false`
+/// when the app stays open after all.
+async fn settle<'a>(
+    jobs: impl Fn() -> Jobs<'a>,
+    is_closing: impl Fn() -> bool,
+    tell: impl Fn(OperationCloseState),
+) -> bool {
+    type Holds<'a> = fn(&Jobs<'a>) -> bool;
+    let reasons: [(Holds<'a>, _); 2] = [
+        (Jobs::active, OperationCloseState::Deciding),
+        (Jobs::has_unclear, OperationCloseState::ServersUnclear),
+    ];
+    for (holds, state) in reasons {
+        if !holds(&jobs()) {
+            continue;
+        }
+        tell(state);
+        while holds(&jobs()) && is_closing() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !is_closing() {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn request_close(app: &AppHandle) {
     if exit_allowed(app) {
         projects::request_close(app);
@@ -206,20 +258,13 @@ pub fn request_close(app: &AppHandle) {
         // Do not stop the legacy lane (which cannot reopen after Stopped) until
         // jobs have settled. The close dialog can cancel or continue meanwhile.
         let _ = jobs(&app).close(false);
-        if jobs(&app).active() {
-            let _ = app.emit_to(
-                "main",
-                "projectpane-operation-close",
-                CloseNotice {
-                    close_state: OperationCloseState::Deciding,
-                },
-            );
-            while jobs(&app).active() && state.closing.load(Ordering::Acquire) {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            if !state.closing.load(Ordering::Acquire) {
-                return;
-            }
+        let is_closing = || state.closing.load(Ordering::Acquire);
+        let tell = |close_state| {
+            let notice = CloseNotice { close_state };
+            let _ = app.emit_to("main", "projectpane-operation-close", notice);
+        };
+        if !settle(|| jobs(&app), is_closing, tell).await {
+            return;
         }
         let service = match state.service().await {
             Ok(service) => service,
@@ -295,7 +340,8 @@ pub async fn operation_close_choice(
         CloseChoice::Wait | CloseChoice::Cancel => {
             let cancel = matches!(choice, CloseChoice::Cancel);
             jobs(app).close(cancel)?;
-            if jobs(app).active() {
+            // The last one can have ended just before.
+            if jobs(app).active() || jobs(app).has_unclear() {
                 return Ok(());
             }
             service.request_close(cancel).await?;
@@ -318,7 +364,10 @@ pub async fn operation_close_choice(
             if super::updates::pending(app) {
                 return Err(Fault::new(FaultCode::InvalidState));
             }
-            service.acknowledge_unsaved_results().await?;
+            // Closing goes on by itself after that.
+            if !jobs(app).acknowledge() {
+                service.acknowledge_unsaved_results().await?;
+            }
         }
     }
     Ok(())
@@ -350,7 +399,10 @@ fn copy_close_fallback(jobs: &Jobs, choice: CloseChoice) -> Result<bool, Fault> 
             Ok(true)
         }
         CloseChoice::ExitWithoutResults if jobs.active() => Err(Fault::new(FaultCode::Busy)),
-        CloseChoice::ExitWithoutResults => Ok(false),
+        CloseChoice::ExitWithoutResults => {
+            jobs.acknowledge();
+            Ok(false)
+        }
     }
 }
 #[cfg(test)]
@@ -375,6 +427,7 @@ mod copy_close_tests {
     #[derive(Default)]
     struct Others {
         are_active: AtomicBool,
+        are_unclear: AtomicBool,
         fail: bool,
         asked: Mutex<Vec<&'static str>>,
     }
@@ -399,6 +452,63 @@ mod copy_close_tests {
         fn keep_open(&self) -> Result<(), Fault> {
             self.asked("keep open")
         }
+        fn has_unclear(&self) -> bool {
+            self.are_unclear.load(Ordering::Relaxed)
+        }
+        fn acknowledge(&self) -> bool {
+            self.are_unclear.swap(false, Ordering::Relaxed)
+        }
+    }
+
+    /// Lets the app close, and does `then` a second after the last job has left
+    /// something that is not whole. Tells whether the app closes, and what the
+    /// window has shown until then.
+    async fn close(
+        others: &Others,
+        then: impl Fn(&Jobs, &AtomicBool),
+    ) -> (bool, Vec<OperationCloseState>) {
+        let second = Duration::from_secs(1);
+        let (closing, told) = (AtomicBool::new(true), Mutex::new(Vec::new()));
+        others.are_active.store(true, Ordering::Relaxed);
+        let settled = settle(
+            || Jobs(vec![others]),
+            || closing.load(Ordering::Relaxed),
+            |state| told.lock().unwrap().push(state),
+        );
+        let person = async {
+            tokio::time::sleep(second).await;
+            others.are_unclear.store(true, Ordering::Relaxed);
+            others.are_active.store(false, Ordering::Relaxed);
+            tokio::time::sleep(second).await;
+            then(&Jobs(vec![others]), &closing);
+        };
+        let (settled, ()) = tokio::join!(settled, person);
+        (settled, told.into_inner().unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_app_closes_when_somebody_has_heard_of_what_is_not_whole() {
+        use OperationCloseState::{Deciding, ServersUnclear};
+        let others = Others::default();
+        let start = tokio::time::Instant::now();
+        let (closes, told) = close(&others, |jobs, _| {
+            assert!(!copy_close_fallback(jobs, CloseChoice::ExitWithoutResults).unwrap());
+        })
+        .await;
+        assert_eq!(told, [Deciding, ServersUnclear]);
+        assert!(closes && start.elapsed() >= Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_app_stays_open_when_somebody_wants_to_see_what_is_not_whole() {
+        let others = Others::default();
+        let (closes, _) = close(&others, |jobs, closing| {
+            assert!(copy_close_fallback(jobs, CloseChoice::Continue).unwrap());
+            closing.store(false, Ordering::Relaxed);
+        })
+        .await;
+        assert!(!closes);
+        assert_eq!(*others.asked.lock().unwrap(), ["keep open"]);
     }
 
     #[test]
