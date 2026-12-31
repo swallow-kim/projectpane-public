@@ -108,6 +108,7 @@ pub async fn start_listing(
     path: String,
     view: Option<ListingView>,
     track_changes: Option<bool>,
+    again: Option<bool>,
 ) -> Result<Reply, Fault> {
     let (broker, remote) = (app.state::<Broker>(), app.state::<DesktopRemote>());
     let pane = identity.pane;
@@ -121,6 +122,7 @@ pub async fn start_listing(
             path,
             view.unwrap_or_default(),
             track_changes.unwrap_or(false),
+            again.unwrap_or(false),
         )
         .await;
     log_result(

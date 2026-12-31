@@ -1,9 +1,10 @@
 import { CACHE_PAGES, PAGE_SIZE, parseIdentity, sameRequest, type Entry, type Identity, type LaunchVerb, type Reply, type Transport } from '../../shared/contracts';
-import { IpcFault, toFaultCode, type FaultCode } from '../../shared/fault';
+import { IpcFault, isConnectionFault, toFaultCode, type FaultCode } from '../../shared/fault';
 import { DEFAULT_VIEW, type ListingView } from '../../shared/listing-view';
+import { isRemotePath } from '../../shared/remote-path';
 import { PageCache } from './page-cache';
 import { ListingQueue } from './listing-queue';
-import { ListingPrefetch, type PrefetchTarget } from './listing-prefetch';
+import { ListingPrefetch, startListing, type ListingStart, type PrefetchTarget } from './listing-prefetch';
 
 // How long a queued open, menu action or view change waits for a background
 // refresh to swap in before it is dropped.
@@ -24,7 +25,9 @@ export type ListingSeed = Readonly<{ total: number; first: number; last: number;
 // is being read (so the list keeps its length and scroll place); `quiet` marks
 // a listing that already shows its rows, so no "Reading" notice is drawn over them.
 export type ListingState = Readonly<{ total: number; revision: number; refreshing?: boolean; seeded?: boolean; viewPending?: boolean; firstBatchMs?: number; elapsedMs?: number;
-  kept?: number; quiet?: boolean } & (
+  kept?: number; quiet?: boolean;
+  /** Why a folder on a server could not be read again. What is shown is from before. */
+  offline?: FaultCode } & (
   { status: 'idle' | 'loading' | 'complete' | 'capped'; error?: never } | { status: 'error'; error: FaultCode }
 )>;
 
@@ -71,7 +74,10 @@ export class ListingController {
   get path() { return this.currentPath; }
   /** The tab the current listing belongs to. */
   get tabId() { return this.current?.tabId; }
-  private desired?: { identity: Identity; path: string; view: ListingView; trackChanges: boolean };
+  private desired?: ListingStart;
+  // The listing that a refresh of a server folder is to replace. The core keeps it until the new one is
+  // complete, so the pane can go on with it when the server is out of reach.
+  private before?: { readonly identity: Identity; readonly state: ListingState };
   // The listing the backend said must be read in full (its answer is given once), and the one a sync is in flight for.
   private fullNeeded?: Identity;
   private syncing?: Identity;
@@ -85,7 +91,7 @@ export class ListingController {
   private disposed = false;
   private latestCancellation?: Identity;
   private cancelling = false;
-  private pendingCancellation?: Identity;
+  private pendingCancellations: readonly Identity[] = [];
   private viewEpoch = 0;
   private trackChanges = false;
   private readonly actions = new ListingQueue(() => this.current, () => { void this.run(); });
@@ -151,7 +157,7 @@ export class ListingController {
   // With a prefetch of the same folder, tab and view, its listing is taken over
   // instead of starting another; any other prefetch is cancelled.
   navigate(path: string, tabId = `pane-${this.pane}-real`, view: ListingView = DEFAULT_VIEW, seed?: ListingSeed, prefetch?: ListingPrefetch) {
-    this.begin(path, tabId, view, false, seed, prefetch);
+    this.begin(path, tabId, view, { again: true, seed, prefetch });
   }
 
   /**
@@ -266,14 +272,39 @@ export class ListingController {
     return step === 'failed' || step === 'full' ? readFull() : step;
   }
 
-  /** Reads the folder again; false when a read of it that keeps the shown rows is already running. */
-  refresh(path: string, tabId: string, view: ListingView = DEFAULT_VIEW): boolean {
+  /**
+   * Reads the folder again; false when a read of it that keeps the shown rows is already running.
+   * `again` is for what the person does: a server that could not be reached the last time is tried once more.
+   */
+  refresh(path: string, tabId: string, view: ListingView = DEFAULT_VIEW, again = false): boolean {
     if (this.frozen) return false;
     if (this.replacement && this.currentPath === path && this.current?.tabId === tabId) return false;
     const retain = this.currentPath === path && this.current?.tabId === tabId && !this.state.viewPending
       && ['complete', 'capped'].includes(this.state.status);
-    this.begin(path, tabId, view, retain);
+    this.begin(path, tabId, view, { retain, again });
     return true;
+  }
+
+  /** Gives up the reading. The rows that a refresh of a server folder was to replace can be used again. */
+  cancel() {
+    const reading = this.current;
+    if (!this.before || !reading) { this.stop(); return; }
+    this.goOnWith(this.before);
+    this.cancelDetached([reading]);
+  }
+
+  private goOnWith({ identity, state }: NonNullable<typeof this.before>, offline = state.offline) {
+    this.before = undefined;
+    this.current = identity;
+    this.desired = undefined;
+    this.replacement = undefined;
+    this.actions.clear();
+    this.viewEpoch++;
+    this.windows = [];
+    this.state = offline === undefined ? state : { ...state, offline };
+    // The list may have been scrolled to rows that were not read yet.
+    this.queueViewport();
+    this.notify();
   }
 
   // The rows on screen of a settled listing, for showing again on a later visit:
@@ -291,16 +322,22 @@ export class ListingController {
     return pages.length ? { total: this.state.total, first, last, pages } : null;
   }
 
-  private begin(path: string, tabId: string, view: ListingView, retain: boolean, seed?: ListingSeed, prefetch?: ListingPrefetch) {
+  private begin(path: string, tabId: string, view: ListingView, { retain = false, again, seed, prefetch }: {
+    readonly retain?: boolean; readonly again: boolean; readonly seed?: ListingSeed; readonly prefetch?: ListingPrefetch;
+  }) {
     const adopt = !this.disposed && prefetch?.matches(path, tabId, view) ? prefetch : undefined;
     if (prefetch && !adopt) prefetch.cancel();
     if (this.lastPrefetch && this.lastPrefetch !== adopt && !this.lastPrefetch.taken) this.lastPrefetch.cancel();
     if (this.disposed) return;
     const identity = adopt?.identity ?? parseIdentity({ pane: this.pane, tabId, requestId: crypto.randomUUID(), generation: ++this.generation });
+    const left = this.left(identity);
     const previous = this.current;
+    this.before = retain && previous && isRemotePath(path) ? { identity: previous, state: this.state } : undefined;
     this.current = identity;
     this.currentPath = path;
-    this.desired = adopt ? undefined : { identity, path, view, trackChanges: this.trackChanges };
+    // Reading ahead has just tried it.
+    const tried = prefetch?.failed === true && prefetch.path === path;
+    this.desired = adopt ? undefined : { identity, path, view, trackChanges: this.trackChanges, again: again && !tried };
     this.fullNeeded = undefined;
     this.actions.clear();
     this.endScan('stale_request');
@@ -340,12 +377,18 @@ export class ListingController {
         : { total: 0, revision: 0, status: 'loading' };
     }
     this.notify();
-    if (previous && !sameRequest(previous, identity)) this.cancelDetached(previous);
+    this.cancelDetached(this.before ? [] : left);
     void this.run();
   }
 
+  /** The listings the core still has for this pane. */
+  private left(next?: Identity): readonly Identity[] {
+    return [this.before?.identity, this.current].filter(identity => identity !== undefined).filter(identity => !next || !sameRequest(identity, next));
+  }
+
   stop() {
-    const previous = this.current;
+    const left = this.left();
+    this.before = undefined;
     this.current = undefined;
     this.currentPath = '';
     this.desired = undefined;
@@ -360,7 +403,7 @@ export class ListingController {
     this.handover = undefined;
     this.cache.clear();
     this.state = { total: 0, revision: 0, status: 'idle' };
-    if (previous) this.cancelDetached(previous);
+    this.cancelDetached(left);
     if (!this.disposed) this.changed();
     this.checkWaiters();
   }
@@ -521,9 +564,10 @@ export class ListingController {
     }
   }
 
-  private cancelDetached(identity: Identity) {
-    this.latestCancellation = identity;
-    this.pendingCancellation = identity;
+  private cancelDetached(identities: readonly Identity[]) {
+    if (!identities.length) return;
+    this.latestCancellation = identities.at(-1);
+    this.pendingCancellations = identities;
     void this.drainCancellations();
   }
 
@@ -531,9 +575,10 @@ export class ListingController {
     if (this.cancelling) return;
     this.cancelling = true;
     try {
-      while (this.pendingCancellation) {
-        const identity = this.pendingCancellation;
-        this.pendingCancellation = undefined;
+      while (true) {
+        const [identity, ...rest] = this.pendingCancellations;
+        if (!identity) break;
+        this.pendingCancellations = rest;
         try { await this.api.cancel(identity); }
         catch (error) {
           if (this.disposed || this.current || this.latestCancellation !== identity) continue;
@@ -581,7 +626,7 @@ export class ListingController {
     }
     if (cache) this.cache.put(reply.batch);
     const ended = reply.batch.capped || reply.batch.complete;
-    const { kept, quiet } = this.state;
+    const { kept, quiet, offline } = this.state;
     this.state = {
       total: reply.batch.total,
       revision: reply.batch.revision,
@@ -592,6 +637,7 @@ export class ListingController {
       // Remembered rows keep the list's length only while the listing is still growing.
       ...(!ended && kept !== undefined ? { kept } : {}),
       ...(!ended && quiet ? { quiet } : {}),
+      ...(offline !== undefined ? { offline } : {}),
     };
     // Rows already shown stay drawable until the listing's own replace them, for as long as this listing
     // and revision last: a row seen once never turns back into a placeholder. The rows on screen are read
@@ -656,6 +702,7 @@ export class ListingController {
     if (keepSeed) this.fallback = this.displayCache;
     this.displayCache = cache;
     this.replacement = undefined;
+    this.before = undefined;
     // Revisions belong to a request, so reset the old request's revision too.
     this.state = { total: 0, revision: reply.batch.revision, status: 'loading', ...(kept !== undefined ? { kept, quiet: true } : {}) };
     this.accept(reply, false);
@@ -695,8 +742,8 @@ export class ListingController {
             this.desired = undefined;
             this.started = performance.now();
             this.startCount++;
-            const reply = await this.waitFor(this.api.start(next.identity, next.path, next.view, next.trackChanges));
-            if (!this.accept(reply, true)) this.cancelDetached(next.identity);
+            const reply = await this.waitFor(startListing(this.api, next));
+            if (!this.accept(reply, true)) this.cancelDetached([next.identity]);
           } else if (action) {
             await this.waitFor(action.run());
           } else if (this.windows.length) {
@@ -709,12 +756,15 @@ export class ListingController {
           } else break;
         } catch (error) {
           if (!this.frozen && this.current && sameRequest(this.current, identity)) {
+            const code = toFaultCode(error);
+            if (this.before && isConnectionFault(code)) { this.goOnWith(this.before, code); continue; }
             if (this.replacement) { this.cache.clear(); this.state = { total: 0, revision: 0, status: 'loading' }; }
             this.replacement = undefined;
+            this.before = undefined;
             this.actions.clear();
             this.endScan('stale_request');
             this.windows = [];
-            this.state = { ...this.state, refreshing: false, status: 'error', error: toFaultCode(error) };
+            this.state = { ...this.state, refreshing: false, offline: undefined, status: 'error', error: code };
             this.notify();
             break;
           }

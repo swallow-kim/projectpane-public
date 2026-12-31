@@ -150,6 +150,7 @@ impl TestServer {
             key,
             host_key: Mutex::new(host_key),
             lines: Mutex::default(),
+            visits: AtomicUsize::new(0),
             up: Throttle::new(options.rate),
             down: Throttle::new(options.rate),
             shown: Mutex::default(),
@@ -253,6 +254,11 @@ impl TestServer {
         lines.iter().filter(|line| !line.is_closed()).count()
     }
 
+    /// How many clients have connected so far.
+    pub fn visits(&self) -> usize {
+        self.shared.visits.load(Ordering::SeqCst)
+    }
+
     /// The most bytes a client sent in one piece.
     pub fn largest_piece(&self) -> usize {
         self.shared.largest_piece.load(Ordering::SeqCst)
@@ -278,6 +284,7 @@ struct Shared {
     key: Option<PublicKey>,
     host_key: Mutex<PrivateKey>,
     lines: Mutex<Vec<watch::Sender<Line>>>,
+    visits: AtomicUsize,
     up: Throttle,
     down: Throttle,
     /// By the path of the folder.
@@ -334,6 +341,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             let mut lines = shared.lines.lock().unwrap();
             lines.retain(|line| !line.is_closed());
             lines.push(line);
+            shared.visits.fetch_add(1, Ordering::SeqCst);
         }
         let (near, far) = tokio::io::duplex(1 << 20);
         tokio::spawn(relay(client, near, state, shared.clone()));

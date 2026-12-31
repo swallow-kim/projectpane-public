@@ -116,6 +116,11 @@ export function itemsLaunchFaultMessage(code: FaultCode, program: ItemProgram): 
     default: return t("선택한 항목을 열지 못했습니다.", "The selected items could not be opened.");
   }
 }
+const CONNECTION_FAULTS: ReadonlySet<FaultCode> = new Set(['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed',
+  'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'worker_unavailable', 'timeout', 'cancelled']);
+/** For a folder on a server: nobody has looked at it, so it says nothing about the folder. */
+export const isConnectionFault = (code: FaultCode): boolean => CONNECTION_FAULTS.has(code);
+
 export function isRetryable(code: FaultCode): boolean {
   return code !== 'invalid_request' && code !== 'invalid_path' && code !== 'cancelled' && code !== 'stale_request';
 }

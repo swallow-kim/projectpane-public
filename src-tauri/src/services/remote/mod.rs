@@ -218,6 +218,15 @@ struct Entered {
     note: LoginNote,
 }
 
+impl Entered {
+    /// What is left when the connection ends by itself. A silent login cannot
+    /// work where the person had to type, so none is tried.
+    fn lost(&self) -> Link {
+        let fault = self.typed.then(|| Fault::new(FaultCode::LoginNeeded));
+        Link::Down { lost: true, fault }
+    }
+}
+
 impl State {
     /// Starts and stops the clocks after a change of what needs a server. One
     /// that runs already goes on.
@@ -479,12 +488,10 @@ impl RemoteHub {
         {
             let mut state = self.0.lock();
             if let Some(link) = state.links.get_mut(&browse(server))
-                && matches!(link, Link::Up(live) if Arc::ptr_eq(&live.entered.session, gone))
+                && let Link::Up(live) = &*link
+                && Arc::ptr_eq(&live.entered.session, gone)
             {
-                *link = Link::Down {
-                    lost: true,
-                    fault: None,
-                };
+                *link = live.entered.lost();
             }
         }
         self.browse(server).await
@@ -851,9 +858,9 @@ async fn watch_over(
             // The link is another one by now.
             Err(_) => return,
         }
-        state.links.remove(&key);
-        if lost {
-            state.links.insert(key, Link::Down { lost, fault: None });
+        let ended = state.links.remove(&key);
+        if lost && let Some(Link::Up(live)) = ended {
+            state.links.insert(key, live.entered.lost());
         }
         drop(state);
         hub.changed.notify_one();

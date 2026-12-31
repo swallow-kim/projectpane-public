@@ -233,7 +233,8 @@ async fn closing_the_tab_ends_a_start_that_waits_for_the_server() {
     let waiting = {
         let (listings, id) = (app.listings.clone(), next.clone());
         let folder = path("sftp://web/");
-        tokio::spawn(async move { listings.start(id, folder, ListingView::default()).await })
+        let view = ListingView::default();
+        tokio::spawn(async move { listings.start(id, folder, view, false).await })
     };
     until(|| count(&server, "opendir /") == 2).await;
     app.listings.cancel(&next);
@@ -282,7 +283,8 @@ async fn switching_a_pane_between_local_and_server_ends_the_other_listing() {
     let here = folder.path().to_str().unwrap();
     let start = async |id: &Identity, path: &str| {
         let view = ListingView::default();
-        let reply = panes.start(id.clone(), path.into(), view, false).await;
+        let reply = panes.start(id.clone(), path.into(), view, false, false);
+        let reply = reply.await;
         reply.unwrap();
     };
     let ended = async |id: &Identity| {
@@ -301,6 +303,107 @@ async fn switching_a_pane_between_local_and_server_ends_the_other_listing() {
     assert!(ended(&web).await && !ended(&pc_again).await);
     until(|| is_closed(&server)).await;
     assert!(!ended(&beside).await);
+}
+
+// ------------------------------------------------- reading a folder again
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_read_again_stays_as_it_was() {
+    let (_folder, server) = server(Login::Open);
+    server.show("/", files(200));
+    let app = App::new(&server);
+    let (old, new) = (identity(0, 1), identity(0, 2));
+    app.start(&old, "sftp://web/").await.unwrap();
+    assert_eq!(app.rows(&old).await.len(), 200);
+    server.rotate_host_key();
+    server.drop_connections();
+
+    let again = app.start(&new, "sftp://web/").await;
+
+    assert_eq!(again.unwrap_err().code, FaultCode::HostKeyChanged);
+    assert!(app.is_stale(&new).await);
+    assert_eq!(app.rows(&old).await.len(), 200);
+    let downwards = view(SortColumn::Name, SortDirection::Desc, true, "9");
+    let sorted = app.listings.set_view(old.clone(), downwards).await;
+    assert_eq!(sorted.unwrap().batch.entries[0].name, "file 199");
+
+    // A pane that goes somewhere else does not come back to it.
+    let other = app.start(&identity(0, 3), "sftp://web/other").await;
+    assert_eq!(other.unwrap_err().code, FaultCode::HostKeyChanged);
+    assert!(app.is_stale(&old).await);
+}
+
+#[tokio::test]
+async fn the_list_before_stays_until_the_new_one_is_complete() {
+    let (_folder, server) = distant_server();
+    let app = App::new(&server);
+    server.show("/", files(500));
+    app.list(1, "sftp://web/", ListingView::default()).await;
+    server.show("/", files(20_000));
+
+    let (old, new) = (identity(0, 1), identity(0, 2));
+    assert!(!app.start(&new, "sftp://web/").await.unwrap().batch.complete);
+    assert_eq!(app.rows(&old).await.len(), 500);
+    assert!(!app.is_stale(&new).await);
+
+    assert_eq!(app.end(&new).await.unwrap().total, 20_000);
+    assert!(app.is_stale(&old).await);
+    assert!(!app.is_stale(&new).await);
+}
+
+#[tokio::test]
+async fn a_reading_that_breaks_off_leaves_the_list_before() {
+    let (_folder, server) = distant_server();
+    let app = App::new(&server);
+    server.show("/", files(500));
+    app.list(1, "sftp://web/", ListingView::default()).await;
+    server.show("/", files(50_000));
+    let (old, new) = (identity(0, 1), identity(0, 2));
+    app.start(&new, "sftp://web/").await.unwrap();
+
+    server.drop_connections();
+
+    let fault = app.end(&new).await.unwrap_err();
+    assert_eq!(fault.code, FaultCode::RemoteDisconnected);
+    assert_eq!(app.rows(&old).await.len(), 500);
+}
+
+#[tokio::test]
+async fn a_reading_that_is_given_up_leaves_the_list_before() {
+    let (_folder, server) = distant_server();
+    let app = App::new(&server);
+    server.show("/", files(500));
+    app.list(1, "sftp://web/", ListingView::default()).await;
+    server.show("/", files(50_000));
+    let old = identity(0, 1);
+    for generation in 2..4 {
+        let new = identity(0, generation);
+        app.start(&new, "sftp://web/").await.unwrap();
+        app.listings.cancel(&new);
+        assert!(app.is_stale(&new).await);
+        assert_eq!(app.rows(&old).await.len(), 500);
+    }
+    // Also when nobody says that the one between was given up.
+    app.start(&identity(0, 4), "sftp://web/").await.unwrap();
+    app.start(&identity(0, 5), "sftp://web/").await.unwrap();
+    assert_eq!(app.rows(&old).await.len(), 500);
+
+    app.listings.cancel(&old);
+    assert!(app.is_stale(&old).await);
+}
+
+#[tokio::test]
+async fn a_connection_that_failed_is_tried_again_only_for_the_person() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&server);
+    let folder = path("sftp://web/");
+    // The first time somebody has to find out.
+    for (generation, again, visits) in [(1, false, 1), (2, false, 1), (3, true, 2), (4, false, 2)] {
+        let (id, view) = (identity(0, generation), ListingView::default());
+        let refused = app.listings.start(id, folder.clone(), view, again).await;
+        assert_eq!(refused.unwrap_err().code, FaultCode::LoginNeeded);
+        assert_eq!(server.visits(), visits);
+    }
 }
 
 // ------------------------------------------------------ links and odd names
@@ -509,7 +612,13 @@ impl App {
 
     async fn start(&self, id: &Identity, folder: &str) -> Result<Reply, Fault> {
         let view = ListingView::default();
-        self.listings.start(id.clone(), path(folder), view).await
+        let start = self.listings.start(id.clone(), path(folder), view, false);
+        start.await
+    }
+
+    async fn is_stale(&self, id: &Identity) -> bool {
+        let late = self.listings.read(id.clone(), Some(0)).await;
+        late.is_err_and(|fault| fault.code == FaultCode::StaleRequest)
     }
 
     /// Reads to the end as the window does.
@@ -540,8 +649,8 @@ impl App {
 
     async fn list(&self, generation: u64, folder: &str, view: ListingView) -> Vec<Entry> {
         let id = identity(0, generation);
-        let start = self.listings.start(id.clone(), path(folder), view).await;
-        start.unwrap();
+        let start = self.listings.start(id.clone(), path(folder), view, false);
+        start.await.unwrap();
         self.rows(&id).await
     }
 }

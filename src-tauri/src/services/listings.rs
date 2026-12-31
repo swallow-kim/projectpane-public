@@ -16,6 +16,7 @@ impl Listings<'_> {
         path: String,
         view: ListingView,
         track_changes: bool,
+        again: bool,
     ) -> Result<Reply, Fault> {
         let Some(folder) = RemotePath::parse(&path) else {
             if let Some(remote) = self.remote {
@@ -31,7 +32,7 @@ impl Listings<'_> {
             .remote
             .ok_or_else(|| Fault::new(FaultCode::UnsupportedProvider))?;
         self.broker.leave(&identity).await?;
-        remote.start(identity, folder, view).await
+        remote.start(identity, folder, view, again).await
     }
 
     /// The listing of `identity` if it is one on a server.

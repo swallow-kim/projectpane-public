@@ -1025,6 +1025,34 @@ async fn a_failed_reconnect_waits_for_the_person() {
 }
 
 #[tokio::test]
+async fn a_lost_connection_is_not_tried_silently_when_that_cannot_work() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.log_in(&web(), "right", false).await;
+    let session = app.hub.browse(&web()).await.unwrap();
+
+    server.drop_connections();
+    app.becomes(ServerState::Lost).await;
+
+    // The window can say so before anybody opens a folder.
+    let row = app.row(&web()).await;
+    assert_eq!(row.fault, Some(FaultCode::LoginNeeded));
+    let next = app.hub.browse(&web()).await;
+    assert_eq!(code(next), FaultCode::LoginNeeded);
+    assert_eq!(server.visits(), 1);
+
+    // The same when a folder is the first to notice.
+    app.log_in(&web(), "right", false).await;
+    assert_eq!(server.visits(), 2);
+    let renewed = app.hub.renew(&web(), &session).await;
+    assert!(renewed.is_ok(), "it was about another connection");
+    let session = app.hub.browse(&web()).await.unwrap();
+    let renewed = app.hub.renew(&web(), &session).await;
+    assert_eq!(code(renewed), FaultCode::LoginNeeded);
+    assert_eq!(server.visits(), 2);
+}
+
+#[tokio::test]
 async fn a_server_that_cannot_be_reached_is_not_tried_by_itself() {
     let (_folder, server) = server(Login::Open);
     let app = App::new(&host("web", &server));

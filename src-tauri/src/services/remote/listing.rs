@@ -1,7 +1,7 @@
 //! The folders on servers that the panes show. One listing per pane, as with
 //! the folders of this PC, but the app reads these itself: a request that gets
 //! no answer blocks nothing, and it can be given up.
-use super::{RemoteHub, sftp::OpenFolder};
+use super::{ConnectHow, RemoteHub, sftp::OpenFolder};
 use crate::{
     domain::{remote::RemotePath, *},
     platform::worker::{Listing, RemoteRow, RemoteTarget},
@@ -32,10 +32,14 @@ struct Pane {
     /// Of the newest listing in the pane, also of one of this PC.
     generation: u64,
     open: Option<Open>,
+    /// The same folder as it was read before. It stays until `open` is
+    /// complete, so that the pane has something when that fails.
+    before: Option<Open>,
 }
 
 struct Open {
     identity: Identity,
+    folder: RemotePath,
     rows: Rows,
     progress: watch::Receiver<Progress>,
     /// One task. It ends when this is dropped.
@@ -48,6 +52,29 @@ type Rows = Arc<AsyncMutex<Listing>>;
 struct Progress {
     has_rows: bool,
     end: Option<Result<(), Fault>>,
+}
+
+impl Pane {
+    fn advance_to(&mut self, identity: &Identity) -> Result<(), Fault> {
+        if identity.generation <= self.generation {
+            return Err(Fault::new(FaultCode::StaleRequest));
+        }
+        self.generation = identity.generation;
+        Ok(())
+    }
+
+    fn show(&mut self, new: Open) {
+        let before = [self.open.take(), self.before.take()];
+        let is_usable = |old: &Open| old.folder == new.folder && old.is_complete();
+        self.before = before.into_iter().flatten().find(is_usable);
+        self.open = Some(new);
+    }
+}
+
+impl Open {
+    fn is_complete(&self) -> bool {
+        matches!(self.progress.borrow().end, Some(Ok(())))
+    }
 }
 
 impl RemoteListings {
@@ -66,33 +93,45 @@ impl RemoteListings {
     pub fn leave(&self, identity: &Identity) -> Result<(), Fault> {
         identity.validate()?;
         let pane = &mut self.lock()[identity.pane];
-        if identity.generation <= pane.generation {
-            return Err(Fault::new(FaultCode::StaleRequest));
-        }
-        pane.generation = identity.generation;
-        pane.open = None;
+        pane.advance_to(identity)?;
+        (pane.open, pane.before) = (None, None);
         Ok(())
     }
 
     /// Gives the first rows as soon as there are some, or everything if that
-    /// takes hardly longer.
+    /// takes hardly longer. With `again` it connects to the server even if that
+    /// did not work the last time.
+    ///
+    /// Another listing of the same folder can be used until this one is
+    /// complete, and also after it has failed.
     pub async fn start(
         &self,
         identity: Identity,
         folder: RemotePath,
         view: ListingView,
+        again: bool,
     ) -> Result<Reply, Fault> {
+        identity.validate()?;
         let rows = Arc::new(AsyncMutex::new(Listing::on_server(folder.clone(), view)?));
-        self.leave(&identity)?;
         let (tell, mut progress) = watch::channel(Progress::default());
-        let mut reading = JoinSet::new();
-        reading.spawn(read_folder(self.hub.clone(), folder, rows.clone(), tell));
-        self.lock()[identity.pane].open = Some(Open {
-            identity: identity.clone(),
-            rows,
-            progress: progress.clone(),
-            _reading: reading,
-        });
+        {
+            let pane = &mut self.lock()[identity.pane];
+            pane.advance_to(&identity)?;
+            let mut reading = JoinSet::new();
+            let source = Source {
+                hub: self.hub.clone(),
+                folder: folder.clone(),
+                again,
+            };
+            reading.spawn(read_folder(source, rows.clone(), tell));
+            pane.show(Open {
+                identity: identity.clone(),
+                folder,
+                rows,
+                progress: progress.clone(),
+                _reading: reading,
+            });
+        }
         let first = progress.wait_for(|now| now.has_rows || now.end.is_some());
         first.await.map_err(|_| Fault::new(FaultCode::Cancelled))?;
         self.wait_a_little(&identity).await?;
@@ -179,6 +218,7 @@ impl RemoteListings {
         let mut panes = self.lock();
         for pane in panes.iter_mut() {
             pane.open.take_if(|open| open.identity == *identity);
+            pane.before.take_if(|before| before.identity == *identity);
         }
     }
 
@@ -188,20 +228,33 @@ impl RemoteListings {
 
     fn get(&self, identity: &Identity) -> Result<(Rows, watch::Receiver<Progress>), Fault> {
         let panes = self.lock();
-        let open = panes.get(identity.pane).and_then(|pane| pane.open.as_ref());
-        let open = open.filter(|open| open.identity == *identity);
-        open.map(|open| (open.rows.clone(), open.progress.clone()))
+        let pane = panes.get(identity.pane);
+        let mut open = pane.into_iter().flat_map(|pane| [&pane.open, &pane.before]);
+        open.find_map(|open| open.as_ref().filter(|open| open.identity == *identity))
+            .map(|open| (open.rows.clone(), open.progress.clone()))
             .ok_or_else(|| Fault::new(FaultCode::StaleRequest))
     }
 
     /// Until the folder is complete, but not for long. A folder that could not
-    /// be read to its end is not shown any more.
+    /// be read to its end is not shown any more, and one that could takes the
+    /// place of what was read before.
     async fn wait_a_little(&self, identity: &Identity) -> Result<(), Fault> {
         let (_, mut progress) = self.get(identity)?;
         let _ = timeout(SLICE, progress.wait_for(|now| now.end.is_some())).await;
         let end = progress.borrow().end.clone();
-        if let Some(Err(_)) = &end {
-            self.cancel(identity);
+        match &end {
+            None => {}
+            Some(Err(_)) => self.cancel(identity),
+            Some(Ok(())) => {
+                let pane = &mut self.lock()[identity.pane];
+                if pane
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.identity == *identity)
+                {
+                    pane.before = None;
+                }
+            }
         }
         end.unwrap_or(Ok(()))
     }
@@ -237,13 +290,14 @@ async fn work_on<T: Send + 'static>(
 
 // ------------------------------------------------------------- the reading
 
-async fn read_folder(
+struct Source {
     hub: RemoteHub,
     folder: RemotePath,
-    rows: Rows,
-    progress: watch::Sender<Progress>,
-) {
-    let mut result = read_rows(&hub, folder, &rows, &progress).await;
+    again: bool,
+}
+
+async fn read_folder(source: Source, rows: Rows, progress: watch::Sender<Progress>) {
+    let mut result = read_rows(source, &rows, &progress).await;
     if result.is_ok() {
         let sort = |rows: &mut Listing| {
             rows.end_remote();
@@ -255,13 +309,12 @@ async fn read_folder(
 }
 
 async fn read_rows(
-    hub: &RemoteHub,
-    folder: RemotePath,
+    source: Source,
     rows: &Rows,
     progress: &watch::Sender<Progress>,
 ) -> Result<(), Fault> {
-    let open = Arc::new(open_folder(hub, &folder).await?);
-    let folder = Arc::new(folder);
+    let open = Arc::new(source.open().await?);
+    let folder = Arc::new(source.folder);
     let mut readers = JoinSet::new();
     for _ in 0..READERS {
         let (open, folder) = (open.clone(), folder.clone());
@@ -274,15 +327,21 @@ async fn read_rows(
     Ok(())
 }
 
-/// The connection may have ended without the app knowing yet.
-async fn open_folder(hub: &RemoteHub, folder: &RemotePath) -> Result<OpenFolder, Fault> {
-    let session = hub.browse(folder.server()).await?;
-    match OpenFolder::open(session.clone(), folder.path()).await {
-        Err(fault) if fault.code == FaultCode::RemoteDisconnected => {
-            let session = hub.renew(folder.server(), &session).await?;
-            OpenFolder::open(session, folder.path()).await
+impl Source {
+    async fn open(&self) -> Result<OpenFolder, Fault> {
+        let (hub, folder) = (&self.hub, &self.folder);
+        if self.again {
+            hub.connect(folder.server(), ConnectHow::Silent).await?;
         }
-        opened => opened,
+        let session = hub.browse(folder.server()).await?;
+        match OpenFolder::open(session.clone(), folder.path()).await {
+            // It may have ended without the app knowing yet.
+            Err(fault) if fault.code == FaultCode::RemoteDisconnected => {
+                let session = hub.renew(folder.server(), &session).await?;
+                OpenFolder::open(session, folder.path()).await
+            }
+            opened => opened,
+        }
     }
 }
 

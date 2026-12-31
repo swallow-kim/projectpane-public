@@ -238,7 +238,8 @@ export const startupSchema = z.strictObject({
 export type StartupConfig = z.infer<typeof startupSchema>;
 
 export interface Transport {
-  start(identity: Identity, path: string, view?: ListingView, trackChanges?: boolean): Promise<Reply>;
+  /** `again`, for a folder on a server: connects even if that did not work the last time. */
+  start(identity: Identity, path: string, view?: ListingView, trackChanges?: boolean, again?: boolean): Promise<Reply>;
   read(identity: Identity, offset: number | null): Promise<Reply>;
   cancel(identity: Identity): Promise<void>;
   /** Applies the changes the backend watched in the listed folder to its listing. */
