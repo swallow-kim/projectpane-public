@@ -108,6 +108,18 @@ fn main() {
             "get_operation_report",
             "forget_operation",
             "operation_close_choice",
+            "list_servers",
+            "save_server",
+            "remove_server",
+            "connect_server",
+            "disconnect_server",
+            "set_server_tabs",
+            "forget_server_login",
+            "try_server",
+            "end_server_trial",
+            "login_prompts",
+            "answer_login_prompt",
+            "open_optional_features",
         ]),
     ))
     .is_err()

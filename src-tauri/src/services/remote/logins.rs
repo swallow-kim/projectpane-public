@@ -20,6 +20,7 @@ use crate::{
     services::id::new_id,
 };
 use russh_sftp::client::{Config, RawSftpSession, rawsession::Limits};
+use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -42,15 +43,23 @@ const LOGIN: Duration = Duration::from_secs(120);
 /// As long as a server may take for one request after the login.
 const REQUEST: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `refused`: the last answer or the stored one did not open the server.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PromptKind {
     /// The key of a server that is not known yet. Every answer means yes.
-    HostKey { fingerprint: String },
-    Secret {
-        can_save: bool,
-        /// The last answer or the stored one did not open the server.
-        refused: bool,
+    HostKey {
+        host: String,
+        algorithm: String,
+        fingerprint: String,
     },
+    /// The password of the server itself.
+    Password { refused: bool },
+    /// The passphrase of a key file on this PC.
+    Passphrase { file: String, refused: bool },
+    /// Anything else, such as a code or the password of a jump host. It is
+    /// never stored.
+    Other { refused: bool },
 }
 
 #[derive(Debug)]
@@ -60,16 +69,25 @@ pub struct LoginAnswer {
     pub save: bool,
 }
 
-/// A question for the person. Its channel closes when nobody waits for the
-/// answer any more.
-#[derive(Debug)]
-pub struct LoginPrompt {
+/// A question for the person.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Prompt {
     pub id: String,
     pub server: ServerName,
+    /// Who logs in where, such as `user@host`.
+    pub address: String,
+    #[serde(flatten)]
     pub kind: PromptKind,
     /// What ssh.exe asks, word for word.
     pub text: String,
-    /// `None` cancels the login.
+}
+
+#[derive(Debug)]
+pub struct LoginPrompt {
+    pub prompt: Prompt,
+    /// `None` cancels the login. It closes when nobody waits for the answer any
+    /// more.
     pub answer: oneshot::Sender<Option<LoginAnswer>>,
 }
 
@@ -80,20 +98,25 @@ pub type PromptSender = mpsc::Sender<LoginPrompt>;
 pub struct LoginRecord {
     /// The stored passwords that opened the server.
     pub credentials: Vec<CredentialKey>,
+    /// Those of them that this login has stored.
+    pub new: Vec<CredentialKey>,
     /// The person typed something that is not stored, so another login asks
     /// again.
     pub typed: bool,
-    /// It cannot be stored either, such as a code.
-    pub needs_person: bool,
     /// Windows did not take a password that should have been stored.
     pub not_stored: bool,
 }
 
-pub struct Connection {
+/// A server that lets us in.
+pub struct Session {
     pub sftp: RawSftpSession,
     pub limits: Limits,
     /// What the server can do beyond the basics.
     pub extensions: HashMap<String, String>,
+}
+
+pub struct Connection {
+    pub session: Session,
     pub end: SshEnd,
     pub login: LoginRecord,
 }
@@ -179,7 +202,6 @@ impl Logins {
             }
             return Err(Fault::new(login.failed(stream.end.reason().await)));
         };
-        let record = login.succeeded();
         stream.end.logged_in();
         sftp.set_timeout(REQUEST.as_secs());
         let mut limits = Limits::default();
@@ -190,13 +212,29 @@ impl Logins {
                 .into();
             sftp.set_limits(limits);
         }
+        // Last, so that nothing is stored for a login that is given up.
+        let record = login.succeeded();
         Ok(Connection {
-            sftp,
-            limits,
-            extensions: version.extensions,
+            session: Session {
+                sftp,
+                limits,
+                extensions: version.extensions,
+            },
             end: stream.end,
             login: record,
         })
+    }
+
+    /// Removes a stored password.
+    pub fn forget(&self, key: &CredentialKey) -> Result<(), Fault> {
+        self.credentials.remove(key)?;
+        self.refused().remove(key);
+        Ok(())
+    }
+
+    /// These are known to be right, whatever the last login looked like.
+    pub fn trust(&self, keys: &[CredentialKey]) {
+        self.refused().retain(|key| !keys.contains(key));
     }
 
     fn refused(&self) -> MutexGuard<'_, HashSet<CredentialKey>> {
@@ -208,20 +246,29 @@ impl Logins {
         self.credentials.read(key).ok().flatten()
     }
 
-    /// Stores a password that has just worked, if that is wanted. Gives
-    /// whether it is stored now.
-    fn keep(&self, key: &CredentialKey, secret: &Secret, save: bool) -> Result<bool, Fault> {
+    /// Stores a password that has just worked, if that is wanted.
+    fn keep(&self, key: &CredentialKey, secret: &Secret, save: bool) -> Result<Kept, Fault> {
         let known = self.stored(key);
-        let same = known.is_some_and(|known| known.expose() == secret.expose());
-        if !same && save {
+        let kept = if known.is_some_and(|known| known.expose() == secret.expose()) {
+            Kept::Before
+        } else if save {
             self.credentials.write(key, secret)?;
-        } else if !same {
+            Kept::Now
+        } else {
             // What is stored did not work, or nobody would have been asked.
             let _ = self.credentials.remove(key);
-        }
+            Kept::Not
+        };
         self.refused().remove(key);
-        Ok(same || save)
+        Ok(kept)
     }
+}
+
+/// Since when a password is stored.
+enum Kept {
+    Not,
+    Before,
+    Now,
 }
 
 /// The questions of one ssh.exe and what they were answered.
@@ -260,12 +307,11 @@ impl Answer {
 
 impl Login<'_> {
     async fn answer(&mut self, question: &Question) -> Result<Secret, Fault> {
-        if let Some(fingerprint) = new_host_key(&question.text) {
+        if let Some(host_key) = new_host_key(&question.text) {
             if self.silent {
                 return Err(Fault::new(FaultCode::LoginNeeded));
             }
-            self.ask(PromptKind::HostKey { fingerprint }, &question.text)
-                .await?;
+            self.ask(host_key, &question.text).await?;
             return Ok(Secret::new("yes"));
         }
         let asked_by = question.asked_by;
@@ -294,9 +340,13 @@ impl Login<'_> {
         if self.silent {
             return Err(Fault::new(FaultCode::LoginNeeded));
         }
-        let kind = PromptKind::Secret {
-            can_save: answer.key.is_some(),
-            refused,
+        let kind = match &answer.key {
+            Some(CredentialKey::Login { .. }) => PromptKind::Password { refused },
+            Some(CredentialKey::KeyFile { path }) => PromptKind::Passphrase {
+                file: path.clone(),
+                refused,
+            },
+            None => PromptKind::Other { refused },
         };
         let LoginAnswer { secret, save } = self.ask(kind, &question.text).await?;
         let typed = Secret::new(secret.expose());
@@ -309,10 +359,13 @@ impl Login<'_> {
         let cancelled = || Fault::new(FaultCode::Cancelled);
         let (answer, answered) = oneshot::channel();
         let prompt = LoginPrompt {
-            id: new_id()?,
-            server: self.server.clone(),
-            kind,
-            text: text.to_owned(),
+            prompt: Prompt {
+                id: new_id()?,
+                server: self.server.clone(),
+                address: self.target.address(),
+                kind,
+                text: text.to_owned(),
+            },
             answer,
         };
         self.prompts.send(prompt).await.map_err(|_| cancelled())?;
@@ -365,32 +418,40 @@ impl Login<'_> {
                 (Some(key), From::Store) => record.credentials.push(key.clone()),
                 (Some(key), From::Person { secret, save }) => {
                     match self.logins.keep(key, secret, *save) {
-                        Ok(true) => record.credentials.push(key.clone()),
-                        Ok(false) => record.typed = true,
+                        Ok(Kept::Before) => record.credentials.push(key.clone()),
+                        Ok(Kept::Now) => {
+                            record.credentials.push(key.clone());
+                            record.new.push(key.clone());
+                        }
+                        Ok(Kept::Not) => record.typed = true,
                         Err(_) => {
                             record.typed = true;
                             record.not_stored = true;
                         }
                     }
                 }
-                (None, _) => {
-                    record.typed = true;
-                    record.needs_person = true;
-                }
+                (None, _) => record.typed = true,
             }
         }
         record
     }
 }
 
-/// The fingerprint in the question whether to trust a server.
-fn new_host_key(text: &str) -> Option<String> {
-    if !text.starts_with("The authenticity of host ") || !text.contains("(yes/no") {
+/// What the question whether to trust a server is about.
+fn new_host_key(text: &str) -> Option<PromptKind> {
+    if !text.contains("(yes/no") {
         return None;
     }
-    let (_, rest) = text.split_once(" key fingerprint is ")?;
-    let fingerprint = rest.split_whitespace().next()?.trim_end_matches('.');
-    Some(fingerprint.to_owned())
+    let rest = text.strip_prefix("The authenticity of host '")?;
+    let (host, _) = rest.split_once("' can't be established")?;
+    let (before, after) = rest.split_once(" key fingerprint is ")?;
+    let fingerprint = after.split_whitespace().next()?.trim_end_matches('.');
+    Some(PromptKind::HostKey {
+        // Its address stands behind it.
+        host: host.split(" (").next()?.to_owned(),
+        algorithm: before.split_whitespace().next_back()?.to_owned(),
+        fingerprint: fingerprint.to_owned(),
+    })
 }
 
 /// What a question asks for, if that can be stored. Anything that does not
@@ -557,10 +618,12 @@ mod tests {
             established.\nED25519 key fingerprint is SHA256:OdBNyMRYFOuWaj7Ahb+NV4huzi2iDGh0.\n\
             This key is not known by any other names.\n\
             Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
-        assert_eq!(
-            new_host_key(text).as_deref(),
-            Some("SHA256:OdBNyMRYFOuWaj7Ahb+NV4huzi2iDGh0")
-        );
+        let wanted = PromptKind::HostKey {
+            host: "[127.0.0.1]:2222".into(),
+            algorithm: "ED25519".into(),
+            fingerprint: "SHA256:OdBNyMRYFOuWaj7Ahb+NV4huzi2iDGh0".into(),
+        };
+        assert_eq!(new_host_key(text), Some(wanted));
         // A server can ask whatever it likes, but not in the name of ssh.exe.
         assert_eq!(new_host_key(&format!("(deploy@db) {text}")), None);
         assert_eq!(new_host_key("(deploy@db) Continue (yes/no)? "), None);

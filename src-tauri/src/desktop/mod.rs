@@ -14,6 +14,7 @@ mod project_close_gate;
 mod project_roots;
 mod projects;
 mod push;
+mod remote;
 mod runtime;
 mod startup;
 mod update_handoff;
@@ -30,6 +31,28 @@ use runtime::DesktopState;
 use startup::{StartupResponse, StartupState, Warning};
 use std::{io, time::Duration};
 use tauri::{Manager, RunEvent, WindowEvent};
+
+/// Opens a page of Windows or of the browser, as a click on a link would.
+/// Gives whether Windows took it.
+#[cfg(windows)]
+fn shell_open(address: &str) -> bool {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, address) = (wide("open"), wide(address));
+    // SAFETY: NUL-terminated texts that outlive the call; the rest may be null.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            address.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Up to 32 are errors.
+    result as isize > 32
+}
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = StartupConfig::from_args(std::env::args_os().skip(1));
@@ -128,7 +151,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             operations::discard_operation,
             operations::get_operation_report,
             operations::forget_operation,
-            operation_close::operation_close_choice
+            operation_close::operation_close_choice,
+            remote::list_servers,
+            remote::save_server,
+            remote::remove_server,
+            remote::connect_server,
+            remote::disconnect_server,
+            remote::set_server_tabs,
+            remote::forget_server_login,
+            remote::try_server,
+            remote::end_server_trial,
+            remote::login_prompts,
+            remote::answer_login_prompt,
+            remote::open_optional_features
         ])
         .setup(move |app| {
             app.manage(updates::DesktopUpdates::initialize(app.handle()));
@@ -148,6 +183,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ));
             #[cfg(windows)]
             app.manage(push::WatchOwner::default());
+            app.manage(remote::DesktopRemote::new(worker.clone()));
             app.manage(Broker::new(worker.clone(), Duration::from_secs(8)));
             app.manage(projectpane_core::services::NameSearch::new(
                 worker.clone(),

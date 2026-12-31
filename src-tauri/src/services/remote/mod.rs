@@ -1,2 +1,779 @@
-//! Servers over SSH.
+//! Servers over SSH: one connection for each, shared by all tabs and projects.
+//!
+//! A connection is made when something needs it, and it ends when nothing has
+//! needed it for a while. As long as a server opens without the person it is
+//! connected again by itself. Otherwise it waits until the person wants it, so
+//! a dialog never comes up on its own.
+mod directory;
 pub mod logins;
+
+use crate::{
+    domain::{
+        Fault, FaultCode,
+        remote::{SavedLogin, SavedServer, ServerName},
+    },
+    persistence::servers::ServerStore,
+    platform::{
+        credentials::CredentialStore,
+        ssh::launch::{LoginMode, SshClient, SshEnd, SshTarget},
+    },
+};
+use directory::Directory;
+use logins::{Connection, LoginAnswer, LoginPrompt, Logins, Prompt, Session};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::Duration,
+};
+use tokio::{
+    sync::{Notify, mpsc, oneshot, watch},
+    task::{JoinSet, spawn_blocking},
+    time::{Instant, sleep_until},
+};
+
+/// How long a connection stays when nothing needs it.
+pub const IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
+
+/// What needs the connection to a server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServerUse {
+    /// A tab of the project on the screen.
+    pub active: bool,
+    /// A tab of another project that was open in this run.
+    pub parked: bool,
+    /// Something is edited, transferred or searched there.
+    pub held: bool,
+    /// Another login would ask the person again.
+    pub typed: bool,
+}
+
+/// How long to keep a connection. `None` is for as long as this does not change.
+pub fn close_after(used: ServerUse) -> Option<Duration> {
+    let stays = used.active || used.held || (used.parked && used.typed);
+    (!stays).then_some(IDLE_CLOSE)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectHow {
+    /// Only if nobody has to be asked.
+    Silent,
+    /// The person wants it now, and answers questions.
+    Ask,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerState {
+    Idle,
+    Connecting,
+    Connected,
+    /// The connection ended by itself.
+    Lost,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRow {
+    pub name: ServerName,
+    /// `None` for a host of the ssh config.
+    pub saved: Option<SavedServer>,
+    pub state: ServerState,
+    /// Why the last login did not work.
+    pub fault: Option<FaultCode>,
+    /// Windows keeps a password for it.
+    pub saved_login: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ServerList {
+    pub servers: Vec<ServerRow>,
+    /// Why the saved servers are missing.
+    pub fault: Option<FaultCode>,
+}
+
+/// What the person should know about a login that has worked.
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginNote {
+    /// Windows did not take the password that should have been stored.
+    pub not_stored: bool,
+}
+
+/// A connection to transfer files over. The server stays connected as long as
+/// this lives.
+pub struct TransferLink {
+    pub session: Arc<Session>,
+    /// Folders are read over it as well, so a transfer has to leave room.
+    pub shared: bool,
+    _hold: ServerHold,
+}
+
+/// Keeps a server connected as long as this lives.
+pub struct ServerHold {
+    hub: Weak<Shared>,
+    server: ServerName,
+}
+
+impl Drop for ServerHold {
+    fn drop(&mut self) {
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        let mut state = hub.lock();
+        if let Some(holds) = state.holds.get_mut(&self.server) {
+            *holds -= 1;
+            if *holds == 0 {
+                state.holds.remove(&self.server);
+            }
+        }
+        state.set_clocks();
+    }
+}
+
+#[derive(Clone)]
+pub struct RemoteHub(Arc<Shared>);
+
+struct Shared {
+    find_ssh: Box<dyn Fn() -> Result<SshClient, Fault> + Send + Sync>,
+    directory: Directory,
+    logins: Arc<Logins>,
+    state: Mutex<State>,
+    changed: Notify,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    shut: bool,
+    links: HashMap<LinkKey, Link>,
+    /// In the order they came.
+    prompts: Vec<LoginPrompt>,
+    active: HashSet<ServerName>,
+    parked: HashSet<ServerName>,
+    holds: HashMap<ServerName, usize>,
+    /// Tried out in the dialog for a new server, and not added yet.
+    trial: Option<SavedServer>,
+    /// The logins, and one for every connection.
+    tasks: JoinSet<()>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LinkKey {
+    server: ServerName,
+    purpose: Purpose,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Purpose {
+    /// Folders and everything else that is quick.
+    Browse,
+    /// On its own, so that a folder opens while a large file is on its way.
+    Transfer,
+}
+
+enum Link {
+    Down {
+        lost: bool,
+        /// With one it waits for the person.
+        fault: Option<Fault>,
+    },
+    Connecting {
+        /// The connection before this one ended by itself.
+        lost: bool,
+        result: watch::Receiver<Option<Result<Entered, Fault>>>,
+        /// The login ends when this is dropped.
+        _wanted: oneshot::Sender<()>,
+    },
+    Up(Live),
+}
+
+struct Live {
+    entered: Entered,
+    /// When to close it. The connection ends when this is dropped.
+    clock: watch::Sender<Option<Instant>>,
+}
+
+#[derive(Clone)]
+struct Entered {
+    session: Arc<Session>,
+    /// Another login would ask the person again.
+    typed: bool,
+    note: LoginNote,
+}
+
+impl State {
+    /// Starts and stops the clocks after a change of what needs a server. One
+    /// that runs already goes on.
+    fn set_clocks(&self) {
+        for (LinkKey { server, purpose }, link) in &self.links {
+            let Link::Up(live) = link else { continue };
+            let held = self.holds.contains_key(server);
+            let after = close_after(match purpose {
+                Purpose::Browse => ServerUse {
+                    active: self.active.contains(server),
+                    parked: self.parked.contains(server),
+                    held,
+                    typed: live.entered.typed,
+                },
+                Purpose::Transfer => ServerUse {
+                    held,
+                    ..ServerUse::default()
+                },
+            });
+            live.clock.send_if_modified(|clock| {
+                let changes = clock.is_some() != after.is_some();
+                if changes {
+                    *clock = after.map(|time| Instant::now() + time);
+                }
+                changes
+            });
+        }
+    }
+
+    fn drop_links(&mut self, server: &ServerName) {
+        self.links.retain(|key, _| &key.server != server);
+    }
+
+    fn spawn(&mut self, task: impl Future<Output = ()> + Send + 'static) {
+        while self.tasks.try_join_next().is_some() {}
+        self.tasks.spawn(task);
+    }
+}
+
+impl RemoteHub {
+    /// `find_ssh` is asked for every login, as OpenSSH can be installed while
+    /// the app runs. `home` is where `.ssh\config` is.
+    pub fn new(
+        find_ssh: impl Fn() -> Result<SshClient, Fault> + Send + Sync + 'static,
+        home: PathBuf,
+        store: ServerStore,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Self {
+        let logins = Arc::new(Logins::new(credentials));
+        Self(Arc::new(Shared {
+            find_ssh: Box::new(find_ssh),
+            directory: Directory::new(home, store, logins.clone()),
+            logins,
+            state: Mutex::default(),
+            changed: Notify::new(),
+        }))
+    }
+
+    /// Resolves after the next change of a state, a question or the list, or at
+    /// once after one that nobody has waited for.
+    pub async fn changed(&self) {
+        self.0.changed.notified().await;
+    }
+
+    /// For what waits for the disk.
+    async fn directory<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Directory) -> T + Send + 'static,
+    ) -> Result<T, Fault> {
+        let shared = self.0.clone();
+        let done = spawn_blocking(move || work(&shared.directory)).await;
+        done.map_err(|_| Fault::new(FaultCode::IoError))
+    }
+
+    // ------------------------------------------------------------- the list
+
+    pub async fn servers(&self) -> ServerList {
+        let list = self.directory(Directory::list).await;
+        let (listed, fault) = list.unwrap_or_else(|fault| (Vec::new(), Some(fault.code)));
+        let state = self.0.lock();
+        let rows = listed.into_iter().map(|listed| {
+            let (state, fault) = match state.links.get(&browse(&listed.name)) {
+                None => (ServerState::Idle, None),
+                Some(Link::Down { lost: false, fault }) => (ServerState::Idle, fault.as_ref()),
+                Some(Link::Down { lost: true, fault }) => (ServerState::Lost, fault.as_ref()),
+                Some(Link::Connecting { .. }) => (ServerState::Connecting, None),
+                Some(Link::Up(_)) => (ServerState::Connected, None),
+            };
+            ServerRow {
+                name: listed.name,
+                saved: listed.saved,
+                state,
+                fault: fault.map(|fault| fault.code),
+                saved_login: listed.saved_login,
+            }
+        });
+        ServerList {
+            servers: rows.collect(),
+            fault,
+        }
+    }
+
+    /// Adds a server or, with `replace`, changes the one of this name.
+    pub async fn save_server(&self, server: SavedServer, replace: bool) -> Result<(), Fault> {
+        server.validate()?;
+        let new = server.clone();
+        let old = self
+            .directory(move |directory| match replace {
+                true => directory.replace(new).map(Some),
+                false => directory.add(new).map(|()| None),
+            })
+            .await??;
+        let tried = self.0.lock().trial.take();
+        let known: Vec<_> = old.into_iter().chain(tried).collect();
+        // The list has the server by now. A password that could not be removed
+        // is still shown there.
+        if !known.iter().any(|known| is_same_login(known, &server)) {
+            let _ = self.leave_for_good(&server.name).await;
+        }
+        for other in known.iter().filter(|known| known.name != server.name) {
+            let _ = self.leave_for_good(&other.name).await;
+        }
+        self.0.changed.notify_one();
+        Ok(())
+    }
+
+    /// Removes a server that was added in the app, with its stored password.
+    pub async fn remove_server(&self, server: &ServerName) -> Result<(), Fault> {
+        self.leave(server).await;
+        let name = server.clone();
+        self.directory(move |directory| directory.remove(&name))
+            .await??;
+        self.0.changed.notify_one();
+        Ok(())
+    }
+
+    /// Removes the stored passwords of a server, unless another one uses them
+    /// too. The connection stays.
+    pub async fn forget_login(&self, server: &ServerName) -> Result<(), Fault> {
+        let is_connecting = matches!(
+            self.0.lock().links.get(&browse(server)),
+            Some(Link::Connecting { .. })
+        );
+        if is_connecting {
+            // It would write them down again.
+            self.leave(server).await;
+        }
+        let name = server.clone();
+        let had_some = self
+            .directory(move |directory| directory.forget_login(&name))
+            .await??;
+        let mut state = self.0.lock();
+        if let Some(Link::Up(live)) = state.links.get_mut(&browse(server)) {
+            live.entered.typed |= had_some;
+        }
+        state.set_clocks();
+        drop(state);
+        self.0.changed.notify_one();
+        Ok(())
+    }
+
+    /// Logs in to a server that is not in the list, to see whether that works.
+    /// It keeps the connection and the stored password if it is added next.
+    pub async fn try_server(&self, server: SavedServer) -> Result<LoginNote, Fault> {
+        server.validate()?;
+        self.end_trial().await?;
+        let name = server.name.clone();
+        let is_taken = {
+            let name = name.clone();
+            self.directory(move |directory| directory.is_taken(&name))
+        };
+        if is_taken.await?? {
+            return Err(Fault::new(FaultCode::DestinationExists));
+        }
+        self.0.lock().trial = Some(server);
+        self.connect(&name, ConnectHow::Ask).await
+    }
+
+    /// The server that was tried last is not going to be added.
+    pub async fn end_trial(&self) -> Result<(), Fault> {
+        let tried = self.0.lock().trial.take();
+        match tried {
+            Some(server) => self.leave_for_good(&server.name).await,
+            None => Ok(()),
+        }
+    }
+
+    // ----------------------------------------------------------- connections
+
+    pub async fn connect(&self, server: &ServerName, how: ConnectHow) -> Result<LoginNote, Fault> {
+        let entered = self.enter(browse(server), how, true).await?;
+        Ok(entered.note)
+    }
+
+    /// Ends the connection and a login that is under way. It is not connected
+    /// again until the person wants it.
+    pub fn disconnect(&self, server: &ServerName) {
+        let mut state = self.0.lock();
+        state.drop_links(server);
+        let down = Link::Down {
+            lost: false,
+            fault: Some(Fault::new(FaultCode::RemoteDisconnected)),
+        };
+        state.links.insert(browse(server), down);
+        drop(state);
+        self.0.changed.notify_one();
+    }
+
+    /// The connection for folders and everything else that is quick. Connects
+    /// silently if that has not failed before.
+    pub async fn browse(&self, server: &ServerName) -> Result<Arc<Session>, Fault> {
+        let entered = self
+            .enter(browse(server), ConnectHow::Silent, false)
+            .await?;
+        Ok(entered.session)
+    }
+
+    /// A connection to transfer files over: a second one if it can be had
+    /// without the person.
+    pub async fn transfer(&self, server: &ServerName) -> Result<TransferLink, Fault> {
+        let hold = self.hold(server);
+        let first = self
+            .enter(browse(server), ConnectHow::Silent, false)
+            .await?;
+        let key = LinkKey {
+            server: server.clone(),
+            purpose: Purpose::Transfer,
+        };
+        let second = self.enter(key, ConnectHow::Silent, false).await.ok();
+        Ok(TransferLink {
+            shared: second.is_none(),
+            session: second.unwrap_or(first).session,
+            _hold: hold,
+        })
+    }
+
+    /// Which servers the tabs show: `active` those of the project on the screen
+    /// and `parked` those of the other projects that were open in this run.
+    pub fn set_tabs(&self, active: Vec<ServerName>, parked: Vec<ServerName>) {
+        let mut state = self.0.lock();
+        state.active = active.into_iter().collect();
+        state.parked = parked.into_iter().collect();
+        state.set_clocks();
+    }
+
+    /// Keeps a server connected while something is edited, transferred or
+    /// searched there.
+    pub fn hold(&self, server: &ServerName) -> ServerHold {
+        let mut state = self.0.lock();
+        *state.holds.entry(server.clone()).or_default() += 1;
+        state.set_clocks();
+        ServerHold {
+            hub: Arc::downgrade(&self.0),
+            server: server.clone(),
+        }
+    }
+
+    /// Ends every connection, and refuses new ones.
+    pub async fn shutdown(&self) {
+        let mut tasks = {
+            let mut state = self.0.lock();
+            state.shut = true;
+            state.links.clear();
+            mem::take(&mut state.tasks)
+        };
+        while tasks.join_next().await.is_some() {}
+    }
+
+    // --------------------------------------------------------- the questions
+
+    /// What the person is asked. The first one is the oldest.
+    pub fn prompts(&self) -> Vec<Prompt> {
+        let state = self.0.lock();
+        let prompts = state.prompts.iter();
+        prompts.map(|asked| asked.prompt.clone()).collect()
+    }
+
+    /// `None` cancels the login.
+    pub fn answer(&self, id: &str, answer: Option<LoginAnswer>) -> Result<(), Fault> {
+        let late = || Fault::new(FaultCode::StaleRequest);
+        let asked = {
+            let mut state = self.0.lock();
+            let mut prompts = state.prompts.iter();
+            let place = prompts.position(|asked| asked.prompt.id == id);
+            state.prompts.remove(place.ok_or_else(late)?)
+        };
+        self.0.changed.notify_one();
+        asked.answer.send(answer).map_err(|_| late())
+    }
+
+    // ------------------------------------------------------------- the logins
+
+    /// Uses the connection there is, or makes one for all who wait for it. With
+    /// `again` also after it did not work.
+    async fn enter(&self, key: LinkKey, how: ConnectHow, again: bool) -> Result<Entered, Fault> {
+        loop {
+            let mut result = {
+                let mut state = self.0.lock();
+                if state.shut {
+                    return Err(Fault::new(FaultCode::WorkerUnavailable));
+                }
+                match state.links.get(&key) {
+                    Some(Link::Up(live)) => {
+                        // It is needed, so a clock that runs begins again.
+                        live.clock.send_if_modified(|clock| {
+                            *clock = clock.map(|_| Instant::now() + IDLE_CLOSE);
+                            clock.is_some()
+                        });
+                        return Ok(live.entered.clone());
+                    }
+                    Some(Link::Connecting { result, .. }) => result.clone(),
+                    Some(Link::Down {
+                        fault: Some(fault), ..
+                    }) if !again => return Err(fault.clone()),
+                    _ => self.start(&mut state, key.clone(), how),
+                }
+            };
+            let result = result.wait_for(Option::is_some).await;
+            let result = result.ok().and_then(|result| result.clone());
+            match result.unwrap_or(Err(Fault::new(FaultCode::Cancelled))) {
+                // It was a silent one, and now there is a person.
+                Err(fault) if fault.code == FaultCode::LoginNeeded && how == ConnectHow::Ask => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn start(
+        &self,
+        state: &mut State,
+        key: LinkKey,
+        how: ConnectHow,
+    ) -> watch::Receiver<Option<Result<Entered, Fault>>> {
+        let (tell, result) = watch::channel(None);
+        let (wanted, unwanted) = oneshot::channel();
+        let lost = matches!(state.links.get(&key), Some(Link::Down { lost: true, .. }));
+        let link = Link::Connecting {
+            lost,
+            result: result.clone(),
+            _wanted: wanted,
+        };
+        state.links.insert(key.clone(), link);
+        let hub = self.clone();
+        state.spawn(async move {
+            let result = hub.log_in(key, how, unwanted).await;
+            tell.send_replace(Some(result));
+        });
+        self.0.changed.notify_one();
+        result
+    }
+
+    async fn log_in(
+        &self,
+        key: LinkKey,
+        how: ConnectHow,
+        mut unwanted: oneshot::Receiver<()>,
+    ) -> Result<Entered, Fault> {
+        let (mut connection, learned) = tokio::select! {
+            tried = self.try_to_log_in(&key, how) => tried,
+            _ = &mut unwanted => (Err(Fault::new(FaultCode::Cancelled)), None),
+        };
+        // Also when nobody wants the login any more, as Windows has the
+        // password by now.
+        if let Some(learned) = learned
+            && let Ok(Err(_)) | Err(_) = self.directory(|list| list.remember(learned)).await
+            && let Ok(Connection { login, .. }) = &mut connection
+        {
+            for key in mem::take(&mut login.new) {
+                // Nobody would know that it is there.
+                let _ = self.0.logins.forget(&key);
+                (login.typed, login.not_stored) = (true, true);
+            }
+        }
+        let mut state = self.0.lock();
+        // Those of a login that has ended.
+        state.prompts.retain(|asked| !asked.answer.is_closed());
+        self.0.changed.notify_one();
+        if unwanted.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+            return Err(Fault::new(FaultCode::Cancelled));
+        }
+        let lost = matches!(
+            state.links.get(&key),
+            Some(Link::Connecting { lost: true, .. })
+        );
+        let result = connection.map(|connection| self.set_up(&mut state, &key, connection));
+        if let Err(fault) = &result {
+            let fault = Some(fault.clone());
+            state.links.insert(key, Link::Down { lost, fault });
+        }
+        result
+    }
+
+    /// Gives the connection, and what to write down about the login.
+    async fn try_to_log_in(
+        &self,
+        key: &LinkKey,
+        how: ConnectHow,
+    ) -> (Result<Connection, Fault>, Option<SavedLogin>) {
+        let (target, login) = match self.find(&key.server).await {
+            Ok(found) => found,
+            Err(fault) => return (Err(fault), None),
+        };
+        let saved = !login.credentials.is_empty();
+        let mode = match how {
+            ConnectHow::Ask => LoginMode::Ask,
+            ConnectHow::Silent if login.needs_person => {
+                return (Err(Fault::new(FaultCode::LoginNeeded)), None);
+            }
+            ConnectHow::Silent => LoginMode::Silent { saved },
+        };
+        let ssh = match (self.0.find_ssh)() {
+            Ok(ssh) => ssh,
+            Err(fault) => return (Err(fault), None),
+        };
+        let (prompts, mut asked) = mpsc::channel(1);
+        let connect = self.0.logins.connect(&ssh, &target, mode, &prompts);
+        tokio::pin!(connect);
+        let result = loop {
+            tokio::select! {
+                result = &mut connect => break result,
+                Some(prompt) = asked.recv() => {
+                    self.0.lock().prompts.push(prompt);
+                    self.0.changed.notify_one();
+                }
+            }
+        };
+        let learned = match &result {
+            Ok(connection) => Some(SavedLogin {
+                server: login.server,
+                credentials: connection.login.credentials.clone(),
+                needs_person: connection.login.typed,
+            }),
+            // What is stored does not open it any more. Nobody sends that again
+            // until the person is there, also not after a restart.
+            Err(fault) if saved && fault.code == FaultCode::LoginNeeded => Some(SavedLogin {
+                needs_person: true,
+                ..login
+            }),
+            Err(_) => {
+                if key.purpose == Purpose::Transfer {
+                    // The same password has opened the first connection.
+                    self.0.logins.trust(&login.credentials);
+                }
+                None
+            }
+        };
+        (result, learned)
+    }
+
+    async fn find(&self, server: &ServerName) -> Result<(SshTarget, SavedLogin), Fault> {
+        let trial = self.0.lock().trial.clone();
+        let trial = trial.filter(|trial| &trial.name == server);
+        let name = server.clone();
+        self.directory(move |directory| match trial {
+            Some(trial) => Ok((SshTarget::Saved(trial), directory.login(&name))),
+            None => directory.find(&name),
+        })
+        .await?
+    }
+
+    fn set_up(&self, state: &mut State, key: &LinkKey, connection: Connection) -> Entered {
+        let entered = Entered {
+            session: Arc::new(connection.session),
+            typed: connection.login.typed,
+            note: LoginNote {
+                not_stored: connection.login.not_stored,
+            },
+        };
+        let (clock, watched) = watch::channel(None);
+        let hub = Arc::downgrade(&self.0);
+        state.spawn(watch_over(hub, key.clone(), connection.end, watched));
+        // Worth another try.
+        state
+            .links
+            .retain(|other, link| other.server != key.server || !matches!(link, Link::Down { .. }));
+        let live = Live {
+            entered: entered.clone(),
+            clock,
+        };
+        state.links.insert(key.clone(), Link::Up(live));
+        state.set_clocks();
+        entered
+    }
+
+    /// Ends the connections to a server. A login that is under way has ended
+    /// when this returns.
+    async fn leave(&self, server: &ServerName) {
+        let mut ending = Vec::new();
+        {
+            let mut state = self.0.lock();
+            for (key, link) in &state.links {
+                if let Link::Connecting { result, .. } = link
+                    && &key.server == server
+                {
+                    ending.push(result.clone());
+                }
+            }
+            state.drop_links(server);
+        }
+        for mut result in ending {
+            while result.changed().await.is_ok() {}
+        }
+    }
+
+    /// Nothing that was known about the login is right any more.
+    async fn leave_for_good(&self, server: &ServerName) -> Result<(), Fault> {
+        self.leave(server).await;
+        let name = server.clone();
+        self.directory(move |directory| directory.drop_login(&name))
+            .await??;
+        self.0.changed.notify_one();
+        Ok(())
+    }
+}
+
+fn browse(server: &ServerName) -> LinkKey {
+    LinkKey {
+        server: server.clone(),
+        purpose: Purpose::Browse,
+    }
+}
+
+fn is_same_login(one: &SavedServer, other: &SavedServer) -> bool {
+    let without_start = |server: &SavedServer| SavedServer {
+        start_path: String::new(),
+        ..server.clone()
+    };
+    without_start(one) == without_start(other)
+}
+
+/// Holds ssh.exe until it ends, its time is up or nobody has the clock any more.
+async fn watch_over(
+    hub: Weak<Shared>,
+    key: LinkKey,
+    mut end: SshEnd,
+    mut clock: watch::Receiver<Option<Instant>>,
+) {
+    loop {
+        let at = *clock.borrow_and_update();
+        let lost = tokio::select! {
+            _ = end.ended() => true,
+            changed = clock.changed() => match changed {
+                Ok(()) => continue,
+                Err(_) => return,
+            },
+            () = sleep_until(at.unwrap_or_else(Instant::now)), if at.is_some() => false,
+        };
+        let Some(hub) = hub.upgrade() else {
+            return;
+        };
+        let mut state = hub.lock();
+        match clock.has_changed() {
+            // Needed again at the last moment.
+            Ok(true) if !lost => continue,
+            Ok(_) => {}
+            // The link is another one by now.
+            Err(_) => return,
+        }
+        state.links.remove(&key);
+        if lost {
+            state.links.insert(key, Link::Down { lost, fault: None });
+        }
+        drop(state);
+        hub.changed.notify_one();
+        return;
+    }
+}

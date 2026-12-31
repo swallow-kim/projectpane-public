@@ -23,6 +23,8 @@ const MAX_SERVERS: usize = 128;
 const MAX_FAVORITES: usize = 128;
 /// Servers of the ssh config count here too.
 const MAX_LOGINS: usize = 1024;
+/// One server can need the passphrases of several keys, but not of many.
+const MAX_CREDENTIALS: usize = 16;
 const MAX_LABEL_CHARS: usize = 128;
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
 static WRITER: Mutex<()> = Mutex::new(());
@@ -169,7 +171,7 @@ fn check(document: &ServersDocument) -> Result<(), Fault> {
     }
     let mut logins = HashSet::new();
     for login in &document.logins {
-        if !logins.insert(&login.server) {
+        if login.credentials.len() > MAX_CREDENTIALS || !logins.insert(&login.server) {
             return Err(bad());
         }
     }
@@ -230,7 +232,7 @@ mod tests {
             favorites: vec![favorite("웹 폴더", "sftp://test-server/var/www")],
             logins: vec![SavedLogin {
                 server: name("db"),
-                credential: CredentialKey::login("deploy", "127.0.0.1", 22),
+                credentials: Vec::from_iter(CredentialKey::login("deploy", "127.0.0.1", 22)),
                 needs_person: true,
             }],
         };
@@ -352,7 +354,7 @@ mod tests {
         }
         let login = SavedLogin {
             server: name("a"),
-            credential: None,
+            credentials: Vec::new(),
             needs_person: false,
         };
         let twice = ServersChange {

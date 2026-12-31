@@ -260,9 +260,10 @@ pub struct RemoteFavorite {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SavedLogin {
     pub server: ServerName,
-    /// The stored password, if there is one.
-    pub credential: Option<CredentialKey>,
-    /// A person has to answer something that cannot be stored, such as a code.
+    /// The stored passwords that open it: its own, or those of key files.
+    pub credentials: Vec<CredentialKey>,
+    /// The person had to answer something that is not stored, such as a code.
+    /// There is no use in another login without them.
     pub needs_person: bool,
 }
 
@@ -636,7 +637,7 @@ mod tests {
         more["password"] = "x".into();
         assert!(serde_json::from_value::<SavedServer>(more).is_err());
         let login = serde_json::json!({
-            "server": "web", "credential": null, "needsPerson": true, "password": "x"
+            "server": "web", "credentials": [], "needsPerson": true, "password": "x"
         });
         assert!(serde_json::from_value::<SavedLogin>(login).is_err());
     }

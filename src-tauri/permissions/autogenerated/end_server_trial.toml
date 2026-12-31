@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-end-server-trial"
+description = "Enables the end_server_trial command without any pre-configured scope."
+commands.allow = ["end_server_trial"]
+
+[[permission]]
+identifier = "deny-end-server-trial"
+description = "Denies the end_server_trial command without any pre-configured scope."
+commands.deny = ["end_server_trial"]

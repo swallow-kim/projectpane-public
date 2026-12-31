@@ -122,6 +122,18 @@ pub struct ResolvedTarget {
 }
 
 impl ResolvedTarget {
+    /// Who logs in where, as a person writes it.
+    pub fn address(&self) -> String {
+        let Self {
+            user, host, port, ..
+        } = self;
+        match (port, host.contains(':')) {
+            (22, _) => format!("{user}@{host}"),
+            (_, true) => format!("{user}@[{host}]:{port}"),
+            (_, false) => format!("{user}@{host}:{port}"),
+        }
+    }
+
     /// Reads the settings that `ssh -G` prints, one per line.
     fn parse(settings: &str) -> Option<Self> {
         let find = |name: &str| {
@@ -387,6 +399,25 @@ mod tests {
             start_path: String::new(),
             auth,
         })
+    }
+
+    #[test]
+    fn an_address_shows_the_port_only_when_it_is_another_one() {
+        for (host, port, wanted) in [
+            ("db.example.com", 22, "deploy@db.example.com"),
+            ("db.example.com", 2222, "deploy@db.example.com:2222"),
+            ("::1", 22, "deploy@::1"),
+            ("::1", 2222, "deploy@[::1]:2222"),
+        ] {
+            let target = ResolvedTarget {
+                user: "deploy".into(),
+                host: host.into(),
+                alias: None,
+                port,
+                direct: true,
+            };
+            assert_eq!(target.address(), wanted);
+        }
     }
 
     #[test]

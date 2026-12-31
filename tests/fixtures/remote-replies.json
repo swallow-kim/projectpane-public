@@ -1,0 +1,18 @@
+{
+  "list": {
+    "servers": [
+      { "name": "by-key-file", "saved": { "name": "by-key-file", "host": "web.example.com", "port": 2222, "user": "deploy", "startPath": "/var/www", "auth": { "kind": "key_file", "path": "C:\\keys\\id" } }, "state": "lost", "fault": "host_unreachable", "savedLogin": true },
+      { "name": "by-password", "saved": { "name": "by-password", "host": "192.0.2.10", "port": 22, "user": "deploy", "startPath": "", "auth": { "kind": "password" } }, "state": "connecting", "fault": null, "savedLogin": false },
+      { "name": "by-agent", "saved": { "name": "by-agent", "host": "2001:db8::1", "port": 22, "user": "deploy", "startPath": "", "auth": { "kind": "auto" } }, "state": "connected", "fault": null, "savedLogin": false },
+      { "name": "from-config", "saved": null, "state": "idle", "fault": null, "savedLogin": false }
+    ],
+    "fault": "invalid_state"
+  },
+  "note": { "notStored": true },
+  "prompts": [
+    { "id": "1", "server": "test-server", "address": "deploy@web.example.com", "text": "Are you sure?", "kind": "host_key", "host": "web.example.com", "algorithm": "ED25519", "fingerprint": "SHA256:example" },
+    { "id": "2", "server": "test-server", "address": "deploy@web.example.com", "text": "Password: ", "kind": "password", "refused": true },
+    { "id": "3", "server": "test-server", "address": "deploy@web.example.com", "text": "Enter passphrase: ", "kind": "passphrase", "file": "C:\\keys\\id", "refused": false },
+    { "id": "4", "server": "test-server", "address": "deploy@web.example.com", "text": "Code: ", "kind": "other", "refused": false }
+  ]
+}

@@ -5,6 +5,8 @@
 
 #[path = "support/credentials.rs"]
 mod credentials;
+#[path = "support/ssh_client.rs"]
+mod ssh_client;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
@@ -31,15 +33,11 @@ use projectpane_core::{
     },
 };
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use ssh_client::{HELPER, SOON, careful_host, home, host, login_key, server, until};
 use ssh_server::{Login, TestServer, TestServerOptions};
 use tempfile::TempDir;
-use tokio::{
-    sync::mpsc,
-    time::{sleep, timeout},
-};
+use tokio::{sync::mpsc, time::timeout};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_projectpane-read-worker");
-const SOON: Duration = Duration::from_secs(30);
 const SILENT: LoginMode = LoginMode::Silent { saved: false };
 const WITH_SAVED: LoginMode = LoginMode::Silent { saved: true };
 
@@ -57,7 +55,7 @@ async fn password_goes_through_the_prompt() {
 
     let connection = connection.unwrap();
     assert_eq!(asked, [password_question(false)]);
-    connection.sftp.stat("/").await.unwrap();
+    connection.session.sftp.stat("/").await.unwrap();
     assert_eq!(connection.login, typed());
     assert_eq!(server.passwords(), 1);
     assert_eq!(client.credentials.len(), 0);
@@ -85,11 +83,7 @@ async fn password_then_otp_asks_twice_with_the_servers_text() {
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, says).await;
 
     assert_eq!(asked, [password_question(false), code_question()]);
-    let wanted = LoginRecord {
-        needs_person: true,
-        ..typed()
-    };
-    assert_eq!(connection.unwrap().login, wanted);
+    assert_eq!(connection.unwrap().login, typed());
 }
 
 #[tokio::test]
@@ -142,7 +136,7 @@ async fn the_prompt_works_from_a_korean_folder() {
     let helper = folder.join(Path::new(HELPER).file_name().unwrap());
     fs::create_dir(&folder).unwrap();
     fs::copy(HELPER, &helper).unwrap();
-    client.ssh = client.start_with(helper);
+    client.ssh = ssh_client::client(client.own.path(), helper);
 
     let (connection, _) = client.log_in(&web(), LoginMode::Ask, [Type("right")]).await;
 
@@ -186,8 +180,12 @@ async fn first_host_shows_its_fingerprint() {
     let [(kind, text)] = &asked[..] else {
         panic!("not one question: {asked:?}");
     };
-    let fingerprint = server.fingerprint.clone();
-    assert_eq!(kind, &PromptKind::HostKey { fingerprint });
+    let wanted = PromptKind::HostKey {
+        host: format!("[127.0.0.1]:{}", server.port),
+        algorithm: "ED25519".into(),
+        fingerprint: server.fingerprint.clone(),
+    };
+    assert_eq!(kind, &wanted);
     assert!(text.starts_with("The authenticity of host "), "{text}");
     // ssh.exe wrote it down.
     let (connection, _) = client.log_in(&web(), SILENT, []).await;
@@ -283,7 +281,7 @@ async fn a_refused_saved_password_is_replaced_by_the_one_that_works() {
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Save("right")]).await;
 
     assert_eq!(asked, [password_question(true)]);
-    assert_eq!(connection.unwrap().login, stored(login_key(&server)));
+    assert_eq!(connection.unwrap().login, stored_now(login_key(&server)));
     assert_eq!(server.passwords(), 2);
     let (connection, _) = client.log_in(&web(), WITH_SAVED, []).await;
     assert!(connection.is_ok());
@@ -321,9 +319,7 @@ async fn a_saved_password_then_an_otp_asks_only_for_the_otp() {
     assert_eq!(asked, [code_question()]);
     let wanted = LoginRecord {
         credentials: vec![login_key(&server)],
-        typed: true,
-        needs_person: true,
-        not_stored: false,
+        ..typed()
     };
     assert_eq!(connection.unwrap().login, wanted);
 }
@@ -360,16 +356,11 @@ async fn a_jump_host_never_gets_the_saved_password() {
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Type("jump")]).await;
 
     let (_, text) = password_question(false);
-    let kind = PromptKind::Secret {
-        can_save: false,
-        refused: false,
-    };
+    let kind = PromptKind::Other { refused: false };
     assert_eq!(asked, [(kind, text)]);
     let wanted = LoginRecord {
         credentials: vec![login_key(&server)],
-        typed: true,
-        needs_person: true,
-        not_stored: false,
+        ..typed()
     };
     assert_eq!(connection.unwrap().login, wanted);
     assert_eq!((jump.passwords(), server.passwords()), (1, 1));
@@ -387,7 +378,7 @@ async fn a_password_is_saved_only_after_the_login_succeeds() {
     let says = [Save("wrong"), Save("right")];
     let (connection, _) = client.log_in(&web(), LoginMode::Ask, says).await;
 
-    assert_eq!(connection.unwrap().login, stored(login_key(&server)));
+    assert_eq!(connection.unwrap().login, stored_now(login_key(&server)));
     let kept = client.credentials.get(&login_key(&server));
     assert_eq!(kept.as_deref(), Some("right"));
     assert_eq!(client.credentials.len(), 1);
@@ -443,15 +434,13 @@ async fn a_key_with_a_saved_passphrase_logs_in_without_a_prompt() {
     let (connection, asked) = client.log_in(&web, LoginMode::Ask, says).await;
 
     let question = |refused| {
-        let kind = PromptKind::Secret {
-            can_save: true,
-            refused,
-        };
+        let file = path.to_owned();
+        let kind = PromptKind::Passphrase { file, refused };
         (kind, format!("Enter passphrase for key '{path}': "))
     };
     assert_eq!(asked, [question(false), question(true)]);
     let key = CredentialKey::key_file(path).unwrap();
-    assert_eq!(connection.unwrap().login, stored(key));
+    assert_eq!(connection.unwrap().login, stored_now(key));
     let (connection, _) = client.log_in(&web, WITH_SAVED, []).await;
     assert!(connection.is_ok());
 }
@@ -563,9 +552,9 @@ async fn a_connection_knows_what_the_server_can_do() {
 
     let connection = client.log_in(&web(), SILENT, []).await.0.unwrap();
 
-    assert!(connection.extensions.contains_key("copy-data"));
-    assert_eq!(connection.limits.read_len, Some(261_120));
-    assert_eq!(connection.limits.open_handles, Some(1_019));
+    assert!(connection.session.extensions.contains_key("copy-data"));
+    assert_eq!(connection.session.limits.read_len, Some(261_120));
+    assert_eq!(connection.session.limits.open_handles, Some(1_019));
 }
 
 #[tokio::test]
@@ -599,7 +588,7 @@ async fn uploads_leave_in_large_pieces() {
     let (folder, server) = server(Login::Open);
     let mut client = Client::new(&host("web", &server));
     let connection = client.log_in(&web(), SILENT, []).await.0.unwrap();
-    let sftp = &connection.sftp;
+    let sftp = &connection.session.sftp;
     let flags = OpenFlags::CREATE | OpenFlags::WRITE;
     let file = sftp.open("/big", flags, FileAttributes::empty());
     let file = file.await.unwrap().handle.as_bytes().to_vec();
@@ -646,28 +635,17 @@ type Asked = (PromptKind, String);
 
 impl Client {
     fn new(hosts: &str) -> Self {
-        let own = tempfile::tempdir().unwrap();
-        // The first value of a setting counts, so the hosts go in front.
-        let config = format!(
-            "{hosts}\nHost *\n  UserKnownHostsFile \"{}\"\n  GlobalKnownHostsFile NUL\n  \
-             StrictHostKeyChecking accept-new\n  IdentityAgent none\n  IdentityFile none\n",
-            own.path().join("known_hosts").display()
-        );
-        fs::write(own.path().join("config"), config).unwrap();
+        let own = home(hosts);
         let credentials = Arc::new(MemoryCredentials::default());
         let (prompts, asked) = mpsc::channel(1);
         Self {
-            ssh: start_with(&own, HELPER.into()),
+            ssh: ssh_client::client(own.path(), HELPER.into()),
             own,
             logins: Logins::new(credentials.clone()),
             credentials,
             prompts,
             asked,
         }
-    }
-
-    fn start_with(&self, helper: PathBuf) -> SshClient {
-        start_with(&self.own, helper)
     }
 
     /// Answers the questions in order, and gives them back. There have to be
@@ -686,7 +664,7 @@ impl Client {
             loop {
                 tokio::select! {
                     result = &mut login => break result,
-                    Some(prompt) = self.asked.recv() => {
+                    Some(LoginPrompt { prompt, answer: to }) = self.asked.recv() => {
                         assert_eq!(&prompt.server, target.name());
                         asked.push((prompt.kind, prompt.text));
                         let say = says.next();
@@ -699,7 +677,7 @@ impl Client {
                             secret: Secret::new(secret),
                             save,
                         });
-                        prompt.answer.send(answer).unwrap();
+                        to.send(answer).unwrap();
                     }
                 }
             }
@@ -708,32 +686,6 @@ impl Client {
         assert_eq!(asked.len(), N, "{asked:?}");
         (result, asked)
     }
-}
-
-fn start_with(own: &TempDir, helper: PathBuf) -> SshClient {
-    let config = own.path().join("config").into();
-    SshClient::installed(helper)
-        .expect("the OpenSSH client of Windows")
-        .with_options(vec!["-F".into(), config])
-}
-
-fn server(login: Login) -> (TempDir, TestServer) {
-    let folder = tempfile::tempdir().unwrap();
-    let options = TestServerOptions {
-        login,
-        ..TestServerOptions::new(folder.path())
-    };
-    (folder, TestServer::start(options))
-}
-
-fn host(name: &str, server: &TestServer) -> String {
-    let port = server.port;
-    format!("Host {name}\n  HostName 127.0.0.1\n  Port {port}\n  User tester\n")
-}
-
-/// Asks before it trusts a new host key, as ssh.exe does by default.
-fn careful_host(name: &str, server: &TestServer) -> String {
-    host(name, server) + "  StrictHostKeyChecking ask\n"
 }
 
 fn web() -> SshTarget {
@@ -751,23 +703,13 @@ fn saved(server: &TestServer, auth: ServerAuth) -> SshTarget {
     })
 }
 
-fn login_key(server: &TestServer) -> CredentialKey {
-    CredentialKey::login("tester", "127.0.0.1", server.port).unwrap()
-}
-
 fn password_question(refused: bool) -> Asked {
-    let kind = PromptKind::Secret {
-        can_save: true,
-        refused,
-    };
+    let kind = PromptKind::Password { refused };
     (kind, "tester@127.0.0.1's password: ".into())
 }
 
 fn code_question() -> Asked {
-    let kind = PromptKind::Secret {
-        can_save: false,
-        refused: false,
-    };
+    let kind = PromptKind::Other { refused: false };
     (kind, "(tester@127.0.0.1) Verification code: ".into())
 }
 
@@ -783,6 +725,13 @@ fn stored(key: CredentialKey) -> LoginRecord {
     LoginRecord {
         credentials: vec![key],
         ..Default::default()
+    }
+}
+
+fn stored_now(key: CredentialKey) -> LoginRecord {
+    LoginRecord {
+        new: vec![key.clone()],
+        ..stored(key)
     }
 }
 
@@ -804,13 +753,4 @@ fn key_file(folder: &Path, passphrase: &str) -> PathBuf {
 fn run(command: &mut Command) {
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
-}
-
-async fn until(mut done: impl FnMut() -> bool) {
-    let wait = async {
-        while !done() {
-            sleep(Duration::from_millis(5)).await;
-        }
-    };
-    timeout(SOON, wait).await.expect("it happens soon");
 }
