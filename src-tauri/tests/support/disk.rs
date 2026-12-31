@@ -69,7 +69,7 @@ impl Inode {
         self.is(FOLDER) && !self.data.is_empty()
     }
 
-    pub fn attributes(&self) -> FileAttributes {
+    fn attributes(&self) -> FileAttributes {
         let size = if self.is(FOLDER) { 0 } else { self.data.len() };
         FileAttributes {
             size: Some(size as u64),
@@ -150,6 +150,30 @@ impl Disk {
 
     // ------------------------------------------------- what the requests do
 
+    /// What whoever asks is told, `by_path` or about an open file. Windows has
+    /// other permissions. It makes up some of what everybody may do and whether
+    /// something is read-only, and leaves out the group. Of an open file it only
+    /// says the last.
+    pub fn tell(&self, inode: &Inode, by_path: bool) -> FileAttributes {
+        let told = inode.attributes();
+        if !self.has_windows {
+            return told;
+        }
+        let kind = inode.mode & TYPE;
+        let mode = match (kind, inode.mode & 0o200 != 0) {
+            (LINK, _) => 0o777,
+            (FILE, true) if !by_path => 0o666,
+            (FILE, false) if !by_path => 0o444,
+            _ => inode.mode & 0o707,
+        };
+        FileAttributes {
+            uid: Some(0),
+            gid: Some(0),
+            permissions: Some(kind | mode),
+            ..told
+        }
+    }
+
     /// The path without `.`, `..` and links. The last part need not be there,
     /// and is only followed as a link with `follow`.
     pub fn resolve(&self, path: &[u8], follow: bool) -> Result<Vec<u8>> {
@@ -195,12 +219,15 @@ impl Disk {
         self.nodes.keys().find(same).cloned().unwrap_or(path)
     }
 
-    /// The answer about the real path. Windows only looks at the text.
+    /// The answer about the real path. Windows only looks at the text, and has
+    /// two kinds of slashes.
     pub fn real(&self, path: &[u8]) -> Result<Vec<u8>> {
         let mut real = match self.has_windows {
             true => {
+                let slash = |byte: &u8| if *byte == b'\\' { b'/' } else { *byte };
+                let path: Vec<_> = path.iter().map(slash).collect();
                 let mut real = Vec::new();
-                for part in parts(path).into_iter().rev() {
+                for part in parts(&path).into_iter().rev() {
                     match &part[..] {
                         b".." => real.truncate(parent(&real).len()),
                         part => real.extend([b"/", part].concat()),
@@ -238,7 +265,8 @@ impl Disk {
             if !flags.contains(OpenFlags::CREATE) {
                 return Err(StatusCode::NoSuchFile);
             }
-            return self.make(path, Inode::new(FILE | mode & 0o777 & !0o022, b""));
+            let mode = self.mode_of_new(mode, 0o607);
+            return self.make(path, Inode::new(FILE | mode, b""));
         };
         let mut inode = node.lock();
         let writes = flags.contains(OpenFlags::WRITE);
@@ -309,8 +337,17 @@ impl Disk {
 
     pub fn make_folder(&mut self, path: &[u8], mode: u32) -> Result<()> {
         let path = self.resolve(path, false)?;
-        self.make(path, Inode::new(FOLDER | mode & 0o777 & !0o022, b""))?;
+        let mode = self.mode_of_new(mode, 0o707);
+        self.make(path, Inode::new(FOLDER | mode, b""))?;
         Ok(())
+    }
+
+    /// Windows does not care about what is asked for.
+    fn mode_of_new(&self, asked: u32, on_windows: u32) -> u32 {
+        match self.has_windows {
+            true => on_windows,
+            false => asked & 0o777 & !0o022,
+        }
     }
 
     pub fn make_link(&mut self, path: &[u8], target: &[u8]) -> Result<()> {

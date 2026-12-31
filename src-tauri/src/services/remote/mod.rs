@@ -49,7 +49,7 @@ use tokio::{
     runtime::Handle,
     sync::{Notify, mpsc, oneshot, watch},
     task::{JoinSet, spawn_blocking},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until},
 };
 
 /// How long a connection stays when nothing needs it.
@@ -558,20 +558,13 @@ impl RemoteHub {
         Ok(found.await??.0)
     }
 
-    /// Whether the server of a folder has Windows. Only the top does not say it
-    /// by itself, and then no is the answer as long as nobody knows.
-    pub async fn has_windows(&self, folder: &RemotePath) -> bool {
-        if folder.path() != "/" {
-            return folder.has_drive();
+    /// Whether the server of a folder has Windows. Without a connection only a
+    /// drive says so.
+    pub fn has_windows(&self, folder: &RemotePath) -> bool {
+        match self.0.lock().links.get(&browse(folder.server())) {
+            Some(Link::Up(live)) => live.entered.session.has_windows,
+            _ => folder.has_drive(),
         }
-        let session = match self.0.lock().links.get(&browse(folder.server())) {
-            Some(Link::Up(live)) => live.entered.session.clone(),
-            _ => return false,
-        };
-        let answer = timeout(QUICK_ANSWER, session.sftp.realpath(".")).await;
-        let home = answer.ok().and_then(Result::ok);
-        let home = home.and_then(|home| home_folder(folder.server(), &home));
-        home.is_some_and(|home| home.has_drive())
     }
 
     /// Where a server opens. Nobody is asked anything for it.

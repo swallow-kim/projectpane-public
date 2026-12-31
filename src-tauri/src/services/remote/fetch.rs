@@ -32,7 +32,7 @@ pub(super) async fn fetch(flow: &Arc<Flow>, source: &Source, target: PathBuf) ->
     };
     let to = End::pc(file);
     let fill = async {
-        let (_, about) = flow.copy_all(&content?, to.clone()).await?;
+        let (_, about) = flow.copy_all(&content?, to.clone(), false).await?;
         Ok(about.mtime)
     };
     let modified: Result<_, Fault> = fill.await;

@@ -23,21 +23,33 @@ use projectpane_core::{
         },
     },
 };
-use remote_app::{App, Done, count, on};
+use remote_app::{App, Done, LARGE, count, on};
 use ssh_client::server;
 use ssh_server::{Login, TestServer, TestServerOptions, disk::OTHER};
 
 fn windows() -> TestServer {
+    let server = windows_at(b"/C:/Users/tester");
+    server.make_folder("/C:/Users/tester");
+    server.write("/D:/data/keep.txt", "keep");
+    server
+}
+
+/// Everybody only sees one folder there, and no drives.
+fn windows_without_drives() -> TestServer {
+    let server = windows_at(b"/");
+    server.write("/data/keep.txt", "keep");
+    server
+}
+
+fn windows_at(home: &'static [u8]) -> TestServer {
     let server = TestServer::start(TestServerOptions {
-        home: b"/C:/Users/tester",
+        home,
         ..Default::default()
     });
     let mut disk = server.disk();
     disk.has_windows = true;
     disk.ignores_case = true;
     drop(disk);
-    server.make_folder("/C:/Users/tester");
-    server.write("/D:/data/keep.txt", "keep");
     server
 }
 
@@ -268,7 +280,134 @@ async fn a_file_behind_a_link_is_replaced_and_the_link_stays() {
     assert_eq!(server.names("/D:/data"), ["keep.txt"]);
 }
 
+/// Nobody is told what these are, so another file in its place could be open to
+/// more people.
+#[tokio::test]
+async fn a_file_that_is_there_keeps_its_access_rights() {
+    let server = windows();
+    for (name, mode) in [("a.txt", 0o100_607), ("secret.txt", 0o100_600)] {
+        let path = format!("/D:/srv/{name}");
+        server.write(&path, "old");
+        // It can also be another group that may read it.
+        server.change(&path, |file| (file.mode, file.gid) = (mode, OTHER));
+    }
+    let app = App::new([("web", &server)]);
+    let files = ["a.txt", "secret.txt"].map(|name| app.file(name, "new content"));
+
+    let done = app.upload(files, "/D:/srv", Overwrite).await;
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    for (name, mode) in [("a.txt", 0o100_607), ("secret.txt", 0o100_600)] {
+        let file = server.inode(&format!("/D:/srv/{name}")).unwrap();
+        assert_eq!((file.mode, file.gid), (mode, OTHER), "{name}");
+        assert_eq!(file.data, b"new content", "{name}");
+    }
+    assert_eq!(server.names("/D:/srv"), ["a.txt", "secret.txt"]);
+}
+
+#[tokio::test]
+async fn a_read_only_file_is_not_replaced_and_nothing_else_stays() {
+    let server = windows();
+    server.write("/D:/srv/a.txt", "old");
+    server.change("/D:/srv/a.txt", |file| file.mode = 0o100_405);
+    let app = App::new([("web", &server)]);
+
+    let done = app.upload([app.file("a.txt", "new content")], "/D:/srv", Overwrite);
+
+    assert_eq!(done.await.problems(), [("a.txt", AccessDenied)]);
+    assert_eq!(server.read("/D:/srv/a.txt"), b"old");
+    assert_eq!(server.names("/D:/srv"), ["a.txt"]);
+}
+
+/// The source is not told to be where it goes.
+#[tokio::test]
+async fn a_file_copied_onto_itself_through_a_junction_stays_whole() {
+    let server = windows();
+    server.change("/D:/data/keep.txt", |file| file.mode = 0o100_600);
+    server.write("/D:/data/other.txt", "other");
+    server.junction("/D:/way", "/D:/data");
+    let app = App::new([("web", &server)]);
+
+    let sources = ["web/D:/data/keep.txt", "web/D:/data/other.txt"];
+    app.copy(sources, "web/D:/way", Overwrite).await;
+
+    assert_eq!(server.names("/D:/data"), ["keep.txt", "other.txt"]);
+    assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
+    assert_eq!(server.read("/D:/data/other.txt"), b"other");
+}
+
+/// The server does not say that the link leads there.
+#[tokio::test]
+async fn a_link_does_not_replace_the_file_it_leads_to() {
+    let server = windows();
+    server.link("/D:/srv/keep.txt", "/D:/data/keep.txt");
+    let app = App::new([("web", &server)]);
+
+    let done = app.copy(["web/D:/srv/keep.txt"], "web/D:/data", Overwrite);
+
+    assert_eq!(done.await.problems(), [("keep.txt", DestinationExists)]);
+    assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
+    assert_eq!(server.names("/D:/data"), ["keep.txt"]);
+}
+
 // --------------------------------------------------------------- permissions
+
+/// Windows makes them up, and with these ones everybody could write there.
+#[tokio::test]
+async fn what_is_copied_from_there_gets_the_usual_permissions() {
+    for (windows, site) in [
+        (windows(), "/D:/srv/site"),
+        (windows_without_drives(), "/srv/site"),
+    ] {
+        let linux = server(Login::Open);
+        windows.write(&format!("{site}/index.html"), "x");
+        windows.write(&format!("{site}/large"), vec![7; LARGE]);
+        windows.make_folder(&format!("{site}/empty"));
+        for (path, mode) in [
+            ("", 0o040_707),
+            ("/empty", 0o040_707),
+            ("/index.html", 0o100_607),
+            ("/large", 0o100_607),
+        ] {
+            windows.change(&format!("{site}{path}"), |it| it.mode = mode);
+        }
+        linux.make_folder("/backup");
+        let app = App::new([("web", &windows), ("db", &linux)]);
+
+        let site = format!("web{site}");
+        let done = app.copy([&*site], "db/backup", Overwrite).await;
+
+        assert_eq!(done.job.status, CopyStatus::Succeeded);
+        for (path, mode) in [
+            ("/backup/site", 0o040_755),
+            ("/backup/site/empty", 0o040_755),
+            ("/backup/site/index.html", 0o100_644),
+            ("/backup/site/large", 0o100_644),
+        ] {
+            let there = linux.inode(path).unwrap().mode;
+            assert_eq!(there, mode, "{site} {path} {there:o}");
+        }
+    }
+}
+
+/// Without the right to write it would be marked as read-only.
+#[tokio::test]
+async fn what_is_copied_to_there_can_be_changed() {
+    let (windows, linux) = (windows(), server(Login::Open));
+    linux.write("/srv/site/index.html", "x");
+    linux.change("/srv/site/index.html", |file| file.mode = 0o100_444);
+    linux.change("/srv/site", |folder| folder.mode = 0o040_555);
+    windows.make_folder("/D:/backup");
+    let app = App::new([("web", &linux), ("pc", &windows)]);
+
+    let done = app.copy(["web/srv/site"], "pc/D:/backup", Overwrite).await;
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    for path in ["/D:/backup/site", "/D:/backup/site/index.html"] {
+        let there = windows.inode(path).unwrap().mode;
+        assert_eq!(there & 0o200, 0o200, "{path} {there:o}");
+    }
+}
 
 /// It has other ones.
 #[tokio::test]

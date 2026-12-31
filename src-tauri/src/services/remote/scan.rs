@@ -52,14 +52,6 @@ pub(super) enum Place {
 }
 
 impl Place {
-    /// Whether the names in it are those of Windows.
-    pub(super) fn has_windows(&self) -> bool {
-        match self {
-            Self::Pc(_) => true,
-            Self::Server(path) => path.has_drive(),
-        }
-    }
-
     /// What is under this one, for the disk. Windows takes these names as they
     /// are, also long ones.
     pub(super) fn on_pc<'a>(&self, names: impl Iterator<Item = &'a [u8]>) -> PathBuf {
@@ -174,6 +166,8 @@ pub(super) struct Scan {
     pub(super) roots: Vec<Place>,
     /// The folder that they go to.
     pub(super) target: Place,
+    /// Whether the names in it are those of Windows.
+    pub(super) has_windows: bool,
     pub(super) items: Vec<Item>,
     /// The chosen ones, then all that is directly in them, and so on.
     pub(super) levels: Vec<Range<usize>>,
@@ -256,9 +250,9 @@ struct Rules {
 }
 
 impl Rules {
-    fn new(target: &Place) -> Self {
+    fn new(has_windows: bool) -> Self {
         Self {
-            has_windows: target.has_windows(),
+            has_windows,
             taken: HashSet::new(),
         }
     }
@@ -358,10 +352,10 @@ fn is_stopped(stop: &watch::Receiver<bool>) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Looks at files and folders of this PC that are to be sent to `target`.
+/// Looks at files and folders of this PC that are to be sent to a server.
 fn walk_pc(
     sources: &[PathBuf],
-    target: &Place,
+    has_windows: bool,
     stop: &watch::Receiver<bool>,
 ) -> Result<Tree, Fault> {
     let mut tree = Tree::new();
@@ -373,7 +367,7 @@ fn walk_pc(
         let about = fs::symlink_metadata(&path);
         // Two that are chosen can have one name. That is a conflict, and it can
         // be solved.
-        let found = on_pc(name.to_owned(), about, &mut Rules::new(target));
+        let found = on_pc(name.to_owned(), about, &mut Rules::new(has_windows));
         let is_folder = found.kind == Kind::Folder;
         let number = tree.push(None, found)?;
         if is_folder {
@@ -384,7 +378,7 @@ fn walk_pc(
     while !folders.is_empty() {
         for (number, path) in mem::take(&mut folders) {
             is_stopped(stop)?;
-            let mut rules = Rules::new(target);
+            let mut rules = Rules::new(has_windows);
             let mut read = || -> Result<_, Fault> {
                 let mut inside = Vec::new();
                 for entry in fs::read_dir(&path)? {
@@ -478,26 +472,23 @@ struct Folder {
     way: Option<Arc<Way>>,
 }
 
-/// Looks at files and folders of a server that are to be copied to `target`.
-/// With `follow` it goes where the links lead. On a server with Windows it only
-/// goes into the folders themselves, as nobody can see there what leads back.
+/// Looks at files and folders of a server that are to be copied. With `follow`
+/// it goes where the links lead. On a server with Windows it only goes into the
+/// folders themselves, as nobody can see there what leads back.
 async fn walk_server(
     session: &Arc<Session>,
     sources: &[RemotePath],
-    target: &Place,
+    has_windows: bool,
     follow: bool,
 ) -> Result<Tree, Fault> {
-    let junctions = match sources.first() {
-        Some(source) => Junctions::beside(session, source).await?,
-        None => None,
-    };
+    let junctions = Junctions::of(session).await?;
     let mut tree = Tree::new();
     let mut folders = Vec::new();
     let mut asked = JoinSet::new();
     for (number, source) in sources.iter().enumerate() {
         let invalid = || Fault::new(FaultCode::InvalidRequest);
         let name = source.name().ok_or_else(invalid)?.as_bytes().into();
-        let trouble = Rules::new(target).check(source.name().unwrap_or_default().as_bytes());
+        let trouble = Rules::new(has_windows).check(source.name().unwrap_or_default().as_bytes());
         let (session, path) = (session.clone(), SftpString::from(source.path()));
         let look = look_at(session, path, follow.then_some(None));
         asked.spawn(async move {
@@ -529,7 +520,7 @@ async fn walk_server(
             while asked.len() < FOLDERS
                 && let Some((place, folder)) = waiting.next()
             {
-                let (session, rules) = (session.clone(), Rules::new(target));
+                let (session, rules) = (session.clone(), Rules::new(has_windows));
                 asked.spawn(async move {
                     let inside = read_folder(&session, &folder, rules, junctions).await;
                     (place, folder, inside)
@@ -762,17 +753,16 @@ pub(super) async fn scan(
     target: Target,
     stop: watch::Receiver<bool>,
 ) -> Result<Scan, Fault> {
-    let place = match &target {
-        Target::Pc(path) => Place::Pc(path.clone()),
-        Target::Server(_, path) => Place::Server(path.clone()),
+    let (place, has_windows) = match &target {
+        Target::Pc(path) => (Place::Pc(path.clone()), true),
+        Target::Server(session, path) => (Place::Server(path.clone()), session.has_windows),
     };
     let (roots, tree, in_place) = match sources {
         Sources::Pc(paths) => {
             target.real().await?;
             let in_place = vec![false; paths.len()];
             let roots = paths.iter().cloned().map(Place::Pc).collect();
-            let place = place.clone();
-            let walk = spawn_blocking(move || walk_pc(&paths, &place, &stop)).await;
+            let walk = spawn_blocking(move || walk_pc(&paths, has_windows, &stop)).await;
             let tree = walk.map_err(|_| Fault::new(FaultCode::IoError))??;
             (roots, tree, in_place)
         }
@@ -789,7 +779,7 @@ pub(super) async fn scan(
                 }
                 Ok(lies.iter().map(|it| *it == Lies::Inside).collect())
             };
-            let walk = walk_server(&session, &paths, &place, !stays);
+            let walk = walk_server(&session, &paths, has_windows, !stays);
             let (in_place, tree) = try_join!(in_place, walk)?;
             (
                 paths.into_iter().map(Place::Server).collect(),
@@ -801,6 +791,7 @@ pub(super) async fn scan(
     let mut scan = Scan {
         roots,
         target: place,
+        has_windows,
         items: tree.items,
         levels: tree.levels,
         in_place,
@@ -860,7 +851,7 @@ pub(super) async fn find_itself(
 ) -> Result<Vec<Lies>, Fault> {
     let above = real_folders(session, sources).await?;
     let lies = sources.iter().zip(above).map(|(source, above)| {
-        let fold = |path: &[u8]| folded(path, source.has_drive());
+        let fold = |path: &[u8]| folded(path, session.has_windows);
         let target = fold(target);
         let itself = above.join(source.name().unwrap_or_default());
         if is_in(&target, &fold(&itself)) {
@@ -899,7 +890,7 @@ impl Scan {
         let mut taken = HashSet::new();
         for item in self.levels.first().cloned().unwrap_or_default() {
             let item = &mut self.items[item];
-            let name = folded(&item.name, self.target.has_windows());
+            let name = folded(&item.name, self.has_windows);
             if item.trouble.is_none() && !taken.insert(name) {
                 item.there = There::Other;
             }

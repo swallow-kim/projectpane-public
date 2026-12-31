@@ -268,7 +268,7 @@ pub async fn open_server_terminal(
     main_window(&window)?;
     let hub = remote.hub(window.app_handle())?;
     let target = hub.target(path.server()).await?;
-    let folder = (!hub.has_windows(&path).await).then_some(path);
+    let folder = (!hub.has_windows(&path)).then_some(path);
     let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
     broker
         .launch_unlisted(move || terminal::open(&target, folder.as_ref(), owner))

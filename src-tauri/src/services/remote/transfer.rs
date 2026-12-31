@@ -419,7 +419,7 @@ impl Copy {
         if !chosen().any(|item| needs(&item)) {
             return Ok(names);
         }
-        let has_windows = scan.target.has_windows();
+        let has_windows = scan.has_windows;
         let folded = |name: &[u8]| folded(name, has_windows);
         let mut taken: HashSet<_> = match links.to() {
             Ok(session) => {
@@ -640,8 +640,8 @@ impl<'a> Copying<'a> {
         let session = self.crew.links.to().ok().cloned();
         // Whoever makes a folder has to write into it, whatever is allowed in
         // the end.
-        let mode = self.crew.links.from().ok();
-        let mode = mode.map(|_| named.scan.items[item as usize].mode & 0o777 | 0o700);
+        let mode = named.scan.items[item as usize].mode & 0o777 | 0o700;
+        let mode = self.keeps_modes().then_some(mode);
         async move {
             let Some(session) = session else {
                 let path = named.target_on_pc(item);
@@ -743,12 +743,26 @@ impl<'a> Copying<'a> {
         });
     }
 
+    /// Whether new folders get the permissions of those they are copies of.
+    /// Windows has other ones.
+    fn keeps_modes(&self) -> bool {
+        let links = [self.crew.links.from(), self.crew.links.to()];
+        let mut links = links.into_iter();
+        links.all(|link| link.is_ok_and(|session| !session.has_windows))
+    }
+
     /// Gives the new folders on a server the permissions of those they are
     /// copies of. Those inside come before those above, which can be closed
     /// after that. It is not worth a failure.
     async fn set_modes(&mut self) {
-        let links = &self.crew.links;
-        let (Ok(_), Ok(to)) = (links.from(), links.to().cloned()) else {
+        let Some(to) = self
+            .crew
+            .links
+            .to()
+            .ok()
+            .cloned()
+            .filter(|_| self.keeps_modes())
+        else {
             return;
         };
         for level in self.copy.named.scan.levels.iter().rev() {

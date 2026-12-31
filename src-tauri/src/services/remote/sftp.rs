@@ -207,7 +207,10 @@ impl Opened {
 
     /// Some servers say only now that a file could not be written.
     pub(super) async fn close(&self) -> Result<(), Fault> {
-        self.is_closed.store(true, Ordering::Relaxed);
+        // Not twice, as the next file can have the same handle by then.
+        if self.is_closed.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
         let closed = self.session.sftp.close(self.handle.clone()).await;
         closed.map(drop).map_err(fault)
     }

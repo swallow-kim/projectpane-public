@@ -6,6 +6,7 @@
 //! that does. It stays in Windows, as a server can also mean the code behind it.
 //! Everything else that ssh.exe asks is shown to the person: new host keys,
 //! codes and the passwords of jump hosts.
+use super::windows::has_windows;
 use crate::{
     domain::{
         Fault, FaultCode,
@@ -37,6 +38,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, ReadBuf},
+    join,
     sync::{mpsc, oneshot},
     time::{Instant, sleep_until, timeout},
 };
@@ -131,6 +133,8 @@ pub struct Session {
     pub limits: Limits,
     /// What the server can do beyond the basics.
     pub extensions: HashMap<String, String>,
+    /// What it says about files is different then.
+    pub has_windows: bool,
     heard: Arc<Heard>,
 }
 
@@ -169,6 +173,7 @@ impl Session {
             sftp,
             limits: Limits::default(),
             extensions: version.extensions,
+            has_windows: false,
             heard,
         }
     }
@@ -477,12 +482,16 @@ impl Login<'_> {
         self.in_doubt = false;
         stream.end.logged_in();
         sftp.set_timeout(REQUEST.as_secs());
-        let mut limits = Limits::default();
-        if version.extensions.contains_key("limits@openssh.com") {
-            let told = sftp.limits().await;
-            limits = told
-                .map_err(|_| Fault::new(FaultCode::RemoteDisconnected))?
-                .into();
+        let ask_limits = async {
+            match version.extensions.contains_key("limits@openssh.com") {
+                true => sftp.limits().await.map(|told| Some(told.into())),
+                false => Ok(None),
+            }
+        };
+        let (limits, has_windows) = join!(biased; ask_limits, has_windows(&sftp));
+        let gone = |_| Fault::new(FaultCode::RemoteDisconnected);
+        let (limits, has_windows) = (limits.map_err(gone)?, has_windows.map_err(gone)?);
+        if let Some(limits) = limits {
             sftp.set_limits(limits);
         }
         // Last, so that nothing is stored for a login that is given up.
@@ -490,8 +499,9 @@ impl Login<'_> {
         Ok(Connection {
             session: Session {
                 sftp,
-                limits,
+                limits: limits.unwrap_or_default(),
                 extensions: version.extensions,
+                has_windows,
                 heard,
             },
             end: stream.end,

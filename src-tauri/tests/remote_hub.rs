@@ -879,26 +879,31 @@ async fn a_server_is_connected_again_to_find_its_first_folder() {
 }
 
 #[tokio::test]
-async fn a_server_with_windows_is_known_by_its_drives() {
-    let homes: [&'static [u8]; 3] = [b"/C:/Users/tester", b"/home/tester", b"/home/\xFF"];
+async fn a_server_with_windows_is_known_by_its_drives_or_when_it_is_connected() {
+    let homes: [&'static [u8]; 4] = [b"/C:/Users/tester", b"/", b"/home/tester", b"/home/\xFF"];
     let servers = homes.map(server_at);
-    let names = ["windows", "linux", "odd"].map(name);
+    let names = ["windows", "driveless", "linux", "odd"].map(name);
+    for server in &servers[..2] {
+        server.disk().has_windows = true;
+    }
     let hosts = names.iter().zip(&servers);
     let hosts = hosts.map(|(name, server)| host(&name.to_string(), server));
     let app = App::new(&hosts.collect::<String>());
-    let has_windows = async |server: &ServerName, path| {
+    let has_windows = |server: &ServerName, path| {
         let folder = RemotePath::new(server.clone(), path).unwrap();
-        app.hub.has_windows(&folder).await
+        app.hub.has_windows(&folder)
     };
 
-    for (server, wanted) in names.iter().zip([true, false, false]) {
-        assert!(has_windows(server, "/c:/Users").await);
-        assert!(!has_windows(server, "/c:x").await);
-        // At the top it takes a connection, but it is not worth one.
-        assert!(!has_windows(server, "/").await);
+    for (server, wanted) in names.iter().zip([true, true, false, false]) {
+        assert!(has_windows(server, "/c:/Users"));
+        assert!(!has_windows(server, "/c:x"));
+        // It is not worth a connection.
+        assert!(!has_windows(server, "/"));
         assert_eq!(app.state(server).await, ServerState::Idle);
         app.hub.browse(server).await.unwrap();
-        assert_eq!(has_windows(server, "/").await, wanted, "{server}");
+        for path in ["/", "/c:/Users", "/srv"] {
+            assert_eq!(has_windows(server, path), wanted, "{server} {path}");
+        }
     }
 }
 

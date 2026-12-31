@@ -14,6 +14,7 @@ mod ssh_server;
 use std::{
     fs,
     process::Command,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -248,6 +249,26 @@ async fn a_server_that_cannot_swap_files_gets_them_in_place() {
     assert_eq!(count(&server, "write "), 2);
 }
 
+/// Nothing can be asked about an open file there.
+#[tokio::test]
+async fn a_server_that_stores_files_when_they_are_closed_gets_them() {
+    let server = TestServer::start(TestServerOptions {
+        stores_at_close: true,
+        ..Default::default()
+    });
+    server.write("/srv/a.txt", "old");
+    let app = App::new([("web", &server)]);
+    let files = [app.file("a.txt", large()), app.file("b.txt", large())];
+
+    let done = app.upload(files, "/srv", Overwrite).await;
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(server.names("/srv"), ["a.txt", "b.txt"]);
+    for path in ["/srv/a.txt", "/srv/b.txt"] {
+        assert!(server.read(path) == large(), "{path}");
+    }
+}
+
 #[tokio::test]
 async fn a_cut_connection_leaves_the_original_and_no_part_file() {
     let server = server(Login::Open);
@@ -345,6 +366,30 @@ async fn a_file_that_changed_since_the_question_is_not_replaced() {
         assert_eq!(server.read(&format!("/srv/{name}")), b"of somebody else");
     }
     assert_eq!(server.names("/srv"), ["before", "while"]);
+}
+
+/// The folder on this PC can be a network drive of the same server. Then the
+/// one that is written is the one that is read.
+#[tokio::test]
+async fn a_file_that_may_be_the_same_is_not_emptied_first() {
+    let server = server(Login::Open);
+    server.write("/srv/a.txt", "old");
+    server.change("/srv/a.txt", |file| {
+        (file.mode, file.uid) = (0o100_666, OTHER);
+    });
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.txt", "new");
+    let before = Arc::<Mutex<Vec<u8>>>::default();
+    let seen = before.clone();
+    server.when("write /srv/a.txt", 1, move |server| {
+        *seen.lock().unwrap() = server.read("/srv/a.txt");
+    });
+
+    let done = app.upload([file], "/srv", Overwrite).await;
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(*before.lock().unwrap(), b"old");
+    assert_eq!(server.read("/srv/a.txt"), b"new");
 }
 
 /// There is no way back once it is opened, so it is looked at right before.
@@ -959,6 +1004,7 @@ async fn a_copy_between_servers_leaves_no_file_on_the_pc() {
 async fn copying_a_file_onto_itself_never_empties_it() {
     let server = server(Login::Open);
     server.write("/srv/a.txt", "content");
+    let seen = Arc::<Mutex<Vec<Vec<u8>>>>::default();
     server.change("/srv/a.txt", |file| {
         (file.mode, file.uid) = (0o100_666, OTHER);
     });
@@ -968,16 +1014,83 @@ async fn copying_a_file_onto_itself_never_empties_it() {
 
     for (source, target) in [
         ("web/srv/a.txt", "web/other"),
-        ("web/other/a.txt", "web/srv"),
         ("web/srv/a.txt", "web2/srv"),
         ("web2/other/a.txt", "web/srv"),
     ] {
+        let seen = seen.clone();
+        server.when("write /srv/a.txt", 1, move |server| {
+            seen.lock().unwrap().push(server.read("/srv/a.txt"));
+        });
         let done = app.copy([source], target, Overwrite).await;
-        if done.job.status != CopyStatus::Succeeded {
-            assert_eq!(done.problems(), [("a.txt", SameFile)], "{source} {target}");
-        }
+        assert_eq!(done.job.status, CopyStatus::Succeeded, "{source} {target}");
         assert_eq!(server.read("/srv/a.txt"), b"content", "{source} {target}");
-        assert_eq!(count(&server, "write "), 0, "{source} {target}");
+    }
+    assert_eq!(*seen.lock().unwrap(), [b"content"; 3]);
+
+    // On one server it is the link that would take the place of the file.
+    let done = app.copy(["web/other/a.txt"], "web/srv", Overwrite).await;
+    assert_eq!(done.problems(), [("a.txt", SameFile)]);
+    assert_eq!(server.read("/srv/a.txt"), b"content");
+}
+
+/// Two servers can have one disk, and not show the same about a file.
+#[tokio::test]
+async fn a_file_that_looks_different_elsewhere_is_not_emptied_either() {
+    let server = server(Login::Open);
+    let content = [large(), b"content".to_vec()];
+    for (name, content) in ["large", "small"].into_iter().zip(&content) {
+        server.write(&format!("/srv/{name}"), content);
+        server.change(&format!("/srv/{name}"), |file| {
+            (file.mode, file.uid) = (0o100_666, OTHER);
+        });
+    }
+    let nobody = TestServerOptions {
+        owner: Some(65_534),
+        ..Default::default()
+    };
+    let nas = server.beside(nobody);
+    let app = App::new([("web", &server), ("nas", &nas)]);
+
+    let sources = ["nas/srv/large", "nas/srv/small"];
+    let done = app.copy(sources, "web/srv", Overwrite).await;
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert!(server.read("/srv/large") == content[0]);
+    assert_eq!(server.read("/srv/small"), content[1]);
+}
+
+/// There it cannot be seen by its size whether all of it was copied.
+#[tokio::test]
+async fn a_file_of_the_same_size_that_is_written_in_place_is_whole() {
+    let server = server(Login::Open);
+    server.write("/srv/a.bin", large());
+    server.write("/backup/a.bin", vec![7; LARGE]);
+    server.change("/backup/a.bin", |file| {
+        (file.mode, file.uid) = (0o100_666, OTHER);
+    });
+    server.copy_too_little();
+    let app = App::new([("web", &server)]);
+
+    let done = app.copy(["web/srv/a.bin"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert!(server.read("/backup/a.bin") == large());
+}
+
+#[tokio::test]
+async fn files_can_be_copied_again_to_a_server_that_cannot_swap_them() {
+    let server = TestServer::start(TestServerOptions {
+        no_posix_rename: true,
+        ..Default::default()
+    });
+    server.write("/srv/a.txt", "content");
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+
+    for _ in 0..2 {
+        let done = app.copy(["web/srv/a.txt"], "web/backup", Overwrite).await;
+        assert_eq!(done.job.status, CopyStatus::Succeeded);
+        assert_eq!(server.read("/backup/a.txt"), b"content");
     }
 }
 
@@ -1019,6 +1132,22 @@ async fn a_link_copied_on_one_server_stays_a_link() {
         assert_eq!(link.unwrap(), target.as_bytes(), "{path}");
     }
     assert_eq!(server.names("/backup"), ["round", "site"]);
+}
+
+#[tokio::test]
+async fn a_link_replaces_one_whose_folder_is_gone() {
+    let server = server(Login::Open);
+    server.write("/srv/releases/2/file", "x");
+    server.link("/srv/latest", "releases/2");
+    server.link("/backup/latest", "/gone/releases/1");
+    let app = App::new([("web", &server)]);
+
+    let done = app.copy(["web/srv/latest"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    let link = server.inode("/backup/latest").unwrap();
+    assert_eq!(link.target().unwrap(), b"releases/2");
+    assert_eq!(server.names("/backup"), ["latest"]);
 }
 
 #[tokio::test]
@@ -1112,6 +1241,23 @@ async fn a_short_copy_is_not_taken_for_a_whole_one() {
     assert_eq!(done.problems(), [("new", IoError), ("there", IoError)]);
     assert_eq!(server.names("/backup"), ["there"]);
     assert_eq!(server.read("/backup/there"), b"old");
+}
+
+/// A large file takes several requests, and it can be one in the middle that
+/// was not carried out to its end.
+#[tokio::test]
+async fn a_gap_in_a_copy_is_noticed() {
+    let server = server(Login::Open);
+    server.write("/srv/a.bin", large().repeat(18));
+    server.write("/backup/a.bin", "old");
+    server.cut_copy(1);
+    let app = App::new([("web", &server)]);
+
+    let done = app.copy(["web/srv/a.bin"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.bin", IoError)]);
+    assert_eq!(server.names("/backup"), ["a.bin"]);
+    assert_eq!(server.read("/backup/a.bin"), b"old");
 }
 
 #[tokio::test]

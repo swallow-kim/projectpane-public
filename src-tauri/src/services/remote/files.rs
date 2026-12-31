@@ -110,14 +110,16 @@ impl Flow {
         }
     }
 
-    /// Copies all there is in `content` into `to`. Tells how much it was, and
-    /// what is known about the file it is from.
+    /// Copies all there is in `content` into `to`, which is empty unless it
+    /// `is_full`. Tells how much it was, and what is known about the file it is
+    /// from.
     pub(super) async fn copy_all(
         self: &Arc<Self>,
         content: &Content,
         to: End,
+        is_full: bool,
     ) -> Result<(u64, FileAttributes), Fault> {
-        let fill = self.fill(content.end.clone(), to, content.size);
+        let fill = self.fill(content.end.clone(), to, content.size, is_full);
         if content.size <= content.end.piece() {
             // It is there after one answer.
             let (about, written) = join!(biased; content.about(), fill);
@@ -134,15 +136,37 @@ impl Flow {
 
     /// Copies all there is in `from` into `to`, also when that is more or less
     /// by now than the `size` that was told. Tells how much it was.
-    async fn fill(self: &Arc<Self>, from: End, to: End, size: u64) -> Result<u64, Fault> {
-        if let (End::Server(from), End::Server(to)) = (&from, &to)
+    async fn fill(
+        self: &Arc<Self>,
+        from: End,
+        to: End,
+        size: u64,
+        is_full: bool,
+    ) -> Result<u64, Fault> {
+        // Nobody would see what the server leaves out where something was.
+        if !is_full
+            && let (End::Server(from), End::Server(to)) = (&from, &to)
             && Arc::ptr_eq(&from.session, &to.session)
             && from.session.extensions.contains_key(COPY_DATA)
         {
             return self.copy_there(from, to).await;
         }
-        let length = from.piece().min(to.piece());
         let mut pieces = JoinSet::new();
+        let copied = self.copy_pieces(&mut pieces, from, to, size).await;
+        // The files are closed after this. Whatever came then would be about
+        // another file that has the same handle.
+        pieces.shutdown().await;
+        copied
+    }
+
+    async fn copy_pieces(
+        self: &Arc<Self>,
+        pieces: &mut JoinSet<Result<Piece, Fault>>,
+        from: End,
+        to: End,
+        size: u64,
+    ) -> Result<u64, Fault> {
+        let length = from.piece().min(to.piece());
         let mut next = 0;
         // Behind `size` it takes an answer to know whether there is more.
         let mut asks_for_more = false;
@@ -157,8 +181,7 @@ impl Flow {
                 biased;
                 fault = self.stopped() => return Err(fault),
                 Some(piece) = pieces.join_next() => {
-                    let piece: Result<Piece, Fault> =
-                        piece.map_err(|_| Fault::new(FaultCode::IoError))?;
+                    let piece = piece.map_err(|_| Fault::new(FaultCode::IoError))?;
                     let Piece { at, length, copied } = piece?;
                     if copied > 0 {
                         found = found.max(at + copied);
@@ -212,19 +235,31 @@ impl Flow {
         Ok(piece)
     }
 
-    /// The content stays on the server.
+    /// The content stays on the server, and `to` is empty.
     async fn copy_there(&self, from: &Opened, to: &Opened) -> Result<u64, Fault> {
         // What it was before is not good enough, as only this much is copied.
         let size = from.stat().await?.size.unwrap_or_default();
         let mut at = 0;
         loop {
             let length = self.pace.chunk.min(size - at);
-            tokio::select! {
+            let copy = async { join!(biased; from.copy_to(to, at, length), to.stat()) };
+            let (copied, told) = tokio::select! {
                 biased;
                 fault = self.stopped() => return Err(fault),
-                copied = from.copy_to(to, at, length) => copied?,
+                copied = copy => copied,
+            };
+            copied?;
+            let there = told?.size.unwrap_or_default();
+            if size == 0 {
+                // Some files do not say how much is in them.
+                return Ok(there);
             }
             at += length;
+            // A success does not say that all of it is there, and the next part
+            // would hide that.
+            if there != at {
+                return Err(Fault::new(FaultCode::IoError));
+            }
             self.copied.fetch_add(length, Ordering::Relaxed);
             if at == size {
                 return Ok(size);

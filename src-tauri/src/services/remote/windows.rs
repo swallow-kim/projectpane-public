@@ -1,14 +1,25 @@
 //! What is different on servers with Windows. They tell a junction as a folder
 //! like any other, although all that is in it belongs to another one.
 use super::{logins::Session, sftp::fault};
-use crate::domain::{
-    Fault,
-    remote::{RemotePath, drive},
-};
+use crate::domain::Fault;
 use russh_sftp::{
-    client::error::Error,
+    client::{RawSftpSession, error::Error},
     protocol::{SftpString, StatusCode},
 };
+
+/// Whether a server has Windows. There a backslash stands between two folders,
+/// so none is left in the answer. The drives do not say it, as some servers
+/// only show one folder.
+pub(super) async fn has_windows(sftp: &RawSftpSession) -> Result<bool, Error> {
+    match sftp.realpath("/.\\.").await {
+        Ok(real) => {
+            let mut paths = real.files.iter().map(|file| file.filename.as_bytes());
+            Ok(paths.next().is_some_and(|path| !path.contains(&b'\\')))
+        }
+        Err(Error::Status(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// Tells junctions from folders. Only for a server with Windows.
 #[derive(Clone, Copy)]
@@ -19,15 +30,12 @@ pub(super) struct Junctions {
 }
 
 impl Junctions {
-    /// `None` when the server of `path` does not have Windows.
-    pub(super) async fn beside(
-        session: &Session,
-        path: &RemotePath,
-    ) -> Result<Option<Self>, Fault> {
-        let Some(drive) = drive(path.path().as_bytes()) else {
+    /// `None` when the server does not have Windows.
+    pub(super) async fn of(session: &Session) -> Result<Option<Self>, Fault> {
+        if !session.has_windows {
             return Ok(None);
-        };
-        let folder = where_to(session, &SftpString::from(drive)).await?;
+        }
+        let folder = where_to(session, &"/".into()).await?;
         Ok(Some(Self { folder }))
     }
 

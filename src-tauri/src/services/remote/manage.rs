@@ -153,7 +153,7 @@ impl RemoteFiles {
             let session = links.to()?;
             let home = first(session.sftp.realpath(".").await.map_err(fault)?)?;
             let above = real_folders(session, &paths).await?;
-            Ok((home, above, Junctions::beside(session, &paths[0]).await?))
+            Ok((home, above, Junctions::of(session).await?))
         };
         let (home, above, junctions) = self.answer(&links, find.await)?;
         // Without the home folder nobody may be able to log in any more.
