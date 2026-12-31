@@ -31,13 +31,6 @@ describe('the jobs with servers', () => {
     ]);
   });
 
-  it('reads results that are done and still have something to say, and those nobody knows', async () => {
-    const [item] = replies.outcomes.items;
-    const items = [{ ...item, reason: 'source_grew' }, { ...item, reason: 'not_all_kept' }, { ...item, status: 'unknown', reason: 'remote_disconnected' }, { ...item, status: 'failed', reason: 'server_changed' }];
-    tauri.invoke.mockResolvedValueOnce({ ...replies.outcomes, items });
-    expect((await readServerOutcomes('job-1', 0, 'problems')).items).toEqual(items);
-  });
-
   describe('that have left a file on a server which is not whole, or which nobody knows about', () => {
     type Item = ServerOutcomePage['items'][number];
     const item = (source: string, reason: Item['reason'], status: Item['status'] = 'failed'): Item => ({ source, destination: null, status, reason });

@@ -25,8 +25,10 @@
   "outcomes": {
     "items": [
       { "source": "C:\\work\\a.txt", "destination": "sftp://test-server/srv/a.txt", "status": "changed", "reason": null },
-      { "source": "sftp://test-server/srv/b.txt", "destination": null, "status": "failed", "reason": "access_denied" }
+      { "source": "sftp://test-server/srv/b.txt", "destination": null, "status": "failed", "reason": "access_denied" },
+      { "source": "C:\\work\\a.txt", "destination": "sftp://test-server/srv/a.txt", "status": "changed", "reason": "source_grew" },
+      { "source": "C:\\work\\a.txt", "destination": "sftp://test-server/srv/a.txt", "status": "unknown", "reason": "remote_disconnected" }
     ],
-    "nextOffset": 2, "done": true
+    "nextOffset": 4, "done": true
   }
 }

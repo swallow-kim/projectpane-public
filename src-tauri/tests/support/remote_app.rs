@@ -177,18 +177,10 @@ impl App {
         names(&self.pc(folder))
     }
 
-    /// All files on this PC that belong to this app.
+    /// Everything on this PC that belongs to this app.
     pub fn all_files(&self) -> Vec<PathBuf> {
         let folders = [&self.pc, &self.home, &self.data];
-        let mut left: Vec<_> = folders.map(|it| it.path().to_owned()).into();
-        let mut files = Vec::new();
-        while let Some(path) = left.pop() {
-            if path.is_dir() {
-                left.extend(names(&path).iter().map(|name| path.join(name)));
-            }
-            files.push(path);
-        }
-        files
+        folders.iter().flat_map(|it| all_files(it.path())).collect()
     }
 
     pub fn up<P: AsRef<Path>, const N: usize>(
@@ -360,6 +352,19 @@ pub fn swap_for_junction(path: &Path, target: &Path) {
     away.push(".old");
     fs::rename(path, away).unwrap();
     junction(path, target);
+}
+
+/// Everything in a folder on this PC and in the folders there.
+pub fn all_files(folder: &Path) -> Vec<PathBuf> {
+    let mut left = vec![folder.to_owned()];
+    let mut files = Vec::new();
+    while let Some(path) = left.pop() {
+        if path.is_dir() {
+            left.extend(names(&path).iter().map(|name| path.join(name)));
+        }
+        files.push(path);
+    }
+    files
 }
 
 pub fn names(folder: &Path) -> Vec<String> {

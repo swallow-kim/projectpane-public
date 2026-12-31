@@ -899,20 +899,41 @@ async fn a_cut_connection_ends_a_delete() {
     assert_eq!(500 - left.len() as u64, done.job.entries_removed + gone);
 }
 
+/// The server still does what it was asked last, but nobody hears of it.
 #[tokio::test]
-async fn a_cut_connection_ends_a_move() {
-    let server = server(Login::Open);
-    server.write("/srv/a.txt", "x");
-    server.make_folder("/backup");
-    let app = App::new([("web", &server)]);
-    server.when("rename", 1, |server| server.drop_connections());
+async fn a_cut_connection_ends_a_move_and_loses_nothing() {
+    use ItemStatus::{Failed, Unknown};
+    let (here, there) = ("/srv/a.txt", "/backup/a.txt");
+    for (rename_replaces, request, status, places) in [
+        (false, "lstat /backup/a.txt", Failed, &[here][..]),
+        (false, "rename", Unknown, &[there]),
+        (true, "lstat /backup/a.txt", Failed, &[here]),
+        (true, "hardlink", Unknown, &[there, here]),
+        (true, "remove", Unknown, &[there]),
+    ] {
+        let server = TestServer::start(TestServerOptions {
+            rename_replaces,
+            ..Default::default()
+        });
+        server.write(here, "content");
+        server.write("/backup/b.txt", "other");
+        let app = App::new([("web", &server)]);
+        server.when(request, 1, |server| server.drop_connections());
 
-    let done = move_into(&app, ["web/srv/a.txt"], "web/backup").await;
+        let done = move_into(&app, ["web/srv/a.txt"], "web/backup").await;
 
-    let done = done.unwrap();
-    assert_eq!(done.sources(ItemStatus::Unknown), ["sftp://web/srv/a.txt"]);
-    assert_eq!(done.problems(), [("a.txt", RemoteDisconnected)]);
-    assert_eq!(done.job.status, CopyStatus::Failed);
+        let done = done.unwrap();
+        assert_eq!(done.sources(status), ["sftp://web/srv/a.txt"], "{request}");
+        assert_eq!(done.problems(), [("a.txt", RemoteDisconnected)]);
+        assert_eq!(done.job.status, CopyStatus::Failed);
+        let with = |content: &[u8]| -> Vec<_> {
+            let files = server.disk().all().into_iter();
+            let files = files.filter(|(_, _, file)| !file.is_folder() && file.data == content);
+            files.map(|(path, ..)| path).collect()
+        };
+        assert_eq!(with(b"content"), places, "{request}");
+        assert_eq!(with(b"other"), ["/backup/b.txt"]);
+    }
 }
 
 #[tokio::test]

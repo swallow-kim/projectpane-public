@@ -12,7 +12,9 @@ mod ssh_client;
 mod ssh_server;
 
 use std::{
-    fs,
+    env, fs,
+    path::PathBuf,
+    process::Command,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -32,14 +34,12 @@ use projectpane_core::{
         },
     },
 };
-use remote_app::{App, LARGE, count, junction, large, name, set_time, time};
-use ssh_client::{both_that_rename, server, time_goes_by, until};
+use remote_app::{App, LARGE, all_files, count, junction, large, name, set_time, time};
+use ssh_client::{both_that_rename, run, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
 use tokio::{sync::Notify, time::sleep};
 
 const FILE: u32 = 0o100_644;
-
-// ---------------------------------------------------------- for the window
 
 // ---------------------------------------------------- several jobs together
 
@@ -105,6 +105,8 @@ async fn copies_between_two_servers_in_both_directions_do_not_wait_for_each_othe
         assert_eq!(done.job.counts.changed, 201, "{:?}", done.problems());
     }
 }
+
+// ---------------------------------------------------------- for the window
 
 /// `server-job-client.test.ts` reads the same file.
 #[test]
@@ -189,9 +191,18 @@ fn the_window_reads_what_it_gets() {
         status: ItemStatus::Failed,
         reason: Some(AccessDenied),
     };
+    let noted = RemoteOutcome {
+        reason: Some(SourceGrew),
+        ..sent.clone()
+    };
+    let unheard = RemoteOutcome {
+        status: ItemStatus::Unknown,
+        reason: Some(RemoteDisconnected),
+        ..sent.clone()
+    };
     let outcomes = RemoteOutcomes {
-        items: vec![sent, refused],
-        next_offset: 2,
+        items: vec![sent, refused, noted, unheard],
+        next_offset: 4,
         done: true,
     };
     assert_eq!(serde_json::to_value(outcomes).unwrap(), replies["outcomes"]);
@@ -1132,8 +1143,21 @@ async fn an_old_server_copies_through_the_pc() {
     assert!(server.read("/backup/large.bin") == large());
 }
 
+/// Everything is in memory here but for what the app writes. The other tests
+/// write files too, so this one runs in a process of its own, with a folder of
+/// its own for all that is only there for a while.
 #[tokio::test]
 async fn a_copy_between_servers_leaves_no_file_on_the_pc() {
+    let Some(temp) = env::var_os("PROJECTPANE_TEST_ALONE") else {
+        let temp = tempfile::tempdir().unwrap();
+        let mut alone = Command::new(env::current_exe().unwrap());
+        alone.args(["--exact", "a_copy_between_servers_leaves_no_file_on_the_pc"]);
+        for name in ["PROJECTPANE_TEST_ALONE", "TEMP", "TMP"] {
+            alone.env(name, temp.path());
+        }
+        return run(alone.current_dir(temp.path()));
+    };
+    let temp = PathBuf::from(temp);
     let (web, db) = (server(Login::Open), server(Login::Open));
     web.write("/srv/site/large.bin", large());
     web.write("/srv/site/small", "small");
@@ -1142,13 +1166,14 @@ async fn a_copy_between_servers_leaves_no_file_on_the_pc() {
     let app = App::new([("web", &web), ("db", &db)]);
     let request = app.over(["web/srv/site"], "db/data");
     let plan = app.plan(request).await.unwrap();
-    let before = app.all_files();
+    let before = all_files(&temp);
+    assert!(before.len() > 3);
     // Nor is there one in the middle of it.
     db.when("write /data/site/.projectpane-", 3, |db| db.stall());
 
     app.begin(&plan, Overwrite).unwrap();
     until(|| count(&db, "write /data/site/.projectpane-") >= 3).await;
-    assert_eq!(app.all_files(), before);
+    assert_eq!(all_files(&temp), before);
     db.go_on();
     let done = app.end(&plan.id).await;
 
@@ -1157,7 +1182,7 @@ async fn a_copy_between_servers_leaves_no_file_on_the_pc() {
     assert_eq!(db.read("/data/site/small"), b"small");
     // What it leads to need not be on the other one.
     assert_eq!(db.inode("/data/site/link").unwrap().data, b"small");
-    assert_eq!(app.all_files(), before);
+    assert_eq!(all_files(&temp), before);
 }
 
 /// In a file that is written in place nothing would be left to read.
