@@ -306,9 +306,10 @@ async fn a_refused_saved_password_stays_until_another_one_works() {
     assert_eq!(client.credentials.get(&password_of("web")), old);
     // Nor do wrong ones of the person change anything.
     let says = [Save("wrong"), Type("wrong"), Cancel];
-    let (_, asked) = client.log_in(&web(), LoginMode::Ask, says).await;
+    let (connection, asked) = client.log_in(&web(), LoginMode::Ask, says).await;
     let wanted = [STORED, TYPED_TO_SAVE, TYPED];
     assert_eq!(asked, wanted.map(password_question));
+    assert_eq!(failure(connection), (FaultCode::Cancelled, true));
     assert_eq!(client.credentials.get(&password_of("web")), old);
     assert!(client.is_refused());
     assert_eq!(server.passwords(), 3);
@@ -689,6 +690,8 @@ async fn a_wrong_saved_passphrase_is_replaced_once_the_person_is_there() {
 
     assert_eq!(asked, [passphrase_question(&file, STORED)]);
     assert_eq!(connection.unwrap().login, stored_now(key));
+    // The server never saw it, so its own password can still be good.
+    assert!(!client.is_refused());
 }
 
 #[tokio::test]
@@ -709,6 +712,7 @@ async fn a_passphrase_is_not_to_blame_when_the_server_does_not_take_the_key() {
     // It has opened the file again without a question.
     assert_eq!(code(connection), FaultCode::AuthFailed);
     assert_eq!(client.credentials.len(), 1);
+    assert!(!client.is_refused());
 }
 
 #[tokio::test]

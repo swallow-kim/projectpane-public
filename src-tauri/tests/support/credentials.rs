@@ -28,6 +28,8 @@ pub struct MemoryCredentials {
     stored: Mutex<HashMap<String, Entry>>,
     /// Takes nothing more.
     pub full: AtomicBool,
+    /// The next one that is read is gone after that.
+    pub loses: AtomicBool,
     paused: Mutex<Option<Paused>>,
 }
 
@@ -102,6 +104,9 @@ impl CredentialStore for MemoryCredentials {
             user,
             secret: Secret::new(secret),
         });
+        if found.is_some() && self.loses.swap(false, Ordering::SeqCst) {
+            self.stored.lock().unwrap().remove(&folded(key));
+        }
         self.pause_at(Step::Read);
         Ok(found)
     }

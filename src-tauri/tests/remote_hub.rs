@@ -318,6 +318,26 @@ async fn a_password_that_windows_lost_is_not_in_the_list() {
 }
 
 #[tokio::test]
+async fn a_password_that_windows_loses_during_a_login_was_as_good_as_typed() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.hub.set_tabs(vec![], vec![web()]);
+    app.store(&web(), &server, "right");
+    app.save_logins(vec![opens_with(&web(), password_of("web"))]);
+    app.credentials.loses.store(true, Ordering::SeqCst);
+
+    assert_eq!(app.hub.connect(&web(), Silent).await, Ok(ENTERED));
+
+    assert_eq!(app.credentials.len(), 0);
+    let [login] = &app.document().logins[..] else {
+        panic!("one login");
+    };
+    assert!(login.needs_person && login.credentials.is_empty());
+    // Another login would take the person.
+    app.stays_open_for(24 * 60 * MINUTE).await;
+}
+
+#[tokio::test]
 async fn a_server_that_needed_the_person_is_not_tried_silently() {
     let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
     let app = App::new(&host("web", &server));
@@ -1200,6 +1220,29 @@ async fn a_tried_server_keeps_its_password_when_it_is_added_with_another_name() 
     );
     assert_eq!(app.hub.connect(&shop, Silent).await, Ok(ENTERED));
     until(|| server.connections() == 1).await;
+}
+
+#[tokio::test]
+async fn a_new_server_is_not_blamed_for_the_one_that_had_its_name() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new("");
+    let shop = name("shop");
+    app.save_servers(vec![saved("shop", &server)]);
+    app.store(&shop, &server, "old");
+    app.save_logins(vec![opens_with(&shop, password_of("shop"))]);
+    let refused = app.hub.connect(&shop, Silent).await;
+    assert_eq!(code(refused), FaultCode::LoginNeeded);
+    app.hub.remove_server(&shop).await.unwrap();
+    let trial = app.try_server(saved("web", &server));
+    app.answer(password(None), Some(("right", true))).await;
+    assert_eq!(ended(trial).await, Ok(ENTERED));
+
+    app.hub
+        .save_server(saved("shop", &server), false)
+        .await
+        .unwrap();
+
+    assert_eq!(app.hub.connect(&shop, Silent).await, Ok(ENTERED));
 }
 
 #[tokio::test]
