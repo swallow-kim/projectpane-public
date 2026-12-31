@@ -49,6 +49,9 @@ import { applyAccent } from '../shared/theme';
 import { ChevronDownIcon, MoreIcon, SearchIcon, UpdateIcon } from '../shared/icons';
 import type { FileMenuAction } from '../features/explorer/FileContextMenu';
 import { knownMenuPrograms } from '../features/explorer/menu-programs';
+import { REMOTE_SERVERS } from '../shared/features';
+import { LoginDialog } from '../features/remote/LoginDialog';
+import { ServerDialog } from '../features/remote/ServerDialog';
 import { version as packageVersion } from '../../package.json';
 import { fileActionNow, warmShellMenu } from '../features/operations/operation-client';
 import { folderKey, ownChanges } from '../features/operations/own-changes';
@@ -104,6 +107,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [showFavorites, setShowFavorites] = useState(false);
   const [showPreferences, setShowPreferences] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [addingServer, setAddingServer] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
   const closeUpdate = useCallback(() => setShowUpdate(false), []);
   const [showJobs, setShowJobs] = useState(false);
@@ -300,7 +304,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const openPalette = (mode: PaletteMode = 'go') => {
     if (!projects.ready || projects.busy || closing || composing.current || document.querySelector('dialog[open]')) return;
     setPalette({ mode, items: paletteItems(projects.toolbar.projects, panes.current.map(pane => pane?.snapshot()), favorites.folders, Math.min(active.current ?? 0, layout - 1), layout,
-      { on: compare !== null, available: layout >= 2 }, desktop ? { on: treeShown } : undefined) });
+      { on: compare !== null, available: layout >= 2 }, desktop ? { on: treeShown } : undefined, desktop && REMOTE_SERVERS) });
   };
   const paletteOpen = useRef(openPalette); paletteOpen.current = openPalette;
   // Turns "compare two panes" on for the active pane and one other visible pane, or off.
@@ -339,6 +343,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     if (action.kind === 'reveal') { pane?.reveal?.(action.path, action.name); return; }
     if (action.command === 'compare') { toggleCompare(); return; }
     if (action.command === 'tree') { toggleTree(); return; }
+    if (action.command === 'add-server') { setAddingServer(true); return; }
     if (action.command === 'protect') pane?.protectTab?.();
     else pane?.shortcut(action.command);
   };
@@ -503,6 +508,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => event.preventDefault()}>
     {shellMenuPending && <div className="shell-menu-pending" role="status" style={{ left: shellMenuPending.x, top: shellMenuPending.y }}>{t("Windows 메뉴 준비 중…", "Preparing the Windows menu…")}</div>}
     {desktop && <OperationCloseDialog updating={updatePreparing} />}
+    {addingServer && <ServerDialog close={() => setAddingServer(false)} />}
+    {desktop && REMOTE_SERVERS && <LoginDialog />}
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
     {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} version={versionText} />}
     {showHelp && <HelpDialog close={() => setShowHelp(false)} />}

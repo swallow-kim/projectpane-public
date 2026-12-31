@@ -1,0 +1,127 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { LoginPrompt } from '../../shared/remote-ipc';
+import { LoginQuestions, type LoginService } from './remote-client';
+
+const question = (id: string): LoginPrompt => ({ id, server: 'test-server', address: 'deploy@web.example.com', text: 'Password: ', kind: 'password', refused: false });
+const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+/** The desktop side: `open` are the questions that are not answered yet. */
+function desk(...open: LoginPrompt[]) {
+  let changed = () => { /* Nobody listens yet. */ };
+  const state = { open, answers: [] as unknown[][] };
+  const service = {
+    listen: vi.fn(async (handler: () => void) => { changed = handler; }),
+    prompts: vi.fn(async (): Promise<readonly LoginPrompt[]> => [...state.open]),
+    answer: vi.fn(async (id: string, answer: string | null, save: boolean) => {
+      state.answers.push([id, answer, save]);
+      state.open = state.open.filter(prompt => prompt.id !== id);
+    }),
+  } satisfies LoginService;
+  const questions = new LoginQuestions(service);
+  return { state, service, questions, shown: () => questions.current()?.id ?? null, change: (...now: LoginPrompt[]) => { state.open = now; changed(); } };
+}
+
+describe('the questions of logins', () => {
+  it('shows them one after another, the oldest first', async () => {
+    const { questions, state, shown, change } = desk(question('a'));
+    await questions.start();
+    expect(shown()).toBe('a');
+    change(question('a'), question('b'));
+    await settle();
+    expect(shown()).toBe('a');
+    const sending = questions.answer('a', 'secret', true);
+    // Without a wait for the desktop side.
+    expect(shown()).toBe('b');
+    await sending;
+    expect(shown()).toBe('b');
+    await questions.answer('b', null, false);
+    expect(shown()).toBeNull();
+    expect(state.answers).toEqual([['a', 'secret', true], ['b', null, false]]);
+  });
+
+  it('takes a question away when its login has ended', async () => {
+    const { questions, shown, change } = desk(question('a'));
+    await questions.start();
+    change();
+    await settle();
+    expect(shown()).toBeNull();
+  });
+
+  it('does not show an answered question again because of an older reading', async () => {
+    const { questions, service, shown } = desk(question('a'));
+    await questions.start();
+    let arrive = (_prompts: LoginPrompt[]) => { /* Set below. */ };
+    service.prompts.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve; }));
+    void questions.read();
+    const sending = questions.answer('a', 'secret', false);
+    await settle();
+    arrive([question('a')]);
+    await settle();
+    expect(shown()).toBeNull();
+    await sending;
+    expect(shown()).toBeNull();
+  });
+
+  it('shows a question again when the answer did not arrive', async () => {
+    const { questions, service, shown } = desk(question('a'));
+    await questions.start();
+    service.answer.mockRejectedValueOnce(new Error('lost'));
+    await questions.answer('a', 'secret', false);
+    expect(shown()).toBe('a');
+  });
+
+  it('reads once more when something changes during a reading', async () => {
+    const { questions, service, shown, change } = desk();
+    await questions.start();
+    service.prompts.mockClear();
+    change(question('a')); change(question('b')); change(question('c'));
+    await settle();
+    expect(shown()).toBe('c');
+    expect(service.prompts).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the question on the screen when a reading fails', async () => {
+    const { questions, service, shown } = desk(question('a'));
+    await questions.start();
+    service.prompts.mockRejectedValueOnce(new Error('lost'));
+    await questions.read();
+    expect(shown()).toBe('a');
+  });
+
+  it('does nothing before the first server is used, and listens once', async () => {
+    const { questions, service } = desk();
+    const listener = vi.fn();
+    const stop = questions.subscribe(listener);
+    await settle();
+    expect(service.listen).not.toHaveBeenCalled();
+    expect(service.prompts).not.toHaveBeenCalled();
+    await Promise.all([questions.start(), questions.start()]);
+    expect(service.listen).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it('can be started again after it failed', async () => {
+    const { questions, service, shown } = desk(question('a'));
+    service.listen.mockRejectedValueOnce(new Error('refused'));
+    await expect(questions.start()).rejects.toThrow('refused');
+    await questions.start();
+    expect(shown()).toBe('a');
+  });
+
+  it('tells who watches when the question changes, and only then', async () => {
+    const { questions, change } = desk(question('a'));
+    const listener = vi.fn();
+    const stop = questions.subscribe(listener);
+    await questions.start();
+    expect(listener).toHaveBeenCalledTimes(1);
+    const shown = questions.current();
+    change(question('a'), question('b'));
+    await settle();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(questions.current()).toBe(shown);
+    stop();
+    change();
+    await settle();
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+});

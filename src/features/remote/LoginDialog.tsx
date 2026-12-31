@@ -1,0 +1,101 @@
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { t, useLanguage } from '../../shared/i18n';
+import { readPreference, writePreference } from '../../shared/preferences';
+import type { LoginPrompt } from '../../shared/remote-ipc';
+import { useModal } from '../../shared/use-modal';
+import { loginQuestions, useLoginQuestion } from './remote-client';
+
+/** Shows what the logins to servers ask, one question after another. */
+export function LoginDialog() {
+  const prompt = useLoginQuestion();
+  // A new question gets a new dialog, so nothing typed is left over from the last one.
+  return prompt && <Question key={prompt.id} prompt={prompt} answer={(answer, save) => { void loginQuestions.answer(prompt.id, answer, save); }} />;
+}
+
+interface Asked<P extends LoginPrompt> { readonly prompt: P; readonly answer: (answer: string | null, save: boolean) => void }
+/** `first` gets the focus when the dialog opens. */
+type Form<P extends LoginPrompt, E extends HTMLElement> = Asked<P> & { readonly id: string; readonly first: RefObject<E | null> };
+
+function Question({ prompt, answer }: Asked<LoginPrompt>) {
+  useLanguage();
+  const id = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useModal(dialog);
+  // Enter must not confirm a fingerprint that nobody has looked at, so there it is Cancel.
+  const cancel = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => { (field.current ?? cancel.current)?.focus(); }, []);
+  return createPortal(<dialog ref={dialog} className="operation-dialog login-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`}
+    onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); answer(null, false); }}>
+    {prompt.kind === 'host_key' ? <HostKey id={id} prompt={prompt} answer={answer} first={cancel} /> : <Secret id={id} prompt={prompt} answer={answer} first={field} />}
+  </dialog>, document.body);
+}
+
+function HostKey({ id, prompt, answer, first }: Form<Extract<LoginPrompt, { kind: 'host_key' }>, HTMLButtonElement>) {
+  return <form onSubmit={event => { event.preventDefault(); answer('yes', false); }}>
+    <h2 id={`${id}-title`}>{t('처음 접속하는 서버입니다', 'You have not connected to this server before')}</h2>
+    <div id={`${id}-hint`}>
+      <p>{t('', 'This PC does not know the key of ')}<strong>{prompt.host}</strong>{t('의 서버 키가 이 PC에 등록되어 있지 않습니다. 서버 관리자에게 받은 지문과 같은지 확인하세요.', ' yet. Check that this is the fingerprint you got from the server’s administrator.')}</p>
+      <p className="login-dialog__quote">{prompt.algorithm}<br />{prompt.fingerprint}</p>
+      <p className="login-dialog__note">{t('계속하면 ~/.ssh/known_hosts에 저장합니다. 나중에 키가 바뀌면 접속을 막고 알립니다.', 'If you continue, the key is saved in ~/.ssh/known_hosts. Should it change later, no connection is made and you are told.')}</p>
+    </div>
+    <div className="operation-dialog__actions">
+      <button type="submit" className="primary">{t('확인했음, 접속', 'It matches, connect')}</button>
+      <button type="button" ref={first} onClick={() => answer(null, false)}>{t('취소', 'Cancel')}</button>
+    </div>
+  </form>;
+}
+
+function Secret({ id, prompt, answer, first }: Form<Exclude<LoginPrompt, { kind: 'host_key' }>, HTMLInputElement>) {
+  const [empty, setEmpty] = useState(true);
+  const [save, setSave] = useState(() => readPreference('saveLogins'));
+  // Codes and the passwords of servers on the way are never stored.
+  const storable = prompt.kind !== 'other';
+  const submit = () => {
+    // The secret is only ever in the field: it is read here and cleared at once.
+    const field = first.current;
+    if (!field) return;
+    const secret = field.value;
+    field.value = '';
+    if (storable) writePreference('saveLogins', save);
+    answer(secret, storable && save);
+  };
+  return <form onSubmit={event => { event.preventDefault(); submit(); }}>
+    <h2 id={`${id}-title`}>{t('{server}에 로그인', 'Log in to {server}', { server: prompt.server })}</h2>
+    <div id={`${id}-hint`}>
+      <p className="login-dialog__note">{prompt.address}</p>
+      {prompt.kind === 'passphrase' && <p className="login-dialog__note">{t('키 파일: {file}', 'Key file: {file}', { file: prompt.file })}</p>}
+      {prompt.kind === 'other' && <p className="login-dialog__quote">{prompt.text.trim()}</p>}
+      {prompt.refused && <p role="alert">{refusal(prompt.kind)}</p>}
+    </div>
+    <label className="operation-field">{label(prompt.kind)}
+      <input ref={first} type="password" autoComplete="off" spellCheck={false} onInput={event => setEmpty(event.currentTarget.value === '')} /></label>
+    {storable ? <div>
+      <label className="login-dialog__save"><input type="checkbox" checked={save} onChange={event => setSave(event.currentTarget.checked)} />
+        {prompt.kind === 'password' ? t('이 PC에 비밀번호 저장', 'Save the password on this PC') : t('이 PC에 암호 저장', 'Save the passphrase on this PC')}</label>
+      <p className="login-dialog__note">{t('Windows 자격 증명 관리자에 보관합니다. 다음부터는 묻지 않고 접속합니다.', 'It is kept in Windows Credential Manager, and you are not asked again.')}</p>
+    </div> : <p className="login-dialog__note">{t('서버가 보낸 질문입니다. 입력한 내용은 저장하지 않습니다.', 'The server asks this. What you enter is not stored.')}</p>}
+    <div className="operation-dialog__actions">
+      {/* Some servers only want Enter here. */}
+      <button type="submit" className="primary" disabled={empty && storable}>{t('접속', 'Connect')}</button>
+      <button type="button" onClick={() => answer(null, false)}>{t('취소', 'Cancel')}</button>
+    </div>
+  </form>;
+}
+
+function label(kind: 'password' | 'passphrase' | 'other'): string {
+  switch (kind) {
+    case 'password': return t('비밀번호', 'Password');
+    case 'passphrase': return t('키 파일의 암호', 'Passphrase of the key file');
+    case 'other': return t('답', 'Answer');
+  }
+}
+/** Said about an answer of the person and about a stored one. */
+function refusal(kind: 'password' | 'passphrase' | 'other'): string {
+  switch (kind) {
+    case 'password': return t('서버가 비밀번호를 받아들이지 않았습니다. 다시 입력하세요.', 'The server did not accept the password. Enter it again.');
+    case 'passphrase': return t('암호가 키 파일과 맞지 않습니다. 다시 입력하세요.', 'The passphrase does not open the key file. Enter it again.');
+    case 'other': return t('서버가 답을 받아들이지 않았습니다. 다시 입력하세요.', 'The server did not accept the answer. Enter it again.');
+  }
+}

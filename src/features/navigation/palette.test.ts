@@ -45,3 +45,8 @@ it('offers "compare two panes" as a command that says why it cannot run with one
   expect(find(1, true).disabled).toBeFalsy();
   expect(paletteItems([], [createPane('C:\a')], [], 0).some(item => item.id === 'command-compare')).toBe(false);
 });
+it('offers to add a server only where servers can be used', () => {
+  const found = (servers?: boolean) => searchPalette(paletteItems([], [], [], 0, 0, undefined, undefined, servers), '서버');
+  expect(found(true)).toMatchObject([{ group: '명령', label: '서버 추가', detail: 'SSH로 접속해 파일을 볼 서버', action: { kind: 'command', command: 'add-server' } }]);
+  expect(found()).toEqual([]);
+});

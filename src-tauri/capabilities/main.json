@@ -52,6 +52,7 @@
     "allow-list-extension-items",
     "allow-run-extension-item",
     "allow-pick-folder",
+    "allow-pick-key-file",
     "allow-warm-shell-menu",
     "allow-prepare-shell-menu",
     "allow-file-icons",

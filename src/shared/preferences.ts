@@ -20,9 +20,11 @@ export type Preferences = {
   diagnostics: boolean;
   shellMenuUsed: boolean;
   legacyPasteNoticeShown: boolean;
+  /** Whether the last password for a server was to be stored. */
+  saveLogins: boolean;
 };
 
-export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', menuPrograms: {}, typing: 'filter', rename: 'list', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false };
+export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', menuPrograms: {}, typing: 'filter', rename: 'list', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false, saveLogins: false };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isMenuProgramChoice = (value: unknown) => isRecord(value) && Object.entries(value).every(([place, on]) => (place === 'items' || place === 'space') && typeof on === 'boolean');
@@ -38,6 +40,7 @@ const accepts: { [K in keyof Preferences]: (value: unknown) => value is Preferen
   diagnostics: (value): value is boolean => typeof value === 'boolean',
   shellMenuUsed: (value): value is boolean => typeof value === 'boolean',
   legacyPasteNoticeShown: (value): value is boolean => typeof value === 'boolean',
+  saveLogins: (value): value is boolean => typeof value === 'boolean',
 };
 
 const storageKey = (key: keyof Preferences) => `projectpane.pref.${key}`;

@@ -63,6 +63,7 @@ fn main() {
             "list_extension_items",
             "run_extension_item",
             "pick_folder",
+            "pick_key_file",
             "warm_shell_menu",
             "prepare_shell_menu",
             "file_icons",

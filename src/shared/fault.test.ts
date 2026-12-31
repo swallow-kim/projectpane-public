@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from './i18n';
-import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, type FaultCode } from './fault';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, serverFaultMessage, type FaultCode } from './fault';
 
 const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
@@ -37,6 +37,20 @@ describe('server fault messages', () => {
     expect(faultMessage('key_file_exposed')).toContain('보안');
     expect(faultMessage('host_key_changed')).toContain('known_hosts');
     expect(faultMessage('remote_noise')).toContain('서버가 로그인할 때 글자를 출력해 SFTP를 열 수 없습니다');
+  });
+});
+
+describe('messages for adding and changing a server', () => {
+  it('speaks of the server, not of a folder', () => {
+    const codes = ['destination_exists', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'timeout', 'worker_unavailable', 'io_error', 'access_denied', 'busy', 'stale_request', 'payload_limit', 'protocol_error'] as const;
+    for (const code of codes) {
+      expect(serverFaultMessage(code), code).not.toBe(faultMessage(code));
+      expect(serverFaultMessage(code), code).toMatch(/서버|주소/);
+    }
+    expect(serverFaultMessage('destination_exists')).toBe('같은 이름의 서버가 이미 있습니다. 다른 이름을 쓰세요. 대소문자는 구분하지 않습니다.');
+    expect(serverFaultMessage('auth_failed')).toBe(faultMessage('auth_failed'));
+    setLanguage('en');
+    for (const code of codes) expect(serverFaultMessage(code), code).toMatch(/server|address/i);
   });
 });
 

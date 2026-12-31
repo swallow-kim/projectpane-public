@@ -52,6 +52,26 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
 
 export function faultMessage(code: FaultCode): string { return messages()[code]; }
 
+/** Why a server was not added, changed or connected. */
+export function serverFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'destination_exists': return t('같은 이름의 서버가 이미 있습니다. 다른 이름을 쓰세요. 대소문자는 구분하지 않습니다.', 'There is already a server with this name. Use another one; upper and lower case count as the same.');
+    case 'invalid_request':
+    case 'invalid_path': return t('입력한 값 중에 쓸 수 없는 것이 있습니다. 주소, 포트, 사용자, 경로를 확인하세요.', 'Something you entered cannot be used. Check the address, the port, the user and the paths.');
+    case 'invalid_state': return t('저장한 서버 목록 파일이 손상되어 읽을 수 없습니다. 앱 데이터 폴더의 servers-v1에서 servers.json.bak을 servers.json으로 바꾸면 직전 목록으로 돌아갑니다.', 'The file with the saved servers is damaged and cannot be read. In the servers-v1 folder of the app’s data, rename servers.json.bak to servers.json to go back to the previous list.');
+    case 'not_found': return t('이 서버가 목록에 없습니다.', 'This server is no longer in the list.');
+    case 'timeout': return t('서버가 제한 시간 안에 응답하지 않았습니다.', 'The server did not answer within the time limit.');
+    case 'worker_unavailable': return t('서버에 연결하는 프로그램을 시작하지 못했습니다. 앱을 다시 실행해 보세요.', 'The program that connects to servers could not be started. Try restarting the app.');
+    case 'io_error':
+    case 'access_denied':
+    case 'busy':
+    case 'stale_request':
+    case 'payload_limit':
+    case 'protocol_error': return t('서버 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.', 'The server request could not be processed. Try again shortly.');
+    default: return faultMessage(code);
+  }
+}
+
 /** Messages for a failed file launch; codes without a launch-specific message fall back to `faultMessage`. */
 export function launchFaultMessage(code: FaultCode): string {
   switch (code) {

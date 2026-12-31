@@ -25,9 +25,11 @@ describe('preferences', () => {
     store.set('projectpane.pref.diagnostics', 'x');
     store.set('projectpane.pref.typing', '"other"');
     store.set('projectpane.pref.shellMenuUsed', '"true"');
+    store.set('projectpane.pref.saveLogins', '1');
     expect(readPreference('diagnostics')).toBe(false);
     expect(readPreference('typing')).toBe('filter');
     expect(readPreference('shellMenuUsed')).toBe(false);
+    expect(readPreference('saveLogins')).toBe(false);
   });
   it('reads the same menu program choices as the same object, and a broken value as none', () => {
     writePreference('menuPrograms', { vscode: { items: false }, 'verb:git_shell': { space: true } });

@@ -1,8 +1,8 @@
-//! The Windows "select folder" dialog, shown by a short-lived helper process
-//! (`projectpane-read-worker --pick-folder`) so a Shell extension the dialog
-//! loads cannot take the app down. The app writes one `PickRequest` line to
-//! the helper's stdin and reads one `PickReply` line from its stdout. Nothing
-//! else is written to stdout, and no path goes to stderr.
+//! The Windows dialog to select a folder or a file, shown by a short-lived
+//! helper process (`projectpane-read-worker --pick-folder`) so a Shell extension
+//! the dialog loads cannot take the app down. The app writes one `PickRequest`
+//! line to the helper's stdin and reads one `PickReply` line from its stdout.
+//! Nothing else is written to stdout, and no path goes to stderr.
 use crate::domain::{Fault, FaultCode, MAX_FRAME};
 use crate::platform::worker_job::WorkerJob;
 use serde::{Deserialize, Serialize};
@@ -23,8 +23,9 @@ use windows::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
         },
         UI::Shell::{
-            FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
-            IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+            FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
+            FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
+            SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
         },
     },
     core::HSTRING,
@@ -36,9 +37,16 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const MAX_TITLE: usize = 256;
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub enum Wanted {
+    Folder,
+    File,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct PickRequest {
     /// The window the dialog belongs to; it cannot be used while the dialog is open.
     pub owner: u64,
+    pub wanted: Wanted,
     /// The folder the dialog opens in. A folder that cannot be opened is ignored.
     pub start: Option<String>,
     pub title: String,
@@ -46,7 +54,7 @@ pub struct PickRequest {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct PickReply {
-    /// The chosen folder, or `None` when the dialog was cancelled.
+    /// The chosen folder or file, or `None` when the dialog was cancelled.
     pub path: Option<String>,
 }
 
@@ -59,6 +67,17 @@ pub fn validate(request: &PickRequest) -> Result<(), Fault> {
         return Err(Fault::new(FaultCode::InvalidRequest));
     }
     Ok(())
+}
+
+/// Where the dialog for a key file opens: beside the file that is named `now`
+/// or, without one, in the folder where ssh.exe has its keys.
+pub fn key_folder(now: &str, home: Option<&Path>) -> Option<String> {
+    let now = Path::new(now);
+    let folder = match now.parent().filter(|_| now.is_absolute()) {
+        Some(beside) => beside.to_owned(),
+        None => home?.join(".ssh"),
+    };
+    Some(folder.to_string_lossy().into_owned())
 }
 
 /// Asks the helper at `executable` to show the dialog and waits for the
@@ -143,8 +162,13 @@ fn show(request: &PickRequest) -> windows::core::Result<Option<String>> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let wanted = match request.wanted {
+            Wanted::Folder => FOS_PICKFOLDERS,
+            // The place of a key is not for the list of recent files.
+            Wanted::File => FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT,
+        };
         let options = dialog.GetOptions()?;
-        dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
+        dialog.SetOptions(options | wanted | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
         if !request.title.is_empty() {
             dialog.SetTitle(&HSTRING::from(request.title.as_str()))?;
         }
@@ -188,6 +212,7 @@ mod tests {
     fn request_and_reply_are_one_json_line_each() {
         let request = PickRequest {
             owner: 0x1234,
+            wanted: Wanted::Folder,
             start: Some("C:\\work".into()),
             title: "폴더 선택".into(),
         };
@@ -202,6 +227,7 @@ mod tests {
     fn validate_refuses_empty_start_long_title_and_nul() {
         let request = |start: Option<&str>, title: &str| PickRequest {
             owner: 0,
+            wanted: Wanted::File,
             start: start.map(str::to_owned),
             title: title.to_owned(),
         };
@@ -216,11 +242,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_key_file_is_looked_for_beside_the_last_one_or_in_the_folder_of_ssh() {
+        let home = Path::new(r"C:\Users\tester");
+        let start = |now: &str, home| key_folder(now, home);
+        assert_eq!(
+            start(r"D:\keys\id_ed25519", Some(home)),
+            Some(r"D:\keys".into())
+        );
+        for nothing_useful in ["", "id_ed25519", r"D:\", r"keys\id"] {
+            assert_eq!(
+                start(nothing_useful, Some(home)),
+                Some(r"C:\Users\tester\.ssh".into()),
+                "{nothing_useful}"
+            );
+        }
+        assert_eq!(start("", None), None);
+    }
+
     #[tokio::test]
     async fn a_missing_helper_is_reported_as_unavailable() {
         let missing = std::env::temp_dir().join("projectpane-no-such-helper.exe");
         let request = PickRequest {
             owner: 0,
+            wanted: Wanted::Folder,
             start: None,
             title: String::new(),
         };

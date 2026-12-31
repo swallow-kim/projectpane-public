@@ -38,6 +38,8 @@ describe('client log', () => {
   it('leaves out expected endings, its own failures and repeats past three', async () => {
     tauri.invoke.mockRejectedValue({ code: 'cancelled' });
     recordCommandFailure('start_listing', { code: 'cancelled' });
+    // A server that waits for its password.
+    recordCommandFailure('connect_server', { code: 'login_needed' });
     recordCommandFailure('record_client_event', { code: 'io_error' });
     for (let i = 0; i < 5; i += 1) recordCommandFailure('poll_watch', { code: 'io_error' });
     await settle();
