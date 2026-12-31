@@ -1,7 +1,7 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
 import { desktop, listExtensionItems, listStaticVerbs, openFolderIn, openItemsIn, runStaticVerb } from '../../shared/ipc';
-import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, terminalFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, remoteLaunchFaultMessage, terminalFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { HOME, homeLabel } from '../places/places';
@@ -622,7 +622,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     <button type="button" className="notice-close" aria-label={t("알림 닫기", "Dismiss")} title={t("알림 닫기", "Dismiss")} onClick={close}><CloseIcon /></button></div>;
   const notices = [
     nav.actionError && alertNotice(faultMessage(nav.actionError), nav.dismissActionError),
-    nav.launchError && alertNotice(launchFaultMessage(nav.launchError), nav.dismissLaunchError),
+    nav.launchError && alertNotice((server ? remoteLaunchFaultMessage : launchFaultMessage)(nav.launchError), nav.dismissLaunchError),
     verbError && alertNotice(verbError === 'invalid_request'
       ? t("이 명령은 더 이상 Windows에 등록되어 있지 않습니다. 메뉴를 다시 여세요.", "This command is no longer registered in Windows. Open the menu again.")
       : launchFaultMessage(verbError), () => setVerbError(null)),

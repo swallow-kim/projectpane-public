@@ -93,13 +93,15 @@ describe('a folder on a server that cannot be read again', () => {
 
   it('goes away when it is the folder that is gone', async () => {
     for (const code of ['not_found', 'access_denied'] as const) {
-      const { api, fail } = server();
+      const { api, open, fail } = server();
       const listing = new ListingController(0, api, () => {});
       listing.navigate(FOLDER, 'tab'); await tick();
       fail(code);
       listing.refresh(FOLDER, 'tab'); await tick();
       expect(listing.state).toMatchObject({ status: 'error', error: code, total: 0 });
       expect(listing.cache.size).toBe(0);
+      // Nobody asks the core for it any more.
+      expect(open).toHaveLength(0);
       listing.dispose();
     }
   });

@@ -7,6 +7,7 @@ import { disconnectServer, serverStartFolder, type ServerRow } from '../../share
 import { FileContextMenu, type FileMenuAction } from '../explorer/FileContextMenu';
 import { placeId } from '../places/places';
 import { connect } from './remote-client';
+import { Banner } from './RemoteBanner';
 import { RemoteFault } from './RemoteFault';
 import { RemoveServerDialog } from './RemoveServerDialog';
 import { ServerDialog } from './ServerDialog';
@@ -29,7 +30,8 @@ export function useServersGroup({ open, focus, notStored, returnFocus }: {
   readonly returnFocus: () => void;
 }) {
   const known = useKnownServers();
-  const [failure, setFailure] = useState<{ readonly name: string; readonly code: FaultCode } | null>(null);
+  // With `isIn` the server was connected, but not opened.
+  const [failure, setFailure] = useState<{ readonly name: string; readonly code: FaultCode; readonly isIn: boolean } | null>(null);
   const [menu, setMenu] = useState<{ readonly name: string; readonly x: number; readonly y: number } | null>(null);
   const [dialog, setDialog] = useState<{ readonly kind: 'add' } | { readonly kind: 'details' | 'remove'; readonly row: ServerRow } | null>(null);
   // Only the server that was opened last is gone to, and not once the tab shows something else.
@@ -38,17 +40,23 @@ export function useServersGroup({ open, focus, notStored, returnFocus }: {
 
   const openServer = async (name: string) => {
     const turn = ++opening.current;
+    let isIn = false;
     setFailure(null);
     try {
-      if ((await connect(name, 'ask')).notStored) notStored();
+      const note = await connect(name, 'ask');
+      isIn = true;
+      if (note.notStored) notStored();
       const folder = await serverStartFolder(name);
       if (opening.current === turn) open(folder);
     } catch (error) {
       const code = toFaultCode(error);
       // The person has closed the question, or disconnected it.
-      if (opening.current === turn && code !== 'cancelled') setFailure({ name, code });
+      if (opening.current === turn && code !== 'cancelled') setFailure({ name, code, isIn });
     }
   };
+  // Another tab has connected it meanwhile, or it was removed.
+  const failed = rowOf(known, failure?.name), isOver = failure !== null && known.list !== null && (!failed || (failed.state === 'connected' && !failure.isIn));
+  useEffect(() => { if (isOver) setFailure(null); }, [isOver]);
   const rows = REMOTE_SERVERS ? known.list?.servers ?? [] : [];
   const items: readonly PlaceItem[] = REMOTE_SERVERS ? [
     ...rows.map(({ name }) => ({ id: serverId(name), open: () => { void openServer(name); }, menu: (x: number, y: number) => setMenu({ name, x, y }) })),
@@ -63,12 +71,11 @@ export function useServersGroup({ open, focus, notStored, returnFocus }: {
     ...saved ? [{ id: 'remove', group: 'info', label: t('목록에서 제거…', 'Remove from list…'), run: () => { const row = rowOf(known, name); if (row) setDialog({ kind: 'remove', row }); } } as const] : [],
   ];
   const chosen = rowOf(known, menu?.name);
-  const failed = failure && rowOf(known, failure.name)?.state !== 'connected' ? failure : null;
   return {
     items, rows, known,
     overlays: <>
-      {failed && <div className="remote-banner"><div><strong>{failed.name}</strong><RemoteFault code={failed.code} /></div>
-        <button type="button" onClick={() => { void openServer(failed.name); returnFocus(); }}>{t('연결', 'Connect')}</button></div>}
+      {failure && !isOver && <Banner onLeaveFocused={returnFocus}><div><strong>{failure.name}</strong><RemoteFault code={failure.code} /></div>
+        <button type="button" onClick={() => { void openServer(failure.name); returnFocus(); }}>{failed?.state === 'connected' ? t('다시 시도', 'Retry') : t('연결', 'Connect')}</button></Banner>}
       {menu && chosen && <FileContextMenu x={menu.x} y={menu.y} label={t('{name} 서버 메뉴', '{name} server menu', { name: menu.name })} actions={actions(chosen)} close={() => { setMenu(null); returnFocus(); }} />}
       {dialog?.kind === 'add' && <ServerDialog added={name => focus(serverId(name))} close={() => setDialog(null)} />}
       {dialog?.kind === 'details' && <ServerDialog row={dialog.row} close={() => setDialog(null)} />}

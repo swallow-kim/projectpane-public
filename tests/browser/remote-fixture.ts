@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import type { Entry } from '../../src/shared/contracts';
 import type { ServerRow } from '../../src/shared/remote-ipc';
 import { entryIdForName } from '../../src/features/explorer/navigation';
@@ -128,11 +128,20 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
           Object.assign(shown, { entries: view.direction === 'desc' ? [...entries].reverse() : entries, revision: shown.revision + 1 });
           return page(shown, 0);
         }
+        case 'activate_entry': {
+          const entry = shown.entries.find(({ id }) => id === args.entryId), fault = state.faults[command] ?? (entry?.remote?.locked ? 'invalid_path' : entry?.kind !== 'folder' ? 'unsupported_provider' : undefined);
+          if (fault) throw { code: fault };
+          return { identity: shown.identity, kind: 'folder', path: `${shown.path.replace(/\/$/, '')}/${entry!.name}` };
+        }
         case 'locate_entry': { const index = shown.entries.findIndex(({ id }) => id === args.entryId); return { identity: shown.identity, revision: shown.revision, index: index < 0 ? null : index }; }
         default: refused.push(command); throw { code: 'unsupported_provider' };
       }
       const own = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_key_file'];
-      if (!own.includes(command)) return previous(command, args);
+      if (!own.includes(command)) {
+        // Neither Windows nor a document of a project knows such an address.
+        if (JSON.stringify(args).includes('sftp://')) { refused.push(command); throw { code: 'unsupported_provider' }; }
+        return previous(command, args);
+      }
       calls.push([command, structuredClone(args)]);
       if (state.faults[command]) throw { code: state.faults[command] };
       switch (command) {
@@ -199,8 +208,8 @@ export const silentLogin = (page: Page, name: string, fault?: string) => page.ev
 export const changeFolder = (page: Page, path: string, entries?: readonly Entry[]) => page.evaluate(([path, entries]) => { Reflect.get(window, 'remote').folders[path] = entries; }, [path, entries] as const);
 /** The folders on servers that were read, and whether that was to connect again. */
 export const remoteReads = async (page: Page) => (await remoteCalls(page)).filter(([command]) => command === 'start_listing').map(([, args]) => [args?.path, args?.again === true]);
-/** What was asked for a folder on a server though it only works for folders of this PC. */
-export const refusedCalls = (page: Page): Promise<string[]> => page.evaluate(() => Reflect.get(window, 'remote').refused as string[]);
+/** For the end of each test: nothing was asked for a folder on a server that only works for folders of this PC. */
+export const nothingRefused = async ({ page }: { readonly page: Page }) => { expect(await page.evaluate(() => Reflect.get(window, 'remote').refused as string[])).toEqual([]); };
 /** The texts put on the clipboard by the window itself. */
 export const copiedTexts = (page: Page): Promise<string[]> => page.evaluate(() => Reflect.get(window, 'remote').copied as string[]);
 /** The calls of the commands for servers so far, without those that only read the questions. */

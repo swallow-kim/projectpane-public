@@ -624,7 +624,7 @@ async fn a_name_that_is_not_utf8_is_shown_and_locked() {
         (r"back\\slash\xFF", true)
     );
     let refused = app.listings.target(&id, broken).await.unwrap_err();
-    assert_eq!(refused.code, FaultCode::UnsupportedProvider);
+    assert_eq!(refused.code, FaultCode::InvalidPath);
     let free = app.listings.target(&id, plain).await.unwrap();
     assert_eq!(free.path, path(r"sftp://web/a\xFFb"));
 }
@@ -663,7 +663,7 @@ async fn a_server_cannot_name_a_place_outside_the_folder() {
     assert_eq!(shown, ["../up", "a/b", r"nul\x00"]);
     for row in &rows {
         let refused = app.listings.target(&id, &row.id).await.unwrap_err();
-        assert_eq!(refused.code, FaultCode::UnsupportedProvider);
+        assert_eq!(refused.code, FaultCode::InvalidPath);
     }
 }
 

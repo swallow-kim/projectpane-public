@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { installRemote, remoteFile, remoteFolder, remoteReads, serversInUse, type RemoteWorld } from './remote-fixture';
+import { installRemote, nothingRefused, remoteFile, remoteFolder, remoteReads, serversInUse, type RemoteWorld } from './remote-fixture';
 import { projectAction } from './v2-ui-fixture';
 
 // Server tabs belong to their project. The project's document cannot name a
@@ -36,6 +36,8 @@ async function showSite(page: Page) {
   await go(page, SITE);
   await expect(row(page, 'index.html')).toBeVisible();
 }
+
+test.afterEach(nothingRefused);
 
 test('after a restart the server tabs are there again, and only the visible one logs in', async ({ page }) => {
   await start(page);
@@ -105,6 +107,22 @@ test('a preset has the server tabs it was saved with', async ({ page }) => {
   await projectAction(page, '프리셋 삭제');
   await page.getByRole('button', { name: '프리셋 삭제하기', exact: true }).click();
   await expect.poll(() => kept(page)).toEqual({ 'remoteTabs.v1.alpha': [SITE] });
+});
+
+test('a new project keeps a server tab that could not be read yet', async ({ page }) => {
+  await start(page, { silent: { 'test-server': 'login_needed' } });
+  await projectAction(page, '새 프로젝트');
+  await page.getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill('Servers');
+  await page.getByRole('checkbox', { name: /내 PC를 루트로 사용/ }).check();
+  await page.getByRole('button', { name: '만들기', exact: true }).click();
+  await expect(project(page, 'Servers')).toHaveAttribute('aria-selected', 'true');
+  const saved = () => page.evaluate(() => (Reflect.get(window, 'p3Calls') as { command: string; args: { request: { projectId: string } } }[]).filter(({ command, args }) => command === 'save_project_session' && args.request.projectId === 'created-2').length);
+  expect(await saved()).toBe(0);
+  await go(page, SITE);
+  await expect(pane(page).getByRole('button', { name: '연결', exact: true })).toBeVisible();
+  // Its document has not changed, but the tab is only found by the name that it has there.
+  await expect.poll(saved).toBe(1);
+  expect(await kept(page)).toEqual({ 'remoteTabs.v1.created-2': [SITE] });
 });
 
 test('a server is in use in a workspace that is no project as well', async ({ page }) => {

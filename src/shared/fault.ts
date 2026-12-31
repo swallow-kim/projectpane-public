@@ -91,6 +91,16 @@ export function launchFaultMessage(code: FaultCode): string {
     default: return faultMessage(code);
   }
 }
+/** Why something in a folder on a server did not open. */
+export function remoteLaunchFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'unsupported_provider': return t('서버에 있는 파일은 아직 열 수 없습니다. 폴더만 열 수 있습니다.', 'Files on a server cannot be opened yet, only folders.');
+    case 'invalid_path': return t('경로로 쓸 수 없는 이름이라 열 수 없습니다.', 'This cannot be opened, because its name cannot be part of a path.');
+    case 'timeout':
+    case 'worker_unavailable': return serverFaultMessage(code);
+    default: return launchFaultMessage(code);
+  }
+}
 /** Why the current folder did not open in the chosen program. */
 export function folderLaunchFaultMessage(code: FaultCode): string {
   switch (code) {

@@ -76,7 +76,8 @@ export class ListingController {
   get tabId() { return this.current?.tabId; }
   private desired?: ListingStart;
   // The listing that a refresh of a server folder is to replace. The core keeps it until the new one is
-  // complete, so the pane can go on with it when the server is out of reach.
+  // complete, so the pane can go on with it when the server is out of reach. This is only for the folder on
+  // screen. Of others a few rows are remembered, which are no list that could be sorted or scrolled.
   private before?: { readonly identity: Identity; readonly state: ListingState };
   // The listing the backend said must be read in full (its answer is given once), and the one a sync is in flight for.
   private fullNeeded?: Identity;
@@ -758,6 +759,7 @@ export class ListingController {
           if (!this.frozen && this.current && sameRequest(this.current, identity)) {
             const code = toFaultCode(error);
             if (this.before && isConnectionFault(code)) { this.goOnWith(this.before, code); continue; }
+            if (this.before) this.cancelDetached([this.before.identity]);
             if (this.replacement) { this.cache.clear(); this.state = { total: 0, revision: 0, status: 'loading' }; }
             this.replacement = undefined;
             this.before = undefined;

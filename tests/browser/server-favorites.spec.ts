@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
-import { installRemote, remoteCalls, remoteFault, remoteFile, remoteFolder, showList, type RemoteWorld } from './remote-fixture';
+import { installRemote, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, showList, type RemoteWorld } from './remote-fixture';
 import { openMore, openTransferDialog } from './v2-ui-fixture';
 
 // Favorite folders on servers. They are in one list with those of this PC, but
@@ -41,6 +41,8 @@ async function go(page: Page, path: string) {
   await address(page).fill(path);
   await address(page).press('Enter');
 }
+
+test.afterEach(nothingRefused);
 
 test('the star keeps a folder on a server with the servers', async ({ page }) => {
   await start(page);
@@ -126,6 +128,24 @@ test('the palette opens before the favorites on servers are there', async ({ pag
   await expect(found(page)).toHaveText([`즐겨찾기${SITE.name}${SITE.path}`]);
   await page.keyboard.press('Enter');
   await expect(address(page)).toHaveValue(SITE.path);
+});
+
+test('what is chosen in the palette stays chosen when the favorites on servers come', async ({ page }) => {
+  await start(page, [SITE], { slowList: true });
+  await page.keyboard.press('Control+Shift+P');
+  const chosen = found(page).and(page.locator('[aria-selected=true]')), last = await found(page).last().textContent();
+  await page.keyboard.press('ArrowUp');
+  await expect(chosen).toHaveText(last!);
+  const count = await found(page).count();
+  await showList(page);
+  await expect(found(page)).toHaveCount(count + 1);
+  await expect(chosen).toHaveText(last!);
+  await page.keyboard.press('ArrowDown');
+  await expect(chosen).toHaveText((await found(page).first().textContent())!);
+  // Another search begins at the top again.
+  await page.keyboard.press('ArrowDown');
+  await page.getByRole('combobox', { name: '빠른 이동 검색', exact: true }).fill('문서');
+  await expect(chosen).toHaveText((await found(page).first().textContent())!);
 });
 
 test('a folder on a server is no destination for files yet', async ({ page }) => {

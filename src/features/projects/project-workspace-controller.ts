@@ -37,6 +37,8 @@ export class ProjectWorkspaceController {
   private generation = 0;
   private disposed = false;
   private fingerprint = '';
+  // The project on screen has no session.
+  private isUnsaved = false;
   private workspace: Workspace | null = null;
   private ephemeral = false;
   // The project load that is running. Projects chosen meanwhile wait for it, and only the last one of them is loaded.
@@ -55,6 +57,7 @@ export class ProjectWorkspaceController {
     const project = loaded.project;
     this.workspace = loaded.workspace;
     this.fingerprint = JSON.stringify(loaded.workspace);
+    this.isUnsaved = loaded.sessionRevision === 0;
     this.writer = loaded.readOnly ? null : new SessionWriter((revision, workspace) => this.client.saveSession(project, revision, workspace), loaded.sessionRevision,
       (status) => {
         if (this.state.selected !== project) return;
@@ -148,10 +151,12 @@ export class ProjectWorkspaceController {
       }
     }
   }
-  changed(workspace: Workspace): void {
+  /** `isReferredTo` when its tabs are named outside it, so that there has to be a session that has them. */
+  changed(workspace: Workspace, isReferredTo = false): void {
     if (!this.writer || this.disposed) return;
     const fingerprint = JSON.stringify(workspace);
-    if (fingerprint === this.fingerprint) return;
+    if (fingerprint === this.fingerprint && !(isReferredTo && this.isUnsaved)) return;
+    this.isUnsaved = false;
     this.workspace = workspace; this.fingerprint = fingerprint; this.writer.changed(workspace);
   }
   async mutate(action: (project: ProjectMetadata | null) => Promise<LoadedProject | ProjectMetadata | null>, clear = false): Promise<void> {

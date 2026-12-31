@@ -25,7 +25,9 @@ export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, di
   const opener = useRef(document.activeElement);
   const input = useRef<HTMLInputElement>(null);
   const composition = useRef(false), settling = useRef(false), leaving = useRef(false);
-  const [query, setQuery] = useState(''), [index, setIndex] = useState(0);
+  // The active row is known by its name, as favorites on servers can come in before it. Without a
+  // choice it is the one that was drawn first.
+  const [query, setQuery] = useState(''), [chosen, setChosen] = useState<string | null>(null), drawn = useRef<string | null>(null);
   const [mode, setMode] = useState<PaletteMode>(openedIn);
   // Each mode keeps its own text, so switching back finds it as it was left.
   const [findQuery, setFindQuery] = useState('');
@@ -35,7 +37,8 @@ export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, di
   const onServers = useServers(REMOTE_SERVERS).list?.favorites;
   const all = useMemo(() => items(onServers ?? []), [items, onServers]);
   const results = searchPalette(localizePalette(all), query);
-  const active = Math.min(index, Math.max(0, results.length - 1));
+  const active = Math.max(0, results.findIndex(item => item.id === (chosen ?? drawn.current)));
+  useEffect(() => { drawn.current = results[active]?.id ?? null; });
   // The search field takes the focus in either mode; where it is disabled, the mode switch does.
   const focusField = () => {
     if (input.current && !input.current.disabled) input.current.focus();
@@ -80,7 +83,7 @@ export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, di
       if (mode === 'find') { if (event.target === input.current) findKeys.current?.(event); return; }
       if (event.target === input.current) {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault(); setIndex(results.length ? (active + (event.key === 'ArrowDown' ? 1 : results.length - 1)) % results.length : 0);
+          event.preventDefault(); setChosen(results[(active + (event.key === 'ArrowDown' ? 1 : results.length - 1)) % results.length]?.id ?? null);
         }
         if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat && results[active] && !results[active].disabled) close(results[active].action); }
       }
@@ -102,7 +105,7 @@ export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, di
     {mode === 'find' ? <FindFiles id={id} root={findRoot} query={findQuery} changeQuery={setFindQuery} input={input} keys={findKeys} close={close} /> : <>
     <input ref={input} role="combobox" aria-label={t("빠른 이동 검색", "Search quick navigation")} aria-autocomplete="list" aria-expanded="true" aria-controls={`${id}-results`}
       aria-activedescendant={results.length ? `${id}-${active}` : undefined} autoComplete="off" maxLength={256} value={query}
-      placeholder={t("프로젝트, 탭, 즐겨찾기, 최근 폴더, 명령", "Projects, tabs, favorites, recent folders, commands")} onChange={event => { setQuery(event.target.value); setIndex(0); }} />
+      placeholder={t("프로젝트, 탭, 즐겨찾기, 최근 폴더, 명령", "Projects, tabs, favorites, recent folders, commands")} onChange={event => { setQuery(event.target.value); setChosen(null); drawn.current = null; }} />
     <p>{t("열린 작업 공간의 정보만 검색합니다. 최근 폴더는 열린 탭의 탐색 이력이며, 디스크를 검색하지 않습니다.", "Searches only the open workspace. Recent folders come from open tabs’ navigation history; this does not search the disk.")}</p>
     <div role="listbox" aria-label={t("빠른 이동 결과", "Quick navigation results")} id={`${id}-results`} className="palette-results">
       {results.map((item, position) => <button type="button" role="option" id={`${id}-${position}`} key={item.id} tabIndex={-1} aria-selected={position === active} aria-disabled={item.disabled || undefined}

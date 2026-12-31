@@ -30,7 +30,7 @@ export function useProjectWorkspace(startup: StartupConfig, snapshot: (root: str
     if (!project || current.state.readOnly) return closesWithoutSaving(requirePersisted, current ? current.state.readOnly : null);
     try {
       const captured = latest.current.snapshot(project.rootPath);
-      if (captured) { saveRemoteTabs(project.id, captured.remoteTabs); current.changed(captured.workspace); }
+      if (captured) { saveRemoteTabs(project.id, captured.remoteTabs); current.changed(captured.workspace, Object.keys(captured.remoteTabs).length > 0); }
       return true;
     } catch (error) {
       if (error instanceof Error) setLocalError('현재 작업 상태를 저장할 수 없습니다. 경로와 탭 수를 확인하세요.');

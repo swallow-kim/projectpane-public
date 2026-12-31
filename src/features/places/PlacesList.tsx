@@ -62,17 +62,20 @@ export function PlacesList({ pane, visible, position, onPosition, open, notStore
     return () => { run.current += 1; window.removeEventListener('focus', again); };
   }, [visible, refresh]);
   const group = useServersGroup({ open, notStored, focus: id => onPosition(current => ({ ...current, selected: new Set(), focusedId: id, anchorId: null })), returnFocus: () => list.current?.focus({ preventScroll: true }) });
-  const count = (places?.length ?? 0) + group.rows.length;
+  // They are drawn after the drives, and nothing can be done with them before that.
+  const hasServers = REMOTE_SERVERS && (places !== null || failed);
+  const count = (places?.length ?? 0) + (hasServers ? group.rows.length : 0);
   useEffect(() => { onCount?.(count); }, [count, onCount]);
   const leaveFocused = useRef(onLeaveFocused);
   leaveFocused.current = onLeaveFocused;
-  useLayoutEffect(() => () => { if (list.current && document.activeElement === list.current) leaveFocused.current?.(); }, []);
+  const all = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => () => { if (all.current?.contains(document.activeElement)) leaveFocused.current?.(); }, []);
 
   const known = places ?? [];
-  const shown: readonly PlaceItem[] = [...known.map(({ path }) => ({ id: placeId(path), open: () => open(path) })), ...group.items];
+  const shown: readonly PlaceItem[] = [...known.map(({ path }) => ({ id: placeId(path), open: () => open(path) })), ...(hasServers ? group.items : [])];
   const focusedPlace = shown.findIndex(({ id }) => id === position.focusedId);
-  // When it has left the list, the one that took its place.
-  const focusedIndex = focusedPlace >= 0 ? focusedPlace : Math.max(0, Math.min(position.focusedIndex, shown.length - 1));
+  // When it has left the list, the one that took its place, and without servers the first one.
+  const focusedIndex = focusedPlace >= 0 ? focusedPlace : REMOTE_SERVERS ? Math.max(0, Math.min(position.focusedIndex, shown.length - 1)) : 0;
   const focus = (index: number) => {
     const item = shown[index];
     if (item) onPosition(current => ({ ...current, selected: new Set(), focusedId: item.id, focusedIndex: index, anchorId: null }));
@@ -82,17 +85,18 @@ export function PlacesList({ pane, visible, position, onPosition, open, notStore
     list.current?.querySelector('[data-focused="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [focusedIndex, count]);
   const groups: PlaceGroup[] = ['drives', 'network', 'wsl'];
-  return <div className="places" role="presentation">
+  return <div ref={all} className="places" role="presentation">
     <div className="column-heading places-heading" aria-hidden="true"><span>{t("이름", "Name")}</span><span>{t("종류", "Type")}</span><span>{t("여유 공간", "Free space")}</span></div>
     <div ref={list} className="places-list" role="listbox" tabIndex={0} aria-label={t('패널 {number} 내 PC', 'Pane {number} This PC', { number: pane + 1 })}
       aria-busy={places === null && !failed} aria-activedescendant={shown.length ? `place-${pane}-${focusedIndex}` : undefined}
       onKeyDown={event => {
         if (event.defaultPrevented || composing() || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.ctrlKey || event.altKey || event.metaKey) return;
-        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        const menu = shown[focusedIndex]?.menu;
+        if (menu && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
           event.preventDefault();
           const row = list.current?.querySelector('[data-focused="true"]')?.getBoundingClientRect();
-          if (row) shown[focusedIndex]?.menu?.(row.left + 24, row.bottom);
+          if (row) menu(row.left + 24, row.bottom);
           return;
         }
         if (event.shiftKey) return;
@@ -102,7 +106,8 @@ export function PlacesList({ pane, visible, position, onPosition, open, notStore
           case 'ArrowUp': next = Math.max(focusedIndex - 1, 0); break;
           case 'Home': next = 0; break;
           case 'End': next = shown.length - 1; break;
-          case 'Enter': event.preventDefault(); if (!event.repeat) shown[focusedIndex]?.open(); return;
+          // A key that is held opens a place, but no server and no question.
+          case 'Enter': { const item = shown[focusedIndex]; if (item) { event.preventDefault(); if (!event.repeat || focusedIndex < known.length) item.open(); } return; }
           case 'Backspace': event.preventDefault(); onBack(); return;
           default: return;
         }
@@ -129,7 +134,7 @@ export function PlacesList({ pane, visible, position, onPosition, open, notStore
           })}
         </div>;
       })}
-      {REMOTE_SERVERS && (places !== null || failed) && <ServersGroup group={group} first={known.length} focusedIndex={focusedIndex} pane={pane} choose={choose} />}
+      {hasServers && <ServersGroup group={group} first={known.length} focusedIndex={focusedIndex} pane={pane} choose={choose} />}
     </div>
     {group.overlays}
   </div>;

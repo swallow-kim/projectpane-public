@@ -33,6 +33,27 @@ it('keeps folder startup ephemeral without loading or saving the last project', 
   expect(controller.state.ready).toBe(true);
   controller.dispose();
 });
+it('writes a session that something else refers to, once', async () => {
+  const { controller, client, loaded } = fixture();
+  await controller.initialize(false);
+  await controller.select(loaded.project.id);
+  controller.changed(loaded.workspace);
+  await controller.closeWithin(1000);
+  expect(client.saveSession).not.toHaveBeenCalled();
+  controller.changed(loaded.workspace, true);
+  controller.changed(loaded.workspace, true);
+  await controller.closeWithin(1000);
+  controller.changed(loaded.workspace, true);
+  await controller.closeWithin(1000);
+  expect(client.saveSession).toHaveBeenCalledExactlyOnceWith(loaded.project, 0, loaded.workspace);
+  // There is one already.
+  vi.mocked(client.load).mockResolvedValue({ ...loaded, sessionRevision: 4 });
+  await controller.select(loaded.project.id);
+  controller.changed(loaded.workspace, true);
+  await controller.closeWithin(1000);
+  expect(client.saveSession).toHaveBeenCalledTimes(1);
+  controller.dispose();
+});
 it('flushes dirty state before loading another project', async () => {
   const { controller, client, loaded } = fixture();
   await controller.initialize(false);

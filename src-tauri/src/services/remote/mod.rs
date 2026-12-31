@@ -713,7 +713,10 @@ impl RemoteHub {
                             *clock = clock.map(|_| Instant::now() + IDLE_CLOSE);
                             clock.is_some()
                         });
-                        return Ok(live.entered.clone());
+                        // Only those who waited for the login are told about it.
+                        let note = LoginNote::default();
+                        let entered = live.entered.clone();
+                        return Ok(Entered { note, ..entered });
                     }
                     Some(Link::Connecting { result, how, .. }) => (result.clone(), *how),
                     Some(Link::Down {

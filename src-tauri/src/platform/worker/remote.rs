@@ -135,7 +135,7 @@ impl Listing {
                 kind: entry.kind,
                 link: told.link,
             }),
-            _ => Err(Fault::new(FaultCode::UnsupportedProvider)),
+            _ => Err(Fault::new(FaultCode::InvalidPath)),
         }
     }
 }

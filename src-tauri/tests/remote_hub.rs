@@ -651,6 +651,9 @@ async fn a_password_that_windows_does_not_take_is_reported() {
     let note = ended(person).await.unwrap();
     assert!(note.not_stored);
     assert!(!app.row(&web()).await.saved_login);
+    // Once is enough.
+    let later = ended(app.connect(&web(), Ask)).await.unwrap();
+    assert!(!later.not_stored);
 }
 
 #[tokio::test]

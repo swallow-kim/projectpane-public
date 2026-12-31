@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
 import { installFeatures } from './v2-feature-fixture';
-import { changeFolder, copiedTexts, endLogin, goOn, holdReadings, installRemote, loseServer, nextLogin, refusedCalls, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, silentLogin, type RemoteWorld } from './remote-fixture';
+import { changeFolder, copiedTexts, endLogin, goOn, holdReadings, installRemote, loseServer, nextLogin, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, silentLogin, type RemoteWorld } from './remote-fixture';
 
 // Folders on servers in the tabs. The core is a mock: nothing here connects to anything.
 const WORLD: RemoteWorld = {
@@ -31,6 +31,8 @@ async function go(page: Page, path: string) {
   await address(page).fill(path);
   await address(page).press('Enter');
 }
+
+test.afterEach(nothingRefused);
 
 test('folders on a server open like folders of this PC', async ({ page }) => {
   await start(page);
@@ -92,7 +94,6 @@ test('nothing of Windows is asked about a folder on a server', async ({ page }) 
   await page.keyboard.press('Escape');
   await page.keyboard.press('Control+Shift+E');
   await expect(page.getByRole('tree').first()).toBeVisible();
-  expect(await refusedCalls(page)).toEqual([]);
   // On this PC they are there again.
   await go(page, 'C:\\Alpha');
   await expect(pane(page).getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
@@ -125,6 +126,21 @@ test('paths are copied as they are on the server', async ({ page }) => {
   await page.keyboard.press('Control+Shift+C');
   await expect(page.getByRole('alert').filter({ hasText: '클립보드에 복사하지 못했습니다.' })).toBeVisible();
   await expect(said).not.toContainText('복사했습니다');
+});
+
+test('what cannot be opened on a server says why', async ({ page }) => {
+  const locked = { ...remoteFolder('a\\xFFb', 0o755, { locked: true }), id: 'r-61ff62' }, link = { ...remoteFile('dead', 0o777, { link: true }), kind: 'link' as const };
+  await start(page, { folders: { 'sftp://test-server/srv': [remoteFile('notes.txt'), locked, link] } });
+  const said = pane(page).getByRole('alert');
+  await go(page, 'sftp://test-server/srv');
+  await row(page, 'notes.txt').dblclick();
+  await expect(said).toHaveText('서버에 있는 파일은 아직 열 수 없습니다. 폴더만 열 수 있습니다.');
+  await row(page, 'a\\xFFb').dblclick();
+  await expect(said).toHaveText('경로로 쓸 수 없는 이름이라 열 수 없습니다.');
+  await remoteFault(page, 'activate_entry', 'timeout');
+  await row(page, 'dead').dblclick();
+  await expect(said).toHaveText('서버가 제한 시간 안에 응답하지 않았습니다.');
+  await expect(row(page, 'notes.txt')).toBeVisible();
 });
 
 test('a terminal opens in the folder that is shown', async ({ page }) => {
@@ -229,6 +245,34 @@ test('a list stays while the connection is lost, and is read again once it is ba
   await expect(row(page, 'notes-2.txt')).toBeVisible();
   await expect(connect(page)).toHaveCount(0);
   await expect(status(page)).toContainText('test-server 연결됨');
+});
+
+test('going back waits for the server and finds the same place again', async ({ page }) => {
+  await start(page);
+  await go(page, 'sftp://test-server/srv');
+  await row(page, 'site').dblclick();
+  await expect(row(page, 'index.html')).toBeVisible();
+  await silentLogin(page, 'test-server', 'login_needed');
+  await loseServer(page, 'test-server', 'login_needed');
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(address(page)).toHaveValue('sftp://test-server/srv');
+  await connect(page).click();
+  await expect(row(page, 'site')).toHaveAttribute('aria-selected', 'true');
+  await expect(connect(page)).toHaveCount(0);
+});
+
+test('a connection that is made again by itself reads nothing again', async ({ page }) => {
+  await start(page);
+  await go(page, 'sftp://test-server/srv');
+  await expect(row(page, 'notes.txt')).toBeVisible();
+  // As the core does it when a server has stopped answering.
+  const become = (state: string) => page.evaluate(state => { const remote = Reflect.get(window, 'remote'); remote.rows[0].state = state; remote.changed(); }, state);
+  await become('connecting');
+  await expect(status(page)).toContainText('test-server에 연결하는 중…');
+  await expect(pane(page).getByRole('button', { name: '연결 취소', exact: true })).toHaveCount(0);
+  await become('connected');
+  await expect(status(page)).toContainText('test-server 연결됨');
+  expect(await remoteReads(page)).toHaveLength(1);
 });
 
 test('a server that opens without the person is connected again by the next action', async ({ page }) => {

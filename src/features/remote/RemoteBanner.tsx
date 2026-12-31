@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { serverFaultMessage } from '../../shared/fault';
 import { t, useLanguage } from '../../shared/i18n';
 import { RemoteFault } from './RemoteFault';
@@ -16,18 +16,24 @@ export function RemoteBanner({ server, alone, retry, onLeaveFocused }: {
   readonly onLeaveFocused: () => void;
 }) {
   useLanguage();
-  const banner = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement>(null);
-  useLeaveFocused(banner, onLeaveFocused);
+  const button = useRef<HTMLButtonElement>(null);
   const { name, row, fault, canConnect, connecting } = server;
   const again = !connecting && row?.state === 'connected';
-  return <div ref={banner} className="remote-banner" data-alone={alone || undefined}>
+  return <Banner alone={alone} onLeaveFocused={onLeaveFocused}>
     {connecting ? <p role="status">{t('{server}에 연결하는 중…', 'Connecting to {server}…', { server: name })}</p>
       : fault && (canConnect ? <RemoteFault code={fault} /> : <p role="alert">{serverFaultMessage(fault)}</p>)}
     {connecting && <CancelButton cancel={server.disconnect} onLeaveFocused={() => button.current?.focus()} />}
     {/* It keeps its place and the focus during a login, so one more Enter or click does nothing. */}
     {canConnect && <button type="button" ref={button} aria-disabled={connecting || undefined} onClick={() => { if (!connecting) (again ? retry : server.connect)(); }}>
       {again ? t('다시 시도', 'Retry') : t('연결', 'Connect')}</button>}
-  </div>;
+  </Banner>;
+}
+
+/** What is wrong with a server, and what to do about it. */
+export function Banner({ alone = false, onLeaveFocused, children }: { readonly alone?: boolean; readonly onLeaveFocused: () => void; readonly children: ReactNode }) {
+  const banner = useRef<HTMLDivElement>(null);
+  useLeaveFocused(banner, onLeaveFocused);
+  return <div ref={banner} className="remote-banner" data-alone={alone || undefined}>{children}</div>;
 }
 
 function CancelButton({ cancel, onLeaveFocused }: { readonly cancel: () => void; readonly onLeaveFocused: () => void }) {
