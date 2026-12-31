@@ -109,6 +109,15 @@ export function serverFileFaultMessage(code: FaultCode): string {
   }
 }
 
+/** Why an item on a server did not get the name that was typed. */
+export function serverNameFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'name_not_allowed': return t('쓸 수 없는 이름입니다. ‘/’와 줄바꿈 같은 제어 문자는 쓸 수 없습니다. Windows 서버에서는 ‘:’ 같은 글자나 CON 같은 이름도 쓸 수 없습니다.', 'This name cannot be used. A name cannot contain ‘/’ or control characters such as line breaks. A server with Windows also refuses characters such as ‘:’ and names such as CON.');
+    case 'destination_exists': return t('같은 이름의 항목이 이미 있습니다. 다른 이름을 쓰세요.', 'There is already an item with this name. Use another name.');
+    default: return serverFileFaultMessage(code);
+  }
+}
+
 /** Messages for a failed file launch; codes without a launch-specific message fall back to `faultMessage`. */
 export function launchFaultMessage(code: FaultCode): string {
   switch (code) {

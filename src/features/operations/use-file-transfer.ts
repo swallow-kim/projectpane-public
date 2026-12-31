@@ -14,7 +14,8 @@ import { faultMessage, IpcFault, serverFileFaultMessage, toFaultCode, type Fault
 import { readPreference, writePreference } from '../../shared/preferences';
 import { isRemotePath } from '../../shared/remote-path';
 import { transferKind } from '../remote/transfer-plan';
-import { alreadyHere, cannotMoveAcross, PLANNING, refusesDrop, useServerTransfers, type PaneItems, type ServerAction } from '../remote/use-server-transfers';
+import { alreadyHere, cannotMoveAcross, PLANNING, refusesDrop, useServerTransfers, type Naming, type PaneItems, type ServerAction } from '../remote/use-server-transfers';
+import { pickFolder } from '../../shared/BrowseFolderButton';
 import type { ServerItems } from '../../shared/remote-files-ipc';
 
 // The Windows menu command never ran when the host failed before it, so these codes need no "check whether it ran" hint.
@@ -66,6 +67,8 @@ export type PasteTicket = { readonly marker: string | null } | { readonly ask: n
 export function useFileTransfer(projectId: string | null, open: (question: FileActionDraft | ServerAction) => void, target: (x: number, y: number) => string | null, refresh: () => void,
   /** A paste was asked for. What it answers is told the copy it started; `job.copyNames` are the names its copies got when new ones were chosen. */
   pasting: () => Pasted,
+  /** An item on a server gets a name; see `useServerTransfers`. */
+  naming: (item: Naming) => (name: string) => void,
   /** Another project is being loaded; the one on screen stays until it can be shown. */
   switching = false) {
   useLanguage();
@@ -136,7 +139,7 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
   const late = useRef(false);
   const tellError = (message: () => string) => { late.current = loading.current; setError(message); };
   const tellNotice = (message: () => string) => { late.current = loading.current; setNotice(message); };
-  const servers = useServerTransfers({ generation, ask: open, setStage, tellError, tellNotice, jobStarted: () => setCopyRevision(value => value + 1) });
+  const servers = useServerTransfers({ generation, ask: open, setStage, tellError, tellNotice, naming, jobStarted: () => setCopyRevision(value => value + 1) });
   const releaseHeld = () => { if (heldCapture.current) void discardCopyCapture(heldCapture.current).catch(() => {}); heldCapture.current = null; };
   // A project switch ends drags, messages and open questions. The cut or copy stays, so it can be pasted in another project.
   useEffect(() => {
@@ -431,6 +434,15 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
     } catch (error) { if (epoch === generation.current) setError(() => extensionFailure(error)); }
     finally { finish(); }
   };
+  const pickAndDownload = async (items: ServerItems, start: string) => {
+    try {
+      const target = await pickFolder(start, t('내려받을 폴더 선택', 'Choose where to download'));
+      if (target !== null) await dropTransfer('copy', items, target);
+    } catch (error) {
+      // Another dialog of the app is open already: Windows shows it in front.
+      if (toFaultCode(error) !== 'busy') tellError(() => t('폴더 선택 창을 열지 못했습니다.', 'Could not open the folder dialog.'));
+    }
+  };
   // Copies a capture to `root`; keeps it only while a name-conflict dialog needs it. What goes to a server is read by the plan for it.
   const copyCaptured = async (id: string, count: number, root: string, epoch: number, pasted?: Pasted) => {
     let retained = false;
@@ -582,6 +594,8 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
     },
     copy: (items: PaneItems) => { void ('folder' in items ? remember('copy', items) : copy(items)); },
     cut: (items: PaneItems) => { void ('folder' in items ? remember('move', items) : cut(items)); },
+    /** Copies to a folder of this PC. Without `target` the person picks one, from `start` on. */
+    download: (items: ServerItems, target: string | undefined, start: string) => { void (target === undefined ? pickAndDownload(items, start) : dropTransfer('copy', items, target)); },
     servers,
     paste: (root: string, legacy = false, pane?: number) => { void paste(root, legacy, pane); },
     /** For a paste that has to wait: what it is about, and whether that still is what a paste would take. `follows` when a copy or cut waits before it. */

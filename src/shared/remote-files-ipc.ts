@@ -3,7 +3,7 @@ import { getLanguage } from './i18n';
 import { call, run } from './remote-ipc';
 
 // The commands for files on servers over SSH. What takes long goes on as a job
-// under the id it was started with, see `listServerJobs`.
+// under the id it was started with, see `features/operations/server-job-client.ts`.
 
 /** Some of the items in a folder on a server. */
 export interface ServerItems { readonly folder: string; readonly names: readonly string[] }

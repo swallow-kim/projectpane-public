@@ -15,6 +15,9 @@ describe('keys of the file list', () => {
     expect(listKey(press('F2'))).toEqual({ kind: 'action', id: 'rename' });
     expect(listKey(press('Delete'))).toEqual({ kind: 'action', id: 'recycle' });
     expect(listKey(press('Delete', shift))).toEqual({ kind: 'action', id: 'delete' });
+    // A server has no Recycle Bin.
+    for (const how of [{}, shift]) expect(listKey(press('Delete', how), true)).toEqual({ kind: 'action', id: 'delete' });
+    expect(listKey(press('Delete', ctrl), true)).toBeNull();
     expect(listKey(press('Enter', { altKey: true }))).toEqual({ kind: 'action', id: 'properties' });
   });
 

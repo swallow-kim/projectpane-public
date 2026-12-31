@@ -60,7 +60,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
       rows, folders: { ...folders }, favorites: [...favorites], starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed(), showList: () => { /* Not held. */ },
       reading: undefined as Promise<void> | undefined,
-      jobs: jobs.map(newJob), outcomes: {} as Record<string, RemoteOutcome[] | undefined>, plan: {} as Partial<TransferPlan>, planning: undefined as Promise<void> | undefined, endJobs: (more: Partial<Job>) => endJobs(more) };
+      jobs: jobs.map(newJob), outcomes: {} as Record<string, RemoteOutcome[] | undefined>, plan: {} as Partial<TransferPlan>, planning: undefined as Promise<void> | undefined, picked: null as string | null, endJobs: (more: Partial<Job>) => endJobs(more) };
     const held = slowList ? new Promise<void>(resolve => { state.showList = resolve; }) : undefined;
     Object.assign(window, { remote: state });
     // The real clipboard is neither read nor written.
@@ -154,6 +154,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
       return { id, files, folders: 0, bytes: 12 * files, conflictCount: 0, conflicts: [], skippedCount: 0, ...state.plan };
     };
     const pathIn = (folder: string, name: string) => `${folder.replace(/\/$/, '')}/${name}`;
+    const isAllowed = (name: string) => name !== '' && !name.includes('/');
     const isTaken = (folder: string, name: string) => state.folders[folder]?.some(isIn([name])) ?? false;
     const onFiles = (command: string, args: Record<string, unknown>) => {
       const { id, folder, name, path, target } = args as Record<string, string>, items = args.items as { folder: string; names: string[] };
@@ -180,12 +181,14 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
           return { items: kept, nextOffset, done: nextOffset >= all.length };
         }
         case 'remote_create': {
+          if (!isAllowed(name!)) throw { code: 'name_not_allowed' };
           if (isTaken(folder!, name!)) throw { code: 'destination_exists' };
           add(folder!, [entry(name!, args.kind as Entry['kind'])]);
           return pathIn(folder!, name!);
         }
         case 'remote_rename': {
           const folder = path!.slice(0, path!.lastIndexOf('/')) || '/', old = path!.slice(path!.lastIndexOf('/') + 1), at = /^sftp:\/\/[^/]+$/.test(folder) ? `${folder}/` : folder;
+          if (!isAllowed(name!)) throw { code: 'name_not_allowed' };
           if (!isTaken(at, old)) throw { code: 'not_found' };
           if (isTaken(at, name!)) throw { code: 'destination_exists' };
           change(at, before => before.map(entry => entry.name === old ? { ...entry, name: name!, id: idOf(name!) } : entry));
@@ -222,7 +225,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         case 'locate_entry': { const index = shown.entries.findIndex(({ id }) => id === args.entryId); return { identity: shown.identity, revision: shown.revision, index: index < 0 ? null : index }; }
         default: refused.push(command); throw { code: 'unsupported_provider' };
       }
-      const own = [...fileCommands, 'list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_key_file'];
+      const own = [...fileCommands, 'list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_folder', 'pick_key_file'];
       if (!own.includes(command)) {
         // Neither Windows nor a document of a project knows such an address.
         if (JSON.stringify(args).includes('sftp://')) { refused.push(command); throw { code: 'unsupported_provider' }; }
@@ -266,6 +269,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         case 'server_start_folder': return state.starts[known(args.name as string).name] ?? `sftp://${args.name as string}/`;
         case 'outdated_ssh_version': return '7.7p1';
         case 'pick_key_file': return 'C:\\keys\\id_ed25519';
+        case 'pick_folder': return state.picked;
         default: return null;
       }
     };
@@ -311,6 +315,8 @@ export const endJobs = (page: Page, more: Partial<ServerJob> = {}) => page.evalu
 export const jobOutcomes = (page: Page, id: string, outcomes: readonly RemoteOutcome[]) => page.evaluate(([id, outcomes]) => { Reflect.get(window, 'remote').outcomes[id] = outcomes; }, [id, outcomes] as const);
 /** What the next plans find in the target folder: the names that are taken. */
 export const takenNames = (page: Page, names: readonly string[], folder = false) => page.evaluate(([names, folder]) => { Reflect.get(window, 'remote').plan = { conflictCount: names.length, conflicts: names.slice(0, 100).map(name => ({ name, folder })) }; }, [names, folder] as const);
+/** The Windows dialog for a folder is answered with `path` from now on; before, it is cancelled. */
+export const pickedFolder = (page: Page, path: string | null) => page.evaluate(path => { Reflect.get(window, 'remote').picked = path; }, path);
 /** Plans wait from now on until `endPlanning`. */
 export const holdPlanning = (page: Page) => page.evaluate(() => { const remote = Reflect.get(window, 'remote'); remote.planning = new Promise<void>(resolve => { remote.endPlanning = resolve; }); });
 export const endPlanning = (page: Page) => page.evaluate(() => { const remote = Reflect.get(window, 'remote'); remote.planning = undefined; remote.endPlanning(); });

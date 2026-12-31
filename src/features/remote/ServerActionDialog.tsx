@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef } from 'react';
 import { locale, t, useLanguage } from '../../shared/i18n';
 import type { ServerItems } from '../../shared/remote-files-ipc';
+import { ModeDialog } from './ModeDialog';
+import { ServerNameDialog } from './ServerNameDialog';
 import { TransferConflictDialog } from './TransferConflictDialog';
 import { useServerDialog } from './use-server-dialog';
 import type { ServerAction, ServerTransfers } from './use-server-transfers';
@@ -10,6 +12,9 @@ export function ServerActionDialog({ action, servers, close }: { readonly action
   switch (action.ask) {
     case 'conflicts': return <TransferConflictDialog planned={action.planned} servers={servers} close={close} />;
     case 'move': return <MoveDialog items={action.items} target={action.target} servers={servers} close={close} />;
+    case 'delete': return <DeleteDialog items={action.items} servers={servers} close={close} />;
+    case 'mode': return <ModeDialog action={action} servers={servers} close={close} />;
+    case 'create': case 'rename': return <ServerNameDialog action={action} servers={servers} close={close} />;
   }
 }
 
@@ -36,6 +41,25 @@ function MoveDialog({ items, target, servers, close }: { readonly items: ServerI
     <div className="operation-dialog__actions">
       <button type="button" ref={move} aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => servers.move(items, target))}>{t('이동', 'Move')}</button>
       <button type="button" onClick={dialog.leave}>{t('취소', 'Cancel')}</button>
+    </div>
+  </dialog>;
+}
+
+/** Always asks, as a server has no Recycle Bin. */
+function DeleteDialog({ items, servers, close }: { readonly items: ServerItems; readonly servers: ServerTransfers; readonly close: () => void }) {
+  useLanguage();
+  const id = useId(), dialog = useServerDialog(close);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => cancel.current?.focus(), []);
+  return <dialog {...dialog.props} aria-labelledby={`${id}-title`} aria-describedby={`${id}-body`}>
+    <h2 id={`${id}-title`}>{t('서버에서 영구 삭제', 'Delete from the server')}</h2>
+    <p id={`${id}-body`}>{t('선택한 {count}개 항목과 폴더 안의 모든 항목을 지웁니다. 서버에는 휴지통이 없습니다. 지운 항목은 되돌릴 수 없습니다.', 'Deletes the {count} selected items and everything in the folders. The server has no Recycle Bin, and what is deleted cannot be restored.', { count: number(items.names.length) })}</p>
+    <p className="operation-path">{items.folder}</p>
+    <dl className="operation-paths" tabIndex={0}><ItemNames names={items.names} /></dl>
+    {dialog.alert}
+    <div className="operation-dialog__actions">
+      <button type="button" className="danger" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => servers.remove(items))}>{t('영구 삭제', 'Delete permanently')}</button>
+      <button type="button" ref={cancel} onClick={dialog.leave}>{t('취소', 'Cancel')}</button>
     </div>
   </dialog>;
 }

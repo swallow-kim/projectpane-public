@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import table from '../../src-tauri/tests/fixtures/remote-paths.json';
 import { IpcFault } from './fault';
-import { isRemotePath, joinRemote, parseRemotePath, remoteParent } from './remote-path';
+import { hasDrive, isRemotePath, joinRemote, parseRemotePath, remoteParent } from './remote-path';
 
 const code = (run: () => unknown) => { try { run(); } catch (error) { if (error instanceof IpcFault) return error.code; throw error; } return null; };
 const text = (parsed: ReturnType<typeof parseRemotePath>) => parsed && `sftp://${parsed.server}${parsed.path}`;
@@ -34,5 +34,10 @@ describe('paths on a server', () => {
     expect(remoteParent('sftp://web/')).toBeNull();
     expect(remoteParent('sftp://web')).toBeNull();
     expect(remoteParent('C:\\work')).toBeNull();
+  });
+
+  it('knows a server with Windows by the drive in its paths', () => {
+    for (const path of ['sftp://web/C:', 'sftp://web/C:/', 'sftp://web/d:/Users/deploy']) expect(hasDrive(path), path).toBe(true);
+    for (const path of ['sftp://web/', 'sftp://web/C', 'sftp://web/C:x/y', 'sftp://web/1:/x', 'sftp://web/srv/C:/x', 'sftp://web', 'C:/Users', 'C:\\Users']) expect(hasDrive(path), path).toBe(false);
   });
 });

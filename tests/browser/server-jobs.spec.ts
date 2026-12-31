@@ -18,12 +18,21 @@ async function openList(page: Page) {
   return page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
 }
 
+/** Pane 1 shows the folder on the server. */
+async function showServer(page: Page) {
+  const address = page.getByRole('textbox', { name: '패널 1 주소', exact: true });
+  await address.fill(FOLDER);
+  await address.press('Enter');
+  await expect(page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true }).getByTitle('notes.txt', { exact: true })).toBeVisible();
+}
+
 test.afterEach(nothingRefused);
 
 test('the status bar shows a transfer with its server, how far it is and how fast', async ({ page }) => {
   await installProjects(page);
   await installRemote(page, { ...WORLD, jobs: [UPLOAD] });
   await page.goto('/');
+  await showServer(page);
   await expect(running(page)).toContainText('올리는 중 · test-server · 선택 항목 8개 중 3개');
   const bar = running(page).locator('.status-running progress');
   await expect(bar).toHaveAttribute('max', String(8 * MIB));
@@ -38,6 +47,7 @@ test('a transfer can be cancelled, and tells why something was not copied', asyn
   await installProjects(page);
   await installRemote(page, { ...WORLD, jobs: [UPLOAD, { id: 'delete-1', kind: 'server_delete', status: 'succeeded', rootsTotal: 1, rootsCompleted: 1, entriesRemoved: 1234, counts: { changed: 1, skipped: 0, failed: 0, unknown: 0 } }] });
   await page.goto('/');
+  await showServer(page);
   const list = await openList(page), jobs = list.getByRole('listitem');
   await expect(jobs).toHaveCount(2);
   await expect(jobs.first()).toContainText('영구 삭제 · test-server · 완료');
@@ -71,6 +81,7 @@ test('results come in pages, and a job that failed as a whole says why', async (
   await installProjects(page);
   await installRemote(page, { ...WORLD, jobs: [{ ...UPLOAD, id: 'download-1', kind: 'download' }] });
   await page.goto('/');
+  await showServer(page);
   const list = await openList(page);
   await endJobs(page, { status: 'failed', rootsCompleted: 1, counts: { changed: 17, skipped: 0, failed: 0, unknown: 0 }, failure: { code: 'remote_disconnected' } });
   await expect(list.getByRole('listitem')).toContainText('내려받기 · test-server · 일부 완료 · 실패');
@@ -92,6 +103,7 @@ test('a list that cannot be read leaves the other one as it is', async ({ page }
   await expect(files).toHaveAttribute('aria-busy', 'false');
   await files.press('Control+v');
   await expect.poll(() => page.evaluate(() => Reflect.get(window, 'p4CopyJobs').size)).toBe(1);
+  await showServer(page);
   const list = await openList(page);
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await remoteFault(page, 'list_transfers', 'io_error');
@@ -107,22 +119,34 @@ test('a folder on a server is read again when a job has ended', async ({ page })
   await installProjects(page);
   await installRemote(page, { ...WORLD, jobs: [UPLOAD] });
   await page.goto('/');
-  const address = page.getByRole('textbox', { name: '패널 1 주소', exact: true });
-  await address.fill(FOLDER);
-  await address.press('Enter');
+  await showServer(page);
   const files = page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
-  await expect(files.getByTitle('notes.txt', { exact: true })).toBeVisible();
   await page.evaluate(([folder, entry]) => { const { folders } = Reflect.get(window, 'remote'); folders[folder] = [...folders[folder], entry]; }, [FOLDER, remoteFile('new.txt')] as const);
   await expect(files.getByTitle('new.txt', { exact: true })).toHaveCount(0);
   await endJobs(page);
   await expect(files.getByTitle('new.txt', { exact: true })).toBeVisible();
 });
 
-test('without servers nobody asks for their jobs', async ({ page }) => {
+test('nobody asks for jobs with servers before a folder on one is shown', async ({ page }) => {
   await installProjects(page);
-  await installRemote(page, { ...WORLD, servers: false });
+  await installRemote(page, { ...WORLD, jobs: [UPLOAD] });
   await page.goto('/');
-  await expect(page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => (Reflect.get(window, 'p3Calls') as { command: string }[]).some(({ command }) => command === 'list_copy_jobs'))).toBe(true);
-  expect(await page.evaluate(() => (Reflect.get(window, 'remote').calls as [string][]).filter(([command]) => command === 'list_transfers'))).toEqual([]);
+  const asked = (command: string) => page.evaluate(command => (Reflect.get(window, 'p3Calls') as { command: string }[]).filter(call => call.command === command).length, command);
+  const listed = () => page.evaluate(() => (Reflect.get(window, 'remote').calls as [string][]).filter(([command]) => command === 'list_transfers').length);
+  // The jobs of this PC are asked for every five seconds here, as the core pushes nothing.
+  await expect.poll(() => asked('list_copy_jobs'), { timeout: 10_000 }).toBeGreaterThan(1);
+  expect(await listed()).toBe(0);
+  await showServer(page);
+  await expect(running(page)).toContainText('올리는 중 · test-server');
+  expect(await listed()).toBeGreaterThan(0);
+});
+
+test('closing the app while a transfer runs asks as it does for a copy', async ({ page }) => {
+  await installOperations(page);
+  await installRemote(page, { ...WORLD, jobs: [UPLOAD] });
+  await page.goto('/');
+  await showServer(page);
+  await expect(running(page)).toContainText('올리는 중 · test-server');
+  await page.evaluate(() => Reflect.get(window, 'p3OperationClose')('deciding'));
+  await expect(page.getByRole('dialog', { name: '파일 작업을 마친 뒤 닫기', exact: true })).toBeVisible();
 });

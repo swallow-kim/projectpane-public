@@ -524,7 +524,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           }
           return;
         }
-        const key = synthetic ? null : listKey(event);
+        const key = synthetic ? null : listKey(event, isRemotePath(path));
         // A movement or Ctrl+A takes the place of a selection still being collected; other keys wait for it.
         const direct = key?.kind === 'move' || key?.kind === 'open';
         if (key && ((settling && !(partly && direct)) || held.length || kept || searching || opening || (pasteWaits && isPaste(key)) || (selection.pending && key.kind !== 'move' && key.kind !== 'select-all'))) {
@@ -544,7 +544,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
         // Shift reaches the menu only with Delete; other Shift chords keep their own meaning.
         if (!synthetic && menuReady && !selection.pending && !event.ctrlKey && !event.metaKey && (!event.shiftKey || event.key === 'Delete')) {
           const shortcut = event.altKey ? event.key === 'Enter' ? 'Alt+Enter' : null : event.shiftKey ? 'Shift+Delete' : event.key;
-          const action = menuActions?.find(action => action.shortcut === shortcut);
+          const action = key?.kind === 'action' && key.id === 'delete' ? findMenuAction(menuActions, key.id) : menuActions?.find(action => action.shortcut === shortcut);
           if (action) { event.preventDefault(); event.stopPropagation(); if (!event.repeat && !action.disabled) action.run(); return; }
         }
         if (event.altKey) return;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from './i18n';
-import { faultMessage, folderLaunchFaultMessage, serverFileFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
+import { faultMessage, folderLaunchFaultMessage, serverFileFaultMessage, serverNameFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
 
 const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
@@ -93,6 +93,14 @@ describe('messages for files on servers', () => {
     expect(serverFileFaultMessage('partly_written')).toContain('덜 써진 채');
     setLanguage('en');
     expect(serverFileFaultMessage('part_left')).toContain('.projectpane-');
+  });
+
+  it('speak of the name when one was typed', () => {
+    expect(serverNameFaultMessage('name_not_allowed')).toBe('쓸 수 없는 이름입니다. ‘/’와 줄바꿈 같은 제어 문자는 쓸 수 없습니다. Windows 서버에서는 ‘:’ 같은 글자나 CON 같은 이름도 쓸 수 없습니다.');
+    expect(serverNameFaultMessage('destination_exists')).toBe('같은 이름의 항목이 이미 있습니다. 다른 이름을 쓰세요.');
+    for (const code of ['access_denied', 'remote_disconnected', 'not_found'] as const) expect(serverNameFaultMessage(code)).toBe(serverFileFaultMessage(code));
+    setLanguage('en');
+    for (const code of ['name_not_allowed', 'destination_exists'] as const) expect(serverNameFaultMessage(code)).not.toMatch(/[가-힣]/);
   });
 
   it('do not say which of the two places refused, as the core does not tell', () => {

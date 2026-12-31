@@ -79,24 +79,26 @@ test('nothing of Windows is asked about a folder on a server', async ({ page }) 
   await start(page);
   await go(page, 'sftp://test-server/srv');
   await row(page, 'site').click();
-  for (const button of await pane(page).getByRole('group', { name: '패널 1 파일 작업', exact: true }).getByRole('button').all()) await expect(button).toBeDisabled();
-  for (const key of ['F2', 'Delete', 'Shift+Delete', 'Alt+Enter', 'Control+C', 'Control+X', 'Control+V', 'Control+Shift+V']) await page.keyboard.press(key);
+  // The window with the properties is one of Windows.
+  await page.keyboard.press('Alt+Enter');
   await expect(dialog(page)).toHaveCount(0);
   const items = page.getByRole('menuitem');
+  await row(page, 'site').click({ button: 'right' });
+  await expect(items.first()).toHaveText('열기');
+  const menu = await items.allTextContents();
+  await page.keyboard.press('Escape');
   // With Shift Windows is asked for its menu on this PC.
-  for (const shift of [false, true]) {
-    await row(page, 'site').click({ button: 'right', modifiers: shift ? ['Shift'] : [] });
-    await expect(items).toHaveText(['열기', '여기서 SSH 터미널 열기', /^서버 경로 복사/, '새로 고침']);
-    await page.keyboard.press('Escape');
-  }
-  await files(page).click({ button: 'right', position: { x: 200, y: 300 } });
-  await expect(items).toHaveText(['여기서 SSH 터미널 열기', '새로 고침']);
+  await row(page, 'site').click({ button: 'right', modifiers: ['Shift'] });
+  await expect(items).toHaveText(menu);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Control+Shift+E');
   await expect(page.getByRole('tree').first()).toBeVisible();
-  // On this PC they are there again.
+  // Only this PC has a Recycle Bin.
+  const recycle = pane(page).getByRole('button', { name: '패널 1 휴지통', exact: true });
+  await expect(recycle).toHaveCount(0);
   await go(page, 'C:\\Alpha');
-  await expect(pane(page).getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
+  await expect(recycle).toBeVisible();
+  await expect(pane(page).getByRole('button', { name: '패널 1 서버에서 영구 삭제', exact: true })).toHaveCount(0);
 });
 
 test('paths are copied as they are on the server', async ({ page }) => {

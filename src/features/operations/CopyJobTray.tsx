@@ -9,7 +9,6 @@ import { operationError } from './operation-client';
 import { operationStatusText } from '../../shared/operations';
 import { transferRate, type RateSample } from './transfer-rate';
 import { COPY_JOBS_EVENT, PUSH_SAFETY_MS } from '../../shared/push-events';
-import { REMOTE_SERVERS } from '../../shared/features';
 import { cancelTransfer } from '../../shared/remote-files-ipc';
 import { ownChanges, type OwnChangeSource } from './own-changes';
 
@@ -24,7 +23,7 @@ type JobList = { readonly source: OwnChangeSource; readonly read: () => Promise<
 /** What the top bar and the status bar show of the tray: whether it holds anything, whether something runs or needs a look, and the running job. */
 export type JobsState = { readonly present: boolean; readonly attention: boolean; readonly running: { readonly text: string; readonly value: number; readonly max: number } | null };
 
-export function CopyJobTray({ revision, refresh, push = false, onState }: { readonly revision: number; /** Called with the jobs that just ended. */ readonly refresh: (ended: readonly Job[]) => void; readonly push?: boolean; readonly onState?: (state: JobsState) => void }) {
+export function CopyJobTray({ revision, servers = false, refresh, push = false, onState }: { readonly revision: number; /** A folder on a server was shown, so there can be jobs with servers. */ readonly servers?: boolean; /** Called with the jobs that just ended. */ readonly refresh: (ended: readonly Job[]) => void; readonly push?: boolean; readonly onState?: (state: JobsState) => void }) {
   useLanguage();
   const outcomeLabels = { skipped: t("건너뜀", "Skipped"), failed: t("실패", "Failed"), unknown: t("확인 필요", "Needs review") };
   const [jobs, setJobs] = useState<readonly Job[]>([]);
@@ -41,8 +40,9 @@ export function CopyJobTray({ revision, refresh, push = false, onState }: { read
   // `refresh` (the app reads the changed panes at once) runs once a job reaches a finished state.
   const [lists] = useState<readonly JobList[]>(() => {
     const list = (source: OwnChangeSource, read: JobList['read']): JobList => ({ source, read, finishes: jobFinishes<Job>(ended => refreshRef.current(ended)), jobs: [] });
-    return [list('job', listCopyJobs), ...REMOTE_SERVERS ? [list('transfer', listServerJobs)] : []];
+    return [list('job', listCopyJobs), list('transfer', listServerJobs)];
   });
+  const withServers = useRef(servers); withServers.current = servers;
   const read = useRef<(() => void) | null>(null);
   const readRevision = useRef(revision);
   useEffect(() => { if (expanded) dialog.current?.showModal(); else dialog.current?.close(); }, [expanded]);
@@ -57,11 +57,12 @@ export function CopyJobTray({ revision, refresh, push = false, onState }: { read
       let delay = pushing ? PUSH_SAFETY_MS : 5000;
       try {
         const version = actionRevision.current;
-        const replies = await Promise.allSettled(lists.map(list => list.read()));
+        const asked = withServers.current ? lists : lists.slice(0, 1);
+        const replies = await Promise.allSettled(asked.map(list => list.read()));
         if (disposed) return;
         replies.forEach((reply, index) => {
           if (reply.status === 'rejected') return;
-          const list = lists[index]!;
+          const list = asked[index]!;
           list.jobs = reply.value;
           // First the finished jobs' folders stop being the app's own, then the app reads them at once.
           ownChanges.settle(list.source, list.jobs.map(job => ({ id: job.id, active: copyJobActive(job) })));
@@ -92,6 +93,7 @@ export function CopyJobTray({ revision, refresh, push = false, onState }: { read
     if (readRevision.current === revision) return;
     readRevision.current = revision; read.current?.();
   }, [revision]);
+  useEffect(() => { if (servers) read.current?.(); }, [servers]);
   const load = async (job: Job, offset: number, filter: CopyOutcomeFilter) => {
     if (pending.current) return; pending.current = true; setBusy(true);
     try { const value = await ('server' in job ? readServerOutcomes : readCopyOutcomes)(job.id, offset, filter); setPage({ job, offset, filter, value }); setError(null); }

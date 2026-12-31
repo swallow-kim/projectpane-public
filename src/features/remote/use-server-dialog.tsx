@@ -4,7 +4,7 @@ import { useImeDialog } from '../../shared/use-ime-dialog';
 import { useModal } from '../../shared/use-modal';
 
 /** What the dialogs about files on servers share: each does one thing, once at a time, and says why it did not work. */
-export function useServerDialog(close: () => void) {
+export function useServerDialog(close: () => void, message = serverFileFaultMessage) {
   const dialog = useRef<HTMLDialogElement>(null);
   const sending = useRef(false);
   const [isBusy, setBusy] = useState(false);
@@ -15,7 +15,9 @@ export function useServerDialog(close: () => void) {
   useModal(dialog);
   return {
     props: { ref: dialog, className: 'operation-dialog', ...ime.props }, leave, isBusy,
-    alert: fault && <p role="alert">{serverFileFaultMessage(fault)}</p>,
+    alert: fault && <p role="alert">{message(fault)}</p>,
+    /** What was wrong before is being corrected. */
+    forget: () => setFault(null),
     /** Closes the dialog when `action` has worked. */
     run: (action: () => Promise<unknown>) => {
       if (sending.current || ime.busy()) return;

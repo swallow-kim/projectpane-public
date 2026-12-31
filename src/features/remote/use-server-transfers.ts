@@ -2,11 +2,12 @@ import { useRef, type RefObject } from 'react';
 import { serverFileFaultMessage, toFaultCode } from '../../shared/fault';
 import { locale, t } from '../../shared/i18n';
 import type { OperationSelection } from '../../shared/operations';
-import { cancelTransfer, moveOnServer, planTransfer, startTransfer, type ServerItems, type TransferChoice, type TransferItems, type TransferPlan } from '../../shared/remote-files-ipc';
-import { isRemotePath } from '../../shared/remote-path';
+import { cancelTransfer, createOnServer, deleteOnServer, moveOnServer, planTransfer, renameOnServer, setServerMode, startTransfer, type ServerItems, type TransferChoice, type TransferItems, type TransferPlan } from '../../shared/remote-files-ipc';
+import { isRemotePath, joinRemote } from '../../shared/remote-path';
 import { jobTexts } from '../operations/job-text';
 import { ownChanges } from '../operations/own-changes';
 import type { ServerJob } from '../operations/server-job-client';
+import type { ModeChange } from './mode-bits';
 import { transferKind } from './transfer-plan';
 
 /** What was chosen in a pane: entries in a folder of this PC, or items on a server. */
@@ -25,7 +26,14 @@ export interface PlannedTransfer {
 /** What a dialog asks about files on a server. */
 export type ServerAction =
   | { readonly ask: 'conflicts'; readonly planned: PlannedTransfer }
-  | { readonly ask: 'move'; readonly items: ServerItems; readonly target: string };
+  | { readonly ask: 'move'; readonly items: ServerItems; readonly target: string }
+  | { readonly ask: 'delete'; readonly items: ServerItems }
+  /** The permissions of each item, null where they are not known. */
+  | { readonly ask: 'mode'; readonly items: ServerItems; readonly modes: readonly (number | null)[]; readonly folders: boolean; readonly links: boolean }
+  | { readonly ask: 'create'; readonly folder: string; readonly kind: 'file' | 'folder' }
+  | { readonly ask: 'rename'; readonly folder: string; readonly name: string; readonly kind: 'file' | 'folder' };
+/** An item of `folder` that gets a name: a new one, or the one that is called `old`. `pane` shows it, if not the active one. */
+export interface Naming { readonly folder: string; readonly old?: string; readonly pane?: number }
 
 /** Shown while the core looks at what is to be copied, which can be cancelled. */
 export const PLANNING = '보낼 항목 확인';
@@ -34,8 +42,8 @@ export const alreadyHere = () => t('이미 이 폴더에 있는 항목입니다.
 /** Whether `items` cannot go to the folder `target` that way. */
 export const refusesDrop = (items: PaneItems, target: string, move: boolean) => typeof transferKind(folderOf(items), target, move ? 'cut' : 'copy') !== 'string';
 
-/** Copies and moves with servers, for the transfers of the window: they keep the clipboard and let one thing run at a time. */
-export function useServerTransfers({ generation, ask, setStage, tellError, tellNotice, jobStarted }: {
+/** What is done with files on servers. The transfers of the window keep the clipboard and let one copy be prepared at a time. */
+export function useServerTransfers({ generation, ask, setStage, tellError, tellNotice, jobStarted, naming }: {
   /** Raised when what was asked for before does not start any more. */
   readonly generation: RefObject<number>;
   readonly ask: (action: ServerAction) => void;
@@ -43,6 +51,8 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
   readonly tellError: (message: () => string) => void;
   readonly tellNotice: (message: () => string) => void;
   readonly jobStarted: () => void;
+  /** Asked before an item gets a name, as another folder can be on the screen afterwards. What it answers is told the name. */
+  readonly naming: (item: Naming) => (name: string) => void;
 }) {
   const planning = useRef<string | null>(null);
   const started = (kind: ServerJob['kind'], count: number) => {
@@ -55,9 +65,10 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
     await (kind === 'download' ? ownChanges.run('transfer', [target], begin, () => id) : begin());
     started(kind, count);
   };
-  const move = async (items: ServerItems, target: string) => {
-    await moveOnServer(crypto.randomUUID(), items, target);
-    started('server_move', items.names.length);
+  /** Begins a job with `items` of a server. */
+  const job = async (kind: ServerJob['kind'], items: ServerItems, begin: (id: string) => Promise<unknown>) => {
+    await begin(crypto.randomUUID());
+    started(kind, items.names.length);
   };
   /** Begins at once, or asks once about the names that are taken. */
   const copy = async (items: TransferItems, target: string, count: number) => {
@@ -74,7 +85,21 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
     } finally { if (planning.current === id) planning.current = null; }
   };
   return {
-    copy, start, move, giveUp,
+    copy, start, giveUp,
+    move: (items: ServerItems, target: string) => job('server_move', items, id => moveOnServer(id, items, target)),
+    remove: (items: ServerItems) => job('server_delete', items, id => deleteOnServer(id, items)),
+    setMode: (items: ServerItems, change: ModeChange, inside: boolean) => job('server_mode', items, id => setServerMode(id, items, change, inside)),
+    create: async (folder: string, name: string, kind: 'file' | 'folder') => {
+      const named = naming({ folder });
+      await createOnServer(folder, name, kind);
+      named(name);
+    },
+    /** What it answers is to be called when the new name can be shown. */
+    rename: async (item: Naming & { readonly old: string }, name: string) => {
+      const named = naming(item);
+      await renameOnServer(joinRemote(item.folder, item.old), name);
+      return () => named(name);
+    },
     /** Ends looking at what is to be copied: it is not wanted any more. */
     stopPlanning: () => { if (planning.current) giveUp(planning.current); planning.current = null; },
   };
