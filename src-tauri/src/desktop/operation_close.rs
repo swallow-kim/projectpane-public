@@ -95,10 +95,10 @@ impl Jobs<'_> {
     fn has_unclear(&self) -> bool {
         self.0.iter().any(|jobs| jobs.has_unclear())
     }
+    /// All of them hear it, not only the first one with something unclear.
     fn acknowledge(&self) -> bool {
-        self.0
-            .iter()
-            .fold(false, |any, jobs| jobs.acknowledge() || any)
+        let heard = self.0.iter().map(|jobs| jobs.acknowledge());
+        heard.fold(false, |any, one| any | one)
     }
 }
 
