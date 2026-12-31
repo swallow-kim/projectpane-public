@@ -43,16 +43,19 @@ export function useServerTab(path: string, state: ListingState | null, reload: (
 
   // The connection ended after the folder was read, so the list may be old by now.
   const isOld = useRef(false);
-  // The folder was read again because the connection was back. That does not help a second time.
+  // The folder was read over this connection. That does not help a second time.
   const isRead = useRef(false);
   useEffect(() => {
     if (isReading) isOld.current = false;
     else if (row?.state === 'lost' || row?.fault) isOld.current = true;
     if (!isUp) { isRead.current = false; return; }
-    if (isReading || isRead.current || !(isCut || isOld.current)) return;
+    // Also when the person gives up that reading.
+    if (isReading) { isRead.current = true; return; }
+    if (isRead.current || !(isCut || isOld.current)) return;
     isOld.current = false; isRead.current = true;
     reload();
   }, [name, isUp, isReading, isCut, row?.state, row?.fault]);
+  useEffect(() => { if (isUp) setFailure(null); }, [name, isUp]);
 
   if (name === undefined) return null;
   const isMissing = known.list !== null && known.list.fault === null && !row;

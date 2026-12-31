@@ -221,12 +221,13 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   }, [visible, listFocusRequest, tab.id, location.path]);
   // Each folder, tab and project draws a new list. When the list that is replaced held the keyboard
   // focus, the new one takes it, so arrow keys, Enter and Backspace keep working without a click.
+  // So does the list when the banner about a server goes away with the focus.
   const listLeftFocused = useRef(false);
   useLayoutEffect(() => {
     if (!listLeftFocused.current) return;
     listLeftFocused.current = false;
     if (visible && (!document.activeElement || document.activeElement === document.body)) focusList();
-  }, [visible, nav.generation, tab.id, location.path]);
+  });
   // Changes the shown folder's selection, focus and scroll place; a change made for a folder or tab already left is dropped.
   const changePosition = (change: PositionUpdate) => nav.setState(state => {
     if (!visible || state.activeId !== tab.id) return state;
@@ -393,7 +394,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   }));
   const synthetic = tab.source === 'synthetic';
   const canNavigate = desktop && !synthetic;
-  const serverBanner = server && (server.connecting || server.fault) ? <RemoteBanner server={server} retry={reload} /> : null;
+  const serverBanner = server && (server.connecting || server.fault) ? <RemoteBanner server={server} alone={listing.rowCount === 0} retry={reload}
+    onLeaveFocused={() => { listLeftFocused.current = true; }} /> : null;
   const rowsReady = canNavigate && !composing && !selectionPending && !listing.state.viewPending && ['complete', 'capped'].includes(listing.state.status);
   // Menu items stay enabled over retained rows; FileList runs the chosen item
   // after the swap, and the actions themselves still check filesReady.
@@ -699,7 +701,6 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       {/* Notices are drawn over the list so they never move its rows. */}
       <div className="pane-list">
       {!synthetic && !atHome && !serverBanner && <ListingFeedback state={listing.state} retry={reload} />}
-      {listing.state.status === 'error' && serverBanner}
       {atHome ? <PlacesList key={`${nav.generation}/${tab.id}/home`} pane={pane} visible={visible} position={location.position} onPosition={changePosition}
         open={path => nav.navigate(path)} notStored={notStored} onBack={() => nav.travel(-1)} onLeaveFocused={() => { listLeftFocused.current = true; }} onCount={setPlacesCount}
         refresh={placesRefresh} composing={() => composition.current} /> : <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
@@ -744,8 +745,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       </div>
     </div>
     {historyMenu && <FileContextMenu x={historyMenu.x} y={historyMenu.y} label={t("탐색 기록", "History")} actions={historyActions} close={closeHistory} />}
-    {/* Below rows that can still be used, so that it moves none of them. */}
-    {listing.state.status !== 'error' && serverBanner}
+    {serverBanner}
     {compare && <CompareStrip pane={pane} compare={compare} selectDiffering={selectDiffering} />}
     {/* The bottom row: what the list holds on the left, the file actions on the right.
         It is always in view, so a right-click on it opens the folder's menu like the list's empty space. */}

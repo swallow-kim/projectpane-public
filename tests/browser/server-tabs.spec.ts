@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
 import { installFeatures } from './v2-feature-fixture';
-import { changeFolder, copiedTexts, endLogin, installRemote, loseServer, nextLogin, refusedCalls, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, silentLogin, type RemoteWorld } from './remote-fixture';
+import { changeFolder, copiedTexts, endLogin, goOn, holdReadings, installRemote, loseServer, nextLogin, refusedCalls, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, silentLogin, type RemoteWorld } from './remote-fixture';
 
 // Folders on servers in the tabs. The core is a mock: nothing here connects to anything.
 const WORLD: RemoteWorld = {
@@ -259,6 +259,118 @@ test('a login on its way can be given up', async ({ page }) => {
   await expect(status(page)).toContainText('test-server에 연결하는 중…');
   await endLogin(page);
   await expect(row(page, 'notes.txt')).toBeVisible();
+});
+
+test('one more click or Enter does not give up the login that has just begun', async ({ page }) => {
+  await start(page, { silent: { 'test-server': 'login_needed' } });
+  const stopped = async () => (await remoteCalls(page)).filter(([command]) => command === 'disconnect_server');
+  await nextLogin(page, { late: true });
+  await go(page, 'sftp://test-server/srv');
+  await connect(page).dblclick();
+  await expect(status(page)).toContainText('test-server에 연결하는 중…');
+  expect(await stopped()).toEqual([]);
+  await endLogin(page, { fault: 'host_unreachable' });
+  await expect(pane(page).getByRole('alert')).toContainText('서버가 응답하지 않습니다.');
+
+  await nextLogin(page, { asks: [{ kind: 'password' }], late: true });
+  await connect(page).press('Enter');
+  await dialog(page).getByLabel('비밀번호', { exact: true }).fill('secret');
+  await page.keyboard.press('Enter');
+  await expect(dialog(page)).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(status(page)).toContainText('test-server에 연결하는 중…');
+  expect(await stopped()).toEqual([]);
+  await endLogin(page);
+  await expect(row(page, 'notes.txt')).toBeVisible();
+});
+
+test('the keyboard stays in the pane when a button is no longer there', async ({ page }) => {
+  await start(page, { silent: { 'test-server': 'login_needed' } });
+  await nextLogin(page, { late: true });
+  await go(page, 'sftp://test-server/srv');
+  await connect(page).press('Enter');
+  await pane(page).getByRole('button', { name: '연결 취소', exact: true }).press('Enter');
+  await expect(status(page)).toContainText('test-server 연결 안 됨');
+  await expect(connect(page)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(status(page)).toContainText('test-server에 연결하는 중…');
+  await endLogin(page);
+  await expect(row(page, 'notes.txt')).toBeVisible();
+  await expect(connect(page)).toHaveCount(0);
+  await expect(files(page)).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(row(page, 'notes.txt')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('what is said stays as it is while the app tries again by itself', async ({ page }) => {
+  await start(page, { silent: { 'test-server': 'login_needed' } });
+  const message = pane(page).getByRole('alert'), again = () => page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
+  const mark = () => message.evaluate(node => node.setAttribute('data-first', ''));
+  await go(page, 'sftp://test-server/srv');
+  await expect(connect(page)).toBeVisible();
+  await mark();
+  await connect(page).focus();
+  await again();
+  await expect.poll(async () => (await remoteReads(page)).length).toBe(2);
+  await expect(status(page)).toContainText('test-server 연결 안 됨');
+  await expect(message).toHaveAttribute('data-first', '');
+  await expect(connect(page)).toBeFocused();
+
+  // The same with a list that was read before.
+  await silentLogin(page, 'test-server');
+  await files(page).press('F5');
+  await expect(row(page, 'notes.txt')).toBeVisible();
+  await silentLogin(page, 'test-server', 'login_needed');
+  await loseServer(page, 'test-server', 'login_needed');
+  await expect(connect(page)).toBeVisible();
+  await mark();
+  await again();
+  await expect.poll(async () => (await remoteReads(page)).length).toBe(4);
+  await expect(status(page)).toContainText('test-server 연결 끊김');
+  await expect(message).toHaveAttribute('data-first', '');
+});
+
+test('why a login failed is not said any more once the server is connected', async ({ page }) => {
+  await start(page, { silent: { 'test-server': 'login_needed' } });
+  await nextLogin(page, { fault: 'auth_failed' });
+  await go(page, 'sftp://test-server/srv');
+  await connect(page).click();
+  await expect(pane(page).getByRole('alert')).toContainText('서버가 로그인을 받아들이지 않았습니다.');
+  // A key is there now, for example.
+  await silentLogin(page, 'test-server');
+  await files(page).press('F5');
+  await expect(row(page, 'notes.txt')).toBeVisible();
+  await expect(pane(page).getByRole('alert')).toHaveCount(0);
+  await expect(connect(page)).toHaveCount(0);
+  await loseServer(page, 'test-server');
+  await expect(status(page)).toContainText('test-server 연결 끊김');
+  await expect(pane(page).getByRole('alert')).toHaveCount(0);
+});
+
+test('a reading that was given up does not begin again by itself', async ({ page }) => {
+  await start(page);
+  const reads = async () => (await remoteReads(page)).length, cancel = pane(page).getByRole('button', { name: '취소', exact: true });
+  await go(page, 'sftp://test-server/srv');
+  await expect(row(page, 'notes.txt')).toBeVisible();
+  await silentLogin(page, 'test-server', 'host_unreachable');
+  await loseServer(page, 'test-server');
+  await files(page).press('F5');
+  await expect(connect(page)).toBeVisible();
+
+  await silentLogin(page, 'test-server');
+  await holdReadings(page);
+  await files(page).press('F5');
+  await expect(connect(page)).toHaveCount(0);
+  await cancel.click();
+  await expect(cancel).toHaveCount(0);
+  await expect(row(page, 'notes.txt')).toBeVisible();
+  expect(await reads()).toBe(3);
+
+  await goOn(page);
+  await changeFolder(page, 'sftp://test-server/srv', [remoteFile('new.txt')]);
+  await files(page).press('F5');
+  await expect(row(page, 'new.txt')).toBeVisible();
+  await expect(pane(page).getByRole('alert')).toHaveCount(0);
 });
 
 test('panes with the same server come back together', async ({ page }) => {

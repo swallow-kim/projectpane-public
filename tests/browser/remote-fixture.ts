@@ -51,7 +51,8 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const open: Open[] = [];
     const rows: Row[] = list.map(row => ({ saved: null, state: 'idle', fault: null, savedLogin: false, ...row }));
     const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
-      rows, folders: { ...folders }, favorites: [...favorites], starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed(), showList: () => { /* Not held. */ } };
+      rows, folders: { ...folders }, favorites: [...favorites], starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed(), showList: () => { /* Not held. */ },
+      reading: undefined as Promise<void> | undefined };
     const held = slowList ? new Promise<void>(resolve => { state.showList = resolve; }) : undefined;
     Object.assign(window, { remote: state });
     // The real clipboard is neither read nor written.
@@ -107,6 +108,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         if (row.fault && !again) throw { code: row.fault };
         await silently(row);
       }
+      await state.reading;
       const entries = state.folders[path];
       for (let index = listings.length - 1; index >= 0; index--) if (listings[index]!.identity.pane === identity.pane) listings.splice(index, 1);
       if (!entries) throw { code: 'not_found' };
@@ -182,6 +184,9 @@ export const endLogin = (page: Page, login: Pick<RemoteLogin, 'fault' | 'notStor
 export const remoteFault = (page: Page, command: string, code?: string) => page.evaluate(([command, code]) => { Reflect.get(window, 'remote').faults[command!] = code; }, [command, code]);
 /** The list that is `slowList` is there now. */
 export const showList = (page: Page) => page.evaluate(() => Reflect.get(window, 'remote').showList());
+/** Folders on servers wait from now on, once the server is connected, until `goOn`. */
+export const holdReadings = (page: Page) => page.evaluate(() => { const remote = Reflect.get(window, 'remote'); remote.reading = new Promise<void>(resolve => { remote.goOn = resolve; }); });
+export const goOn = (page: Page) => page.evaluate(() => { const remote = Reflect.get(window, 'remote'); remote.reading = undefined; remote.goOn(); });
 /** The connection to a server ends by itself. With a fault it waits for the person. */
 export const loseServer = (page: Page, name: string, fault: ServerRow['fault'] = null) => page.evaluate(([name, fault]) => {
   const remote = Reflect.get(window, 'remote');
