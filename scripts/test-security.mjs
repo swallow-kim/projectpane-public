@@ -23,7 +23,7 @@ const rootCommands = ['classify_project_roots'];
 // The local diagnostic log: its folder, opening it, and the window's own failures.
 const diagnosticCommands = ['log_location', 'open_log_folder', 'record_client_event'];
 // Servers over SSH: the list of them, their connections and what a login asks.
-const remoteCommands = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features'];
+const remoteCommands = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features'];
 const appCommands = [...p2Commands, ...projectCommands, ...rootCommands, ...operationCommands, ...copyCommands, ...updateCommands, ...diagnosticCommands, ...remoteCommands, 'poll_watch'].sort();
 const eventPermissions = ['core:event:allow-listen', 'core:event:allow-unlisten'];
 // The custom title bar: its window buttons, and dragging or double-clicking the bar (data-tauri-drag-region).

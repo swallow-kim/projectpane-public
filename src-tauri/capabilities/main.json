@@ -103,6 +103,7 @@
     "allow-remove-server",
     "allow-connect-server",
     "allow-disconnect-server",
+    "allow-server-start-folder",
     "allow-set-server-tabs",
     "allow-forget-server-login",
     "allow-try-server",

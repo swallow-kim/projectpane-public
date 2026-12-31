@@ -66,6 +66,8 @@ pub struct TestServerOptions {
     pub latency: Duration,
     /// Bytes per second in each direction, for all connections together.
     pub rate: Option<u64>,
+    /// Where a login starts.
+    pub home: &'static [u8],
     pub root: PathBuf,
 }
 
@@ -79,6 +81,7 @@ impl TestServerOptions {
             no_copy_data: false,
             latency: Duration::ZERO,
             rate: None,
+            home: b"/",
             root: root.into(),
         }
     }
@@ -921,8 +924,11 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
-        let path = absolute(&path)?;
-        self.shared.log("realpath", &path);
+        let path = match path.as_bytes() {
+            b"." => self.shared.options.home.to_vec(),
+            path => absolute(path)?.into_bytes(),
+        };
+        self.shared.log("realpath", &String::from_utf8_lossy(&path));
         Ok(Name {
             id,
             files: vec![File::dummy(path)],

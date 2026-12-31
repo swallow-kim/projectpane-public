@@ -62,13 +62,13 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
     const streamRevision = (options: StreamOptions, listing: { enumerated: number }) => listing.enumerated >= options.rows ? 2 : 1;
     const calls: { command: string; args: unknown }[] = [];
     const callbacks = new Map<number, (event: unknown) => void>();
-    const listeners = new Map<string, number>();
+    const listeners = new Map<string, Set<number>>();
     let operationClose = 'open';
     let closeAttempt = 0;
     let closeReply: Promise<void> | null = null;
     let releaseCloseReply: (() => void) | null = null;
     let callbackId = 0;
-    const emit = (event: string, payload: unknown) => { const id = listeners.get(event); if (id !== undefined) callbacks.get(id)?.({ event, id, payload }); };
+    const emit = (event: string, payload: unknown) => { for (const id of [...listeners.get(event) ?? []]) callbacks.get(id)?.({ event, id, payload }); };
     // The folder's rows; a p3Sync hook changes them and moves the revision.
     type Change = { insertAt: number; name: string } | { removeAt: number };
     type Hook = { insertAt?: number; name?: string; removeAt?: number; fullReason?: string };
@@ -166,12 +166,12 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
           if (!streamed.has(identity.requestId)) throw { code: 'stale_request' };
           return streamReply(streaming, args.identity, listing, offset, true);
         }
-        if (command === 'plugin:event|listen' && args.event && args.handler !== undefined) { listeners.set(args.event, args.handler); return args.handler; }
+        if (command === 'plugin:event|listen' && args.event && args.handler !== undefined) { listeners.set(args.event, (listeners.get(args.event) ?? new Set<number>()).add(args.handler)); return args.handler; }
         if (command === 'list_copy_jobs') return [];
         if (command === 'get_operation_state') return { operations: [], closeState: operationClose, available: operationClose === 'open', progress: null };
         if (command === 'operation_close_choice') { operationClose = args.choice === 'continue' ? 'open' : args.choice === 'exit_without_results' ? 'stopping' : 'waiting'; await closeReply; return; }
         if (command === 'project_close_ready') { if (!args.saved) emit('projectpane-close-failed', { attempt: args.attempt }); return; }
-        if (command === 'plugin:event|unlisten') return;
+        if (command === 'plugin:event|unlisten') { listeners.get(args.event!)?.delete(args.eventId!); return; }
         // Opt-in pushed changes: a spec sets window.p3Push = { watch, operations, copyJobs } before loading; default polls.
         if (command === 'startup_config') {
           const push = Reflect.get(window, 'p3Push');

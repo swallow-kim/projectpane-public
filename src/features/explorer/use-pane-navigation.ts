@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { resolveNavigationPath } from './navigation-path';
 import { desktop } from '../../shared/ipc';
+import { REMOTE_SERVERS } from '../../shared/features';
+import { isRemotePath } from '../../shared/remote-path';
 import { toFaultCode, type FaultCode } from '../../shared/fault';
 import { addTab, childPath, closeTab, createPane, currentLocation, emptyPosition, isPlainName, isVolumeRoot, navigateTab, upTarget, rememberPosition, travelTab, travelToTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
 import type { ScrollHandle } from './use-list-position';
@@ -21,7 +23,9 @@ export const MAX_SEEDS = 32;
 /** Why an action kept during a background refresh was not run. */
 export type KeptDropReason = 'changed' | 'unsettled' | 'elsewhere' | 'uncopied' | 'unopened';
 /** What the list knows about the entry it asks to open, and how Windows should open a file. */
-export type ActivateOptions = { readonly name?: string; readonly kind?: Entry['kind']; readonly verb?: LaunchVerb };
+export type ActivateOptions = { readonly name?: string; readonly kind?: Entry['kind']; readonly verb?: LaunchVerb;
+  /** The name on the server is not `name`, which only stands for it. */
+  readonly locked?: boolean };
 
 export function usePaneNavigation(pane: number, initialPath: string | undefined, visible: boolean, restored?: PaneState, projectRoot?: string, homeRoot = false) {
   const [state, setState] = useState(() => restored ?? createPane(initialPath));
@@ -126,10 +130,11 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     // Every outcome replaces older launch alerts so two alerts never stack.
     setLaunchError(null);
     setKeptDropped(null);
-    try { nextPath = resolveNavigationPath(nextPath, projectRoot, homeRoot); }
+    try { nextPath = resolveNavigationPath(nextPath, projectRoot, homeRoot, path); }
     catch { setActionError('invalid_path'); return false; }
+    if (isRemotePath(nextPath) && !REMOTE_SERVERS) { setActionError('invalid_path'); return false; }
     setActionError(null);
-    if (nextPath === path) { flushScroll(); listing.refresh(path, id, view.current); return false; }
+    if (nextPath === path) { flushScroll(); listing.refresh(path, id, view.current, true); return false; }
     navigationTiming.begin(pane, startedAt);
     flushScroll();
     rememberRows();
@@ -176,7 +181,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     const request = ++activateRequest.current;
     // A listed folder whose name Windows keeps as written opens without asking
     // the app for its path. Links and other names still go through the app.
-    if (options.kind === 'folder' && options.name && isPlainName(options.name) && (options.verb ?? 'default') === 'default') {
+    if (options.kind === 'folder' && options.name && !options.locked && isPlainName(options.name, path) && (options.verb ?? 'default') === 'default') {
       showOpening(null);
       go(childPath(path, options.name), undefined, clickedAt);
       return;
@@ -294,12 +299,12 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     },
     home,
     // A reload retains the shown rows, so no first-rows paint marks its end; it is not timed.
-    // Returns whether a new read started.
-    reload: () => {
+    // Returns whether a new read started. `again` is for what the person does (see `ListingController.refresh`).
+    reload: (again = false) => {
       if (!desktop || source !== 'real' || !path || !visible) return false;
       // Stored while the rows it was read from are still the current ones.
       flushScroll();
-      return listing.refresh(path, id, view.current);
+      return listing.refresh(path, id, view.current, again);
     },
     // Applies the folder's changes item by item. Starts under the same conditions as `reload`.
     sync: (): Promise<SyncResult> | false => {

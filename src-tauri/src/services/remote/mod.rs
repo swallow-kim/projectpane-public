@@ -12,7 +12,7 @@ mod sftp;
 use crate::{
     domain::{
         Fault, FaultCode,
-        remote::{SavedLogin, SavedServer, ServerAuth, ServerName},
+        remote::{RemotePath, SavedLogin, SavedServer, ServerAuth, ServerName},
     },
     persistence::servers::ServerStore,
     platform::{
@@ -477,6 +477,23 @@ impl RemoteHub {
             .enter(browse(server), ConnectHow::Silent, false)
             .await?;
         Ok(entered.session)
+    }
+
+    /// Where a server opens. Nobody is asked anything for it.
+    pub async fn start_folder(&self, server: &ServerName) -> Result<RemotePath, Fault> {
+        let name = server.clone();
+        let wanted = self.directory(move |directory| directory.first_folder(&name));
+        if let Some(wanted) = wanted.await? {
+            return Ok(wanted);
+        }
+        let session = self.browse(server).await?;
+        let answer = session.sftp.realpath(".").await;
+        let names = answer.map_err(|error| sftp::fault(&error))?.files;
+        let home = names.first().map(|home| home.filename.as_bytes());
+        let home = home.and_then(|home| str::from_utf8(home).ok());
+        // The top is always there, also when no path can say where this is.
+        RemotePath::new(server.clone(), home.unwrap_or("/"))
+            .or_else(|_| RemotePath::new(server.clone(), "/"))
     }
 
     /// The connection for folders after `gone` has turned out to have ended.

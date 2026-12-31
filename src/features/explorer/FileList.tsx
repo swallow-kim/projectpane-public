@@ -340,7 +340,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const [opening, setOpening] = useState(0);
   const activate = (id: string, entry?: Entry, inTurn = false) => {
     if (synthetic || composing() || selection.pending) return;
-    const opened = onActivate(id, entry && { name: entry.name, kind: entry.kind });
+    const opened = onActivate(id, entry && { name: entry.name, kind: entry.kind, locked: entry.remote?.locked });
     if (!opened || (settled && !inTurn) || (entry?.kind === 'file' && !/\.lnk$/i.test(entry.name))) return;
     setOpening(count => count + 1);
     void opened.then(success => {

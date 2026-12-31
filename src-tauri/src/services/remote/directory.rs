@@ -6,7 +6,7 @@ use super::logins::{LoginRecord, Logins};
 use crate::{
     domain::{
         Fault, FaultCode,
-        remote::{CredentialKey, SavedLogin, SavedServer, ServerName},
+        remote::{CredentialKey, RemotePath, SavedLogin, SavedServer, ServerName},
     },
     persistence::servers::{ServerStore, ServersChange},
     platform::ssh::{config::config_hosts, launch::SshTarget},
@@ -80,6 +80,13 @@ impl Directory {
             return Err(document.err().unwrap_or(Fault::new(FaultCode::NotFound)));
         };
         Ok((target, self.login(server)))
+    }
+
+    /// The folder the person wants to see first. `None` when the server says.
+    pub fn first_folder(&self, server: &ServerName) -> Option<RemotePath> {
+        let saved = self.store.load().ok()?.servers;
+        let saved = saved.into_iter().find(|saved| &saved.name == server)?;
+        RemotePath::new(saved.name, &saved.start_path).ok()
     }
 
     /// What is known about the login to a server.

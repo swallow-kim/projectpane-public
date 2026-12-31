@@ -72,6 +72,8 @@ export const removeServer = (name: string) => run('remove_server', { name });
 /** Ends when the login has worked or failed; with `ask` it waits for the person. */
 export const connectServer = (name: string, how: ConnectHow) => call(noteSchema, 'connect_server', { name, how });
 export const disconnectServer = (name: string) => run('disconnect_server', { name });
+/** The folder a server opens with, such as `sftp://name/var/www`. */
+export const serverStartFolder = (name: string) => call(z.string(), 'server_start_folder', { name });
 /** The servers in the tabs of this project, and in those of the other projects that were open in this run. */
 export const setServerTabs = (active: readonly string[], parked: readonly string[]) => run('set_server_tabs', { active, parked });
 /** Removes the stored password. */

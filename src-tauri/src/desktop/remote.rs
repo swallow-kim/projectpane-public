@@ -8,7 +8,7 @@ use super::operation_runtime::main_window;
 use projectpane_core::{
     domain::{
         Fault, FaultCode,
-        remote::{SavedServer, ServerName},
+        remote::{RemotePath, SavedServer, ServerName},
     },
     persistence::{resolve_data_root, servers::ServerStore},
     platform::{
@@ -176,6 +176,17 @@ pub async fn disconnect_server(
     main_window(&window)?;
     remote.hub(window.app_handle())?.disconnect(&name);
     Ok(())
+}
+
+/// Where a server opens. It has to be connected, or open without the person.
+#[tauri::command]
+pub async fn server_start_folder(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    name: ServerName,
+) -> Result<RemotePath, Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.start_folder(&name).await
 }
 
 /// `active` are the servers in the tabs of the project on the screen, `parked`

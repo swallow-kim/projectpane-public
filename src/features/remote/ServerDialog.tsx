@@ -13,7 +13,7 @@ import { draftOf, draftProblems, EMPTY_DRAFT, keyFileOf, serverOf, suggestedName
 type Result = { readonly kind: 'connected'; readonly notStored: boolean } | { readonly kind: 'unanswered' | 'forgotten' } | { readonly kind: 'fault'; readonly code: FaultCode };
 
 /** Adds a server, or shows what is known about the one of `row` and changes it. */
-export function ServerDialog({ row = null, close }: { readonly row?: ServerRow | null; readonly close: () => void }) {
+export function ServerDialog({ row = null, added, close }: { readonly row?: ServerRow | null; readonly added?: (name: string) => void; readonly close: () => void }) {
   useLanguage();
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -42,7 +42,7 @@ export function ServerDialog({ row = null, close }: { readonly row?: ServerRow |
   };
   const submit = () => {
     if (!server || work || ime.busy()) return;
-    void run('saving', () => saveServer(server, row !== null), close);
+    void run('saving', () => saveServer(server, row !== null), () => { if (!row) added?.(server.name); close(); });
   };
   const forget = () => { if (row && !work) void run('forgetting', () => forgetServerLogin(row.name), () => setResult({ kind: 'forgotten' })); };
   const startTrial = async () => {

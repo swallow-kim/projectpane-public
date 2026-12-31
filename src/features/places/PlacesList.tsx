@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { REMOTE_SERVERS } from '../../shared/features';
 import { t, useLanguage } from '../../shared/i18n';
 import { DriveIcon, DiscIcon, NetworkIcon, WslIcon } from '../../shared/icons';
 import type { ListPosition, PositionUpdate } from '../explorer/navigation';
+import { servers } from '../remote/server-list';
+import { ServersGroup, useServersGroup, type PlaceItem } from '../remote/ServersGroup';
 import { groupLabel, isDrive, kindLabel, listPlaces, placeDetails, placeGroup, placeId, placeTitle, spaceText, type Place, type PlaceDetails, type PlaceGroup } from './places';
 
 function PlaceIcon({ kind }: { readonly kind: Place['kind'] }) {
@@ -10,17 +13,19 @@ function PlaceIcon({ kind }: { readonly kind: Place['kind'] }) {
 }
 
 /**
- * What a tab shows at "This PC": drives, network locations and WSL
- * distributions. A place opens like a folder; nothing here can be copied,
- * moved or deleted. Names and free space of drives arrive after the list, one
- * drive at a time, so a drive that does not answer delays nothing.
+ * What a tab shows at "This PC": drives, network locations, WSL distributions
+ * and servers. A place opens like a folder; nothing here can be copied, moved
+ * or deleted. Names and free space of drives arrive after the list, one drive
+ * at a time, so a drive that does not answer delays nothing.
  */
-export function PlacesList({ pane, visible, position, onPosition, open, onBack, onLeaveFocused, onCount, refresh, composing }: {
+export function PlacesList({ pane, visible, position, onPosition, open, notStored, onBack, onLeaveFocused, onCount, refresh, composing }: {
   readonly pane: number;
   readonly visible: boolean;
   readonly position: ListPosition;
   readonly onPosition: (update: PositionUpdate) => void;
   readonly open: (path: string) => void;
+  /** Windows did not keep the password that was entered for a server. */
+  readonly notStored: () => void;
   readonly onBack: () => void;
   /** The list is going away while it has the keyboard. */
   readonly onLeaveFocused?: () => void;
@@ -37,7 +42,7 @@ export function PlacesList({ pane, visible, position, onPosition, open, onBack, 
   const run = useRef(0);
   const load = () => {
     const token = ++run.current;
-    void listPlaces().then(found => {
+    const reading = listPlaces().then(found => {
       if (token !== run.current) return;
       setPlaces(found); setFailed(false);
       for (const place of found.filter(isDrive)) void placeDetails(place.path).then(value => {
@@ -45,6 +50,8 @@ export function PlacesList({ pane, visible, position, onPosition, open, onBack, 
         if (token === run.current && value) setDetails(current => new Map(current).set(place.path, value));
       }, () => { /* The drive is listed without its name and space. */ });
     }, () => { if (token === run.current) setFailed(true); });
+    // After the drives, which nobody should wait longer for.
+    if (REMOTE_SERVERS) void reading.then(() => { if (token === run.current) void servers.refresh(); });
   };
   useEffect(() => {
     if (!visible) return;
@@ -54,18 +61,23 @@ export function PlacesList({ pane, visible, position, onPosition, open, onBack, 
     window.addEventListener('focus', again);
     return () => { run.current += 1; window.removeEventListener('focus', again); };
   }, [visible, refresh]);
-  const count = places?.length ?? 0;
+  const group = useServersGroup({ open, notStored, focus: id => onPosition(current => ({ ...current, selected: new Set(), focusedId: id, anchorId: null })), returnFocus: () => list.current?.focus({ preventScroll: true }) });
+  const count = (places?.length ?? 0) + group.rows.length;
   useEffect(() => { onCount?.(count); }, [count, onCount]);
   const leaveFocused = useRef(onLeaveFocused);
   leaveFocused.current = onLeaveFocused;
   useLayoutEffect(() => () => { if (list.current && document.activeElement === list.current) leaveFocused.current?.(); }, []);
 
-  const shown = places ?? [];
-  const focusedIndex = Math.max(0, shown.findIndex(place => placeId(place.path) === position.focusedId));
+  const known = places ?? [];
+  const shown: readonly PlaceItem[] = [...known.map(({ path }) => ({ id: placeId(path), open: () => open(path) })), ...group.items];
+  const focusedPlace = shown.findIndex(({ id }) => id === position.focusedId);
+  // When it has left the list, the one that took its place.
+  const focusedIndex = focusedPlace >= 0 ? focusedPlace : Math.max(0, Math.min(position.focusedIndex, shown.length - 1));
   const focus = (index: number) => {
-    const place = shown[index];
-    if (place) onPosition(current => ({ ...current, selected: new Set(), focusedId: placeId(place.path), focusedIndex: index, anchorId: null }));
+    const item = shown[index];
+    if (item) onPosition(current => ({ ...current, selected: new Set(), focusedId: item.id, focusedIndex: index, anchorId: null }));
   };
+  const choose = (index: number) => { list.current?.focus({ preventScroll: true }); focus(index); };
   useLayoutEffect(() => {
     list.current?.querySelector('[data-focused="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [focusedIndex, count]);
@@ -76,14 +88,21 @@ export function PlacesList({ pane, visible, position, onPosition, open, onBack, 
       aria-busy={places === null && !failed} aria-activedescendant={shown.length ? `place-${pane}-${focusedIndex}` : undefined}
       onKeyDown={event => {
         if (event.defaultPrevented || composing() || event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        if (event.ctrlKey || event.altKey || event.metaKey) return;
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault();
+          const row = list.current?.querySelector('[data-focused="true"]')?.getBoundingClientRect();
+          if (row) shown[focusedIndex]?.menu?.(row.left + 24, row.bottom);
+          return;
+        }
+        if (event.shiftKey) return;
         let next: number | null = null;
         switch (event.key) {
           case 'ArrowDown': next = Math.min(focusedIndex + 1, shown.length - 1); break;
           case 'ArrowUp': next = Math.max(focusedIndex - 1, 0); break;
           case 'Home': next = 0; break;
           case 'End': next = shown.length - 1; break;
-          case 'Enter': { const place = shown[focusedIndex]; if (place) { event.preventDefault(); open(place.path); } return; }
+          case 'Enter': event.preventDefault(); if (!event.repeat) shown[focusedIndex]?.open(); return;
           case 'Backspace': event.preventDefault(); onBack(); return;
           default: return;
         }
@@ -92,17 +111,17 @@ export function PlacesList({ pane, visible, position, onPosition, open, onBack, 
       }}>
       {/* A status, not an alert: the pane stays usable through its address box. */}
       {failed && <p className="places-note" role="status">{t("드라이브 목록을 읽지 못했습니다. F5로 다시 시도하세요.", "The list of drives could not be read. Press F5 to try again.")}</p>}
-      {groups.map(group => {
-        const members = shown.map((place, index) => ({ place, index })).filter(item => placeGroup(item.place) === group);
+      {groups.map(name => {
+        const members = known.map((place, index) => ({ place, index })).filter(item => placeGroup(item.place) === name);
         if (!members.length) return null;
-        return <div key={group} role="group" aria-label={groupLabel(group)}>
-          <div className="places-group" aria-hidden="true">{groupLabel(group)}</div>
+        return <div key={name} role="group" aria-label={groupLabel(name)}>
+          <div className="places-group" aria-hidden="true">{groupLabel(name)}</div>
           {members.map(({ place, index }) => {
             const info = details.get(place.path), title = placeTitle(place, info);
             const where = place.target ?? (isDrive(place) ? '' : place.path);
             return <div key={place.path} role="option" id={`place-${pane}-${index}`} className="place-row" aria-selected={index === focusedIndex} data-focused={index === focusedIndex}
               data-place={place.path} data-wide={!isDrive(place) || undefined} title={where ? `${title} · ${where}` : title}
-              onClick={() => { list.current?.focus({ preventScroll: true }); focus(index); }} onDoubleClick={() => open(place.path)}>
+              onClick={() => choose(index)} onDoubleClick={() => open(place.path)}>
               <span className="file-name"><PlaceIcon kind={place.kind} /><span className="file-name__text">{title}</span></span>
               <span className="kind">{where ? `${kindLabel(place.kind)} · ${where}` : kindLabel(place.kind)}</span>
               {isDrive(place) && <span className="size">{spaceText(info)}</span>}
@@ -110,6 +129,8 @@ export function PlacesList({ pane, visible, position, onPosition, open, onBack, 
           })}
         </div>;
       })}
+      {REMOTE_SERVERS && (places !== null || failed) && <ServersGroup group={group} first={known.length} focusedIndex={focusedIndex} pane={pane} choose={choose} />}
     </div>
+    {group.overlays}
   </div>;
 }

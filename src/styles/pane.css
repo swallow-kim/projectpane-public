@@ -74,6 +74,11 @@
 .compare-status { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .compare-status[data-level=warn] { color: var(--warn); }
 
+/* What is wrong with the connection of a folder on a server, and what to do about it. */
+.remote-banner { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border-block: 1px solid var(--line-2); background: var(--chrome); box-shadow: inset 3px 0 var(--warn); font-size: var(--fs-2); color: var(--text); }
+.remote-banner p { margin: 0; }
+.remote-banner > button { flex: none; }
+
 /* Bottom row: what the list holds on the left, the file actions on the right. */
 .pane > footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-4); min-width: 0; height: 28px; padding: 0 var(--space-2) 0 var(--space-4); border-top: 1px solid var(--line-2); font-size: var(--fs-2); color: var(--text-2); }
 .pane-status { display: flex; align-items: center; gap: var(--space-4); min-width: 0; overflow: hidden; white-space: nowrap; }

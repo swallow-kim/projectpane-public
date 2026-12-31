@@ -114,6 +114,7 @@ fn main() {
             "remove_server",
             "connect_server",
             "disconnect_server",
+            "server_start_folder",
             "set_server_tabs",
             "forget_server_login",
             "try_server",

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { invoke } from '../../shared/client-log';
 import { t } from '../../shared/i18n';
+import { isRemotePath } from '../../shared/remote-path';
 import { formatSize } from '../explorer/metadata';
 
 /**
@@ -46,8 +47,8 @@ export function placeDetails(path: string, call: typeof invoke = invoke): Promis
 export const isDrive = (place: Place) => /^[a-z]:\\$/i.test(place.path);
 export const placeGroup = (place: Place): PlaceGroup => place.kind === 'wsl' ? 'wsl' : place.kind === 'network_location' ? 'network' : 'drives';
 export const groupLabel = (group: PlaceGroup) => group === 'drives' ? t("드라이브", "Drives") : group === 'network' ? t("네트워크 위치", "Network locations") : 'WSL';
-/** The row id of a place, also what a move up from that place focuses. */
-export const placeId = (path: string) => `place:${path.replace(/[\\/]+$/, '').toLowerCase()}`;
+/** The row id of a place, also what a move up from that place focuses. Names of servers can differ in case only. */
+export const placeId = (path: string) => { const place = path.replace(/[\\/]+$/, ''); return `place:${isRemotePath(path) ? place : place.toLowerCase()}`; };
 
 export function kindLabel(kind: Place['kind']): string {
   switch (kind) {

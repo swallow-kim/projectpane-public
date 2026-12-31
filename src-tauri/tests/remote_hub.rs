@@ -36,7 +36,7 @@ use projectpane_core::{
     },
 };
 use ssh_client::{HELPER, SOON, careful_host, home, host, key_file, server, tester_at, until};
-use ssh_server::{Login, TestServer};
+use ssh_server::{Login, TestServer, TestServerOptions};
 use tempfile::TempDir;
 use tokio::{
     task::JoinHandle,
@@ -820,6 +820,40 @@ async fn every_change_is_told() {
     while app.state(&web()).await != ServerState::Lost {
         told().await;
     }
+}
+
+#[tokio::test]
+async fn a_server_opens_at_its_first_folder() {
+    let homes: [&'static [u8]; 3] = [b"/home/tester", b"/home/\xFF", b"nowhere"];
+    let servers = homes.map(|home| {
+        let root = tempfile::tempdir().unwrap();
+        let options = TestServerOptions {
+            home,
+            ..TestServerOptions::new(root.path())
+        };
+        (TestServer::start(options), root)
+    });
+    let hosts = ["web", "odd", "broken"].iter().zip(&servers);
+    let hosts: String = hosts.map(|(name, server)| host(name, &server.0)).collect();
+    let app = App::new(&hosts);
+    let wanted = SavedServer {
+        start_path: "/srv/www".into(),
+        ..saved("own", &servers[0].0)
+    };
+    app.hub.save_server(wanted, false).await.unwrap();
+    let start = async |server| {
+        let folder = app.hub.start_folder(&name(server)).await;
+        folder.map(String::from).map_err(|fault| fault.code)
+    };
+
+    assert_eq!(start("web").await, Ok("sftp://web/home/tester".into()));
+    // No path can say where these are.
+    assert_eq!(start("odd").await, Ok("sftp://odd/".into()));
+    assert_eq!(start("broken").await, Ok("sftp://broken/".into()));
+    // Where the person wants, and that takes no connection.
+    assert_eq!(start("own").await, Ok("sftp://own/srv/www".into()));
+    assert_eq!(app.state(&name("own")).await, ServerState::Idle);
+    assert_eq!(start("gone").await, Err(FaultCode::NotFound));
 }
 
 // ---------------------------------------------------- how long it stays open
