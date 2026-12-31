@@ -6,6 +6,8 @@ const MOVE_KEYS = ['Home', 'End', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 
 export type MoveKey = typeof MOVE_KEYS[number];
 /** The items of the file menu that have a shortcut in the list, by their id there. */
 export type ShortcutAction = 'copy' | 'cut' | 'paste' | 'absolute-path' | 'rename' | 'recycle' | 'delete' | 'properties';
+/** How the id of the menu item begins that downloads to the pane beside. The folder shown there follows. */
+export const DOWNLOAD_BESIDE = 'download-beside:';
 /** What a key pressed in the file list asks for. */
 export type HeldKey =
   | { readonly kind: 'action'; readonly id: ShortcutAction }
@@ -84,7 +86,7 @@ const selects = (key: HeldKey) => key.kind === 'move' || key.kind === 'select-al
 /** A copy or a cut, which a later paste depends on. */
 export const collects = (key: HeldKey) => key.kind === 'action' && (key.id === 'copy' || key.id === 'cut');
 /** The menu item with this id leaves the keyboard in the list. What the others open takes it, so keys pressed after them are not the list's any more. */
-export const leavesKeyboard = (id: string) => ['copy', 'cut', 'paste', 'absolute-path', 'relative-path', 'download-beside', 'refresh'].includes(id);
+export const leavesKeyboard = (id: string) => ['copy', 'cut', 'paste', 'absolute-path', 'relative-path', 'refresh'].includes(id) || id.startsWith(DOWNLOAD_BESIDE);
 export const takesKeyboard = (key: HeldKey) => key.kind === 'menu' || (key.kind === 'action' && !leavesKeyboard(key.id));
 /** Does the same wherever the focused row went, or without one. */
 export const needsNoFocus = (key: HeldKey) => key.kind === 'select-all' || isPaste(key);

@@ -1,8 +1,8 @@
 import { t } from '../../shared/i18n';
 import { MAX_ITEMS_AT_ONCE, type ChosenExtensionItem, type Entry, type ExtensionItem, type FolderProgram, type ItemProgram, type LaunchVerb, type ProgramItems, type StaticVerb } from '../../shared/contracts';
-import { hasDrive } from '../../shared/remote-path';
+import { hasDrive, joinRemote } from '../../shared/remote-path';
 import type { FileMenuAction } from './FileContextMenu';
-import { shortcutLabel } from './list-keys';
+import { DOWNLOAD_BESIDE, shortcutLabel } from './list-keys';
 
 /** What the menu knows about the focused row. `locked`: no path can hold its name, so nothing on the server can be done with it. */
 export type PaneMenuEntry = { readonly name: string; readonly kind: Entry['kind']; readonly selected: boolean; readonly locked?: boolean };
@@ -75,7 +75,8 @@ function buildServerMenu({ selected, focused, steady, transfer, path, run }: Pan
   const cannotAct = !steady || only?.locked === true;
   const items: FileMenuAction[] = [
     ...(only?.kind === 'folder' && !only.locked ? [{ id: 'open', group: 'open' as const, label: t("열기", "Open"), opens: true, disabled: !steady, run: () => run.open() }] : []),
-    { id: 'download-beside', group: 'open', label: t("옆 패널로 내려받기", "Download to the other pane"),
+    // One that has waited for the list only goes to the folder that it was chosen for.
+    { id: `${DOWNLOAD_BESIDE}${beside ?? ''}`, group: 'open', label: t("옆 패널로 내려받기", "Download to the other pane"),
       description: beside ? t('{path} 폴더에 내려받습니다.', 'Downloads to the folder {path}.', { path: beside }) : t("옆 패널에 이 PC의 폴더를 열면 쓸 수 있습니다.", "Open a folder of this PC in the other pane to use this."),
       disabled: cannotCopy || cannotAct || beside === null, run: () => { if (beside !== null) server.download(beside); } },
     { id: 'download-to', group: 'open', label: t("다른 폴더로 내려받기…", "Download to another folder…"), disabled: cannotCopy || cannotAct, run: () => server.download() },
@@ -88,8 +89,8 @@ function buildServerMenu({ selected, focused, steady, transfer, path, run }: Pan
         : t("선택 항목의 서버 안 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the paths of selected items on the server as text, one item per line."),
       disabled: !steady || selected > MAX_ITEMS_AT_ONCE, run: () => run.native('absolute_path') },
     { id: 'rename', group: 'organize', label: shortcutLabel('rename'), shortcut: 'F2', disabled: cannotAct || selected !== 1, run: () => run.file('rename') },
-    // OpenSSH for Windows only knows whether a file can be written to.
-    ...(hasDrive(path) ? [] : [{ id: 'permissions', group: 'organize' as const, label: t("권한 바꾸기…", "Change permissions…"), disabled: cannotAct, run: () => server.permissions() }]),
+    // OpenSSH for Windows only knows whether a file can be written to. Its drives are at the top.
+    ...(hasDrive(only?.kind === 'folder' && !only.locked ? joinRemote(path, only.name) : path) ? [] : [{ id: 'permissions', group: 'organize' as const, label: t("권한 바꾸기…", "Change permissions…"), disabled: cannotAct, run: () => server.permissions() }]),
     { id: 'delete', group: 'organize', label: t("서버에서 영구 삭제…", "Delete from the server…"), shortcut: 'Shift+Delete', disabled: cannotAct, run: () => run.file('delete') },
     { id: 'new-folder', group: 'create', label: t("새 폴더", "New folder"), disabled: !steady, run: () => run.file('new_folder') },
     { id: 'new-file', group: 'create', label: t("새 파일", "New file"), description: t("이름과 확장자를 정해 빈 파일을 만듭니다.", "Creates an empty file with the name and extension you choose."), disabled: !steady, run: () => run.file('new_file') },

@@ -53,14 +53,19 @@ describe('the same as a number', () => {
     expect(stateOfDigits('640')).toEqual(boxes('rw-r-----'));
     for (const text of ['', '6', '64', '6400', '648', '-64', '0x1']) expect(stateOfDigits(text), text).toBeNull();
   });
-  it('takes only digits from 0 to 7, and three of them', () => {
+  it('takes only digits from 0 to 7, and four of them', () => {
     expect(typedDigits('755')).toBe('755');
     expect(typedDigits('7 5-5')).toBe('755');
-    expect(typedDigits('7551')).toBe('755');
+    expect(typedDigits('75512')).toBe('7551');
     expect(typedDigits('rwx89')).toBe('');
   });
   it('is the usual one also when it is written with a 0 before it', () => {
     expect(typedDigits('0755')).toBe('755');
     expect(typedDigits('075')).toBe('075');
+  });
+  it('is not taken for another number when it has a fourth digit', () => {
+    // The first digit is about more than who may do what.
+    expect(typedDigits('2775')).toBe('2775');
+    expect(stateOfDigits(typedDigits('2775'))).toBeNull();
   });
 });

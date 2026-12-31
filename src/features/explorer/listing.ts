@@ -94,6 +94,9 @@ export class ListingController {
   private cancelling = false;
   private pendingCancellations: readonly Identity[] = [];
   private viewEpoch = 0;
+  private isNew = false;
+  /** The reading that goes on has begun in this very moment, so it shows all that has changed until now. */
+  get hasJustBegun() { return this.isNew; }
   private trackChanges = false;
   private readonly actions = new ListingQueue(() => this.current, () => { void this.run(); });
   private readonly waiters = new Set<SettleWaiter>();
@@ -330,6 +333,8 @@ export class ListingController {
     if (prefetch && !adopt) prefetch.cancel();
     if (this.lastPrefetch && this.lastPrefetch !== adopt && !this.lastPrefetch.taken) this.lastPrefetch.cancel();
     if (this.disposed) return;
+    this.isNew = true;
+    queueMicrotask(() => { this.isNew = false; });
     const identity = adopt?.identity ?? parseIdentity({ pane: this.pane, tabId, requestId: crypto.randomUUID(), generation: ++this.generation });
     const left = this.left(identity);
     const previous = this.current;

@@ -116,8 +116,9 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         if (row.fault && !again) throw { code: row.fault };
         await silently(row);
       }
-      await state.reading;
+      // It tells what is there when it is asked.
       const entries = state.folders[path];
+      await state.reading;
       for (let index = listings.length - 1; index >= 0; index--) if (listings[index]!.identity.pane === identity.pane) listings.splice(index, 1);
       if (!entries) throw { code: 'not_found' };
       const listing = { identity, path, entries, revision: 1 };
@@ -311,6 +312,19 @@ export const callsOf = async (page: Page, command: string) => (await remoteCalls
 export const changeJobs = (page: Page, more: Partial<ServerJob>) => page.evaluate(more => { for (const job of Reflect.get(window, 'remote').jobs) if (job.status === 'running') Object.assign(job, more); (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-copy-jobs', null); }, more);
 /** The jobs that go on have done everything, or have ended as `more` says. */
 export const endJobs = (page: Page, more: Partial<ServerJob> = {}) => page.evaluate(more => Reflect.get(window, 'remote').endJobs(more), more);
+/** Holds back the answers to `command` from now on, in turn. `answerNext` lets the oldest one go. */
+export const holdAnswers = (page: Page, command: string) => page.evaluate(held => {
+  const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> }, { invoke } = bridge;
+  const waiting: (() => void)[] = [];
+  Reflect.set(window, 'answerNext', () => waiting.shift()!());
+  bridge.invoke = async (command, args) => {
+    if (command === held) await new Promise<void>(answer => waiting.push(answer));
+    return invoke(command, args);
+  };
+}, command);
+export const answerNext = (page: Page) => page.evaluate(() => Reflect.get(window, 'answerNext')());
+/** Gives the window the time to do something that it should not do. */
+export const nothingComes = (page: Page) => page.evaluate(() => new Promise(done => setTimeout(done, 300)));
 /** What became of the items of a job. */
 export const jobOutcomes = (page: Page, id: string, outcomes: readonly RemoteOutcome[]) => page.evaluate(([id, outcomes]) => { Reflect.get(window, 'remote').outcomes[id] = outcomes; }, [id, outcomes] as const);
 /** What the next plans find in the target folder: the names that are taken. */

@@ -35,6 +35,7 @@ import type { CompareSource } from '../compare/compare-runner';
 import { MAX_COMPARE_ENTRIES } from '../compare/compare-diff';
 import type { TreeTarget } from '../tree/tree-targets';
 import { openServerTerminal } from '../../shared/remote-ipc';
+import type { ServerItems } from '../../shared/remote-files-ipc';
 import { RemoteBanner } from '../remote/RemoteBanner';
 import { serverStatus, useServerTab } from '../remote/use-server-tab';
 import { serverPaths } from '../remote/server-paths';
@@ -180,9 +181,23 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   };
   // A watch change: item by item when the setting is on, else a full read. The answer goes to the watch
   // binding (`refreshFiles` returns it, `onWatchRead` takes it), which tries again later when the listing was busy.
+  // Nothing tells later that a folder on a server has changed, and what has changed while it was read may be
+  // missing: it is read once more then.
+  const readOnceMore = useRef<string | null>(null);
   const watchRead = (): ReturnType<NonNullable<WatchPane['refreshFiles']>> => {
-    if (!incrementalWatch || server) { nav.reload(); return; }
+    if (server) { if (!nav.reload() && !listing.hasJustBegun) readOnceMore.current = watchKey; return; }
+    if (!incrementalWatch) { nav.reload(); return; }
     return nav.sync() || undefined;
+  };
+  useEffect(() => {
+    if (readOnceMore.current === null || listing.state.refreshing) return;
+    const key = readOnceMore.current;
+    readOnceMore.current = null;
+    if (key === watchKey && visible) refreshFiles();
+  });
+  const refreshFiles = () => {
+    if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
+    return watchRead();
   };
   useEffect(() => {
     if (pendingRefresh.current !== watchKey || !visible) { pendingRefresh.current = null; return; }
@@ -291,18 +306,20 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const [renaming, setRenaming] = useState<{ readonly entry: RenameEntry; readonly tabId: string; readonly path: string } | null>(null);
   const [renameRefusal, setRenameRefusal] = useState<RenameRefusal | null>(null);
   const renamedEntry = renaming && renaming.tabId === tab.id && renaming.path === location.path ? renaming.entry : null;
-  // The name was sent: its entry leaves the list because it was renamed.
-  const applyingRename = useRef(false);
+  // Those whose name was sent: such an entry leaves the list because it was renamed.
+  const applyingRenames = useRef(new Set<NonNullable<typeof renaming>>());
   const applyRename = async (target: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
-    applyingRename.current = true;
-    try { return await sendRename(target, name); } finally { applyingRename.current = false; }
+    applyingRenames.current.add(target);
+    try { return await sendRename(target, name); } finally { applyingRenames.current.delete(target); }
   };
-  const sendRename = async ({ entry, tabId, path }: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
+  const sendRename = async (target: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
+    const { entry, tabId, path } = target;
     if (isRemotePath(path)) {
       try {
         const tell = await transfer?.servers.rename({ folder: path, old: entry.name, pane }, name);
         // The field is closed first, so that one read of the folder is enough to select the entry too.
-        flushSync(() => setRenaming(null));
+        // By now it can belong to another entry.
+        flushSync(() => setRenaming(now => now === target ? null : now));
         tell?.();
         return null;
       } catch (error) { const code = toFaultCode(error); return () => serverNameFaultMessage(code); }
@@ -324,7 +341,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   useEffect(() => {
     if (!renaming || (renamedEntry && location.position.focusedId === renaming.entry.id)) return;
     setRenaming(null);
-    if (renamedEntry && !applyingRename.current) setTabNotice(["이름을 바꾸던 항목이 목록에서 사라져 이름 변경을 취소했습니다.", "The item being renamed is no longer in the list, so the rename was cancelled."]);
+    if (renamedEntry && !applyingRenames.current.has(renaming)) setTabNotice(["이름을 바꾸던 항목이 목록에서 사라져 이름 변경을 취소했습니다.", "The item being renamed is no longer in the list, so the rename was cancelled."]);
   }, [renaming, renamedEntry, location.position.focusedId]);
   // The entry the next listing scrolls into view.
   const revealEntry = useRef<string | null>(null);
@@ -385,10 +402,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       && watchReport.current?.key === watchKey && !watchReport.current.unavailable,
     watchStatus: reportWatch,
     focusAddress, cancelLoading, snapshot: nav.snapshot, restore: nav.restore, prepare: nav.prepare, abandon: nav.abandon,
-    refreshFiles: () => {
-      if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
-      return watchRead();
-    },
+    refreshFiles,
     shortcut(shortcut) {
       if (!visible || composition.current) return false;
       switch (shortcut) {
@@ -433,14 +447,18 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     try { return { identity: listing.operationIdentity(tab.id, location.path), entryIds: selected }; }
     catch { setTabNotice(["선택 항목을 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "Could not verify the selection. Refresh the list and select the items again."]); return null; }
   };
-  /** What is chosen here, for copying and moving: on a server it goes by name. */
-  const chosenItems = (draggedId?: string): PaneItems | null => {
+  /** What is chosen here, for copying and moving: on a server it goes by name, and not every name can be part of a path. */
+  const chosenItems = (draggedId?: string): PaneItems | 'unnamable' | null => {
     if (!server) return captureSelection(draggedId);
     const { selected } = location.position;
     if (!itemsReady || composition.current || !(selected.size || draggedId)) return null;
-    const items = serverItems(location.path, draggedId && !selected.has(draggedId) ? [draggedId] : [...selected]);
-    if (!items) setTabNotice(["경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다. 그 항목을 빼고 다시 시도하세요.", "Nothing was done, because one of the names cannot be part of a path. Leave that item out and try again."]);
-    return items;
+    return serverItems(location.path, draggedId && !selected.has(draggedId) ? [draggedId] : [...selected]) ?? 'unnamable';
+  };
+  const tellUnnamable = () => setTabNotice(["경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다. 그 항목을 빼고 다시 시도하세요.", "Nothing was done, because one of the names cannot be part of a path. Leave that item out and try again."]);
+  const chosenOnServer = (): ServerItems | null => {
+    const items = chosenItems();
+    if (items === 'unnamable') tellUnnamable();
+    return items !== null && items !== 'unnamable' && 'folder' in items ? items : null;
   };
   const transferAction = (action: 'copy' | 'move' | 'paste' | 'paste_legacy') => {
     if (action === 'paste' || action === 'paste_legacy') {
@@ -448,6 +466,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       return;
     }
     const items = chosenItems();
+    // The next paste is about this, and must not paste what was copied before.
+    if (items === 'unnamable') { tellUnnamable(); transfer?.notTaken(); return; }
     if (items) { if (action === 'copy') transfer?.copy(items); else transfer?.cut(items); }
   };
   const nativeAction = (action: 'reveal' | 'properties' | 'absolute_path' | 'relative_path') => {
@@ -679,8 +699,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     if (!itemsReady || composition.current) return;
     const folder = location.path;
     if (kind === 'new_folder' || kind === 'new_file') { onFileAction?.({ ask: 'create', folder, kind: kind === 'new_file' ? 'file' : 'folder' }); return; }
-    const items = chosenItems();
-    if (!items || !('folder' in items)) return;
+    const items = chosenOnServer();
+    if (!items) return;
     if (kind === 'delete') { onFileAction?.({ ask: 'delete', items }); return; }
     if (kind === 'permissions') {
       const read = new Map(listing.cache.entries().flatMap(([, entries]) => entries.map(entry => [entry.id, entry] as const)));
@@ -695,8 +715,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     else onFileAction?.({ ask: 'rename', folder, name, kind: entryKind });
   };
   const download = (target?: string) => {
-    const items = chosenItems();
-    if (items && 'folder' in items) transfer?.download(items, target, beside?.() ?? '');
+    const items = chosenOnServer();
+    if (items) transfer?.download(items, target, beside?.() ?? '');
   };
   const requestFileAction = (kind: FileActionKind) => {
     if (server) { if (kind === 'new_folder' || kind === 'new_file' || kind === 'rename' || kind === 'delete') requestOnServer(kind); return; }
@@ -757,7 +777,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         open={path => nav.navigate(path)} notStored={notStored} onBack={() => nav.travel(-1)} onLeaveFocused={() => { listLeftFocused.current = true; }} onCount={setPlacesCount}
         refresh={placesRefresh} composing={() => composition.current} /> : <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         scrollHandle={nav.scroll} revealEntry={revealEntry} folderMenuHandle={folderMenu}
-        rename={renaming && renamedEntry ? { entry: renamedEntry, apply: name => applyRename(renaming, name), close: () => setRenaming(null), refused: refusal => setRenameRefusal(() => refusal) } : undefined}
+        rename={renaming && renamedEntry ? { entry: renamedEntry, apply: name => applyRename(renaming, name), close: () => setRenaming(null),
+          // An answer from a server can come when something else is selected.
+          refused: refusal => setRenameRefusal(() => server ? () => `${renamedEntry.name}: ${refusal()}` : refusal) } : undefined}
         view={tab.view} sort={canNavigate ? key => nav.changeView(sortByColumn(tab.view, key)) : undefined}
         toggleFoldersFirst={canNavigate ? () => nav.changeView({ ...tab.view, foldersFirst: !tab.view.foldersFirst }) : undefined}
         typeFilter={key => nameFilter.current?.typeFilter(key) ?? false} eraseFilter={() => nameFilter.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
@@ -786,7 +808,11 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         transfer={itemsReady ? transferAction : undefined}
         transferBusy={Boolean(transfer?.busy)} waits={transfer} pasteWaits={transfer?.awaiting.some(other => other !== pane)}
         nativeTransfer={server ? copyServerPaths : filesReady ? nativeAction : undefined}
-        beginPointerDrag={(event, id, started) => { const items = chosenItems(id); if (items) transfer?.beginPointerDrag(items, event, started); }}
+        beginPointerDrag={(event, id, started) => {
+          const items = chosenItems(id);
+          if (items === 'unnamable') transfer?.beginPointerDrag(null, event, () => { started(); tellUnnamable(); });
+          else if (items) transfer?.beginPointerDrag(items, event, started);
+        }}
         beginDrag={() => { const selection = captureSelection(); return selection ? transfer?.beginDrag(selection) ?? null : null; }}
         canDrop={() => filesReady && !composition.current && (transfer?.canDrop() ?? false)} endDrag={() => transfer?.endDrag()}
         drop={(token, mode) => { if (filesReady && !composition.current) transfer?.drop(token, mode, location.path); }}

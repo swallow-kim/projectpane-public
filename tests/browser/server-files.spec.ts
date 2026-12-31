@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
-import { callsOf, changeFolder, endJobs, goOn, holdReadings, installRemote, nothingRefused, pickedFolder, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, type RemoteWorld } from './remote-fixture';
+import { answerNext, callsOf, changeFolder, endJobs, goOn, holdAnswers, holdReadings, installRemote, nothingComes, nothingRefused, pickedFolder, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, type RemoteWorld } from './remote-fixture';
 
 // What can be done with the files on a server besides copying them. The core is a mock.
 const SRV = 'sftp://test-server/srv', FILES = 'C:\\Files', WINDOWS = 'sftp://windows-server/C:/Users';
@@ -96,11 +96,30 @@ test('nothing is done with an item whose name cannot be part of a path', async (
   await page.keyboard.press('Escape');
   for (const key of ['F2', 'Delete', 'Shift+Delete']) await page.keyboard.press(key);
   await expect(page.getByRole('textbox', { name: '새 이름' })).toHaveCount(0);
-  // Among others it is told.
+  // Among others it is told, but not for a mere click.
+  const reason = pane(page).getByText('경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다. 그 항목을 빼고 다시 시도하세요.');
   await choose(page, 'notes.txt', LOCKED.name);
+  await nothingComes(page);
+  await expect(reason).toHaveCount(0);
   await page.keyboard.press('Delete');
-  await expect(pane(page)).toContainText('경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다. 그 항목을 빼고 다시 시도하세요.');
+  await expect(reason).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await asked(page)).toEqual([]);
+});
+
+test('an item whose name cannot be part of a path cannot be dragged', async ({ page }) => {
+  await start(page);
+  const reason = pane(page).getByText('경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다.');
+  const from = (await row(page, LOCKED.name).boundingBox())!, to = (await list(page, 2).boundingBox())!;
+  await page.mouse.move(from.x + 30, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 33, from.y + from.height / 2);
+  await nothingComes(page);
+  await expect(reason).toHaveCount(0);
+  await page.mouse.move(from.x + 60, from.y + from.height / 2, { steps: 3 });
+  await expect(reason).toBeVisible();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height - 20, { steps: 4 });
+  await page.mouse.up();
   expect(await asked(page)).toEqual([]);
 });
 
@@ -119,6 +138,20 @@ test('items are downloaded to the pane beside or to a folder that is picked', as
   await remoteFault(page, 'pick_folder', 'io_error');
   await fromMenu(page, 'site', '다른 폴더로 내려받기…');
   await expect(page.getByRole('alert')).toContainText('폴더 선택 창을 열지 못했습니다.');
+});
+
+test('a download to the pane beside goes to the folder that was there', async ({ page }) => {
+  await start(page);
+  await choose(page, 'site');
+  await holdReadings(page);
+  await list(page).press('F5');
+  await expect(list(page)).toHaveAttribute('aria-busy', 'true');
+  await fromMenu(page, 'site', '옆 패널로 내려받기');
+  await expect(pane(page)).toContainText('실행 대기 중: 옆 패널로 내려받기');
+  await go(page, 'C:\\Other', 2);
+  await goOn(page);
+  await expect(pane(page).getByRole('alert')).toContainText('목록이나 선택이 바뀌어 요청한 작업을 실행하지 않았습니다. 다시 시도하세요.');
+  expect(await asked(page)).toEqual([]);
 });
 
 test('the pane beside has to show a folder of this PC', async ({ page }) => {
@@ -189,6 +222,36 @@ test('a name is changed in the list', async ({ page }) => {
   await field.fill('newest');
   await field.press('Enter');
   await expect(row(page, 'newest')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('an answer about a name leaves the next one alone, and says what it is about', async ({ page }) => {
+  await start(page);
+  await holdAnswers(page, 'remote_rename');
+  const field = pane(page).getByRole('textbox', { name: '새 이름', exact: true });
+  const change = async (name: string, to: string) => {
+    await choose(page, name);
+    await page.keyboard.press('F2');
+    await expect(field).toHaveValue(name);
+    await field.fill(to);
+  };
+  await change('notes.txt', 'memo.txt');
+  await field.press('Enter');
+  await change('deploy.sh', 'run.sh');
+  await answerNext(page);
+  await expect(row(page, 'memo.txt')).toBeVisible();
+  await expect(field).toHaveValue('run.sh');
+  await expect(field).toBeFocused();
+  await field.press('Enter');
+  await answerNext(page);
+  await expect(row(page, 'run.sh')).toHaveAttribute('aria-selected', 'true');
+  await expect(pane(page).getByRole('alert')).toHaveCount(0);
+
+  // This one is refused when another item has the focus already.
+  await change('memo.txt', 'site');
+  await field.press('Enter');
+  await choose(page, 'secret.key');
+  await answerNext(page);
+  await expect(pane(page).getByRole('alert')).toContainText('memo.txt: 같은 이름의 항목이 이미 있습니다.');
 });
 
 test('a name is changed in a dialog when the setting says so', async ({ page }) => {
@@ -293,7 +356,16 @@ test('permissions can be typed as a number of three octal digits', async ({ page
   await expect(digits(page)).toHaveValue('75');
   await expect(change(page)).toHaveAttribute('aria-disabled', 'true');
   await digits(page).pressSequentially('5');
+  await expect(change(page)).not.toHaveAttribute('aria-disabled');
+  // The special bits are not changed here.
+  const note = dialog(page, '권한 바꾸기').getByText('세 자리로 입력하세요. setuid, setgid, sticky는 여기서 바꿀 수 없습니다.');
+  await expect(note).toHaveCount(0);
   await digits(page).pressSequentially('1');
+  await expect(digits(page)).toHaveValue('7551');
+  await expect(note).toBeVisible();
+  await expect(change(page)).toHaveAttribute('aria-disabled', 'true');
+  await digits(page).press('Backspace');
+  await expect(note).toHaveCount(0);
   await expect(digits(page)).toHaveValue('755');
   await expect(box(page, '소유자', '실행')).toBeChecked();
   await expect(box(page, '그 외', '쓰기')).not.toBeChecked();
@@ -353,9 +425,16 @@ test('what is asked goes away with the project, and what changed meanwhile is se
   // The lists are not read again under an open dialog.
   await changeFolder(page, SRV, [remoteFile('new.txt'), remoteFile('notes.txt')]);
   const reads = (await remoteReads(page)).length;
-  await page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
+  const comeBack = () => page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
+  await comeBack();
+  await nothingComes(page);
   await expect(row(page, 'new.txt')).toHaveCount(0);
   expect(await remoteReads(page)).toHaveLength(reads);
+  await page.keyboard.press('Escape');
+  await comeBack();
+  await expect(row(page, 'new.txt')).toBeVisible();
+  await page.keyboard.press('Delete');
+  await expect(dialog(page, '서버에서 영구 삭제')).toBeVisible();
   await page.evaluate(() => (document.querySelector('.project-tabs [role="tab"][aria-selected="false"]') as HTMLElement).click());
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await asked(page)).toEqual([]);
@@ -363,13 +442,7 @@ test('what is asked goes away with the project, and what changed meanwhile is se
 
 test('an answer that comes late leaves the next dialog alone', async ({ page }) => {
   await start(page);
-  await page.evaluate(() => {
-    const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> }, { invoke } = bridge;
-    bridge.invoke = async (command, args) => {
-      if (command === 'remote_delete') await new Promise<void>(answer => Reflect.set(window, 'answerLate', answer));
-      return invoke(command, args);
-    };
-  });
+  await holdAnswers(page, 'remote_delete');
   await choose(page, 'notes.txt');
   await page.keyboard.press('Delete');
   await dialog(page, '서버에서 영구 삭제').getByRole('button', { name: '영구 삭제', exact: true }).click();
@@ -378,7 +451,7 @@ test('an answer that comes late leaves the next dialog alone', async ({ page }) 
   await go(page, SRV);
   await button(page, '패널 1 새 폴더').click();
   await expect(dialog(page, '새 폴더')).toBeVisible();
-  await page.evaluate(() => Reflect.get(window, 'answerLate')());
+  await answerNext(page);
   await expect(told(page)).toContainText('영구 삭제 작업 1개 시작.');
   await expect(dialog(page, '새 폴더')).toBeVisible();
 });

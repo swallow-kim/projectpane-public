@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { cancelCopyJob, copyJobActive, jobFinishes, listCopyJobs, readCopyOutcomes, type CopyOutcomeFilter, type CopyOutcomePage } from './copy-job-client';
 import { listServerJobs, readServerOutcomes, type ServerOutcomePage } from './server-job-client';
-import { jobDetail, jobFailure, jobProgress, jobTexts, outcomeReason, runningText, type Job } from './job-text';
+import { jobDetail, jobFailure, jobProgress, jobTexts, outcomeReason, outcomeTarget, runningText, type Job } from './job-text';
 import { operationError } from './operation-client';
 import { operationStatusText } from '../../shared/operations';
 import { transferRate, type RateSample } from './transfer-rate';
@@ -138,7 +138,7 @@ export function CopyJobTray({ revision, servers = false, refresh, push = false, 
       {page && <section aria-label={t("결과 페이지", "Result page")}>{'failure' in page.value && page.value.failure && <p role="alert">{page.job.kind === 'copy' ? t("복사 결과 기록이 불완전합니다. 확인 가능한 기록만 표시합니다. 원본과 대상 파일을 확인하세요. 자동으로 다시 복사하지 않습니다.", "The copy result log is incomplete. Only verified records are shown. Check the source and destination files. Copying will not restart automatically.") : t("기록이 끝나지 않았습니다. 원본 폴더에 남은 항목을 확인하세요. 삭제는 자동으로 다시 시작하지 않습니다.", "The record is incomplete. Check the source folder for items that remain. Deleting will not restart automatically.")}</p>}
         <button disabled={busy} aria-pressed={page.filter === 'all'} onClick={() => void load(page.job, 0, 'all')}>{t("전체 결과", "All results")}</button>
         <button disabled={busy} aria-pressed={page.filter === 'problems'} onClick={() => void load(page.job, 0, 'problems')}>{t("문제 항목만", "Problems only")}</button>
-        <ol>{page.value.items.map((item, index) => { const reason = outcomeReason(item, page.job.kind); return <li key={index}>{item.status === 'changed' ? jobTexts(page.job.kind).changed : outcomeLabels[item.status]}: {item.source}{item.destination !== null && <div>→ {item.destination}</div>}{reason && <div>{reason}</div>}</li>; })}</ol>
+        <ol>{page.value.items.map((item, index) => { const reason = outcomeReason(item, page.job.kind), target = outcomeTarget(item, page.job.kind); return <li key={index}>{item.status === 'changed' ? jobTexts(page.job.kind).changed : outcomeLabels[item.status]}: {item.source}{target !== null && <div>→ {target}</div>}{reason && <div>{reason}</div>}</li>; })}</ol>
         <button disabled={busy || page.offset === 0} onClick={() => void load(page.job, 0, page.filter)}>{t("처음 결과", "First results")}</button>
         <button disabled={busy || page.value.done} onClick={() => void load(page.job, page.value.nextOffset, page.filter)}>{!page.value.done && page.value.nextOffset === page.offset ? t("결과 새로 고침", "Refresh results") : t("다음 결과", "Next results")}</button>
       </section>}

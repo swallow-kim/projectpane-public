@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
-import { callsOf, endJobs, endPlanning, holdPlanning, installRemote, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, takenNames, type RemoteWorld } from './remote-fixture';
+import { callsOf, endJobs, endPlanning, holdPlanning, installRemote, nothingComes, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, takenNames, type RemoteWorld } from './remote-fixture';
 
 // Copying and moving to, from and between servers. The core is a mock: nothing is copied.
 const SRV = 'sftp://test-server/srv', WWW = 'sftp://test-server/www', OTHER = 'sftp://other-server/srv', FILES = 'C:\\Files';
@@ -231,6 +231,90 @@ test('without a choice nothing is copied', async ({ page }) => {
   expect(await callsOf(page, 'start_transfer')).toEqual([]);
 });
 
+test('the question about taken names waits until nothing else is typed or asked', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await take(page, '한글.txt', 'c');
+  await takenNames(page, ['notes.txt']);
+  await holdPlanning(page);
+  await paste(page);
+  await page.getByRole('button', { name: '패널 2 새 폴더', exact: true }).click();
+  const folder = page.getByRole('dialog', { name: '새 폴더', exact: true }), name = folder.getByRole('textbox', { name: '새 이름', exact: true });
+  await name.fill('사진');
+  await endPlanning(page);
+  await nothingComes(page);
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await expect(name).toHaveValue('사진');
+  await name.press('Enter');
+  await expect(row(page, '사진', 2)).toBeVisible();
+  await expect(conflicts(page)).toBeVisible();
+  expect(await callsOf(page, 'start_transfer')).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // The same with a name that is changed in the list.
+  await holdPlanning(page);
+  await paste(page);
+  await row(page, 'notes.txt', 2).click();
+  await page.keyboard.press('F2');
+  const field = list(page, 2).getByRole('textbox', { name: '새 이름', exact: true });
+  await field.fill('메모.txt');
+  await endPlanning(page);
+  await nothingComes(page);
+  await expect(field).toBeFocused();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await field.press('Enter');
+  await expect(conflicts(page)).toBeVisible();
+  expect(await callsOf(page, 'remote_rename')).toEqual([{ path: `${SRV}/notes.txt`, name: '메모.txt' }]);
+});
+
+test('keys pressed for the list or a menu do not answer the question about taken names', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await take(page, '한글.txt', 'c');
+  await takenNames(page, ['notes.txt']);
+  await holdPlanning(page);
+  await paste(page);
+  await row(page, 'notes.txt', 2).click({ button: 'right' });
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  await endPlanning(page);
+  await nothingComes(page);
+  await expect(menu).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(conflicts(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  await holdPlanning(page);
+  await paste(page);
+  await list(page, 2).press('Home');
+  await endPlanning(page);
+  await nothingComes(page);
+  await list(page, 2).press('Enter');
+  await expect(page.getByRole('textbox', { name: '패널 2 주소', exact: true })).not.toHaveValue(SRV);
+  await expect(conflicts(page)).toBeVisible();
+  expect(await callsOf(page, 'start_transfer')).toEqual([]);
+});
+
+test('a question that waits goes away with the project', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await take(page, '한글.txt', 'c');
+  await takenNames(page, ['notes.txt']);
+  await holdPlanning(page);
+  await paste(page);
+  await page.getByRole('button', { name: '패널 2 새 폴더', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '새 폴더', exact: true })).toBeVisible();
+  await endPlanning(page);
+  await nothingComes(page);
+  await page.evaluate(() => (document.querySelector('.project-tabs [role="tab"][aria-selected="false"]') as HTMLElement).click());
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await nothingComes(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const plans = (await callsOf(page, 'plan_transfer')).map(args => args!.id);
+  expect(plans).toHaveLength(1);
+  expect((await callsOf(page, 'cancel_transfer')).map(args => args!.id)).toEqual(plans);
+});
+
 test('a transfer that cannot begin says why, and can be tried again', async ({ page }) => {
   await start(page, FILES, SRV);
   await take(page, '한글.txt', 'c');
@@ -273,6 +357,15 @@ test('an item whose name cannot be part of a path is not copied', async ({ page 
   await list(page).press('Control+c');
   await expect(page.getByRole('region', { name: '패널 1', exact: true })).toContainText('경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다. 그 항목을 빼고 다시 시도하세요.');
   expect(await pcCalls(page, 'mark_cut_clipboard')).toEqual([]);
+  // What was copied before is not pasted in its place, but it can be once more.
+  await take(page, 'notes.txt', 'c');
+  await list(page).press('Control+a');
+  await list(page).press('Control+c');
+  await paste(page);
+  await expect(page.getByRole('alert')).toContainText('앞의 복사나 잘라내기가 실행되지 않아 붙여넣지 않았습니다.');
+  expect(await callsOf(page, 'plan_transfer')).toEqual([]);
+  await paste(page);
+  await expect.poll(() => callsOf(page, 'plan_transfer')).toMatchObject([{ items: { names: ['notes.txt'] } }]);
 });
 
 test('dragging copies to and from a server', async ({ page }) => {

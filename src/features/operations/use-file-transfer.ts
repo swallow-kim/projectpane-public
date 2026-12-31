@@ -580,16 +580,17 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
     extensionItem: (identity: Identity, entryIds: readonly string[], item: ChosenExtensionItem) => { void extensionItem(identity, entryIds, item); },
     /** Copies items dropped from outside the app; the clipboard is never read. */
     importNative: (root: string, paths: readonly string[]) => { void importNative(root, paths); },
-    beginPointerDrag: (items: PaneItems, event: PointerEvent, started: () => void) => {
+    /** Without `items` they can be dragged, but dropped nowhere. */
+    beginPointerDrag: (items: PaneItems | null, event: PointerEvent, started: () => void) => {
       if (pending.current || event.button !== 0) return;
       cancelPointer.current?.();
       cancelPointer.current = trackPointerTransfer(event, {
         started,
         target,
-        refuses: (root, move) => refusesDrop(items, root, move),
-        internal: (root, move) => { void dropTransfer(move ? 'move' : 'copy', items, root); },
+        refuses: (root, move) => items === null || refusesDrop(items, root, move),
+        internal: (root, move) => { if (items) void dropTransfer(move ? 'move' : 'copy', items, root); },
         // Other programs cannot read what is on a server.
-        external: () => { if (!('folder' in items)) void exportNative(items, 'drag'); },
+        external: () => { if (items && !('folder' in items)) void exportNative(items, 'drag'); },
       });
     },
     copy: (items: PaneItems) => { void ('folder' in items ? remember('copy', items) : copy(items)); },
@@ -610,6 +611,8 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
     superseded: (ask: number) => ask < recordAsk.current,
     /** Runs what waited, a copy or cut under its number. */
     runInTurn: (ask: number | undefined, run: () => void) => { runningAsk.current = ask ?? null; inTurn.current = true; try { run(); } finally { runningAsk.current = null; inTurn.current = false; } },
+    /** A copy or cut was asked for that cannot be done at all. */
+    notTaken: () => { lost.current = { ask: runningAsk.current ?? askCopy(), sequence: readSequence() }; },
     /** Copies and cuts that waited will not run. */
     collectsLost: (asks: readonly number[]) => {
       const ask = Math.max(...asks);

@@ -82,6 +82,9 @@ export function jobFailure(job: Job): string | null {
   return job.kind === 'copy' ? operationError(job.failure) : deleteErrorText(job.failure);
 }
 
+/** Where an item has come to. The core tells the place of a deleted one as well, which is where it was. */
+export const outcomeTarget = (item: JobOutcome, kind: JobKind): string | null => kind === 'recycle' || kind === 'delete' ? null : item.destination;
+
 /** Why an item is not done, or what else there is to say about it. */
 export function outcomeReason(item: JobOutcome, kind: JobKind): string | null {
   if ('reason' in item) return item.reason && serverFileFaultMessage(item.reason);

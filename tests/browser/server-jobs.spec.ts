@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { installProjects } from './p3-project-fixture';
-import { callsOf, changeJobs, endJobs, installRemote, jobOutcomes, nothingRefused, remoteFault, remoteFile, remoteFolder, type RemoteWorld } from './remote-fixture';
+import { callsOf, changeJobs, endJobs, goOn, holdReadings, installRemote, jobOutcomes, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, remoteReads, type RemoteWorld } from './remote-fixture';
 import { openJobs } from './v2-ui-fixture';
 
 // Jobs with servers are listed, watched and cancelled together with the copies and deletes of this PC.
@@ -125,6 +125,32 @@ test('a folder on a server is read again when a job has ended', async ({ page })
   await expect(files.getByTitle('new.txt', { exact: true })).toHaveCount(0);
   await endJobs(page);
   await expect(files.getByTitle('new.txt', { exact: true })).toBeVisible();
+});
+
+test('a job that ends while the folder is read is seen too', async ({ page }) => {
+  await installProjects(page);
+  await installRemote(page, { ...WORLD, jobs: [UPLOAD, { ...UPLOAD, id: 'upload-2' }] });
+  await page.goto('/');
+  await showServer(page);
+  const files = page.getByRole('listbox', { name: '패널 1 파일 목록', exact: true });
+  const end = (id: string, name: string) => page.evaluate(([folder, id, entry]) => {
+    const { folders, jobs } = Reflect.get(window, 'remote');
+    folders[folder] = [...folders[folder], entry];
+    Object.assign(jobs.find((job: { id: string }) => job.id === id), { status: 'succeeded', rootsCompleted: 1 });
+    Reflect.get(window, 'p3Emit')('projectpane-copy-jobs', null);
+  }, [FOLDER, id, remoteFile(name)] as const);
+  await holdReadings(page);
+  const reads = (await remoteReads(page)).length;
+  await end(UPLOAD.id, 'first.txt');
+  await expect.poll(async () => (await remoteReads(page)).length).toBe(reads + 1);
+  await end('upload-2', 'second.txt');
+  await expect(running(page)).not.toContainText('올리는 중');
+  await nothingComes(page);
+  await goOn(page);
+  await expect(files.getByTitle('second.txt', { exact: true })).toBeVisible();
+  // That is all: nothing else has changed.
+  await nothingComes(page);
+  expect(await remoteReads(page)).toHaveLength(reads + 2);
 });
 
 test('nobody asks for jobs with servers before a folder on one is shown', async ({ page }) => {

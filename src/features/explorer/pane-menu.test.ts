@@ -155,6 +155,10 @@ describe('pane menu', () => {
     it('has no permissions to change where the server has Windows', () => {
       for (const path of ['sftp://test-server/C:/Users', 'sftp://test-server/d:']) expect(labels(buildPaneMenu(server({ path })))).toEqual(some.filter(label => label !== '권한 바꾸기…'));
       for (const path of ['sftp://test-server/', 'sftp://test-server/srv/C:/Users', 'sftp://test-server/C:x']) expect(labels(buildPaneMenu(server({ path })))).toEqual(some);
+      // Its drives are at the top.
+      const menuFor = (path: string) => labels(buildPaneMenu(server({ path, focused: { name: 'C:', kind: 'folder', selected: true } })));
+      expect(menuFor('sftp://test-server/')).toEqual(['열기', ...some.filter(label => label !== '권한 바꾸기…')]);
+      expect(menuFor('sftp://test-server/srv')).toEqual(['열기', ...some]);
     });
     it('does each thing in its own way', () => {
       const menu = server();

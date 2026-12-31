@@ -38,8 +38,8 @@ export function stateOfDigits(digits: string): readonly Box[] | null {
   return /^[0-7]{3}$/.test(digits) ? modeState([Number.parseInt(digits, 8)]) : null;
 }
 
-/** What stays of a typed text. `0755` means the same as `755`. */
+/** What stays of a typed text. `0755` means the same as `755`. Another fourth digit stays too, as `2775` is not `277`. */
 export function typedDigits(text: string): string {
-  const digits = text.replace(/[^0-7]/g, '');
-  return (digits.length === 4 && digits.startsWith('0') ? digits.slice(1) : digits).slice(0, 3);
+  const digits = text.replace(/[^0-7]/g, '').slice(0, 4);
+  return digits.length === 4 && digits.startsWith('0') ? digits.slice(1) : digits;
 }
