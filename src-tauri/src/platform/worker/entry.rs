@@ -1,4 +1,4 @@
-use super::{RemoteRow, native_id, remote_name};
+use super::{RemoteRow, RemoteStat, native_id, remote_name};
 use crate::domain::{Entry, EntryKind, RemoteEntry};
 use std::{
     ffi::OsStr,
@@ -123,18 +123,31 @@ impl StoredEntry {
 
     pub(super) fn from_server(row: RemoteRow) -> Self {
         let (name, locked) = remote_name::show(&row.name);
-        let size = row.size.filter(|_| row.kind == EntryKind::File);
-        let modified = row.modified.map(|seconds| i64::from(seconds) * 1000);
-        Self {
+        let mut entry = Self {
             name: OsStr::new(&name).into(),
-            kind: row.kind,
-            modified_at_ms: modified.unwrap_or(UNKNOWN_MODIFIED_AT_MS),
-            size_bytes: size.filter(|size| *size <= MAX_SIZE).unwrap_or(u64::MAX),
+            kind: row.stat.kind,
+            modified_at_ms: UNKNOWN_MODIFIED_AT_MS,
+            size_bytes: u64::MAX,
             remote: Some(RemoteEntry {
-                mode: (row.mode & 0o7777) as u16,
-                link: row.link,
+                mode: 0,
+                link: row.stat.kind == EntryKind::Link,
                 locked,
             }),
+        };
+        entry.describe(row.stat);
+        entry
+    }
+
+    /// Says something else about the entry than before: for a link what it
+    /// leads to.
+    pub(super) fn describe(&mut self, stat: RemoteStat) {
+        let size = stat.size.filter(|_| stat.kind == EntryKind::File);
+        let modified = stat.modified.map(|seconds| i64::from(seconds) * 1000);
+        self.kind = stat.kind;
+        self.modified_at_ms = modified.unwrap_or(UNKNOWN_MODIFIED_AT_MS);
+        self.size_bytes = size.filter(|size| *size <= MAX_SIZE).unwrap_or(u64::MAX);
+        if let Some(told) = &mut self.remote {
+            told.mode = (stat.mode & 0o7777) as u16;
         }
     }
 

@@ -36,11 +36,13 @@ use std::{
 use tokio::{
     sync::{Notify, mpsc, oneshot, watch},
     task::{JoinSet, spawn_blocking},
-    time::{Instant, sleep_until},
+    time::{Instant, sleep_until, timeout},
 };
 
 /// How long a connection stays when nothing needs it.
 pub const IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
+/// How long a server may take for the easiest question.
+const QUICK_ANSWER: Duration = Duration::from_secs(5);
 
 /// What needs the connection to a server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -519,14 +521,35 @@ impl RemoteHub {
         if let Some(wanted) = wanted.await? {
             return Ok(wanted);
         }
-        let session = self.browse(server).await?;
-        let answer = session.sftp.realpath(".").await;
-        let names = answer.map_err(|error| sftp::fault(&error))?.files;
+        let ask = |session: Arc<Session>| async move {
+            let answer = session.sftp.realpath(".").await;
+            answer.map_err(|error| sftp::fault(&error))
+        };
+        let names = self.with_session(server, ask).await?.files;
         let home = names.first().map(|home| home.filename.as_bytes());
         let home = home.and_then(|home| str::from_utf8(home).ok());
         // The top is always there, also when no path can say where this is.
         RemotePath::new(server.clone(), home.unwrap_or("/"))
             .or_else(|_| RemotePath::new(server.clone(), "/"))
+    }
+
+    /// Does something quick on a server. A connection that turns out to have
+    /// ended is made again, once and if nobody has to be asked.
+    async fn with_session<T, F: Future<Output = Result<T, Fault>>>(
+        &self,
+        server: &ServerName,
+        work: impl Fn(Arc<Session>) -> F,
+    ) -> Result<T, Fault> {
+        let mut session = self.browse(server).await?;
+        let mut done = work(session.clone()).await;
+        if is(&done, FaultCode::RemoteDisconnected) {
+            session = self.renew(server, &session).await?;
+            done = work(session.clone()).await;
+        }
+        if is(&done, FaultCode::Timeout) {
+            self.give_up(server, &session);
+        }
+        done
     }
 
     /// The connection for folders after `gone` has turned out to have ended.
@@ -535,16 +558,46 @@ impl RemoteHub {
         server: &ServerName,
         gone: &Arc<Session>,
     ) -> Result<Arc<Session>, Fault> {
-        {
-            let mut state = self.0.lock();
-            if let Some(link) = state.links.get_mut(&browse(server))
-                && let Link::Up(live) = &*link
-                && Arc::ptr_eq(&live.entered.session, gone)
-            {
-                *link = live.entered.lost();
-            }
-        }
+        self.lose(server, gone);
         self.browse(server).await
+    }
+
+    /// The server has not answered in time. What comes next needs another
+    /// connection, unless something goes on over this one.
+    fn give_up(&self, server: &ServerName, silent: &Arc<Session>) {
+        let is_held = self.0.lock().holds.contains_key(server);
+        if !is_held {
+            self.lose(server, silent);
+        }
+    }
+
+    /// Something asked over `session` gets no answer. If nothing else does
+    /// either, all that comes after it would wait too, so the server is
+    /// connected again: as long as that needs nobody and disturbs nothing.
+    pub async fn revive(&self, server: &ServerName, session: &Arc<Session>) {
+        let answer = timeout(QUICK_ANSWER, session.sftp.realpath(".")).await;
+        let is_free = answer.is_err() && {
+            let state = self.0.lock();
+            let link = state.links.get(&browse(server));
+            let is_typed = matches!(link, Some(Link::Up(live)) if live.entered.typed);
+            !is_typed && !state.holds.contains_key(server)
+        };
+        if is_free {
+            let _ = self.renew(server, session).await;
+        }
+    }
+
+    /// Forgets `session`, if it is still the one for folders.
+    fn lose(&self, server: &ServerName, session: &Arc<Session>) {
+        let mut state = self.0.lock();
+        if let Some(link) = state.links.get_mut(&browse(server))
+            && let Link::Up(live) = &*link
+            && Arc::ptr_eq(&live.entered.session, session)
+        {
+            *link = live.entered.lost();
+            drop(state);
+            self.0.changed.notify_one();
+        }
     }
 
     /// A connection to transfer files over: a second one if it can be had
@@ -863,6 +916,10 @@ impl RemoteHub {
         self.0.changed.notify_one();
         Ok(())
     }
+}
+
+fn is<T>(done: &Result<T, Fault>, code: FaultCode) -> bool {
+    done.as_ref().is_err_and(|fault| fault.code == code)
 }
 
 fn browse(server: &ServerName) -> LinkKey {

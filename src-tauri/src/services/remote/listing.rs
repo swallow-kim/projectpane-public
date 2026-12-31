@@ -1,24 +1,40 @@
 //! The folders on servers that the panes show. One listing per pane, as with
 //! the folders of this PC, but the app reads these itself: a request that gets
 //! no answer blocks nothing, and it can be given up.
-use super::{ConnectHow, RemoteHub, sftp::OpenFolder};
+use super::{
+    ConnectHow, RemoteHub,
+    logins::Session,
+    sftp::{self, OpenFolder},
+};
 use crate::{
-    domain::{remote::RemotePath, *},
-    platform::worker::{Listing, RemoteRow, RemoteTarget},
+    domain::{
+        remote::{RemotePath, ServerName},
+        *,
+    },
+    platform::worker::{Listing, Pushed, RemoteRow, RemoteStat, RemoteTarget},
 };
 use russh_sftp::protocol::{File, FileAttributes, SftpString};
 use std::{
+    mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{
-    sync::{Mutex as AsyncMutex, watch},
+    sync::{Mutex as AsyncMutex, mpsc, watch},
     task::{JoinSet, spawn_blocking},
     time::timeout,
 };
 
-/// How many requests for more names are on their way at once.
-const READERS: usize = 8;
+/// How many times at once a folder is asked for more names.
+const AT_ONCE: usize = 8;
+/// A folder whose server has said nothing new this many times has no end.
+const IN_VAIN: usize = 16;
+/// How many links are followed at once.
+const LINKS_AT_ONCE: usize = 256;
+/// As long as a folder waits for the next link to be followed.
+const LINK: Duration = Duration::from_secs(3);
+/// After this time without an answer about a link something is wrong.
+const SILENCE: Duration = Duration::from_secs(5);
 /// As long as an answer to the window waits for a folder to be complete.
 const SLICE: Duration = Duration::from_millis(50);
 
@@ -198,17 +214,23 @@ impl RemoteListings {
         identity: Identity,
         entry_id: String,
     ) -> Result<ActivationReply, Fault> {
-        let target = self.target(&identity, &entry_id).await?;
-        match target.kind {
-            EntryKind::Folder => Ok(ActivationReply {
-                identity,
-                kind: ActivationKind::Folder,
-                path: Some(target.path.to_string()),
-            }),
-            // There is nothing where it leads.
-            EntryKind::Link => Err(Fault::new(FaultCode::NotFound)),
-            EntryKind::File | EntryKind::Unknown => Err(Fault::new(FaultCode::UnsupportedProvider)),
+        let RemoteTarget { path, mut kind, .. } = self.target(&identity, &entry_id).await?;
+        if kind == EntryKind::Link {
+            // What it leads to was not there, or did not answer in time.
+            let session = self.hub.browse(path.server()).await?;
+            let link = vec![(0, path.path().into())];
+            let mut answers = follow(&self.hub, path.server(), &session, link);
+            let answer = answers.recv().await.map(|(_, target)| target);
+            kind = answer.unwrap_or(Err(Fault::new(FaultCode::Timeout)))?.kind;
         }
+        if kind != EntryKind::Folder {
+            return Err(Fault::new(FaultCode::UnsupportedProvider));
+        }
+        Ok(ActivationReply {
+            identity,
+            kind: ActivationKind::Folder,
+            path: Some(path.to_string()),
+        })
     }
 
     pub fn cancel(&self, identity: &Identity) {
@@ -295,119 +317,182 @@ struct Source {
 }
 
 async fn read_folder(source: Source, rows: Rows, progress: watch::Sender<Progress>) {
-    let mut result = read_rows(source, &rows, &progress).await;
-    if result.is_ok() {
-        let sort = |rows: &mut Listing| {
-            rows.end_remote();
-            Ok(())
-        };
-        result = work_on(rows, sort).await;
-    }
-    progress.send_modify(|now| now.end = Some(result));
-}
-
-async fn read_rows(
-    source: Source,
-    rows: &Rows,
-    progress: &watch::Sender<Progress>,
-) -> Result<(), Fault> {
-    let open = Arc::new(source.open().await?);
-    let folder = Arc::new(source.folder);
-    let mut readers = JoinSet::new();
-    for _ in 0..READERS {
-        let (open, folder) = (open.clone(), folder.clone());
-        let (rows, progress) = (rows.clone(), progress.clone());
-        readers.spawn(read_names(open, folder, rows, progress));
-    }
-    while let Some(read) = readers.join_next().await {
-        read.map_err(|_| Fault::new(FaultCode::IoError))??;
-    }
-    Ok(())
+    let end = source.read(&rows, &progress).await;
+    progress.send_modify(|now| now.end = Some(end));
 }
 
 impl Source {
-    async fn open(&self) -> Result<OpenFolder, Fault> {
-        let (hub, folder) = (&self.hub, &self.folder);
+    async fn read(&self, rows: &Rows, progress: &watch::Sender<Progress>) -> Result<(), Fault> {
+        let (hub, server) = (&self.hub, self.folder.server());
         if self.again {
-            hub.connect(folder.server(), ConnectHow::Silent).await?;
+            hub.connect(server, ConnectHow::Silent).await?;
         }
-        let session = hub.browse(folder.server()).await?;
-        match OpenFolder::open(session.clone(), folder.path()).await {
-            // It may have ended without the app knowing yet.
-            Err(fault) if fault.code == FaultCode::RemoteDisconnected => {
-                let session = hub.renew(folder.server(), &session).await?;
-                OpenFolder::open(session, folder.path()).await
-            }
-            opened => opened,
+        let open = |session| OpenFolder::open(session, self.folder.path());
+        let folder = hub.with_session(server, open).await?;
+        let session = folder.session.clone();
+        let names = read_names(folder, rows, progress).await;
+        if let Err(Fault {
+            code: FaultCode::Timeout,
+        }) = names
+        {
+            hub.give_up(server, &session);
         }
+        names?;
+        let targets = self.follow_links(&session, rows).await;
+        let end = move |rows: &mut Listing| {
+            rows.end_remote(targets);
+            Ok(())
+        };
+        work_on(rows.clone(), end).await
+    }
+
+    /// What the links lead to, as far as the server tells it soon.
+    async fn follow_links(&self, session: &Arc<Session>, rows: &Rows) -> Vec<(usize, RemoteStat)> {
+        let links = rows.lock().await.remote_links();
+        if links.is_empty() {
+            return Vec::new();
+        }
+        let folder = SftpString::from(self.folder.path());
+        let links = links.into_iter();
+        let links = links.map(|(place, name)| (place, folder.join(name)));
+        let mut answers = follow(&self.hub, self.folder.server(), session, links.collect());
+        let mut targets = Vec::new();
+        while let Ok(Some((place, target))) = timeout(LINK, answers.recv()).await {
+            targets.extend(target.ok().map(|target| (place, target)));
+        }
+        targets
     }
 }
 
+/// Adds the names as they come, until there are no more or no more fit.
 async fn read_names(
-    open: Arc<OpenFolder>,
-    folder: Arc<RemotePath>,
-    rows: Rows,
-    progress: watch::Sender<Progress>,
+    folder: OpenFolder,
+    rows: &Rows,
+    progress: &watch::Sender<Progress>,
 ) -> Result<(), Fault> {
-    loop {
-        let mut files = open.next().await?;
+    let folder = Arc::new(folder);
+    let mut asked = JoinSet::new();
+    let ask = |asked: &mut JoinSet<_>| {
+        let folder = folder.clone();
+        asked.spawn(async move { folder.next().await });
+    };
+    for _ in 0..AT_ONCE {
+        ask(&mut asked);
+    }
+    let (mut end, mut is_first, mut in_vain) = (None, true, 0);
+    while let Some(answer) = asked.join_next().await {
+        let files = match answer.map_err(|_| Fault::new(FaultCode::IoError))? {
+            Ok(files) => files,
+            Err(fault) if is_about_all(&fault) => return Err(fault),
+            // Some servers fail when they are asked again after the end.
+            Err(fault) => {
+                end.get_or_insert(Err(fault));
+                continue;
+            }
+        };
         if files.is_empty() {
-            return Ok(());
-        }
-        // The folder itself and the one above are in the list too.
-        files.retain(|file| !matches!(file.filename.as_bytes(), b"" | b"." | b".."));
-        if files.is_empty() {
+            end = Some(Ok(()));
             continue;
         }
-        let found = follow_links(&open, &folder, files).await;
-        let has_room = rows.lock().await.push_remote(found)?;
-        progress.send_if_modified(|now| !std::mem::replace(&mut now.has_rows, true));
-        if !has_room {
-            return Ok(());
+        // The folder itself and the one above are in the list too.
+        let files = files.into_iter();
+        let files = files.filter(|file| !matches!(file.filename.as_bytes(), b"" | b"." | b".."));
+        match rows.lock().await.push_remote(files.map(row).collect())? {
+            Pushed::Full => return Ok(()),
+            Pushed::New => {
+                in_vain = 0;
+                progress.send_if_modified(|now| !mem::replace(&mut now.has_rows, true));
+            }
+            Pushed::Nothing if in_vain == IN_VAIN => {
+                return Err(Fault::new(FaultCode::ProtocolError));
+            }
+            Pushed::Nothing => in_vain += 1,
+        }
+        // The first names are followed by the answer whether there are more, so
+        // it is not asked for these again: a small folder is read by then.
+        if end.is_none() && !mem::take(&mut is_first) {
+            ask(&mut asked);
         }
     }
+    end.unwrap_or(Ok(()))
 }
 
-/// A link shows what it leads to, if there is something.
-async fn follow_links(open: &OpenFolder, folder: &RemotePath, files: Vec<File>) -> Vec<RemoteRow> {
-    let mut rows: Vec<_> = files.into_iter().map(row).collect();
-    let mut targets = JoinSet::new();
-    for (place, row) in rows.iter().enumerate().filter(|(_, row)| row.link) {
-        let session = open.session.clone();
-        let path = SftpString::from(folder.path()).join(&row.name);
-        targets.spawn(async move { (place, session.sftp.stat(path).await) });
-    }
-    while let Some(target) = targets.join_next().await {
-        if let Ok((place, Ok(target))) = target {
-            let row = &mut rows[place];
-            row.kind = kind(target.attrs.permissions.unwrap_or_default());
-            set_attributes(row, &target.attrs);
+/// Whether it is about more than the request that failed.
+fn is_about_all(fault: &Fault) -> bool {
+    matches!(
+        fault.code,
+        FaultCode::RemoteDisconnected | FaultCode::Timeout
+    )
+}
+
+type Answer = (usize, Result<RemoteStat, Fault>);
+
+/// Asks what links lead to. The answers come one by one, with the number of the
+/// link, and end early when the server says nothing more.
+///
+/// The rest of what has been asked is waited for also when nobody wants the
+/// answers any more: a link to a place that never answers holds up everything
+/// that is asked after it.
+fn follow(
+    hub: &RemoteHub,
+    server: &ServerName,
+    session: &Arc<Session>,
+    links: Vec<(usize, SftpString)>,
+) -> mpsc::UnboundedReceiver<Answer> {
+    let (hub, server, session) = (hub.clone(), server.clone(), session.clone());
+    let (tell, answers) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut links = links.into_iter();
+        let mut asked = JoinSet::new();
+        loop {
+            while asked.len() < LINKS_AT_ONCE
+                && !tell.is_closed()
+                && let Some((number, link)) = links.next()
+            {
+                let session = session.clone();
+                asked.spawn(async move { (number, session.sftp.stat(link).await) });
+            }
+            match timeout(SILENCE, asked.join_next()).await {
+                Ok(Some(Ok((number, target)))) => {
+                    let target = target.map(|target| stat(&target.attrs));
+                    let _ = tell.send((number, target.map_err(|error| sftp::fault(&error))));
+                }
+                Ok(Some(Err(_))) => {}
+                Ok(None) => return,
+                Err(_) => break,
+            }
         }
-    }
-    rows
+        drop(tell);
+        hub.revive(&server, &session).await;
+    });
+    answers
 }
 
 fn row(file: File) -> RemoteRow {
-    let kind = match file.attrs.permissions {
-        Some(mode) if mode & TYPE != 0 => kind(mode),
+    let mut stat = stat(&file.attrs);
+    if file.attrs.permissions.unwrap_or_default() & TYPE == 0 {
         // Some servers only tell it in the line for people.
-        _ => match file.longname.bytes().next() {
+        stat.kind = match file.longname.bytes().next() {
             Some(b'd') => EntryKind::Folder,
             Some(b'-') => EntryKind::File,
             Some(b'l') => EntryKind::Link,
             _ => EntryKind::Unknown,
-        },
-    };
-    let mut row = RemoteRow {
+        };
+    }
+    RemoteRow {
         name: file.filename.into_bytes(),
-        kind,
-        link: kind == EntryKind::Link,
-        mode: 0,
-        size: None,
-        modified: None,
-    };
-    set_attributes(&mut row, &file.attrs);
-    row
+        stat,
+    }
+}
+
+fn stat(attributes: &FileAttributes) -> RemoteStat {
+    let mode = attributes.permissions.unwrap_or_default();
+    RemoteStat {
+        kind: kind(mode),
+        mode,
+        size: attributes.size,
+        modified: attributes.mtime,
+    }
 }
 
 /// The bits of the permissions that tell the type.
@@ -420,12 +505,6 @@ fn kind(mode: u32) -> EntryKind {
         0o120_000 => EntryKind::Link,
         _ => EntryKind::Unknown,
     }
-}
-
-fn set_attributes(row: &mut RemoteRow, attributes: &FileAttributes) {
-    row.mode = attributes.permissions.unwrap_or_default();
-    row.size = attributes.size;
-    row.modified = attributes.mtime;
 }
 
 #[cfg(test)]
@@ -446,7 +525,7 @@ mod tests {
     fn open(generation: u64) -> (Open, watch::Sender<Progress>) {
         let folder = RemotePath::parse("sftp://web/").unwrap().unwrap();
         let mut rows = Listing::on_server(folder.clone(), ListingView::default()).unwrap();
-        rows.end_remote();
+        rows.end_remote(Vec::new());
         let (tell, progress) = watch::channel(Progress::default());
         let open = Open {
             identity: identity(generation),

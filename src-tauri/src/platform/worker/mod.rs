@@ -22,7 +22,7 @@ mod wire;
 use changes::{ChangeSource, recheck_name};
 use entry::StoredEntry;
 use remote::RemoteFolder;
-pub use remote::{RemoteRow, RemoteTarget};
+pub use remote::{Pushed, RemoteRow, RemoteStat, RemoteTarget};
 pub(crate) use view::compare_names;
 
 #[cfg(test)]
@@ -179,7 +179,8 @@ impl Listing {
     }
 
     fn is_read(&self) -> bool {
-        self.iterator.is_none() && !self.remote.as_ref().is_some_and(|folder| folder.reading)
+        let folder = self.remote.as_ref();
+        self.iterator.is_none() && folder.is_none_or(|folder| folder.reading.is_none())
     }
 
     /// Whether one entry stays within the per-row id and wire budget.

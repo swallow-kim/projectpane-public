@@ -9,7 +9,12 @@ mod ssh_client;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use credentials::MemoryCredentials;
 use projectpane_core::{
@@ -21,7 +26,7 @@ use projectpane_core::{
         remote::{RemoteHub, listing::RemoteListings},
     },
 };
-use ssh_client::{HELPER, SOON, home, host, server, until};
+use ssh_client::{HELPER, SOON, home, host, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions};
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
@@ -148,6 +153,22 @@ fn a_local_listing_has_no_remote_field() {
     let mut keys: Vec<_> = json.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["id", "kind", "modifiedAtMs", "name", "sizeBytes"]);
+}
+
+#[tokio::test]
+async fn a_small_folder_takes_one_question_for_its_names() {
+    let (_folder, server) = distant_server();
+    server.show("/", files(50));
+    let app = App::new(&server);
+    app.hub.browse(path("sftp://web/").server()).await.unwrap();
+    let began = Instant::now();
+
+    let folder = app.start(&identity(0, 1), "sftp://web/").await.unwrap();
+
+    // One round trip to open the folder and one for the names, which are asked
+    // for eight times at once.
+    assert!(folder.batch.complete, "{:?}", began.elapsed());
+    assert_eq!(count(&server, "readdir /"), 8);
 }
 
 // ------------------------------------------------------- while it is read
@@ -406,7 +427,7 @@ async fn a_connection_that_failed_is_tried_again_only_for_the_person() {
     }
 }
 
-// ------------------------------------------------------ links and odd names
+// ------------------------------------------------------- links to somewhere
 
 #[tokio::test]
 async fn a_link_to_a_folder_is_enterable() {
@@ -449,6 +470,114 @@ async fn a_link_to_a_folder_is_enterable() {
     assert_eq!(entered.path.as_deref(), Some("sftp://web/docs"));
     let inside = app.list(2, "sftp://web/docs", ListingView::default()).await;
     assert_eq!(names(&inside), ["inside.txt"]);
+}
+
+#[tokio::test]
+async fn every_link_of_very_many_shows_what_it_leads_to() {
+    let (_folder, server) = server(Login::Open);
+    let links = (0..1_000).map(|n| Shown::link(&format!("link {n}"), Some(FOLDER)));
+    server.show("/", links.collect());
+    let app = App::new(&server);
+
+    let rows = app.list(1, "sftp://web/", ListingView::default()).await;
+
+    assert_eq!(rows.len(), 1_000);
+    assert!(rows.iter().all(|row| row.kind == EntryKind::Folder));
+}
+
+/// A folder with a link to a place that gives no answer, as a mount whose own
+/// server is gone.
+fn server_with_a_dead_link() -> (TempDir, TestServer) {
+    let (folder, server) = server(Login::Open);
+    let links = ["docs", "nas", "tmp"].map(|name| Shown::link(name, Some(FOLDER)));
+    server.show("/", [&links[..], &files(200)].concat());
+    server.show("/docs", vec![Shown::new("inside.txt", FILE)]);
+    server.hang_at("/nas");
+    (folder, server)
+}
+
+#[tokio::test]
+async fn a_link_that_gives_no_answer_does_not_hold_up_its_folder() {
+    let (_folder, server) = server_with_a_dead_link();
+    let app = App::new(&server);
+    let id = identity(0, 1);
+
+    let first = app.start(&id, "sftp://web/").await.unwrap().batch;
+
+    assert!(!first.complete);
+    assert_eq!(names(&first.entries[..2]), ["docs", "nas"]);
+    let rows = app.rows(&id).await;
+    assert_eq!(rows.len(), 203);
+    let kinds = |name| {
+        let row = rows.iter().find(|row| row.name == name).unwrap();
+        (row.kind, row.remote.unwrap().link)
+    };
+    assert_eq!(kinds("docs"), (EntryKind::Folder, true));
+    assert_eq!(kinds("nas"), (EntryKind::Link, true));
+    assert_eq!(server.visits(), 1);
+}
+
+#[tokio::test]
+async fn what_is_asked_after_a_dead_link_gets_a_connection_of_its_own() {
+    let (_folder, server) = server_with_a_dead_link();
+    let app = App::new(&server);
+    app.start(&identity(0, 1), "sftp://web/").await.unwrap();
+    until(|| count(&server, "stat /nas") == 1).await;
+
+    // The person does not wait for the rest.
+    let next = {
+        let (listings, id) = (app.listings.clone(), identity(0, 2));
+        let folder = path("sftp://web/docs");
+        let view = ListingView::default();
+        tokio::spawn(async move { listings.start(id, folder, view, false).await })
+    };
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(count(&server, "opendir /docs"), 0);
+    time_goes_by(Duration::from_secs(10)).await;
+
+    let entered = timeout(SOON, next).await.expect("soon").unwrap();
+    assert_eq!(names(&entered.unwrap().batch.entries), ["inside.txt"]);
+    assert_eq!(server.visits(), 2);
+}
+
+#[tokio::test]
+async fn a_link_is_followed_again_when_it_is_opened() {
+    let (_folder, server) = server_with_a_dead_link();
+    let app = App::new(&server);
+    let id = identity(0, 1);
+    app.start(&id, "sftp://web/").await.unwrap();
+    let rows = app.rows(&id).await;
+    let nas = &rows.iter().find(|row| row.name == "nas").unwrap().id;
+    let open = async || app.listings.activate(id.clone(), nas.clone()).await;
+
+    let (dead, ()) = tokio::join!(open(), time_goes_by(Duration::from_secs(20)));
+    assert_eq!(dead.unwrap_err().code, FaultCode::Timeout);
+
+    // Its server is back.
+    server.hang_at("");
+    let entered = open().await.unwrap();
+    assert_eq!(entered.path.as_deref(), Some("sftp://web/nas"));
+}
+
+// --------------------------------------------------------------- odd names
+
+#[tokio::test]
+async fn a_name_that_comes_twice_is_shown_once() {
+    let (_folder, server) = server(Login::Open);
+    // A file can be replaced while the folder is read. The one whose bytes look
+    // like the locked one is another file.
+    let mut shown = files(150);
+    let odd = [&b"a\xFFb"[..], br"a\xFFb", b"a\xFFb", b"file 7"];
+    shown.extend(odd.map(|name| Shown::new(name, FILE)));
+    server.show("/", shown);
+    let app = App::new(&server);
+
+    let rows = app.list(1, "sftp://web/", ListingView::default()).await;
+
+    let mut ids: Vec<_> = rows.iter().map(|row| &row.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!((rows.len(), ids.len()), (152, 152));
 }
 
 #[tokio::test]
@@ -534,6 +663,50 @@ async fn a_folder_that_cannot_be_read_says_why() {
     assert_eq!(missing.unwrap_err().code, FaultCode::NotFound);
     assert_eq!(file.unwrap_err().code, FaultCode::NotFound);
     assert_eq!(nowhere.unwrap_err().code, FaultCode::NotFound);
+}
+
+#[tokio::test]
+async fn a_server_that_fails_after_the_last_name_has_said_it_all() {
+    let (_folder, server) = server(Login::Open);
+    server.show("/", files(250));
+    server.fail_after_the_end();
+    let app = App::new(&server);
+
+    let rows = app.list(1, "sftp://web/", ListingView::default()).await;
+
+    assert_eq!(rows.len(), 250);
+}
+
+#[tokio::test]
+async fn a_server_that_has_nothing_new_to_say_is_given_up() {
+    let (_folder, server) = server(Login::Open);
+    server.show("/", vec![Shown::new(".", FOLDER); 10_000]);
+    let app = App::new(&server);
+
+    let folder = app.start(&identity(0, 1), "sftp://web/").await;
+
+    assert_eq!(folder.unwrap_err().code, FaultCode::ProtocolError);
+}
+
+#[tokio::test]
+async fn a_connection_that_gives_no_answer_is_not_used_again() {
+    let (_folder, server) = server(Login::Open);
+    let app = App::new(&server);
+    app.list(1, "sftp://web/", ListingView::default()).await;
+    server.stall();
+
+    let next = identity(0, 2);
+    let start = app.start(&next, "sftp://web/");
+    let (silent, ()) = tokio::join!(start, async {
+        until(|| count(&server, "opendir /") == 2).await;
+        time_goes_by(Duration::from_secs(60)).await;
+    });
+
+    assert_eq!(silent.unwrap_err().code, FaultCode::Timeout);
+    let again = identity(0, 3);
+    let again = timeout(SOON, app.start(&again, "sftp://web/")).await;
+    assert!(again.expect("it does not wait for that one").is_ok());
+    assert_eq!(server.visits(), 2);
 }
 
 #[tokio::test]

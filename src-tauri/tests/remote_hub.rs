@@ -38,7 +38,9 @@ use projectpane_core::{
         logins::{LoginAnswer, Prompt, PromptKind, Refused},
     },
 };
-use ssh_client::{HELPER, SOON, careful_host, home, host, key_file, server, tester_at, until};
+use ssh_client::{
+    HELPER, SOON, careful_host, home, host, key_file, server, tester_at, time_goes_by, until,
+};
 use ssh_server::{Login, TestServer, TestServerOptions};
 use tempfile::TempDir;
 use tokio::{
@@ -860,6 +862,20 @@ async fn a_server_opens_at_its_first_folder() {
 }
 
 #[tokio::test]
+async fn a_server_is_connected_again_to_find_its_first_folder() {
+    let (_folder, server) = server(Login::Open);
+    let app = App::new(&host("web", &server));
+    app.hub.browse(&web()).await.unwrap();
+
+    // The app has not noticed it yet.
+    server.drop_connections();
+    let folder = app.hub.start_folder(&web()).await;
+
+    assert_eq!(folder.map(String::from), Ok("sftp://web/".into()));
+    assert_eq!(server.visits(), 2);
+}
+
+#[tokio::test]
 async fn a_terminal_can_ask_where_a_server_is_without_a_connection() {
     let root = tempfile::tempdir().unwrap();
     let server = TestServer::start(TestServerOptions::new(root.path()));
@@ -1147,9 +1163,69 @@ async fn a_lost_connection_is_not_tried_silently_when_that_cannot_work() {
     let renewed = app.hub.renew(&web(), &session).await;
     assert!(renewed.is_ok(), "it was about another connection");
     let session = app.hub.browse(&web()).await.unwrap();
+    while timeout(Duration::from_millis(50), app.hub.changed())
+        .await
+        .is_ok()
+    {}
     let renewed = app.hub.renew(&web(), &session).await;
     assert_eq!(code(renewed), FaultCode::LoginNeeded);
     assert_eq!(server.visits(), 2);
+    let told = timeout(SOON, app.hub.changed()).await;
+    told.expect("the window can offer to log in");
+}
+
+#[tokio::test]
+async fn a_server_that_is_stuck_is_connected_again_if_that_costs_nothing() {
+    let (free, by_password) = (server(Login::Open), server(Login::Password("right")));
+    let app = App::new(&(host("free", &free.1) + &host("typed", &by_password.1)));
+    let (web, typed) = (name("free"), name("typed"));
+    app.log_in(&typed, "right", false).await;
+    let revive = async |server: &ServerName| {
+        let session = app.hub.browse(server).await.unwrap();
+        let time = time_goes_by(Duration::from_secs(5));
+        tokio::join!(app.hub.revive(server, &session), time);
+        assert_eq!(app.state(server).await, ServerState::Connected);
+    };
+
+    // There was something else about the one question.
+    revive(&web).await;
+    assert_eq!(free.1.visits(), 1);
+
+    free.1.stall();
+    by_password.1.stall();
+    let hold = app.hub.hold(&web);
+    revive(&web).await;
+    assert_eq!(free.1.visits(), 1);
+    drop(hold);
+    revive(&web).await;
+    assert_eq!(free.1.visits(), 2);
+    // Another login would ask the person.
+    revive(&typed).await;
+    assert_eq!(by_password.1.visits(), 1);
+}
+
+#[tokio::test]
+async fn a_question_without_an_answer_ends_the_connection() {
+    let (_folder, server) = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.log_in(&web(), "right", false).await;
+    server.stall();
+    let ask = async || {
+        let (web, time) = (web(), time_goes_by(Duration::from_secs(60)));
+        let (folder, ()) = tokio::join!(app.hub.start_folder(&web), time);
+        assert_eq!(code(folder), FaultCode::Timeout);
+    };
+
+    // Not while something else goes on there.
+    let hold = app.hub.hold(&web());
+    ask().await;
+    assert_eq!(app.state(&web()).await, ServerState::Connected);
+    drop(hold);
+    ask().await;
+
+    let row = app.row(&web()).await;
+    let wanted = (ServerState::Lost, Some(FaultCode::LoginNeeded));
+    assert_eq!((row.state, row.fault), wanted);
 }
 
 #[tokio::test]

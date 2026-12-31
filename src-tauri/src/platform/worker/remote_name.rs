@@ -4,7 +4,7 @@
 //! troublesome bytes are shown as `\x0A` and a backslash as two, so that the
 //! bytes can be told from what is shown.
 use crate::domain::{Fault, FaultCode, MAX_ENTRY_ID};
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 /// How to show a name, and whether it is locked.
 pub(super) fn show(name: &[u8]) -> (String, bool) {
@@ -54,13 +54,21 @@ fn digit(hex: u8) -> u8 {
     char::from(hex).to_digit(16).unwrap_or(0) as u8
 }
 
+/// What the server calls it.
+pub(super) fn bytes(shown: &str, locked: bool) -> Cow<'_, [u8]> {
+    if locked {
+        unescape(shown).into()
+    } else {
+        shown.as_bytes().into()
+    }
+}
+
 /// `r-` and the bytes of the name in hex.
 pub(super) fn encode(shown: &str, locked: bool) -> String {
-    let unescaped = locked.then(|| unescape(shown));
-    let bytes = unescaped.as_deref().unwrap_or(shown.as_bytes());
+    let bytes = bytes(shown, locked);
     let mut id = String::with_capacity(2 + 2 * bytes.len());
     id.push_str("r-");
-    for byte in bytes {
+    for byte in bytes.iter() {
         let _ = write!(id, "{byte:02x}");
     }
     id
@@ -107,6 +115,7 @@ mod tests {
             assert!(!shown.contains(char::is_control), "{shown:?}");
             let id = encode(&shown, locked);
             assert_eq!(decode(&id).unwrap(), name, "{shown}");
+            assert_eq!(*bytes(&shown, locked), *name);
             assert!(!ids.contains(&id), "{id}");
             ids.push(id);
         }
