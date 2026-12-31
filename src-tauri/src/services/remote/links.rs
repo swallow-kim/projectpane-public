@@ -1,6 +1,8 @@
 //! The connections that a job works over, and the many things it does at once.
 use super::{
-    Awaited, RemoteHub, TransferLink, is,
+    Awaited, RemoteHub, TransferLink,
+    budget::Budgets,
+    is,
     logins::Session,
     sftp::{fault, is_about_all},
     turns::Stop,
@@ -9,9 +11,8 @@ use crate::domain::{Fault, FaultCode, remote::ServerName};
 use std::{sync::Arc, time::Duration};
 use tokio::{task::JoinSet, time::Instant, try_join};
 
-/// How many files and folders a job is about at once at most.
-const AT_ONCE: usize = 64;
-/// As many before the first of them tells how fast the server is.
+/// How many files and folders a job is about at once before the first of them
+/// tells how fast the server is.
 const AT_FIRST: usize = 4;
 /// What begins together should be done after this time. A server that does one
 /// thing after the other would need so long for some of it otherwise that it is
@@ -168,20 +169,8 @@ impl Links {
         self.session(self.to)
     }
 
-    pub(super) fn is_shared(&self) -> bool {
-        self.each.iter().any(|(_, link)| link.shared)
-    }
-
-    /// A server has open files for others too.
-    fn at_once(&self) -> usize {
-        let most = match self.is_shared() {
-            true => AT_ONCE / 8,
-            false => AT_ONCE,
-        };
-        let limits = self.each.iter().map(|(_, link)| link.session.limits);
-        let limits = limits.filter_map(|limits| limits.open_handles);
-        let limits = limits.map(|most| usize::try_from(most / 4).unwrap_or(usize::MAX));
-        limits.min().map_or(most, |limit| limit.clamp(1, most))
+    pub(super) fn budgets(&self) -> Budgets {
+        Budgets::of(self.each.iter().map(|(_, link)| &link.session))
     }
 
     /// Nobody waits any more for what goes on there.
@@ -202,19 +191,22 @@ pub(super) enum Work {
     Remove,
 }
 
-/// Does many things at once for a job.
-pub(super) struct Crew<T> {
+/// Does many things at once for a job. `A` tells what each of them is about.
+pub(super) struct Crew<A, T, E> {
     pub(super) links: Links,
+    budgets: Budgets,
     stop: Stop,
     /// For each kind of work.
     at_once: [usize; 3],
     most: usize,
     /// How many have begun and are not done.
     under_way: usize,
-    tasks: JoinSet<(Option<Took>, T)>,
+    tasks: JoinSet<Ended<A, T, E>>,
     /// Why nothing goes on.
     failure: Option<Fault>,
 }
+
+type Ended<A, T, E> = (Option<Took>, (A, Result<T, E>));
 
 /// How long some work has taken.
 struct Took {
@@ -224,11 +216,18 @@ struct Took {
     time: Duration,
 }
 
-impl<T: Send + 'static> Crew<T> {
+impl<A, T, E> Crew<A, T, E>
+where
+    A: Send + 'static,
+    T: Send + 'static,
+    E: From<Fault> + Send + 'static,
+{
     pub(super) fn new(links: Links, stop: Stop) -> Self {
-        let most = links.at_once();
+        let budgets = links.budgets();
+        let most = budgets.at_once();
         Self {
             links,
+            budgets,
             stop,
             at_once: [AT_FIRST.min(most); 3],
             most,
@@ -257,20 +256,37 @@ impl<T: Send + 'static> Crew<T> {
         self.goes_on() && self.under_way < self.at_once(work)
     }
 
-    pub(super) fn begin(&mut self, work: Work, task: impl Future<Output = T> + Send + 'static) {
+    /// Begins something as soon as other jobs with the same servers leave room
+    /// for it, or not at all when nobody wants it any more by then.
+    pub(super) fn begin(
+        &mut self,
+        work: Work,
+        about: A,
+        task: impl Future<Output = Result<T, E>> + Send + 'static,
+    ) {
         self.under_way += 1;
-        let (place, start) = (self.under_way, Instant::now());
+        let place = self.under_way;
+        let (budgets, stop) = (self.budgets.clone(), self.stop.clone());
         self.tasks.spawn(async move {
-            let done = task.await;
+            let turns = budgets.work(&stop).await;
+            let start = Instant::now();
+            let done = match &turns {
+                Ok(_) => task.await,
+                Err(fault) => Err(fault.clone().into()),
+            };
             let time = start.elapsed();
-            (Some(Took { work, place, time }), done)
+            (Some(Took { work, place, time }), (about, done))
         });
     }
 
     /// Begins something that says nothing about how fast the server is. It is
     /// not counted.
-    pub(super) fn begin_beside(&mut self, task: impl Future<Output = T> + Send + 'static) {
-        self.tasks.spawn(async move { (None, task.await) });
+    pub(super) fn begin_beside(
+        &mut self,
+        about: A,
+        task: impl Future<Output = Result<T, E>> + Send + 'static,
+    ) {
+        self.tasks.spawn(async move { (None, (about, task.await)) });
     }
 
     /// As many are under way as are done soon if the server does one after the
@@ -288,7 +304,7 @@ impl<T: Send + 'static> Crew<T> {
     /// The next thing that is done, or `None` after all of them. What has begun
     /// is never dropped, but it fails soon when nothing goes on any more and the
     /// server says nothing.
-    pub(super) async fn next(&mut self) -> Option<T> {
+    pub(super) async fn next(&mut self) -> Option<(A, Result<T, E>)> {
         loop {
             let next = if self.goes_on() {
                 tokio::select! {
@@ -326,5 +342,43 @@ impl<T: Send + 'static> Crew<T> {
     pub(super) fn end(&mut self) -> Result<(), Fault> {
         self.links.each.clear();
         self.failure.clone().map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::in_memory::{Slow, hub},
+        *,
+    };
+    use std::future::pending;
+    use tokio::{
+        sync::watch,
+        time::{advance, timeout},
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn what_waits_behind_another_job_does_not_even_begin_after_a_cancel() {
+        let server = ServerName::parse("web").unwrap();
+        let (hub, _root) = hub(&server, Slow::default()).await;
+        let route = Route::only(Host::new(&server));
+        let (cancel, stopped) = watch::channel(false);
+        let links = Links::to_work(&hub, &route).await.unwrap();
+        let mut first = Crew::<_, (), Fault>::new(links, Stop::never());
+        let links = Links::to_work(&hub, &route).await.unwrap();
+        let mut second = Crew::<_, (), Fault>::new(links, Stop::when(stopped));
+        for number in 0..first.budgets.at_once() {
+            first.begin(Work::Look, number, pending());
+        }
+        advance(SOON).await;
+
+        second.begin(Work::Look, "waits", async { panic!("it has begun") });
+        advance(SOON).await;
+        cancel.send_replace(true);
+        let given_up = timeout(SOON, second.next()).await;
+
+        let fault = Fault::new(FaultCode::Cancelled);
+        assert_eq!(given_up, Ok(Some(("waits", Err(fault)))));
+        assert!(second.next().await.is_none());
     }
 }

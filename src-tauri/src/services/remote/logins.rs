@@ -6,7 +6,7 @@
 //! that does. It stays in Windows, as a server can also mean the code behind it.
 //! Everything else that ssh.exe asks is shown to the person: new host keys,
 //! codes and the passwords of jump hosts.
-use super::{turns::Turns, windows::has_windows};
+use super::{budget::Budget, turns::Turns, windows::has_windows};
 use crate::{
     domain::{
         Fault, FaultCode,
@@ -143,6 +143,7 @@ pub struct Session {
     pub(super) address: String,
     /// The same for all servers.
     pub(super) turns: Arc<Turns>,
+    pub(super) budget: Arc<Budget>,
     heard: Arc<Heard>,
     /// Whoever works over it has one of these.
     claims: Arc<()>,
@@ -196,6 +197,7 @@ impl Session {
             is_old: AtomicBool::new(false),
             address: String::new(),
             turns: Arc::default(),
+            budget: Arc::new(Budget::new(true, None)),
             heard,
             claims: Arc::default(),
         }
@@ -519,17 +521,20 @@ impl Login<'_> {
         if let Some(limits) = limits {
             sftp.set_limits(limits);
         }
+        let limits = limits.unwrap_or_default();
         // Last, so that nothing is stored for a login that is given up.
         let record = self.succeeded();
         Ok(Connection {
             session: Session {
                 sftp,
-                limits: limits.unwrap_or_default(),
+                limits,
                 extensions: version.extensions,
                 has_windows,
                 is_old: AtomicBool::new(false),
                 address: self.target.identity(),
                 turns: self.logins.turns.clone(),
+                // Another one is only for jobs.
+                budget: Arc::new(Budget::new(!self.again, limits.open_handles)),
                 heard,
                 claims: Arc::default(),
             },

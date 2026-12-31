@@ -364,7 +364,7 @@ impl Items for Chosen {
 
 /// Moves the chosen ones, each with its own path, into the folder `target`.
 async fn move_all(
-    mut crew: Crew<(u32, Result<(), WriteError>)>,
+    mut crew: Crew<u32, (), WriteError>,
     lies: Vec<(ServerPath, Lies)>,
     target: &ServerPath,
     work: &Work,
@@ -385,12 +385,9 @@ async fn move_all(
                 Lies::Elsewhere => {
                     let (session, stop) = (session.clone(), stop.clone());
                     let to = target.inside(from.name());
-                    crew.begin(links::Work::Change, async move {
-                        let put = async {
-                            can_stand_for(&session, from.name())?;
-                            put_at(&session, &from, &to?, &stop).await
-                        };
-                        (item, put.await)
+                    crew.begin(links::Work::Change, item, async move {
+                        can_stand_for(&session, from.name())?;
+                        put_at(&session, &from, &to?, &stop).await
                     });
                 }
             }
@@ -445,7 +442,7 @@ struct Windows {
 
 /// A way through chosen files and folders.
 struct Walk<'a> {
-    crew: Crew<(Step, Result<Answer, Fault>)>,
+    crew: Crew<Step, Answer, Fault>,
     session: Arc<Session>,
     chosen: Arc<Chosen>,
     task: Task,
@@ -566,10 +563,9 @@ impl Walk<'_> {
                 let is_asked = !matches!(request, Request::Nothing | Request::Refused(_));
                 let (session, room) = (self.session.clone(), self.room.clone());
                 let answer = ask(session, request, room, self.work.stop());
-                let answer = async move { (step, answer.await) };
                 match is_asked {
-                    true => self.crew.begin(work, answer),
-                    false => self.crew.begin_beside(answer),
+                    true => self.crew.begin(work, step, answer),
+                    false => self.crew.begin_beside(step, answer),
                 }
             }
             let Some((step, answer)) = self.crew.next().await else {

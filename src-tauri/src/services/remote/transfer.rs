@@ -414,7 +414,7 @@ impl Copy {
             fault = stop.comes() => return Err(fault),
         };
         let _ = self.named.new.set(new);
-        let flow = Arc::new(Flow::new(links.is_shared(), stop));
+        let flow = Arc::new(Flow::new(links.budgets(), stop));
         work.shows(&flow);
         let mut copying = Copying::new(self, links, &flow, work);
         let files = copying.make_folders().await;
@@ -508,7 +508,7 @@ struct Unclear {
 /// A copy that goes on.
 struct Copying<'a> {
     copy: &'a Copy,
-    crew: Crew<Done>,
+    crew: Crew<u32, Made, WriteError>,
     flow: &'a Arc<Flow>,
     work: &'a Work,
     /// The items that are not copied, so that nothing in them is.
@@ -692,13 +692,13 @@ impl<'a> Copying<'a> {
                     (Kind::Folder, Action::Make) => {
                         if self.has_room(Change).await {
                             let make = self.make_folder(number);
-                            self.crew.begin(Change, async move { (number, make.await) });
+                            self.crew.begin(Change, number, make);
                         }
                     }
                     (Kind::Folder, _) => {
                         if self.has_room(Look).await {
                             let look = self.look_again(number);
-                            self.crew.begin(Look, async move { (number, look.await) });
+                            self.crew.begin(Look, number, look);
                         }
                     }
                     (_, action) => files.push((number, action)),
@@ -788,7 +788,7 @@ impl<'a> Copying<'a> {
                 && let Some((item, action)) = small.next()
             {
                 let copy = self.copy_file(item, action);
-                self.crew.begin(Change, copy);
+                self.crew.begin(Change, item, copy);
             }
             if self.crew.goes_on()
                 && large_one.is_none()
@@ -796,7 +796,7 @@ impl<'a> Copying<'a> {
             {
                 large_one = Some(item);
                 let copy = self.copy_file(item, action);
-                self.crew.begin_beside(copy);
+                self.crew.begin_beside(item, copy);
             }
             let Some(done) = self.crew.next().await else {
                 return;
@@ -808,7 +808,11 @@ impl<'a> Copying<'a> {
         }
     }
 
-    fn copy_file(&self, number: u32, action: Action) -> impl Future<Output = Done> + Send + use<> {
+    fn copy_file(
+        &self,
+        number: u32,
+        action: Action,
+    ) -> impl Future<Output = Result<Made, WriteError>> + Send + use<> {
         let named = self.copy.named.clone();
         let flow = self.flow.clone();
         let from = self.crew.links.from().ok().cloned();
@@ -841,7 +845,7 @@ impl<'a> Copying<'a> {
                 put(&flow, &source, &to, &target, there).await
             };
             let is_new = action == Action::Make;
-            (number, copy.await.map(|note| Made { is_new, note }))
+            copy.await.map(|note| Made { is_new, note })
         }
     }
 
@@ -889,12 +893,12 @@ impl<'a> Copying<'a> {
                     self.mode_set(done);
                 }
                 let (session, stop) = (to.clone(), self.flow.stop().clone());
-                self.crew.begin(Change, async move {
+                self.crew.begin(Change, item as u32, async move {
                     // Nobody takes the folder for a whole copy after a cancel.
                     let is_set = set_mode(&session, &path, mode, &stop).await;
                     let is_right = is_set.is_ok() || stop.has_come();
                     let note = (!is_right).then_some(FaultCode::NotAllKept);
-                    (item as u32, Ok(Made { is_new: true, note }))
+                    Ok(Made { is_new: true, note })
                 });
             }
             while let Some(done) = self.crew.next().await {

@@ -112,8 +112,8 @@ impl Source {
             return Ok(content);
         }
         // One comes after the other there, so all can be asked at once.
-        let ask = async { join!(biased; file.stat(), file.read(0, piece), file.stat()) };
-        let (first, data, later) = flow.in_turn(ask).await;
+        let ask = async { Ok(join!(biased; file.stat(), file.read(0, piece), file.stat())) };
+        let (first, data, later) = flow.in_turn(ask).await?;
         let (first, data) = (first?, data?);
         let seen = Seen::on_server(&first);
         let mut content = Content::new(End::Server(file), seen, first.permissions);

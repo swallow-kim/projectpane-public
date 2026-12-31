@@ -39,9 +39,7 @@ use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND}
 /// each of them is asked for names.
 const FOLDERS: usize = 16;
 const ASKS: usize = 4;
-/// How many links of a folder are followed at once.
-const LINKS: usize = 32;
-/// How many names are looked for at once.
+/// As many questions about single files and folders wait for their turn.
 const LOOKS: usize = 256;
 
 /// A folder or something in one.
@@ -575,36 +573,25 @@ async fn walk_server(
     let room = room();
     let mut tree = Tree::new();
     let mut folders = Vec::new();
-    let mut asked = JoinSet::new();
-    for (number, source) in sources.iter().enumerate() {
-        let invalid = || Fault::new(FaultCode::InvalidRequest);
-        let name = source.name().ok_or_else(invalid)?.as_bytes().into();
-        let trouble = rules().check(source.name().unwrap_or_default().as_bytes());
-        let (session, path) = (session.clone(), source.into());
-        let look = look_at(session, path, follow.then_some(None));
-        asked.spawn(async move {
+    let names = sources.iter().map(|source| {
+        let name = source.name().map(str::as_bytes);
+        name.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
+    });
+    let names: Vec<_> = names.collect::<Result<_, _>>()?;
+    let looks = sources.iter().zip(&names).map(|(source, name)| {
+        let trouble = rules().check(name);
+        let look = look_at(session.clone(), source.into(), follow.then_some(None));
+        async move {
             match trouble {
-                Some(trouble) => (number, name, Ok(Err(trouble))),
-                None => (number, name, look.await),
+                Some(trouble) => Ok(Err(trouble)),
+                None => look.await,
             }
-        });
-    }
-    let mut chosen = HashMap::new();
-    while let Some(looked) = asked.join_next().await {
-        let (number, name, looked) = looked.map_err(|_| Fault::new(FaultCode::IoError))?;
-        chosen.insert(number, (name, looked?));
-    }
-    for (number, source) in sources.iter().enumerate() {
-        let Some((name, looked)) = chosen.remove(&number) else {
-            continue;
-        };
-        add(
-            &mut tree,
-            &mut folders,
-            Above::Nothing(source),
-            name,
-            looked,
-        )?;
+        }
+    });
+    let looked = answers(session, looks).await?;
+    for ((source, name), looked) in sources.iter().zip(names).zip(looked) {
+        let above = Above::Nothing(source);
+        add(&mut tree, &mut folders, above, name.into(), looked)?;
     }
     tree.end_level();
     while !folders.is_empty() {
@@ -651,6 +638,31 @@ async fn walk_server(
         tree.end_level();
     }
     Ok(tree)
+}
+
+/// The answers to these questions, in their order. A failure ends all of them.
+async fn answers<T: Send + 'static, F>(
+    session: &Session,
+    mut questions: impl Iterator<Item = F>,
+) -> Result<Vec<T>, Fault>
+where
+    F: Future<Output = Result<T, Fault>> + Send + 'static,
+{
+    let (mut asked, mut answers) = (JoinSet::new(), Vec::new());
+    loop {
+        while asked.len() < LOOKS
+            && let Some(question) = questions.next()
+        {
+            let (place, budget) = (answers.len(), session.budget.clone());
+            answers.push(None);
+            asked.spawn(async move { (place, budget.look(question).await) });
+        }
+        let Some(answer) = asked.join_next().await else {
+            return Ok(answers.into_iter().flatten().collect());
+        };
+        let (place, answer) = answer.map_err(|_| Fault::new(FaultCode::IoError))?;
+        answers[place] = Some(answer?);
+    }
 }
 
 /// What something on a server is, or why it is not copied.
@@ -722,12 +734,15 @@ async fn read_folder(
             _ => Ok(false),
         }
     };
-    let opened = Opened::folder(session.clone(), &folder.path);
-    let (opened, is_junction) = join!(biased; opened, is_junction);
-    if is_junction? {
-        return Err(Fault::new(FaultCode::LinkSkipped));
-    }
-    let (mut rows, taken) = all_names(opened?, ASKS, room).await?;
+    let read = async {
+        let opened = Opened::folder(session.clone(), &folder.path);
+        let (opened, is_junction) = join!(biased; opened, is_junction);
+        if is_junction? {
+            return Err(Fault::new(FaultCode::LinkSkipped));
+        }
+        all_names(opened?, ASKS, room).await
+    };
+    let (mut rows, taken) = session.budget.read(read).await?;
     // They are kept as long as the copy.
     taken.forget();
     rows.sort_unstable_by(|one, other| one.name.cmp(&other.name));
@@ -766,26 +781,21 @@ async fn read_folder(
         };
         inside.push((name.into(), looked));
     }
-    let mut unclear = unclear.into_iter();
-    let mut asked = JoinSet::new();
-    loop {
-        while asked.len() < LINKS
-            && let Some((place, path)) = unclear.next()
-        {
-            let look = look_at(session.clone(), path, folder.way.clone().map(Some));
-            asked.spawn(async move { (place, look.await) });
-        }
-        let Some(looked) = asked.join_next().await else {
-            return Ok(inside);
-        };
-        let (place, looked) = looked.map_err(|_| Fault::new(FaultCode::IoError))?;
-        inside[place].1 = match looked? {
+    let (places, paths): (Vec<_>, Vec<_>) = unclear.into_iter().unzip();
+    let looks = paths.into_iter().map(|path| {
+        let way = folder.way.clone().map(Some);
+        look_at(session.clone(), path, way)
+    });
+    let looked = answers(session, looks).await?;
+    for (place, looked) in places.into_iter().zip(looked) {
+        inside[place].1 = match looked {
             Ok((Kind::Folder, ..)) if junctions.is_some() => {
                 Err(Trouble::skipped(FaultCode::LinkSkipped))
             }
             looked => looked,
         };
     }
+    Ok(inside)
 }
 
 /// Finds out what is at `path`. With `follow` it is what a link leads to, and
@@ -1082,26 +1092,17 @@ async fn there_on_server(
     session: &Arc<Session>,
     paths: impl Iterator<Item = Result<(ServerPath, bool), Fault>>,
 ) -> Result<Vec<Result<There, Fault>>, Fault> {
-    let mut paths = paths.enumerate();
-    let (mut asked, mut there) = (JoinSet::new(), Vec::new());
-    loop {
-        while asked.len() < LOOKS
-            && let Some((place, path)) = paths.next()
-        {
+    let looks = paths.map(|path| {
+        let session = session.clone();
+        async move {
             let (path, is_link) = path?;
-            there.push(Ok(There::Nothing));
-            let session = session.clone();
-            asked.spawn(async move { (place, there_at(&session, &path, is_link).await) });
+            match there_at(&session, &path, is_link).await {
+                Err(fault) if is_about_all(&fault) => Err(fault),
+                there => Ok(there),
+            }
         }
-        let Some(looked) = asked.join_next().await else {
-            return Ok(there);
-        };
-        let (place, looked) = looked.map_err(|_| Fault::new(FaultCode::IoError))?;
-        there[place] = match looked {
-            Err(fault) if is_about_all(&fault) => return Err(fault),
-            looked => looked,
-        };
-    }
+    });
+    answers(session, looks).await
 }
 
 /// Fails also when nobody can tell what is there. That does not make it free.
@@ -1140,9 +1141,62 @@ pub(super) async fn there_at(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::io;
-    use tokio::sync::watch;
+    use super::{
+        super::in_memory::{Slow, hub},
+        *,
+    };
+    use std::{io, time::Duration};
+    use tokio::{
+        sync::watch,
+        time::{Instant, sleep},
+    };
+
+    /// So many chosen ones on a server that needs `time` for each, and the
+    /// connection that everything goes over.
+    async fn plan(
+        chosen: usize,
+        time: Duration,
+    ) -> (impl Future<Output = Result<Scan, Fault>>, Arc<Session>) {
+        let path = |n| RemotePath::parse(&format!("sftp://web/srv/{n}"))?.ok();
+        let chosen: Vec<_> = (0..chosen).filter_map(path).collect();
+        let server = Slow {
+            link: time,
+            ..Slow::default()
+        };
+        let (hub, root) = hub(chosen[0].server(), server).await;
+        let link = hub.transfer(chosen[0].server()).await.unwrap();
+        let session = link.session.clone();
+        let sources = Sources::Server(session.clone(), chosen);
+        let plan = async move {
+            let target = Target::Pc(root.path().into());
+            let scan = scan(sources, target, Stop::never()).await;
+            drop((hub, link));
+            scan
+        };
+        (plan, session)
+    }
+
+    /// No answer for a minute is taken for the end of the connection.
+    #[tokio::test(start_paused = true)]
+    async fn many_chosen_ones_are_not_too_much_for_a_slow_server() {
+        for (chosen, time) in [(5_000, 20), (60, 5_000)] {
+            let (plan, _) = plan(chosen, Duration::from_millis(time)).await;
+            let found = plan.await.map(|scan| scan.items.len());
+            assert_eq!(found, Ok(chosen), "{time} ms");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_on_the_screen_does_not_wait_until_all_chosen_ones_are_known() {
+        let (plan, session) = plan(2_000, Duration::from_millis(20)).await;
+        let plan = tokio::spawn(plan);
+        sleep(Duration::from_secs(10)).await;
+        let asked = Instant::now();
+        session.sftp.realpath(".").await.unwrap();
+        let time = asked.elapsed();
+        assert!(!plan.is_finished());
+        assert!(time < Duration::from_millis(1_500), "{time:?}");
+    }
 
     #[test]
     fn nothing_more_is_looked_at_after_a_cancel() {

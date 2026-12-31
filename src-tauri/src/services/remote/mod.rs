@@ -4,6 +4,7 @@
 //! needed it for a while. As long as a server opens without the person it is
 //! connected again by itself. Otherwise it waits until the person wants it, so
 //! a dialog never comes up on its own.
+mod budget;
 mod directory;
 mod fetch;
 mod files;

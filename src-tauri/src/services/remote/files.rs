@@ -1,5 +1,6 @@
 //! The content of files on its way to and from servers.
 use super::{
+    budget::{Budgets, Gate, Turns},
     logins::Session,
     paths::ServerPath,
     sftp::{FSYNC, Opened},
@@ -11,6 +12,7 @@ use std::{
     collections::HashSet,
     fs::File,
     os::windows::fs::FileExt,
+    pin::pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -19,7 +21,7 @@ use std::{
 };
 use tokio::{
     join,
-    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore},
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit},
     task::{JoinSet, spawn_blocking},
     time::Instant,
 };
@@ -27,51 +29,37 @@ use tokio::{
 /// How many pieces are on their way at once at first. Many would time out over
 /// a line that is slow.
 const AT_FIRST: usize = 2;
-/// A far server is as fast as with `sftp.exe` when there are this many.
-const AT_ONCE: usize = 64;
 
 /// What the files of a job have in common.
 pub(super) struct Flow {
-    /// How many more pieces may be on their way.
-    free: Arc<Semaphore>,
-    at_once: Mutex<usize>,
-    pace: Pace,
+    /// How many pieces may be on their way.
+    gate: Gate,
+    budgets: Budgets,
+    /// How much a server copies by itself with one request.
+    chunk: u64,
     copied: AtomicU64,
     stop: Stop,
     /// The files on the server that have another name until they are whole.
     parts: Mutex<HashSet<ServerPath>>,
 }
 
-struct Pace {
-    /// The most pieces that are on their way at once.
-    most: usize,
-    /// An answer that takes longer waits for too many others.
-    soon: Duration,
-    /// How much a server copies by itself with one request.
-    chunk: u64,
+/// What a piece has as long as it is on its way.
+struct Turn {
+    own: Option<OwnedSemaphorePermit>,
+    _servers: Turns,
 }
 
 impl Flow {
-    /// Over a connection that is `shared`, folders are read as well, and these
-    /// wait for all that is on its way.
-    pub(super) fn new(shared: bool, stop: Stop) -> Self {
-        let pace = if shared {
-            Pace {
-                most: 8,
-                soon: Duration::from_millis(500),
-                chunk: 4 << 20,
-            }
-        } else {
-            Pace {
-                most: AT_ONCE,
-                soon: Duration::from_secs(2),
-                chunk: 16 << 20,
-            }
+    pub(super) fn new(budgets: Budgets, stop: Stop) -> Self {
+        // Folders on the screen wait for all that is on its way.
+        let (soon, chunk) = match budgets.is_shared() {
+            true => (Duration::from_millis(500), 4 << 20),
+            false => (Duration::from_secs(2), 16 << 20),
         };
         Self {
-            free: Arc::new(Semaphore::new(AT_FIRST)),
-            at_once: Mutex::new(AT_FIRST),
-            pace,
+            gate: Gate::new(AT_FIRST, 1..=budgets.pieces(), soon),
+            budgets,
+            chunk,
             copied: AtomicU64::default(),
             stop,
             parts: Mutex::default(),
@@ -92,29 +80,27 @@ impl Flow {
         self.parts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// An answer has come after `time`. The next pieces are one more or one
-    /// fewer at once: a server that seems to say nothing is taken for gone.
-    fn answered(&self, turn: Option<OwnedSemaphorePermit>, time: Duration) {
-        let mut at_once = self.at_once.lock().unwrap_or_else(PoisonError::into_inner);
-        if time < self.pace.soon {
-            if *at_once < self.pace.most {
-                *at_once += 1;
-                self.free.add_permits(1);
-            }
-        } else if *at_once > 1
-            && let Some(turn) = turn
-        {
-            *at_once -= 1;
-            turn.forget();
-        }
+    /// Waits until one more piece may be on its way, for this job and for all
+    /// jobs with the same servers.
+    async fn turn(&self) -> Result<Turn, Fault> {
+        let own = tokio::select! {
+            biased;
+            fault = self.stop.comes() => return Err(fault),
+            own = self.gate.enter() => own,
+        };
+        let _servers = self.budgets.piece(&self.stop).await?;
+        Ok(Turn { own, _servers })
     }
 
     /// Waits for a server, but not for too many answers at once.
-    pub(super) async fn in_turn<T>(&self, answer: impl Future<Output = T>) -> T {
-        let turn = self.free.clone().acquire_owned().await.ok();
+    pub(super) async fn in_turn<T>(
+        &self,
+        answer: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        let turn = self.turn().await?;
         let began = Instant::now();
         let answer = answer.await;
-        self.answered(turn, began.elapsed());
+        self.gate.answered(turn.own, began.elapsed());
         answer
     }
 
@@ -229,6 +215,8 @@ impl Flow {
     {
         let mut pieces = JoinSet::new();
         let mut next = 0;
+        // It keeps its place among those of other jobs.
+        let mut turn = pin!(self.turn());
         let done = loop {
             if next == size && pieces.is_empty() {
                 break Ok(());
@@ -242,13 +230,18 @@ impl Flow {
                         break Err(fault);
                     }
                 }
-                turn = self.free.clone().acquire_owned(), if next < size => {
+                given = &mut turn, if next < size => {
+                    let given = match given {
+                        Ok(given) => given,
+                        Err(fault) => break Err(fault),
+                    };
+                    turn.set(self.turn());
                     let length = length.min(size - next);
                     let (flow, work) = (self.clone(), work(next, length));
                     pieces.spawn(async move {
                         let began = Instant::now();
                         work.await?;
-                        flow.answered(turn.ok(), began.elapsed());
+                        flow.gate.answered(given.own, began.elapsed());
                         Ok(())
                     });
                     next += length;
@@ -298,18 +291,19 @@ impl Flow {
     async fn copy_there(&self, from: &Opened, to: &Opened, size: u64) -> Result<(), Fault> {
         let mut at = 0;
         while at < size {
-            let length = self.pace.chunk.min(size - at);
+            let length = self.chunk.min(size - at);
             let copy = async {
+                let _turns = self.budgets.piece(&self.stop).await?;
                 let copied = from.copy_to(to, at, length);
-                match from.session.answers_in_order() {
+                Ok::<_, Fault>(match from.session.answers_in_order() {
                     true => join!(biased; copied, to.stat()),
                     false => (copied.await, to.stat().await),
-                }
+                })
             };
             let (copied, there) = tokio::select! {
                 biased;
                 fault = self.stop.comes() => return Err(fault),
-                copied = copy => copied,
+                copied = copy => copied?,
             };
             copied?;
             at += length;

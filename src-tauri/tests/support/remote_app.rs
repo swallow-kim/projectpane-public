@@ -138,8 +138,12 @@ impl App {
     }
 
     pub async fn log_in(&self, password: &str) {
-        let hub = self.hub.clone();
-        let person = tokio::spawn(async move { hub.connect(&name("web"), ConnectHow::Ask).await });
+        self.log_in_to("web", password).await;
+    }
+
+    pub async fn log_in_to(&self, server: &str, password: &str) {
+        let (hub, server) = (self.hub.clone(), name(server));
+        let person = tokio::spawn(async move { hub.connect(&server, ConnectHow::Ask).await });
         until(|| !self.hub.prompts().is_empty()).await;
         let answer = LoginAnswer {
             secret: Secret::new(password),

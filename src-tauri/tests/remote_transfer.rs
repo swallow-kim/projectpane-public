@@ -35,11 +35,76 @@ use projectpane_core::{
 use remote_app::{App, LARGE, count, junction, large, name, set_time, time};
 use ssh_client::{both_that_rename, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::sleep};
 
 const FILE: u32 = 0o100_644;
 
 // ---------------------------------------------------------- for the window
+
+// ---------------------------------------------------- several jobs together
+
+/// Folders are read over the same connection as nobody types the password for a
+/// second one. They wait for all that is under way there.
+#[tokio::test]
+async fn jobs_over_one_connection_have_little_under_way_together() {
+    for (files, size, place) in [(40, 10, 60), (1, 8 * LARGE, 40)] {
+        let server = server(Login::Password("right"));
+        let app = App::new([("web", &server)]);
+        app.log_in("right").await;
+        let mut plans = Vec::new();
+        for job in 0..4 {
+            for file in 0..files {
+                server.write(&format!("/srv/{job}/{file}"), vec![7; size]);
+            }
+            let request = app.down([&*format!("/srv/{job}")], "here");
+            plans.push(app.plan(request).await.unwrap());
+        }
+        server.when("read /srv/", place, |server| server.stall());
+
+        for plan in &plans {
+            app.begin(plan, Skip).unwrap();
+        }
+        until(|| count(&server, "read /srv/") >= place).await;
+        sleep(Duration::from_millis(300)).await;
+        let under_way = match files {
+            // All pieces before that one are there.
+            1 => count(&server, "read /srv/") + 1 - place,
+            _ => {
+                let opened = count(&server, "open /srv/") + count(&server, "opendir /srv/");
+                opened - count(&server, "close /srv/")
+            }
+        };
+        server.go_on();
+
+        assert!(under_way <= 8, "{under_way} of {files} files");
+        for plan in &plans {
+            assert_eq!(app.end(&plan.id).await.job.counts.changed, files + 1);
+        }
+    }
+}
+
+/// Each of them needs something of both.
+#[tokio::test]
+async fn copies_between_two_servers_in_both_directions_do_not_wait_for_each_other() {
+    let [web, db] = [(); 2].map(|()| server(Login::Password("right")));
+    let app = App::new([("web", &web), ("db", &db)]);
+    app.log_in("right").await;
+    app.log_in_to("db", "right").await;
+    let names: Vec<_> = (0..200).map(|n| format!("{n}.txt")).collect();
+    for name in &names {
+        web.write(&format!("/srv/there/{name}"), "there");
+        db.write(&format!("/srv/back/{name}"), "back");
+    }
+    let there = app.plan(app.over(["web/srv/there"], "db/srv")).await;
+    let back = app.plan(app.over(["db/srv/back"], "web/srv")).await;
+    let (there, back) = (there.unwrap(), back.unwrap());
+
+    let (there, back) = tokio::join!(app.start(&there, Skip), app.start(&back, Skip));
+
+    for done in [there, back] {
+        assert_eq!(done.job.counts.changed, 201, "{:?}", done.problems());
+    }
+}
 
 /// `server-job-client.test.ts` reads the same file.
 #[test]
