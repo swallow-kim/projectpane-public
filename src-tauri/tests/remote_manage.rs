@@ -213,6 +213,27 @@ async fn a_name_changes_in_its_case_also_without_a_way_to_replace_files() {
     assert_eq!(server.read("/srv/README.md"), b"text");
 }
 
+/// Its folder had no such name a moment ago, so it seemed to be the same file.
+#[tokio::test]
+async fn a_name_in_other_letters_that_comes_up_in_the_last_moment_is_not_replaced() {
+    let server = server(Login::Open);
+    server.write("/srv/readme.md", "one");
+    server.write("/srv/README.md", "another");
+    let app = App::new([("web", &server)]);
+    server.when("opendir /srv", 1, |server| {
+        server.disk().remove(b"/srv/README.md", false).unwrap();
+    });
+    server.when("lstat /srv/readme.md", 1, |server| {
+        server.write("/srv/README.md", "of somebody else");
+    });
+
+    let refused = app.rename(&on("web/srv/readme.md"), "README.md").await;
+
+    assert_eq!(refused.unwrap_err().code, DestinationExists);
+    assert_eq!(server.read("/srv/readme.md"), b"one");
+    assert_eq!(server.read("/srv/README.md"), b"of somebody else");
+}
+
 // -------------------------------------------------------------------- moving
 
 #[tokio::test]
@@ -634,27 +655,33 @@ async fn a_link_that_comes_up_above_the_chosen_ones_is_noticed_soon() {
     assert!(why.iter().all(|(_, code)| *code == RemoteChanged));
 }
 
-/// So a new version often comes into the place of the old one.
+/// So a new version often comes into the place of the old one. Not every server
+/// tells where a path really leads, but then what it is.
 #[tokio::test]
 async fn a_link_that_comes_up_while_a_folder_is_emptied_is_noticed() {
-    let server = TestServer::start(TestServerOptions {
-        latency: Duration::from_millis(50),
-        ..Default::default()
-    });
-    let files = 0..3_000;
-    for n in files.clone() {
-        server.write(&format!("/srv/current/{n}"), "old");
-        server.write(&format!("/data/{n}"), "new");
+    for (real_is_text, request) in [(false, "realpath"), (true, "lstat")] {
+        let server = TestServer::start(TestServerOptions {
+            latency: Duration::from_millis(50),
+            ..Default::default()
+        });
+        server.disk().real_is_text = real_is_text;
+        let files = 0..3_000;
+        for n in files.clone() {
+            server.write(&format!("/srv/current/{n}"), "old");
+            server.write(&format!("/data/{n}"), "new");
+        }
+        let app = App::new([("web", &server)]);
+        server.when("remove /srv/current/", 1, move |server| {
+            server.when(&format!("{request} /srv/current"), 1, |server| {
+                server.put_a_link("/srv/current", "/data");
+            });
+        });
+
+        let done = delete(&app, ["web/srv/current"]).await.unwrap();
+
+        assert_eq!(done.problems(), [("current", RemoteChanged)]);
+        assert_eq!(server.names("/data").len(), files.len());
     }
-    let app = App::new([("web", &server)]);
-    server.when("realpath /srv/current", 2, |server| {
-        server.put_a_link("/srv/current", "/data");
-    });
-
-    let done = delete(&app, ["web/srv/current"]).await.unwrap();
-
-    assert_eq!(done.problems(), [("current", RemoteChanged)]);
-    assert_eq!(server.names("/data").len(), files.len());
 }
 
 /// The path that was chosen is the one that people know.

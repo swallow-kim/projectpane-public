@@ -115,6 +115,9 @@ pub struct Disk {
     pub room: usize,
     /// Names that only differ in case are the same.
     pub ignores_case: bool,
+    /// It takes a path for real that has no `.` and `..`. So do servers that are
+    /// written in Go or Python.
+    pub real_is_text: bool,
     pub has_windows: bool,
 }
 
@@ -127,6 +130,7 @@ impl Disk {
             groups: Vec::new(),
             room: usize::MAX,
             ignores_case: false,
+            real_is_text: false,
             has_windows: false,
         }
     }
@@ -248,7 +252,7 @@ impl Disk {
     /// The answer about the real path. Windows only looks at the text, and has
     /// two kinds of slashes.
     pub fn real(&self, path: &[u8]) -> Result<Vec<u8>> {
-        let mut real = match self.has_windows {
+        let mut real = match self.has_windows || self.real_is_text {
             true => {
                 let mut real = Vec::new();
                 for part in self.parts(path).into_iter().rev() {

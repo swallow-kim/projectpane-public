@@ -427,6 +427,24 @@ async fn a_full_disk_leaves_the_original() {
     assert_eq!(server.names("/srv"), ["a.txt"]);
 }
 
+/// The others need the room that it has taken.
+#[tokio::test]
+async fn what_is_there_of_a_file_goes_as_soon_as_it_fails() {
+    let server = server(Login::Open);
+    server.make_folder("/srv");
+    let app = App::new([("web", &server)]);
+    for n in 0..200 {
+        app.file(&format!("site/{n}"), "x");
+    }
+    server.when("write ", 1, |server| server.disk().room = 0);
+    server.when("remove ", 1, |server| server.disk().room = usize::MAX);
+
+    let done = app.upload([app.pc("site")], "/srv", Overwrite).await;
+
+    let failed = done.problems().len();
+    assert!((1..100).contains(&failed), "{failed}");
+}
+
 #[tokio::test]
 async fn a_cut_in_place_write_is_reported_as_partial() {
     let server = server(Login::Open);
@@ -1046,6 +1064,27 @@ async fn links_inside_folders_do_not_loop() {
     );
 }
 
+/// Such a server takes a path for real as it is. Nobody can see there whether a
+/// link leads back, and it does so for about forty times.
+#[tokio::test]
+async fn folders_behind_links_are_left_out_where_nobody_tells_where_they_are() {
+    let server = server(Login::Open);
+    server.disk().real_is_text = true;
+    server.write("/srv/site/deep/page.html", "x");
+    server.link("/srv/site/deep/up", "..");
+    server.link("/srv/site/file", "/data/file");
+    server.write("/data/file", "of a link");
+    server.link("/srv/latest", "site");
+    let app = App::new([("web", &server)]);
+
+    let done = app.download(["/srv/latest"], "down", Skip).await;
+
+    assert_eq!(done.problems(), [("up", LinkSkipped)]);
+    assert_eq!(app.names("down/latest"), ["deep", "file"]);
+    assert_eq!(app.names("down/latest/deep"), ["page.html"]);
+    assert_eq!(app.read("down/latest/file"), b"of a link");
+}
+
 /// Whoever opens a pipe waits for whoever writes into it.
 #[tokio::test]
 async fn only_files_and_folders_are_fetched() {
@@ -1331,6 +1370,23 @@ async fn a_link_replaces_one_whose_folder_is_gone() {
     let link = server.inode("/backup/latest").unwrap();
     assert_eq!(link.target().unwrap(), b"releases/2");
     assert_eq!(server.names("/backup"), ["latest"]);
+}
+
+/// It says the same when the person is asked, and nothing is to be done then.
+#[tokio::test]
+async fn a_link_that_changed_since_the_question_is_not_told_as_copied() {
+    let server = server(Login::Open);
+    server.link("/srv/latest", "site");
+    server.link("/backup/latest", "site");
+    let app = App::new([("web", &server)]);
+    let request = app.over(["web/srv/latest"], "web/backup");
+    let plan = app.plan(request).await.unwrap();
+    server.put_a_link("/backup/latest", "other");
+
+    let done = app.start(&plan, Overwrite).await;
+
+    assert_eq!(done.problems(), [("latest", RemoteChanged)]);
+    assert_eq!(server.inode("/backup/latest").unwrap().data, b"other");
 }
 
 #[tokio::test]

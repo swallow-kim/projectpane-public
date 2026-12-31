@@ -310,6 +310,61 @@ async fn a_link_that_leads_to_another_file_at_last_is_not_followed() {
     assert_eq!(server.names("/releases"), ["1", "2"]);
 }
 
+/// It takes a path for real as it is. So what is written in the place of that
+/// would be in the place of the link.
+#[tokio::test]
+async fn a_link_stays_also_when_nobody_tells_where_it_leads() {
+    let server = server(Login::Open);
+    server.disk().real_is_text = true;
+    write(&server, "/data/a.txt", "old");
+    server.make_folder("/srv");
+    server.link("/srv/a.txt", "/data/a.txt");
+    let app = App::new([("web", &server)]);
+
+    let done = app.upload([app.file("a.txt", "a new one")], "/srv", Overwrite);
+    let done = done.await;
+
+    assert_eq!(done.problems(), []);
+    assert_eq!(server.read("/data/a.txt"), b"a new one");
+    assert_eq!(server.inode("/srv/a.txt").unwrap().data, b"/data/a.txt");
+}
+
+/// It can lead to the very file, over another link. That would be gone then.
+#[tokio::test]
+async fn a_link_does_not_replace_a_file_where_nobody_tells_where_it_leads() {
+    let server = server(Login::Open);
+    server.disk().real_is_text = true;
+    write(&server, "/backup/a.txt", "the only one");
+    server.link("/srv/a.txt", "/data/a.txt");
+    server.link("/data/a.txt", "/backup/a.txt");
+    let app = App::new([("web", &server)]);
+
+    let done = app.copy(["web/srv/a.txt"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", DestinationExists)]);
+    assert_eq!(server.read("/backup/a.txt"), b"the only one");
+}
+
+#[tokio::test]
+async fn a_link_that_leads_to_another_file_is_not_followed_when_only_it_says_so() {
+    let server = server(Login::Open);
+    server.disk().real_is_text = true;
+    for path in ["/data/a.txt", "/data/b.txt"] {
+        write(&server, path, "old");
+    }
+    server.make_folder("/srv");
+    server.link("/srv/a.txt", "/data/a.txt");
+    let app = App::new([("web", &server)]);
+    let request = app.up([app.file("a.txt", "a new one")], "/srv");
+    let plan = app.plan(request).await.unwrap();
+    server.put_a_link("/srv/a.txt", "/data/b.txt");
+
+    let done = app.start(&plan, Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(server.read("/data/b.txt"), b"old");
+}
+
 #[tokio::test]
 async fn a_link_that_says_something_else_since_the_question_is_not_replaced() {
     let server = server(Login::Open);
@@ -792,6 +847,58 @@ async fn a_file_that_is_written_in_place_stays_as_it_was_when_the_new_one_ends_t
 }
 
 #[tokio::test]
+async fn a_file_that_is_written_in_place_stays_as_it_was_when_the_new_one_grows() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/a.bin", "old");
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.bin", vec![1; LARGE]);
+    let plan = app.plan(app.up([&file], "/srv")).await.unwrap();
+    // This is the last look before anything is written.
+    server.when("lstat /srv/a.bin", 2, move |_| {
+        let mut file = fs::OpenOptions::new().append(true).open(&file).unwrap();
+        file.write_all(b"more").unwrap();
+    });
+
+    let done = app.start(&plan, Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.bin", StaleRequest)]);
+    assert_eq!(server.read("/srv/a.bin"), b"old");
+}
+
+/// Both have the same size and time, so they are compared first, and that can
+/// take long.
+#[tokio::test]
+async fn a_file_that_changes_while_it_is_compared_is_left_alone() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/a.txt", "old");
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.txt", "new");
+    set_time(&file, BEFORE.into());
+    server.when("read /srv/a.txt", 1, |server| {
+        server.write("/srv/a.txt", "of somebody else");
+    });
+
+    let done = app.upload([file], "/srv", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(server.read("/srv/a.txt"), b"of somebody else");
+}
+
+#[tokio::test]
+async fn a_file_that_can_be_empty_by_now_is_told_as_partial() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/a.txt", "an old one");
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.txt", "new");
+    server.when("truncate /srv/a.txt", 1, |server| server.drop_connections());
+
+    let done = app.upload([file], "/srv", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", PartlyWritten)]);
+    assert_eq!(server.read("/srv/a.txt"), b"");
+}
+
+#[tokio::test]
 async fn a_file_that_is_written_in_place_is_told_as_partial_when_the_new_one_changes() {
     let server = that_writes_in_place();
     write(&server, "/srv/a.bin", "old");
@@ -1133,6 +1240,30 @@ async fn permissions_that_nobody_tells_are_not_made_up() {
     // That is told by the time that it is opened.
     assert_eq!(mode("/backup/site/deep/a.txt"), 0o100_640);
     assert_eq!(mode("/backup/b.txt"), 0o100_644);
+}
+
+/// Somebody has closed it to others since its folder was listed.
+#[tokio::test]
+async fn a_copy_is_closed_to_others_before_anything_is_in_it() {
+    let server = that_copies_nothing_itself(TestServerOptions::default());
+    write(&server, "/srv/secret", "content");
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    let request = app.over(["web/srv/secret"], "web/backup");
+    let plan = app.plan(request).await.unwrap();
+    server.change("/srv/secret", |file| file.mode = 0o100_600);
+    let is_closed = Arc::new(AtomicBool::default());
+    let seen = is_closed.clone();
+    server.when("write /backup/.projectpane-", 1, move |server| {
+        let part = &server.names("/backup")[0];
+        let part = server.inode(&format!("/backup/{part}")).unwrap();
+        seen.store(part.mode == 0o100_600, SeqCst);
+    });
+
+    let done = app.start(&plan, Overwrite).await;
+
+    assert!(is_whole(&done));
+    assert!(is_closed.load(SeqCst));
 }
 
 #[tokio::test]

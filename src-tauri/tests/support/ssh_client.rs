@@ -52,10 +52,12 @@ pub fn server(login: Login) -> TestServer {
 /// One that renames as OpenSSH does, and one that replaces what has the name.
 pub fn both_that_rename() -> [TestServer; 2] {
     [false, true].map(|rename_replaces| {
-        TestServer::start(TestServerOptions {
+        let server = TestServer::start(TestServerOptions {
             rename_replaces,
             ..Default::default()
-        })
+        });
+        server.disk().real_is_text = rename_replaces;
+        server
     })
 }
 

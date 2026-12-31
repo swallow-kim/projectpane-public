@@ -124,7 +124,7 @@ struct Old<'a> {
 
 /// The same file as it is now.
 struct Found {
-    /// Without links, unless the server has Windows.
+    /// Without links, unless the server does not tell that.
     path: ServerPath,
     about: FileAttributes,
 }
@@ -141,7 +141,9 @@ impl Place {
         let there = old.find(server).await?;
         // Another file must not be open to others than this one, and Windows
         // does not tell who may do what with a file.
-        let can_swap = server.extensions.contains_key(POSIX_RENAME) && !server.has_windows;
+        let can_swap = server.extensions.contains_key(POSIX_RENAME)
+            && !server.has_windows
+            && !old.is_behind_a_link();
         let Some(rights) = Rights::of(&there.about).filter(|_| can_swap) else {
             return Ok(Self::Itself);
         };
@@ -174,6 +176,11 @@ fn gone(fault: Fault) -> Fault {
 }
 
 impl Old<'_> {
+    /// Then nobody has told the path of the file itself, but of the link.
+    fn is_behind_a_link(&self) -> bool {
+        matches!(self.leads, Some(Leads::Says(_)))
+    }
+
     /// Fails when it is another file than the one that the person was asked
     /// about, also when that is because a link leads somewhere else.
     async fn find(&self, server: &Session) -> Result<Found, Fault> {
@@ -291,7 +298,8 @@ impl Old<'_> {
             let written = flow.copy_all(&mut content, &to, is_full).await?;
             // It is whole by now, but nothing else is changed after a cancel.
             let modified = content.modified().filter(|_| !stop.has_come());
-            let is_kept = finish(&file, path, written, besides(modified, None)).await?;
+            let besides = besides(modified, None);
+            let is_kept = finish(&file, path, self.is_behind_a_link(), written, besides).await?;
             match content.has_grown().await? {
                 false => Ok(note(false, is_kept)),
                 true => Err(content.end.changed()),
@@ -325,18 +333,19 @@ impl Rights {
 }
 
 /// The last requests about a file that has all its content, and a look at what
-/// has its path then. Some servers only store it when it is closed. Tells
-/// whether it has got a time, and all that it was given `besides`.
+/// has its path then, or what a link there leads to. Some servers only store it
+/// when it is closed. Tells whether it has got a time, and all that it was given
+/// `besides`.
 async fn finish(
     file: &Opened,
     path: &ServerPath,
+    is_link: bool,
     written: u64,
     besides: FileAttributes,
 ) -> Result<bool, Fault> {
     let sftp = &file.session.sftp;
     let look = async {
-        match file.session.has_windows {
-            // It can be at the end of a link there.
+        match is_link {
             true => sftp.stat(path).await,
             false => sftp.lstat(path).await,
         }
@@ -473,7 +482,7 @@ impl Part {
         let to = End::Server(self.file.clone());
         let written = self.flow.copy_all(&mut content, &to, false).await?;
         let besides = besides(content.modified(), mode);
-        let finish = finish(&self.file, &self.path, written, besides);
+        let finish = finish(&self.file, &self.path, false, written, besides);
         let Some(old) = old else {
             let free = Free::at(server, path, stop);
             let (kept, grown, free) = join!(biased; finish, content.has_grown(), free);
@@ -563,11 +572,12 @@ pub(super) async fn put_link(
     if *there == There::Link(says.as_bytes().into()) {
         return Ok(());
     }
-    if would_end? {
+    let would_end = would_end?;
+    if would_end == Some(true) {
         return Err(Fault::new(FaultCode::SameFile).into());
     }
-    // Windows does not say where a link leads.
-    let may_be_itself = server.has_windows && !matches!(there, There::Link(_));
+    // Of another link nothing would be gone.
+    let may_be_itself = would_end.is_none() && !matches!(there, There::Link(_));
     if may_be_itself || !server.extensions.contains_key(POSIX_RENAME) {
         return Err(Fault::new(FaultCode::DestinationExists).into());
     }
@@ -596,14 +606,15 @@ pub(super) async fn put_link(
 
 /// Whether a link that says `says` would lead to `target` when it is there, or
 /// does so already where it is now. Then the file that is there would be gone. Of
-/// another link only its text is, so that one may end at the same place.
+/// another link only its text is, so that one may end at the same place. `None`
+/// when the server does not tell where a link leads.
 async fn leads_back(
     server: &Session,
     source: &ServerPath,
     says: &SftpString,
     target: &ServerPath,
     there: &There,
-) -> Result<bool, Fault> {
+) -> Result<Option<bool>, Fault> {
     let mut way = target.above().leads_to(says).into_bytes();
     let name = match there {
         There::Link(_) => {
@@ -618,8 +629,10 @@ async fn leads_back(
     if let Some(name) = name {
         then = then.and_then(|folder| folder.inside(name).ok());
     }
+    let is_told = !server.has_windows && now.as_ref() != Some(source);
     let is_target = |path: ServerPath| folded(&path, true) == folded(target, true);
-    Ok([now, then].into_iter().flatten().any(is_target))
+    let is_back = [now, then].into_iter().flatten().any(is_target);
+    Ok((is_back || is_told).then_some(is_back))
 }
 
 /// Makes a link that says `says`, where nothing is.

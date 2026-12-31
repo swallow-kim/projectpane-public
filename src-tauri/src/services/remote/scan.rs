@@ -128,19 +128,24 @@ pub(super) enum There {
 pub(super) enum Leads {
     /// It has this path without links.
     To(ServerPath),
-    /// Windows does not tell that, but what the link says.
+    /// The server does not tell that, but what the link says.
     Says(Box<[u8]>),
 }
 
 impl Leads {
     pub(super) async fn of(session: &Session, link: &ServerPath) -> Result<Self, Fault> {
         let sftp = &session.sftp;
-        if session.has_windows {
-            let says = text(sftp.readlink(link).await.map_err(fault)?)?;
-            return Ok(Self::Says(says.as_bytes().into()));
+        // Windows only looks at the text of a path, and so do some servers that
+        // are written in Go or Python. Then the link has its own path.
+        if !session.has_windows {
+            let real = sftp.realpath(link).await.map_err(fault)?;
+            let real = ServerPath::told(real)?;
+            if real != *link {
+                return Ok(Self::To(real));
+            }
         }
-        let real = sftp.realpath(link).await.map_err(fault)?;
-        ServerPath::told(real).map(Self::To)
+        let says = text(sftp.readlink(link).await.map_err(fault)?)?;
+        Ok(Self::Says(says.as_bytes().into()))
     }
 }
 
@@ -837,10 +842,21 @@ async fn look_at(
         Ok(real) => real,
         Err(fault) => return trouble(fault),
     };
-    if let Some(way) = &before
-        && way.comes_back_from(&real)
-    {
-        return Ok(Err(Trouble::skipped(FaultCode::LinkLoop)));
+    if let Some(way) = &before {
+        if way.comes_back_from(&real) {
+            return Ok(Err(Trouble::skipped(FaultCode::LinkLoop)));
+        }
+        // Not every server follows it, and then nobody knows whether it leads
+        // back.
+        if real == path {
+            match sftp.lstat(&path).await {
+                Err(error) => return trouble(fault(error)),
+                Ok(itself) if stat(&itself.attrs).kind == EntryKind::Link => {
+                    return Ok(Err(Trouble::skipped(FaultCode::LinkSkipped)));
+                }
+                Ok(_) => {}
+            }
+        }
     }
     Ok(Ok((
         Kind::Folder,
