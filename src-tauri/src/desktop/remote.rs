@@ -1,0 +1,244 @@
+//! Servers over SSH for the main window. Nothing here runs, and no file is
+//! read, before the window asks for the servers the first time.
+//!
+//! `projectpane-remote` is sent without a payload after every change: of the
+//! list, of a connection or of a question. The window then reads what it shows
+//! with `list_servers` and `login_prompts`.
+use super::operation_runtime::main_window;
+use projectpane_core::{
+    domain::{
+        Fault, FaultCode,
+        remote::{SavedServer, ServerName},
+    },
+    persistence::{resolve_data_root, servers::ServerStore},
+    platform::{
+        credentials::{Secret, WindowsCredentials},
+        ssh::{installed, launch::SshClient},
+    },
+    services::remote::{
+        ConnectHow, LoginNote, RemoteHub, ServerList,
+        logins::{LoginAnswer, Prompt},
+    },
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+const REMOTE_EVENT: &str = "projectpane-remote";
+/// As long as the app may wait for the end of its connections when it closes.
+const CLOSING: Duration = Duration::from_secs(2);
+
+pub struct DesktopRemote {
+    /// `projectpane-read-worker.exe`, which ssh.exe starts to ask something.
+    helper: PathBuf,
+    hub: OnceLock<Result<RemoteHub, Fault>>,
+}
+
+impl DesktopRemote {
+    pub fn new(helper: PathBuf) -> Self {
+        Self {
+            helper,
+            hub: OnceLock::new(),
+        }
+    }
+
+    /// Made at its first use.
+    fn hub(&self, app: &AppHandle) -> Result<&RemoteHub, Fault> {
+        let hub = self.hub.get_or_init(|| {
+            let hub = open(app, self.helper.clone())?;
+            let (changes, app) = (hub.clone(), app.clone());
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    changes.changed().await;
+                    let _ = app.emit_to("main", REMOTE_EVENT, ());
+                }
+            });
+            Ok(hub)
+        });
+        hub.as_ref().map_err(Clone::clone)
+    }
+
+    /// The hub if servers were used in this run. If not, none is made any more:
+    /// an update is about to replace the helper.
+    pub fn last(&self) -> Option<&RemoteHub> {
+        let closed = || Err(Fault::new(FaultCode::WorkerUnavailable));
+        self.hub.get_or_init(closed).as_ref().ok()
+    }
+
+    /// The app is about to end. Windows would end ssh.exe with it, but would
+    /// keep the password of a server that was only tried.
+    pub fn close(&self) {
+        if let Some(hub) = self.last() {
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(CLOSING, hub.shutdown()).await;
+            });
+        }
+    }
+}
+
+fn open(app: &AppHandle, helper: PathBuf) -> Result<RemoteHub, Fault> {
+    let unavailable = || Fault::new(FaultCode::IoError);
+    let root = match std::env::var_os("PROJECTPANE_DATA_DIR") {
+        Some(path) => resolve_data_root(Path::new(""), Some(&path)),
+        None => {
+            let folder = app.path().app_local_data_dir();
+            resolve_data_root(&folder.map_err(|_| unavailable())?, None)
+        }
+    }
+    .map_err(|_| unavailable())?;
+    let home = std::env::home_dir().ok_or_else(unavailable)?;
+    Ok(RemoteHub::new(
+        move || SshClient::installed(helper.clone()),
+        home,
+        ServerStore::open(&root),
+        Arc::new(WindowsCredentials),
+    ))
+}
+
+#[tauri::command]
+pub async fn list_servers(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+) -> Result<ServerList, Fault> {
+    main_window(&window)?;
+    Ok(remote.hub(window.app_handle())?.servers().await)
+}
+
+/// Adds a server or, with `replace`, changes the one of this name.
+#[tauri::command]
+pub async fn save_server(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    server: SavedServer,
+    replace: bool,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    let hub = remote.hub(window.app_handle())?;
+    hub.save_server(server, replace).await
+}
+
+#[tauri::command]
+pub async fn remove_server(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    name: ServerName,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.remove_server(&name).await
+}
+
+/// Ends when the login has worked or failed, so with `ask` only after the
+/// person has answered every question.
+#[tauri::command]
+pub async fn connect_server(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    name: ServerName,
+    how: ConnectHow,
+) -> Result<LoginNote, Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.connect(&name, how).await
+}
+
+#[tauri::command]
+pub async fn disconnect_server(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    name: ServerName,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.disconnect(&name);
+    Ok(())
+}
+
+/// `active` are the servers in the tabs of the project on the screen, `parked`
+/// those of the other projects that were open in this run.
+#[tauri::command]
+pub async fn set_server_tabs(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    active: Vec<ServerName>,
+    parked: Vec<ServerName>,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.set_tabs(active, parked);
+    Ok(())
+}
+
+/// Removes the stored password of a server.
+#[tauri::command]
+pub async fn forget_server_login(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    name: ServerName,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.forget_login(&name).await
+}
+
+/// Logs in to a server that is not in the list yet. `end_server_trial` ends it
+/// unless the server has been added.
+#[tauri::command]
+pub async fn try_server(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    server: SavedServer,
+) -> Result<LoginNote, Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.try_server(server).await
+}
+
+#[tauri::command]
+pub async fn end_server_trial(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    remote.hub(window.app_handle())?.end_trial().await
+}
+
+/// What the person is asked now, the oldest question first.
+#[tauri::command]
+pub async fn login_prompts(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+) -> Result<Vec<Prompt>, Fault> {
+    main_window(&window)?;
+    Ok(remote.hub(window.app_handle())?.prompts())
+}
+
+/// `null` cancels the login. For a new host key any text means yes.
+#[tauri::command]
+pub async fn answer_login_prompt(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    id: String,
+    answer: Option<String>,
+    save: bool,
+) -> Result<(), Fault> {
+    let secret = answer.map(Secret::new);
+    main_window(&window)?;
+    let answer = secret.map(|secret| LoginAnswer { secret, save });
+    remote.hub(window.app_handle())?.answer(&id, answer)
+}
+
+/// The version of OpenSSH on this PC that is too old, for `ssh_outdated`.
+#[tauri::command]
+pub async fn outdated_ssh_version(window: WebviewWindow) -> Result<Option<String>, Fault> {
+    main_window(&window)?;
+    Ok(installed::outdated_version())
+}
+
+/// Where Windows adds the OpenSSH client.
+#[tauri::command]
+pub async fn open_optional_features(window: WebviewWindow) -> Result<(), Fault> {
+    main_window(&window)?;
+    if super::shell_open("ms-settings:optionalfeatures") {
+        Ok(())
+    } else {
+        Err(Fault::new(FaultCode::LaunchFailed))
+    }
+}

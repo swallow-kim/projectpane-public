@@ -52,6 +52,8 @@ pub enum Login {
     PasswordThenOtp(&'static str, &'static str),
     /// Takes the password by both methods, as many servers do.
     PasswordOrInteractive(&'static str),
+    /// Asks for both in one go, and does not say which of them was wrong.
+    InteractiveWithOtp(&'static str, &'static str),
 }
 
 pub struct TestServerOptions {
@@ -114,6 +116,9 @@ impl TestServer {
             down: Throttle::new(options.rate),
             requests: Mutex::default(),
             passwords: AtomicUsize::new(0),
+            next_password: Mutex::default(),
+            offered_keys: Mutex::default(),
+            largest_piece: AtomicUsize::new(0),
             options,
         });
 
@@ -164,6 +169,22 @@ impl TestServer {
         self.shared.set_lines(Line::Silent);
     }
 
+    /// Hangs up without a word when the next password arrives, right or wrong.
+    pub fn hang_up_on_the_next_password(&self) {
+        *self.shared.next_password.lock().unwrap() = Some(Turn::HangUp);
+    }
+
+    /// Turns down the next password, also the right one, as some servers do for
+    /// a second login.
+    pub fn refuse_the_next_password(&self) {
+        *self.shared.next_password.lock().unwrap() = Some(Turn::Refuse);
+    }
+
+    /// Says nothing at all about the next password.
+    pub fn leave_the_next_password_unanswered(&self) {
+        *self.shared.next_password.lock().unwrap() = Some(Turn::Wait);
+    }
+
     /// The SFTP requests so far, as `<operation> <path>`. An operation on an
     /// open file or folder has the path it was opened with.
     pub fn requests(&self) -> Vec<String> {
@@ -173,6 +194,23 @@ impl TestServer {
     /// How many passwords arrived, right or wrong. Codes do not count.
     pub fn passwords(&self) -> usize {
         self.shared.passwords.load(Ordering::SeqCst)
+    }
+
+    /// The kinds of the keys that clients had, also of those that it did not
+    /// take.
+    pub fn offered_keys(&self) -> Vec<String> {
+        self.shared.offered_keys.lock().unwrap().clone()
+    }
+
+    /// How many clients are connected now.
+    pub fn connections(&self) -> usize {
+        let lines = self.shared.lines.lock().unwrap();
+        lines.iter().filter(|line| !line.is_closed()).count()
+    }
+
+    /// The most bytes a client sent in one piece.
+    pub fn largest_piece(&self) -> usize {
+        self.shared.largest_piece.load(Ordering::SeqCst)
     }
 }
 
@@ -199,6 +237,16 @@ struct Shared {
     down: Throttle,
     requests: Mutex<Vec<String>>,
     passwords: AtomicUsize,
+    next_password: Mutex<Option<Turn>>,
+    offered_keys: Mutex<Vec<String>>,
+    largest_piece: AtomicUsize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    HangUp,
+    Refuse,
+    Wait,
 }
 
 impl Shared {
@@ -369,6 +417,7 @@ async fn serve(stream: DuplexStream, shared: Arc<Shared>) {
     let connection = Connection {
         shared,
         password_was_right: false,
+        waits_for_code: false,
         channels: HashMap::new(),
     };
     if let Ok(session) = server::run_stream(Arc::new(config), stream, connection).await {
@@ -379,6 +428,7 @@ async fn serve(stream: DuplexStream, shared: Arc<Shared>) {
 struct Connection {
     shared: Arc<Shared>,
     password_was_right: bool,
+    waits_for_code: bool,
     channels: HashMap<ChannelId, Channel<Msg>>,
 }
 
@@ -396,6 +446,7 @@ impl Connection {
             Login::PasswordOrInteractive(_) => {
                 &[MethodKind::Password, MethodKind::KeyboardInteractive]
             }
+            Login::InteractiveWithOtp(..) => &[MethodKind::KeyboardInteractive],
         };
         Auth::Reject {
             proceed_with_methods: Some(methods.into()),
@@ -403,8 +454,15 @@ impl Connection {
         }
     }
 
-    fn count_password(&self) {
+    /// Counts a password, and tells whether it gets a chance.
+    async fn count_password(&self) -> Result<bool, russh::Error> {
         self.shared.passwords.fetch_add(1, Ordering::SeqCst);
+        let turn = self.shared.next_password.lock().unwrap().take();
+        match turn {
+            Some(Turn::HangUp) => Err(russh::Error::Disconnect),
+            Some(Turn::Wait) => std::future::pending().await,
+            turn => Ok(turn.is_none()),
+        }
     }
 
     fn check_key(&self, given: &PublicKey) -> Auth {
@@ -436,7 +494,9 @@ impl server::Handler for Connection {
     }
 
     async fn auth_password(&mut self, _: &str, given: &str) -> Result<Auth, Self::Error> {
-        self.count_password();
+        if !self.count_password().await? {
+            return Ok(self.refuse(false));
+        }
         Ok(match self.shared.options.login {
             Login::Password(right) | Login::PasswordOrInteractive(right) if given == right => {
                 Auth::Accept
@@ -462,10 +522,24 @@ impl server::Handler for Connection {
                 Some(given) if given == code.as_bytes() => Auth::Accept,
                 Some(_) => self.refuse(false),
             },
-            (Login::PasswordOrInteractive(_), None) => question("Password: "),
+            (Login::PasswordOrInteractive(_) | Login::InteractiveWithOtp(..), None) => {
+                self.waits_for_code = false;
+                question("Password: ")
+            }
+            (Login::InteractiveWithOtp(right, _), Some(given)) if !self.waits_for_code => {
+                self.waits_for_code = true;
+                self.password_was_right = self.count_password().await? && given == right.as_bytes();
+                question("Verification code: ")
+            }
+            (Login::InteractiveWithOtp(_, code), Some(given)) => {
+                if self.password_was_right && given == code.as_bytes() {
+                    Auth::Accept
+                } else {
+                    self.refuse(false)
+                }
+            }
             (Login::PasswordOrInteractive(right), Some(given)) => {
-                self.count_password();
-                if given == right.as_bytes() {
+                if self.count_password().await? && given == right.as_bytes() {
                     Auth::Accept
                 } else {
                     self.refuse(false)
@@ -481,6 +555,8 @@ impl server::Handler for Connection {
         _: &str,
         offer: PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
+        let kind = offer.public_key.algorithm().to_string();
+        self.shared.offered_keys.lock().unwrap().push(kind);
         Ok(self.check_key(offer.public_key))
     }
 
@@ -500,6 +576,42 @@ impl server::Handler for Connection {
     ) -> Result<(), Self::Error> {
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    /// The way over a jump host. It only leads to other servers of the tests.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if host != "127.0.0.1" {
+            return Ok(());
+        }
+        let Ok(mut other) = TcpStream::connect((host, port as u16)).await else {
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut other).await;
+        });
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        _: ChannelId,
+        data: &[u8],
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shared
+            .largest_piece
+            .fetch_max(data.len(), Ordering::SeqCst);
         Ok(())
     }
 

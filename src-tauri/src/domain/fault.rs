@@ -29,6 +29,34 @@ pub enum FaultCode {
     ShellHostUnresponsive,
     ShellHostExitsRepeatedly,
     ShellCommandInterrupted,
+    // Servers. Versions before 2.4 do not know these, so they never go into
+    // the project files or the operation log.
+    /// The OpenSSH client of Windows is not installed.
+    SshMissing,
+    /// It is, but too old to be used safely.
+    SshOutdated,
+    SshConfigInvalid,
+    /// Only a person can answer what the server asks.
+    LoginNeeded,
+    AuthFailed,
+    KeyFileMissing,
+    /// Others on this PC can read the key file, so OpenSSH does not use it.
+    KeyFileExposed,
+    /// The server is not the one that was there before.
+    HostKeyChanged,
+    HostKeyRejected,
+    HostNotFound,
+    HostUnreachable,
+    /// It only knows ciphers or keys that the OpenSSH on this PC refuses.
+    HostUnsupported,
+    SftpUnavailable,
+    /// The server writes text where SFTP should begin.
+    RemoteNoise,
+    RemoteDisconnected,
+    /// The file on the server is not the one that was read before.
+    RemoteChanged,
+    /// A newer version of the app wrote the file.
+    NewerData,
 }
 
 impl FaultCode {
@@ -59,6 +87,23 @@ impl FaultCode {
             Self::ShellHostUnresponsive => "shell_host_unresponsive",
             Self::ShellHostExitsRepeatedly => "shell_host_exits_repeatedly",
             Self::ShellCommandInterrupted => "shell_command_interrupted",
+            Self::SshMissing => "ssh_missing",
+            Self::SshOutdated => "ssh_outdated",
+            Self::SshConfigInvalid => "ssh_config_invalid",
+            Self::LoginNeeded => "login_needed",
+            Self::AuthFailed => "auth_failed",
+            Self::KeyFileMissing => "key_file_missing",
+            Self::KeyFileExposed => "key_file_exposed",
+            Self::HostKeyChanged => "host_key_changed",
+            Self::HostKeyRejected => "host_key_rejected",
+            Self::HostNotFound => "host_not_found",
+            Self::HostUnreachable => "host_unreachable",
+            Self::HostUnsupported => "host_unsupported",
+            Self::SftpUnavailable => "sftp_unavailable",
+            Self::RemoteNoise => "remote_noise",
+            Self::RemoteDisconnected => "remote_disconnected",
+            Self::RemoteChanged => "remote_changed",
+            Self::NewerData => "newer_data",
         }
     }
 }
@@ -100,6 +145,32 @@ mod tests {
             let json = serde_json::json!({ "code": code.as_str() });
             assert_eq!(serde_json::to_value(&fault).unwrap(), json);
             assert_eq!(serde_json::from_value::<Fault>(json).unwrap(), fault);
+        }
+    }
+
+    #[test]
+    fn server_fault_codes_have_stable_names() {
+        for (code, name) in [
+            (FaultCode::SshMissing, "ssh_missing"),
+            (FaultCode::SshOutdated, "ssh_outdated"),
+            (FaultCode::SshConfigInvalid, "ssh_config_invalid"),
+            (FaultCode::LoginNeeded, "login_needed"),
+            (FaultCode::NewerData, "newer_data"),
+            (FaultCode::AuthFailed, "auth_failed"),
+            (FaultCode::KeyFileMissing, "key_file_missing"),
+            (FaultCode::KeyFileExposed, "key_file_exposed"),
+            (FaultCode::HostKeyChanged, "host_key_changed"),
+            (FaultCode::HostKeyRejected, "host_key_rejected"),
+            (FaultCode::HostNotFound, "host_not_found"),
+            (FaultCode::HostUnreachable, "host_unreachable"),
+            (FaultCode::HostUnsupported, "host_unsupported"),
+            (FaultCode::SftpUnavailable, "sftp_unavailable"),
+            (FaultCode::RemoteNoise, "remote_noise"),
+            (FaultCode::RemoteDisconnected, "remote_disconnected"),
+            (FaultCode::RemoteChanged, "remote_changed"),
+        ] {
+            assert_eq!(code.as_str(), name);
+            assert_eq!(serde_json::to_value(code).unwrap(), name);
         }
     }
 

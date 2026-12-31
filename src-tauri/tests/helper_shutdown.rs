@@ -3,12 +3,25 @@
 //! replaces the helper executable. Runs a copy of the real helper, so the
 //! check is whether Windows still sees the file in use.
 
+#[path = "support/credentials.rs"]
+mod credentials;
+#[path = "support/ssh_client.rs"]
+mod ssh_client;
+#[path = "support/ssh_server.rs"]
+mod ssh_server;
+
 use projectpane_core::{
-    domain::{Identity, ReadTreeFolder, TreeIdentity},
+    domain::{FaultCode, Identity, ReadTreeFolder, TreeIdentity, remote::ServerName},
+    persistence::servers::ServerStore,
     platform::explorer::shell_client::ShellHostClient,
-    services::{Broker, FolderTrees, NameSearch, stop_helpers, watch::WatchHub},
+    services::{
+        Broker, FolderTrees, NameSearch,
+        remote::{ConnectHow, RemoteHub},
+        stop_helpers,
+        watch::WatchHub,
+    },
 };
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 /// Whether the executable can be replaced: Windows refuses to open the image
 /// of a running process for writing.
@@ -77,7 +90,7 @@ async fn stopping_the_helpers_ends_a_windows_menu_host_left_from_an_earlier_menu
     assert!(shell_host.host_pid().is_some());
     assert!(!replaceable(&helper), "the running helpers hold the file");
 
-    stop_helpers(&broker, &search, &trees, &watch, &shell_host)
+    stop_helpers(&broker, &search, &trees, &watch, &shell_host, None)
         .await
         .unwrap();
 
@@ -89,5 +102,47 @@ async fn stopping_the_helpers_ends_a_windows_menu_host_left_from_an_earlier_menu
     // A late menu request must not start a new host after the handoff.
     assert!(shell_host.warm(folder.clone()).await.is_err());
     assert_eq!(shell_host.host_pid(), None);
+    assert!(replaceable(&helper));
+}
+
+/// ssh.exe starts the helper to ask for a password.
+#[tokio::test]
+async fn stopping_the_helpers_ends_a_login_that_waits_for_its_password() {
+    let root = tempfile::tempdir().unwrap();
+    let helper = root.path().join("projectpane-read-worker.exe");
+    std::fs::copy(ssh_client::HELPER, &helper).unwrap();
+    let (_folder, server) = ssh_client::server(ssh_server::Login::Password("right"));
+    let home = ssh_client::home(&ssh_client::host("web", &server));
+    let ssh = ssh_client::client(home.path(), helper.clone());
+    let hub = RemoteHub::new(
+        move || Ok(ssh.clone()),
+        home.path().to_owned(),
+        ServerStore::open(root.path()),
+        Arc::<credentials::MemoryCredentials>::default(),
+    );
+    let web = ServerName::parse("web").unwrap();
+    let login = tokio::spawn({
+        let (hub, web) = (hub.clone(), web.clone());
+        async move { hub.connect(&web, ConnectHow::Ask).await }
+    });
+    ssh_client::until(|| !hub.prompts().is_empty()).await;
+    assert!(!replaceable(&helper), "the running helper holds the file");
+
+    let limit = Duration::from_secs(8);
+    stop_helpers(
+        &Broker::new(helper.clone(), limit),
+        &NameSearch::new(helper.clone(), limit),
+        &FolderTrees::new(helper.clone(), limit),
+        &WatchHub::new(helper.clone()),
+        &ShellHostClient::new(helper.clone()),
+        Some(&hub),
+    )
+    .await
+    .unwrap();
+
+    assert!(soon_replaceable(&helper).await);
+    assert_eq!(login.await.unwrap().unwrap_err().code, FaultCode::Cancelled);
+    let late = hub.connect(&web, ConnectHow::Ask).await;
+    assert_eq!(late.unwrap_err().code, FaultCode::WorkerUnavailable);
     assert!(replaceable(&helper));
 }

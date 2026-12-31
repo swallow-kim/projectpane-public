@@ -10,6 +10,7 @@ use projectpane_core::{
         clipboard::{self, ClipboardState},
         context_menu::MenuPhase,
         extensions::{self, ItemKind, ProgramClass},
+        folder_picker::{self, PickRequest, Wanted},
         icons::{self, FileIcon},
         shell_client::ShellHostClient,
         shell_protocol::{ExtensionTarget, MAX_EXTENSIONS},
@@ -262,7 +263,8 @@ pub async fn installed_menu_programs(window: WebviewWindow) -> Result<InstalledP
         .map_err(|_| Fault::new(FaultCode::IoError))
 }
 
-/// Shows the Windows "select folder" dialog from the helper process, one at a time.
+/// Shows the Windows dialog to select a folder or a file from the helper process,
+/// one at a time.
 pub struct FolderPicker {
     worker: std::path::PathBuf,
     open: std::sync::atomic::AtomicBool,
@@ -274,6 +276,31 @@ impl FolderPicker {
             worker,
             open: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    async fn pick(
+        &self,
+        window: &WebviewWindow,
+        wanted: Wanted,
+        start: Option<String>,
+        title: String,
+    ) -> Result<Option<String>, Fault> {
+        main_window(window)?;
+        if self.open.swap(true, Ordering::AcqRel) {
+            return Err(Fault::new(FaultCode::Busy));
+        }
+        let _claim = PickerClaim(&self.open);
+        let owner = window
+            .hwnd()
+            .ok()
+            .map_or(0, |handle| handle.0 as usize as u64);
+        let request = PickRequest {
+            owner,
+            wanted,
+            start,
+            title,
+        };
+        folder_picker::pick(&self.worker, request).await
     }
 }
 
@@ -294,26 +321,21 @@ pub async fn pick_folder(
     start: Option<String>,
     title: String,
 ) -> Result<Option<String>, Fault> {
-    use std::sync::atomic::Ordering;
-    main_window(&window)?;
-    if picker.open.swap(true, Ordering::AcqRel) {
-        return Err(Fault::new(FaultCode::Busy));
-    }
-    let _claim = PickerClaim(&picker.open);
-    let owner = window
-        .hwnd()
-        .ok()
-        .map_or(0, |handle| handle.0 as usize as u64);
     let start = start.filter(|start| !start.trim().is_empty());
-    explorer::folder_picker::pick(
-        &picker.worker,
-        explorer::folder_picker::PickRequest {
-            owner,
-            start,
-            title,
-        },
-    )
-    .await
+    picker.pick(&window, Wanted::Folder, start, title).await
+}
+
+/// The same for the key file of a server. `start` is the file that is named now.
+#[tauri::command]
+pub async fn pick_key_file(
+    window: WebviewWindow,
+    picker: tauri::State<'_, FolderPicker>,
+    start: Option<String>,
+    title: String,
+) -> Result<Option<String>, Fault> {
+    let home = std::env::home_dir();
+    let start = folder_picker::key_folder(&start.unwrap_or_default(), home.as_deref());
+    picker.pick(&window, Wanted::File, start, title).await
 }
 
 /// Opens the folder the listing opened in `program`.

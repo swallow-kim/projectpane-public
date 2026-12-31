@@ -118,6 +118,35 @@
 .color-swatch:has(input:checked) { border-color: var(--text); }
 .color-swatch:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 
+/* Servers: adding or changing one, and what a login asks. */
+.operation-dialog.server-dialog, .operation-dialog.login-dialog { width: min(480px, calc(100vw - 32px)); }
+.operation-dialog.server-dialog p, .operation-dialog.login-dialog p { margin: 0; }
+.operation-dialog.server-dialog h2, .operation-dialog.login-dialog h2 { margin-bottom: 0; }
+.operation-dialog :is(.server-dialog__note, .login-dialog__note) { font-size: var(--fs-2); color: var(--text-2); overflow-wrap: anywhere; }
+.server-dialog__fields { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-5) var(--space-4); align-items: start; margin: 0; padding: 0; border: 0; }
+.server-dialog__fields:disabled { opacity: .6; }
+.server-dialog__host { grid-column: span 5; }
+.server-dialog__port { grid-column: span 1; }
+.server-dialog__half { grid-column: span 3; }
+.server-dialog__wide { grid-column: 1 / -1; }
+.server-dialog__field { display: flex; flex-direction: column; gap: var(--space-2); }
+.server-dialog__field label, .server-dialog__login > span { font-size: var(--fs-2); color: var(--text-2); }
+.server-dialog__field input[aria-invalid=true] { border-color: var(--warn); }
+.server-dialog__problem { font-size: var(--fs-2); color: var(--warn); word-break: keep-all; overflow-wrap: anywhere; }
+.server-dialog__login { display: grid; gap: var(--space-3); }
+.server-dialog__login label { display: flex; align-items: center; gap: var(--space-3); }
+.server-dialog__login input { flex: none; margin: 0; }
+.server-dialog__line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-4); }
+.server-dialog__result:empty { display: none; }
+/* It cannot be pressed now, but keeps the focus. */
+.server-dialog button[aria-disabled=true] { opacity: .45; background: var(--surface); cursor: default; }
+@media (forced-colors: active) { .server-dialog button[aria-disabled=true] { opacity: 1; color: GrayText; } }
+.remote-fault { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-4); }
+.login-dialog [id$="-hint"] { display: flex; flex-direction: column; gap: var(--space-4); }
+/* What a server or ssh.exe wrote: as it came, and it can be copied to compare it. */
+.login-dialog__quote { max-height: 30vh; padding: var(--space-4); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); background: var(--field); border-radius: var(--r-control); user-select: text; }
+.login-dialog__save { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
+
 /* Updates and help. */
 .operation-dialog.update-dialog { width: min(34rem, calc(100vw - 3rem)); max-width: min(34rem, calc(100vw - 3rem)); max-height: 80vh; }
 .update-hint { color: var(--text-2); }

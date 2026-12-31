@@ -1,4 +1,4 @@
-mod atomic;
+pub(super) mod atomic;
 mod native;
 mod store;
 

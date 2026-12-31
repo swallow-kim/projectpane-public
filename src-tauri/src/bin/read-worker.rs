@@ -1,4 +1,10 @@
 fn main() {
+    // First: ssh.exe passes its question as the first argument, and a server
+    // chooses the text.
+    #[cfg(windows)]
+    if let Some(code) = projectpane_core::platform::ssh::askpass::helper_main() {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--shell-menu") {
         if projectpane_core::platform::explorer::shell_host_main::run().is_err() {

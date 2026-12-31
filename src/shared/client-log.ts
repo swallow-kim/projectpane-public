@@ -4,7 +4,7 @@ import { invoke as tauriInvoke, isTauri, type InvokeArgs, type InvokeOptions } f
 // Lines stay on this computer; nothing is sent anywhere.
 
 /** Failures that are the normal end of a request, not a problem to report. */
-const EXPECTED = new Set(['cancelled', 'stale_request', 'launch_cancelled']);
+const EXPECTED = new Set(['cancelled', 'stale_request', 'launch_cancelled', 'login_needed']);
 const MAX_EVENTS = 100;
 /** One failure that keeps repeating (a polled command, say) is written this many times at most. */
 const MAX_REPEATS = 3;

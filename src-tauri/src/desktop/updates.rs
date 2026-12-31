@@ -307,26 +307,11 @@ pub fn open_update_page(window: WebviewWindow) -> Result<(), &'static str> {
     main(&window)?;
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-        let url: Vec<u16> = update_policy::RELEASES
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                url.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if result as isize <= 32 {
-            return Err("open_failed");
+        if super::shell_open(update_policy::RELEASES) {
+            Ok(())
+        } else {
+            Err("open_failed")
         }
-        Ok(())
     }
     #[cfg(not(windows))]
     {
@@ -394,13 +379,21 @@ impl super::update_handoff::Handoff for LiveHandoff {
                         &app.state::<projectpane_core::services::watch::WatchHub>(),
                         &app.state::<super::operation_runtime::DesktopOperations>()
                             .shell_host,
+                        app.state::<super::remote::DesktopRemote>().last(),
                     ),
                 )
                 .await
                 .map_err(|_| "workers_unconfirmed")?
                 .map_err(|_| "workers_unconfirmed")?;
-                if !update_installation::workers_closed() {
-                    return Err("workers_unconfirmed");
+                // Windows can keep the file of a process that has just ended in
+                // use for some milliseconds.
+                let mut tries = 0;
+                while !update_installation::workers_closed() {
+                    tries += 1;
+                    if tries == 20 {
+                        return Err("workers_unconfirmed");
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
             Step::WriteReceipt => {

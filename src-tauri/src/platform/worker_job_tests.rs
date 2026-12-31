@@ -67,6 +67,55 @@ async fn rejected_assignment_terminates_and_reaps_child() {
     assert!(child.try_wait().unwrap().is_some());
 }
 
+/// Waits for a line that never comes.
+fn waiting_command() -> Command {
+    let mut command = Command::new("cmd.exe");
+    command
+        .args(["/D", "/C", "set /P fixture="])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+#[tokio::test]
+async fn a_spawned_child_belongs_to_its_job_only() {
+    let (job, other) = (WorkerJob::new().unwrap(), WorkerJob::new().unwrap());
+    let child = job.spawn(&mut waiting_command()).unwrap();
+    let id = child.id().unwrap();
+    assert!(job.contains(id));
+    assert!(!other.contains(id));
+    assert!(!job.contains(std::process::id()));
+    assert_eq!(parent_of(id), Some(std::process::id()));
+}
+
+#[tokio::test]
+async fn a_spawned_child_runs_and_reports_its_exit_code() {
+    let job = WorkerJob::new().unwrap();
+    let mut command = Command::new("cmd.exe");
+    command.args(["/D", "/C", "exit 7"]).stdin(Stdio::null());
+    let mut child = job.spawn(&mut command).unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(20), child.wait()).await;
+    assert_eq!(ended.unwrap().unwrap().code(), Some(7));
+}
+
+#[tokio::test]
+async fn ending_a_job_ends_its_processes_while_it_is_still_open() {
+    let job = WorkerJob::new().unwrap();
+    let child = job.spawn(&mut waiting_command()).unwrap();
+    let process = Process::open(child.id().unwrap());
+    assert!(process.alive_after(Duration::ZERO));
+    job.end();
+    assert!(!process.alive_after(Duration::from_secs(20)));
+}
+
+#[test]
+fn an_unknown_process_has_no_parent() {
+    // Process ids are multiples of four.
+    assert_eq!(parent_of(u32::MAX), None);
+}
+
 fn limit_flags(job: &WorkerJob) -> JOB_OBJECT_LIMIT {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     let mut returned = 0;

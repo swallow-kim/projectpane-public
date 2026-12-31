@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-try-server"
+description = "Enables the try_server command without any pre-configured scope."
+commands.allow = ["try_server"]
+
+[[permission]]
+identifier = "deny-try-server"
+description = "Denies the try_server command without any pre-configured scope."
+commands.deny = ["try_server"]

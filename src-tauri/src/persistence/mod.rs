@@ -6,6 +6,7 @@ pub mod operations;
 mod paths;
 pub mod projects;
 pub mod recovery;
+pub mod servers;
 mod state;
 
 pub use geometry::{WindowBounds, WorkArea, clamp_window};

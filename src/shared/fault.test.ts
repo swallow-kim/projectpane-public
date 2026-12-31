@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from './i18n';
-import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, type FaultCode } from './fault';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, serverFaultMessage, type FaultCode } from './fault';
 
 const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
@@ -16,6 +16,61 @@ const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
 
 beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi.fn(() => null) }); setLanguage('ko'); });
 afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
+
+describe('server fault messages', () => {
+  const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'newer_data'] as const;
+
+  it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
+    expect(nativeFaultSchema.parse({ code })).toEqual({ code });
+    const korean = faultMessage(code);
+    setLanguage('en');
+    const english = faultMessage(code);
+    expect(korean).toMatch(/[가-힣]/);
+    expect(english).not.toMatch(/[가-힣]/);
+    // Nothing about listing a folder on this PC.
+    for (const text of [korean, english]) expect(text).not.toMatch(/폴더 조회|listing/);
+    expect(codes.filter(other => faultMessage(other) === english)).toEqual([code]);
+  });
+
+  it('tells what to do about the ones a person can do something about', () => {
+    expect(faultMessage('ssh_missing')).toContain('선택적 기능');
+    expect(faultMessage('ssh_outdated')).toMatch(/8\.6 이상.*Windows를 업데이트.*OpenSSH를 설치/);
+    // Rights that a file inherits cannot simply be taken away, but a copy in that folder has the right ones.
+    expect(faultMessage('key_file_exposed')).toContain('.ssh 폴더로 복사');
+    expect(faultMessage('host_key_changed')).toContain('known_hosts');
+    expect(faultMessage('remote_noise')).toContain('서버가 로그인할 때 글자를 출력해 SFTP를 열 수 없습니다');
+    expect(faultMessage('newer_data')).toContain('업데이트');
+  });
+});
+
+describe('messages for adding and changing a server', () => {
+  const aboutServers = ['destination_exists', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'timeout', 'worker_unavailable', 'payload_limit'] as const;
+  const aboutThisPc = ['io_error', 'access_denied', 'busy', 'stale_request', 'protocol_error'] as const;
+
+  it('speaks of the server, not of a folder', () => {
+    for (const code of [...aboutServers, ...aboutThisPc]) expect(serverFaultMessage(code), code).not.toBe(faultMessage(code));
+    for (const code of aboutServers) expect(serverFaultMessage(code), code).toMatch(/서버|주소/);
+    expect(serverFaultMessage('destination_exists')).toBe('같은 이름의 서버가 이미 있습니다. 다른 이름을 쓰세요. 대소문자는 구분하지 않습니다.');
+    expect(serverFaultMessage('auth_failed')).toBe(faultMessage('auth_failed'));
+    setLanguage('en');
+    for (const code of aboutServers) expect(serverFaultMessage(code), code).toMatch(/server|address/i);
+  });
+
+  it('does not blame the server for what fails on this PC', () => {
+    for (const code of aboutThisPc) expect(serverFaultMessage(code), code).not.toMatch(/서버|폴더/);
+    for (const code of ['io_error', 'access_denied'] as const) expect(serverFaultMessage(code)).toContain('이 PC');
+    expect(serverFaultMessage('payload_limit')).toContain('128');
+    setLanguage('en');
+    for (const code of aboutThisPc) expect(serverFaultMessage(code), code).not.toMatch(/server|folder/i);
+  });
+
+  it('keeps the damaged file when it tells how to get the list back', () => {
+    const text = serverFaultMessage('invalid_state');
+    expect(text).toContain('%LOCALAPPDATA%\\com.swallowkim.projectpane\\foundation\\servers-v1');
+    expect(text.indexOf('옮')).toBeGreaterThan(-1);
+    expect(text.indexOf('옮')).toBeLessThan(text.indexOf('servers.json.bak'));
+  });
+});
 
 describe('launch fault messages', () => {
   it.each(launchMessages)('explains %s in Korean and English', (code, ko, en) => {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-optional-features"
+description = "Enables the open_optional_features command without any pre-configured scope."
+commands.allow = ["open_optional_features"]
+
+[[permission]]
+identifier = "deny-open-optional-features"
+description = "Denies the open_optional_features command without any pre-configured scope."
+commands.deny = ["open_optional_features"]

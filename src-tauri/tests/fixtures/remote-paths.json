@@ -1,0 +1,19 @@
+[
+  { "in": "sftp://web/var//www/./a/../b/", "out": "sftp://web/var/www/b" },
+  { "in": "sftp://web", "out": "sftp://web/" },
+  { "in": "sftp://web/", "out": "sftp://web/" },
+  { "in": "sftp://web/../..", "out": "sftp://web/" },
+  { "in": "sftp://web/a%20b/한글 #1?.txt", "out": "sftp://web/a%20b/한글 #1?.txt" },
+  { "in": "sftp://web/a\\b/ c ", "out": "sftp://web/a\\b/ c " },
+  { "in": "sftp://my_host-2.example/...", "out": "sftp://my_host-2.example/..." },
+  { "in": "sftp://-oProxyCommand=x/", "out": null },
+  { "in": "sftp://a b/", "out": null },
+  { "in": "sftp:///etc", "out": null },
+  { "in": "sftp://me@web/", "out": null },
+  { "in": "sftp://web:22/", "out": null },
+  { "in": "sftp://서버/", "out": null },
+  { "in": "sftp://web/a\u0000b", "out": null },
+  { "in": "C:\\work", "out": "local" },
+  { "in": "\\\\server\\share", "out": "local" },
+  { "in": "", "out": "local" }
+]
