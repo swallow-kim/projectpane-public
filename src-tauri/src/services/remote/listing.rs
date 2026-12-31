@@ -42,6 +42,8 @@ struct Open {
     folder: RemotePath,
     rows: Rows,
     progress: watch::Receiver<Progress>,
+    /// The window was told so, and can come back to it.
+    is_complete: bool,
     /// One task. It ends when this is dropped.
     _reading: JoinSet<()>,
 }
@@ -65,15 +67,9 @@ impl Pane {
 
     fn show(&mut self, new: Open) {
         let before = [self.open.take(), self.before.take()];
-        let is_usable = |old: &Open| old.folder == new.folder && old.is_complete();
+        let is_usable = |old: &Open| old.folder == new.folder && old.is_complete;
         self.before = before.into_iter().flatten().find(is_usable);
         self.open = Some(new);
-    }
-}
-
-impl Open {
-    fn is_complete(&self) -> bool {
-        matches!(self.progress.borrow().end, Some(Ok(())))
     }
 }
 
@@ -129,6 +125,7 @@ impl RemoteListings {
                 folder,
                 rows,
                 progress: progress.clone(),
+                is_complete: false,
                 _reading: reading,
             });
         }
@@ -236,33 +233,34 @@ impl RemoteListings {
     }
 
     /// Until the folder is complete, but not for long. A folder that could not
-    /// be read to its end is not shown any more, and one that could takes the
-    /// place of what was read before.
+    /// be read to its end is not shown any more.
     async fn wait_a_little(&self, identity: &Identity) -> Result<(), Fault> {
         let (_, mut progress) = self.get(identity)?;
         let _ = timeout(SLICE, progress.wait_for(|now| now.end.is_some())).await;
-        let end = progress.borrow().end.clone();
-        match &end {
-            None => {}
-            Some(Err(_)) => self.cancel(identity),
-            Some(Ok(())) => {
-                let pane = &mut self.lock()[identity.pane];
-                if pane
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.identity == *identity)
-                {
-                    pane.before = None;
-                }
-            }
+        let end = progress.borrow().end.clone().unwrap_or(Ok(()));
+        if end.is_err() {
+            self.cancel(identity);
         }
-        end.unwrap_or(Ok(()))
+        end
     }
 
     async fn ask(&self, identity: Identity, request: Request) -> Result<Reply, Fault> {
         let work = move |rows: &mut Listing| rows.handle(request);
         let batch = self.work_on(&identity, work).await?;
+        if batch.complete {
+            self.complete(&identity);
+        }
         Ok(Reply { identity, batch })
+    }
+
+    /// The folder takes the place of what was read before.
+    fn complete(&self, identity: &Identity) {
+        let pane = &mut self.lock()[identity.pane];
+        let is_asked = |open: &&mut Open| open.identity == *identity;
+        if let Some(open) = pane.open.as_mut().filter(is_asked) {
+            open.is_complete = true;
+            pane.before = None;
+        }
     }
 
     async fn work_on<T: Send + 'static>(
@@ -428,4 +426,60 @@ fn set_attributes(row: &mut RemoteRow, attributes: &FileAttributes) {
     row.mode = attributes.permissions.unwrap_or_default();
     row.size = attributes.size;
     row.modified = attributes.mtime;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{persistence::servers::ServerStore, platform::credentials::WindowsCredentials};
+
+    fn identity(generation: u64) -> Identity {
+        Identity {
+            pane: 0,
+            tab_id: "tab".into(),
+            request_id: format!("request-{generation}"),
+            generation,
+        }
+    }
+
+    /// A reading that has all rows, but has not said yet that it is over.
+    fn open(generation: u64) -> (Open, watch::Sender<Progress>) {
+        let folder = RemotePath::parse("sftp://web/").unwrap().unwrap();
+        let mut rows = Listing::on_server(folder.clone(), ListingView::default()).unwrap();
+        rows.end_remote();
+        let (tell, progress) = watch::channel(Progress::default());
+        let open = Open {
+            identity: identity(generation),
+            folder,
+            rows: Arc::new(AsyncMutex::new(rows)),
+            progress,
+            is_complete: false,
+            _reading: JoinSet::new(),
+        };
+        (open, tell)
+    }
+
+    #[tokio::test]
+    async fn the_answer_that_completes_a_list_ends_the_one_before() {
+        let root = tempfile::tempdir().unwrap();
+        let listings = RemoteListings::new(RemoteHub::new(
+            || panic!("no server is needed"),
+            root.path().into(),
+            ServerStore::open(root.path()),
+            Arc::new(WindowsCredentials),
+        ));
+        let ((before, _), (new, _tell)) = (open(1), open(2));
+        {
+            let pane = &mut listings.lock()[0];
+            pane.generation = 2;
+            (pane.before, pane.open) = (Some(before), Some(new));
+        }
+
+        let answer = listings.read(identity(2), None).await.unwrap();
+
+        // The window asks no more now.
+        assert!(answer.batch.complete);
+        assert!(!listings.has(&identity(1)));
+        assert!(listings.has(&identity(2)));
+    }
 }
