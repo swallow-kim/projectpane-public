@@ -26,7 +26,7 @@ export function useColumnWidths(pane: number) {
  * A right-click, the Menu key or Shift+F10 on the row opens its menu, which
  * holds "Folders first".
  */
-export function ColumnHeading({ widths, change, view, sort, disabled = false, toggleFoldersFirst }: {
+export function ColumnHeading({ widths, change, view, sort, disabled = false, toggleFoldersFirst, permissions = false }: {
   readonly widths: ColumnWidths;
   readonly change: (next: ColumnWidths, persist: boolean) => void;
   readonly view: TabView;
@@ -35,6 +35,8 @@ export function ColumnHeading({ widths, change, view, sort, disabled = false, to
   readonly disabled?: boolean;
   /** Turns "Folders first" on or off; absent where the list cannot be sorted. */
   readonly toggleFoldersFirst?: () => void;
+  /** The second column holds permissions instead of types, as on a server. */
+  readonly permissions?: boolean;
 }) {
   useLanguage();
   const heading = useRef<HTMLDivElement>(null);
@@ -67,7 +69,7 @@ export function ColumnHeading({ widths, change, view, sort, disabled = false, to
       setMenu({ x: bounds.left, y: bounds.bottom, opener });
     }}>
     {COLUMN_LABELS.map((labelKo, index) => {
-      const label = t(labelKo, COLUMN_LABELS_EN[index]);
+      const label = permissions && index === 1 ? t('권한', 'Permissions') : t(labelKo, COLUMN_LABELS_EN[index]);
       const sorted = columnSortState(view, COLUMN_SORT[index]);
       return <span className="column-label" data-sort={sorted} key={labelKo} title={index === 3 ? t("PC 현지 시간", "PC local time") : undefined}>
       {/* The handle is a sibling, so its clicks, double-clicks and drags never reach this button. */}

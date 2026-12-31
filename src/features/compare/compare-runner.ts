@@ -8,6 +8,10 @@ export type CompareSource = Readonly<{
   /** Changes whenever the listed entries may have: a new read, a new revision, another filter. */
   key: string;
   total: number;
+  /** The folder is on a server, where names that differ only by case are different names. */
+  server?: boolean;
+  /** The listing ends at the most entries that are read, so what is missing in it may still be in the folder. */
+  cut?: boolean;
   /** The listing is complete and no refresh or view change is under way. */
   ready: boolean;
   /** Every listed entry. Rejects when the listing changes meanwhile or `signal` aborts. */
@@ -16,7 +20,7 @@ export type CompareSource = Readonly<{
 
 /**
  * `loading`: a folder is being read. `ready`: `marks` is the comparison of what both panes show.
- * `too_many`: a folder has more than MAX_COMPARE_ENTRIES entries and is not compared.
+ * `too_many`: a folder has more than MAX_COMPARE_ENTRIES entries, or more than are read, and is not compared.
  * `unavailable`: a pane shows no folder listing.
  */
 export type CompareStatus = 'loading' | 'ready' | 'too_many' | 'unavailable';
@@ -52,7 +56,7 @@ export class CompareRunner {
     if (this.disposed) return;
     const [a, b] = this.sources();
     if (!a || !b) { this.settle('unavailable'); return; }
-    if (a.total > MAX_COMPARE_ENTRIES || b.total > MAX_COMPARE_ENTRIES) { this.settle('too_many'); return; }
+    if (a.cut || b.cut || a.total > MAX_COMPARE_ENTRIES || b.total > MAX_COMPARE_ENTRIES) { this.settle('too_many'); return; }
     const keys = JSON.stringify([a.key, b.key]), folders = JSON.stringify([a.folder, b.folder]);
     // The marks of the same two folders stay while they are read again, so a refresh does not blink.
     const kept = this.computed?.folders === folders ? this.result.marks : NO_MARKS;
@@ -68,7 +72,7 @@ export class CompareRunner {
       if (token !== this.token) return;
       this.running = undefined;
       this.attempts = 0;
-      const diff = diffFolders(first, second);
+      const diff = diffFolders(first, second, { exact: a.server === true && b.server === true });
       this.computed = { keys, folders };
       this.set({ status: 'ready', marks: [diff.a, diff.b] });
     }, (error: unknown) => {

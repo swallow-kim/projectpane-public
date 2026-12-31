@@ -53,6 +53,8 @@
 .address-separator { color: var(--faint); }
 .address-path .address-segment { padding: 0 3px; }
 .address-path .address-home { display: inline-flex; align-items: center; gap: 5px; }
+/* The server a folder is on, set apart from the folders by a frame. */
+.address-path .address-server { display: inline-flex; align-items: center; gap: var(--space-2); height: 20px; padding: 0 5px; border: 1px solid var(--field-line); border-radius: var(--r-control); background: var(--surface); font-weight: 600; color: var(--text); }
 .address-path .address-segment[data-current] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The Open button takes room only while an address is being entered. */
 .address-go { display: none; }
@@ -86,6 +88,11 @@
 .pane-status > .listing-feedback { display: block; flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; }
 /* In a narrow pane the listing state gives way first, then the selection count; both end in an ellipsis, never cut mid-letter. */
 .pane-status > [role=status]:first-child { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* On a server what is said about refreshing gives way before the server's name, and the number of items stays. */
+.pane-status > .server-status { display: flex; }
+.server-status > span { flex: none; white-space: pre; }
+.server-status > :is(:first-child, :nth-child(2)) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.server-status > :nth-child(2) { flex-shrink: 1000; }
 .pane-status > .selection-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .selection-status[data-some] { color: var(--accent-ink); font-weight: 600; }
 .watch-changed { color: var(--warn); }

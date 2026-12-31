@@ -1,5 +1,6 @@
 import { t, useLanguage } from '../../shared/i18n';
-import { AddIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, LockIcon, LockSmallIcon, ReopenIcon } from '../../shared/icons';
+import { AddIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, LockIcon, LockSmallIcon, ReopenIcon, ServerSmallIcon } from '../../shared/icons';
+import { isRemotePath } from '../../shared/remote-path';
 import { useEffect } from 'react';
 import { MAX_TABS, currentLocation, tabLabel, type PaneState } from './navigation';
 
@@ -32,7 +33,7 @@ export function TabBar({ pane, state, select, close, add, move, composing, reope
               : event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : null;
             const target = next === null ? undefined : state.tabs[next];
             if (target) { event.preventDefault(); select(target.id); document.getElementById(`tab-${target.id}`)?.focus(); }
-          }}>{tab.protected && <LockSmallIcon aria-label={t("닫기 보호됨", "Protected from closing")} />}{tabLabel(tab)}</button>
+          }}>{tab.protected && <LockSmallIcon aria-label={t("닫기 보호됨", "Protected from closing")} />}{isRemotePath(currentLocation(tab).path) && <ServerSmallIcon />}{tabLabel(tab)}</button>
         <button className="tab-close" disabled={tab.protected} title={tab.protected ? t("닫기 보호를 해제한 뒤 닫으세요. 폴더 탐색은 가능합니다.", "Unlock this tab before closing it. Folder navigation is still available.") : t("탭 닫기 (Ctrl+W)", "Close tab (Ctrl+W)")} aria-label={t('{label} 탭 닫기', 'Close {label} tab', { label: tabLabel(tab) })} onClick={() => close(tab.id)}><CloseIcon /></button>
       </div>)}
     </div>

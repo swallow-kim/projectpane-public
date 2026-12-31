@@ -142,6 +142,16 @@ export function entryIdForName(name: string, folder = ''): string {
   for (let index = 0; index < name.length; index++) id += name.charCodeAt(index).toString(16).padStart(4, '0');
   return id;
 }
+/** The name behind the id of an entry on a server, or null when no path can hold it: it is not UTF-8 or has control characters. */
+export function nameOfEntryId(id: string): string | null {
+  const digits = /^r-((?:[0-9a-f]{2})+)$/.exec(id)?.[1];
+  if (!digits) return null;
+  const bytes = Uint8Array.from(digits.match(/../g)!, pair => Number.parseInt(pair, 16));
+  try {
+    const name = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return /[/\p{Cc}]/u.test(name) ? null : name;
+  } catch { return null; }
+}
 export function navigateTab(tab: ExplorerTab, path: string, focusId?: string): ExplorerTab {
   if (currentLocation(tab).path === path) return { ...tab, draft: path };
   const position = focusId === undefined ? emptyPosition() : { ...emptyPosition(), selected: new Set([focusId]), focusedId: focusId, anchorId: focusId, scrollId: focusId };

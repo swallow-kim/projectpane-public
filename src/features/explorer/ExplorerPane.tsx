@@ -35,6 +35,7 @@ import { MAX_COMPARE_ENTRIES } from '../compare/compare-diff';
 import type { TreeTarget } from '../tree/tree-targets';
 import { RemoteBanner } from '../remote/RemoteBanner';
 import { serverStatus, useServerTab } from '../remote/use-server-tab';
+import { serverPaths } from '../remote/server-paths';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
@@ -243,13 +244,15 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const compared = compare !== undefined;
   const compareChanged = compare?.changed;
   const compareError = listingShown && listing.state.status === 'error';
-  const compareTooMany = listingShown && listing.state.total > MAX_COMPARE_ENTRIES;
+  const compareCut = listingShown && listing.state.status === 'capped';
+  const compareTooMany = compareCut || (listingShown && listing.state.total > MAX_COMPARE_ENTRIES);
   useEffect(() => { if (compared) compareChanged?.(); }, [compared, compareChanged, compareKey, compareReady, compareError, compareTooMany, visible, tab.source]);
-  const treePath = tab.source === 'real' && location.path ? location.path : null;
+  const treePath = tab.source === 'real' && location.path && !server ? location.path : null;
   const treeListed = treePath && compareReady ? `${listing.requestId}/${listing.syncs}` : null;
   useEffect(() => { onTreeTarget?.(pane, { path: treePath, listed: treeListed }); }, [onTreeTarget, pane, treePath, treeListed]);
   // A narrow pane shortens this with an ellipsis; its tooltip keeps the whole text.
   const selectionText = t('{count}개 선택', '{count} selected', { count: location.position.selected.size.toLocaleString(locale()) });
+  const itemCount = t('{count}개', '{count} items', { count: (tab.source === 'synthetic' ? 100_000 : atHome ? placesCount : listing.state.total).toLocaleString(locale()) });
   const selectDiffering = () => {
     if (compare?.status !== 'ready') return;
     const selected = new Set(compare.marks.keys());
@@ -351,7 +354,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       ? { tabId: tab.id, path: location.path, selected: location.position.selected, focusedId: location.position.focusedId } : null,
     selectCreated,
     compareSource: () => !desktop || !visible || tab.source !== 'real' || !location.path || compareError ? null
-      : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, readAll: signal => listing.readAll(signal) },
+      : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, server: server !== null, cut: compareCut, readAll: signal => listing.readAll(signal) },
     protectTab: nav.protect,
     transferTarget: () => visible && filesReady && !composition.current ? location.path : null,
     folder: () => tab.source === 'real' ? location.path : '',
@@ -389,11 +392,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const synthetic = tab.source === 'synthetic';
   const canNavigate = desktop && !synthetic;
   const serverBanner = server && (server.connecting || server.fault) ? <RemoteBanner server={server} retry={reload} /> : null;
-  const filesReady = canNavigate && fileActionsAvailable && !composing && !selectionPending && !listing.state.viewPending && ['complete', 'capped'].includes(listing.state.status);
+  const rowsReady = canNavigate && !composing && !selectionPending && !listing.state.viewPending && ['complete', 'capped'].includes(listing.state.status);
   // Menu items stay enabled over retained rows; FileList runs the chosen item
   // after the swap, and the actions themselves still check filesReady.
-  const filesSteady = canNavigate && fileActionsAvailable && !composing && !selectionPending && !listing.state.viewPending
+  const rowsSteady = canNavigate && !composing && !selectionPending && !listing.state.viewPending
     && (['complete', 'capped'].includes(listing.state.status) || listing.state.refreshing === true);
+  // What works with files, and all that Windows and its programs do, is for folders of this PC.
+  const filesReady = rowsReady && !server && fileActionsAvailable;
+  const filesSteady = rowsSteady && !server && fileActionsAvailable;
   // Right after a refresh the focused index can still point at a neighbour;
   // only the row that carries the focused id describes the focused entry.
   const indexedEntry = listing.cache.row(location.position.focusedIndex);
@@ -417,6 +423,15 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     if (!filesReady || composition.current) return;
     const selection = captureSelection();
     if (selection) transfer?.exportNative(selection, action, action === 'relative_path' ? projectRoot ?? location.path : null);
+  };
+  const copyServerPaths = () => {
+    const { selected } = location.position;
+    if (!rowsReady || composition.current || !selected.size) return;
+    if (selected.size > MAX_ITEMS_AT_ONCE) { setTabNotice(["경로는 한 번에 128개까지 복사합니다. 선택을 줄여 다시 시도하세요.", "Up to 128 paths can be copied at a time. Select fewer items and try again."]); return; }
+    const copied = serverPaths(location.path, [...selected], focusedEntry);
+    if (!copied) { setTabNotice(["경로로 쓸 수 없는 이름이 있어 복사하지 않았습니다. 그 항목을 빼고 다시 시도하세요.", "Nothing was copied, because one of the names cannot be part of a path. Leave that item out and try again."]); return; }
+    if ('name' in copied) transfer?.copyText(copied.name, () => t("이름을 텍스트로 복사했습니다", "Copied the name as text"));
+    else transfer?.copyText(copied.paths, () => t('서버 경로 {count}개를 텍스트로 복사했습니다', 'Copied {count} server paths as text', { count: selected.size }));
   };
   const openNativeMenu = (at: { x: number; y: number }, entryId?: string) => {
     if (!filesReady || composition.current || transfer?.busy) return false;
@@ -475,7 +490,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   if (focusedEntry) lastFocused.current = { path: location.path, entry: focusedEntry };
   const known = lastFocused.current;
   const menuFocus = focusedEntry ?? (known?.path === location.path && known.entry.id === location.position.focusedId ? known.entry : undefined);
-  const menuEntry: PaneMenuEntry | undefined = menuFocus && { name: menuFocus.name, kind: menuFocus.kind, selected: location.position.selected.has(menuFocus.id) };
+  const menuEntry: PaneMenuEntry | undefined = menuFocus && { name: menuFocus.name, kind: menuFocus.kind, selected: location.position.selected.has(menuFocus.id), locked: menuFocus.remote?.locked };
   const verbKey = canNavigate ? staticVerbKey(location.position.selected.size, menuEntry) : null;
   // The entry a registered command applies to; none for the folder's empty space.
   const verbTarget = (key: string): { readonly identity: Identity; readonly entryId: string | null } | null => {
@@ -686,14 +701,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         toggleFoldersFirst={canNavigate ? () => nav.changeView({ ...tab.view, foldersFirst: !tab.view.foldersFirst }) : undefined}
         typeFilter={key => nameFilter.current?.typeFilter(key) ?? false} eraseFilter={() => nameFilter.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({
-          selected: location.position.selected.size, focused: menuEntry, steady: filesSteady, path: location.path, projectRoot, recycleEligible,
+          selected: location.position.selected.size, focused: menuEntry, steady: server ? rowsSteady : filesSteady, server: server !== null, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           commands,
           more: !moreShown ? undefined : more !== null && more.target === menuTarget ? more.found : 'waiting',
           programs: shownPrograms,
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, locked: focusedEntry?.remote?.locked, ...(verb ? { verb } : {}) }); },
-            native: (action: NativeMenuAction) => nativeAction(action),
+            native: (action: NativeMenuAction) => { if (server) copyServerPaths(); else nativeAction(action); },
             windowsMenu: at => { if (location.position.selected.size) openNativeMenu(at ?? focusedRowPoint()); else openFolderMenu(at ?? focusedRowPoint()); },
             openFolderIn: openFolder,
             openItemsIn: openItems,
@@ -708,7 +723,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         cancelTransfer={transfer?.clear}
         transfer={filesReady ? transferAction : undefined}
         transferBusy={Boolean(transfer?.busy)} waits={transfer} pasteWaits={transfer?.awaiting.some(other => other !== pane)}
-        nativeTransfer={filesReady ? nativeAction : undefined}
+        nativeTransfer={server ? copyServerPaths : filesReady ? nativeAction : undefined}
         beginPointerDrag={(event, id, started) => { const selection = captureSelection(id); if (selection) transfer?.beginPointerDrag(selection, event, started); }}
         beginDrag={() => { const selection = captureSelection(); return selection ? transfer?.beginDrag(selection) ?? null : null; }}
         canDrop={() => filesReady && !composition.current && (transfer?.canDrop() ?? false)} endDrag={() => transfer?.endDrag()}
@@ -729,8 +744,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       if (!folderMenu.current) return;
       event.preventDefault();
       folderMenu.current({ x: event.clientX, y: event.clientY });
-    }}><div className="pane-status"><span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : atHome ? homeLabel() : server ? serverStatus(server, listing.state) : listingStatus(listing.state)} · {t('{count}개', '{count} items', { count: (synthetic ? 100_000 : atHome ? placesCount : listing.state.total).toLocaleString(locale()) })}</span>{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
-        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined} title={selectionText}>{selectionText}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}{server && <span className="listing-feedback" title={t('서버 폴더는 자동으로 갱신되지 않습니다. F5를 누르거나 앱으로 돌아오면 다시 읽습니다.', 'Folders on servers do not refresh automatically. They are read again when you press F5 or return to the app.')}>{t('자동 갱신 없음(F5)', 'No automatic refresh (F5)')}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
+    }}><div className="pane-status">{server ? <span role="status" className="server-status"><span title={serverStatus(server, listing.state)}>{serverStatus(server, listing.state)}</span><span title={t('서버 폴더는 자동으로 갱신되지 않습니다. F5를 누르거나 앱으로 돌아오면 다시 읽습니다.', 'Folders on servers do not refresh automatically. They are read again when you press F5 or return to the app.')}> · {t('자동 갱신 없음(F5)', 'No automatic refresh (F5)')}</span><span> · {itemCount}</span></span>
+        : <span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : atHome ? homeLabel() : listingStatus(listing.state)} · {itemCount}</span>}{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
+        : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined} title={selectionText}>{selectionText}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
       {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}
     </footer>

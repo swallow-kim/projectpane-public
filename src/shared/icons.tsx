@@ -40,6 +40,7 @@ import moreHorizontalSvg from '@fluentui/svg-icons/icons/more_horizontal_16_regu
 import renameSvg from '@fluentui/svg-icons/icons/rename_16_regular.svg?raw';
 import searchSvg from '@fluentui/svg-icons/icons/search_16_regular.svg?raw';
 import serverSvg from '@fluentui/svg-icons/icons/server_16_regular.svg?raw';
+import serverSmallSvg from '@fluentui/svg-icons/icons/server_12_regular.svg?raw';
 import squareSvg from '@fluentui/svg-icons/icons/square_16_regular.svg?raw';
 import squareMultipleSvg from '@fluentui/svg-icons/icons/square_multiple_16_regular.svg?raw';
 import subtractSvg from '@fluentui/svg-icons/icons/subtract_16_regular.svg?raw';
@@ -85,6 +86,7 @@ export const DiscIcon = icon(cdSvg);
 export const NetworkIcon = icon(globeSvg);
 export const WslIcon = icon(consoleSvg);
 export const ServerIcon = icon(serverSvg);
+export const ServerSmallIcon = icon(serverSmallSvg);
 export const ThisPcIcon = icon(desktopSvg);
 export const NewFileIcon = icon(documentAddSvg);
 export const NewFolderIcon = icon(folderAddSvg);

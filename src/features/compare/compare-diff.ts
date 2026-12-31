@@ -39,18 +39,19 @@ function pairKind(a: CompareEntry, b: CompareEntry): readonly [DiffKind | null, 
 }
 
 /**
- * Compares the entries of two folders by name, ignoring case. Entries are
- * marked by id; an entry with no mark is the same on both sides.
+ * Compares the entries of two folders by name, ignoring case unless `exact`.
+ * Entries are marked by id; an entry with no mark is the same on both sides.
  *
  * A folder that is case-sensitive can hold names that differ only by case. Such
  * names first pair with the same spelling on the other side, then in listed
  * order with what is left; an entry left without a partner is `only`.
  */
-export function diffFolders(a: readonly CompareEntry[], b: readonly CompareEntry[]): FolderDiff {
+export function diffFolders(a: readonly CompareEntry[], b: readonly CompareEntry[], { exact = false }: { readonly exact?: boolean } = {}): FolderDiff {
   const marksA = new Map<string, DiffKind>(), marksB = new Map<string, DiffKind>();
+  const keyOf = (entry: CompareEntry) => exact ? entry.name : compareKey(entry.name);
   const others = new Map<string, CompareEntry[]>();
   for (const entry of b) {
-    const key = compareKey(entry.name), group = others.get(key);
+    const key = keyOf(entry), group = others.get(key);
     if (group) group.push(entry); else others.set(key, [entry]);
   }
   const pair = (left: CompareEntry, right: CompareEntry) => {
@@ -61,10 +62,10 @@ export function diffFolders(a: readonly CompareEntry[], b: readonly CompareEntry
   // Entries of `a` that found no same-spelling partner, by key, in listed order.
   const waiting = new Map<string, CompareEntry[]>();
   for (const entry of a) {
-    const key = compareKey(entry.name), group = others.get(key);
+    const key = keyOf(entry), group = others.get(key);
     if (!group?.length) { marksA.set(entry.id, 'only'); continue; }
-    const exact = group.findIndex(other => other.name === entry.name);
-    if (exact >= 0) { pair(entry, group.splice(exact, 1)[0]!); continue; }
+    const same = group.findIndex(other => other.name === entry.name);
+    if (same >= 0) { pair(entry, group.splice(same, 1)[0]!); continue; }
     const held = waiting.get(key);
     if (held) held.push(entry); else waiting.set(key, [entry]);
   }

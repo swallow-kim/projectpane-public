@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { changeFolder, endLogin, installRemote, loseServer, nextLogin, remoteCalls, remoteFile, remoteFolder, remoteReads, silentLogin, type RemoteWorld } from './remote-fixture';
+import { installFeatures } from './v2-feature-fixture';
+import { changeFolder, copiedTexts, endLogin, installRemote, loseServer, nextLogin, refusedCalls, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, silentLogin, type RemoteWorld } from './remote-fixture';
 
 // Folders on servers in the tabs. The core is a mock: nothing here connects to anything.
 const WORLD: RemoteWorld = {
@@ -48,6 +49,119 @@ test('folders on a server open like folders of this PC', async ({ page }) => {
   await page.keyboard.press('Alt+ArrowLeft');
   await expect(row(page, '봄.jpg')).toBeVisible();
   expect(await remoteReads(page)).toEqual(['srv', 'srv/site', 'srv', 'srv/사진', 'etc', 'srv/사진'].map(path => [`sftp://test-server/${path}`, true]));
+});
+
+test('a folder on a server shows permissions, and where it is', async ({ page }) => {
+  await start(page);
+  const titles = pane(page).locator('.column-sort'), path = pane(page).locator('.address-path');
+  await expect(titles).toHaveText(['이름', '유형', '크기', '수정한 날짜']);
+  await expect(pane(page).getByRole('tab').locator('svg')).toHaveCount(0);
+  await go(page, 'sftp://test-server/srv/site');
+  await expect(titles).toHaveText(['이름', '권한', '크기', '수정한 날짜']);
+  await expect(pane(page).getByRole('separator', { name: '권한 열 너비', exact: true })).toBeVisible();
+  await expect(row(page, 'index.html').locator('.kind')).toHaveText('rw-r--r--');
+  await expect(status(page).getByRole('status').first()).toHaveText('test-server 연결됨 · 자동 갱신 없음(F5) · 1개');
+  await expect(pane(page).getByRole('tab', { name: 'site', exact: true }).locator('svg')).toHaveCount(1);
+  await expect(path).toHaveText('test-server›srv›site');
+  // The path is drawn while the address is not being edited.
+  await row(page, 'index.html').click();
+  await path.getByText('srv', { exact: true }).click();
+  await expect(row(page, 'site').locator('.kind')).toHaveText('rwxr-xr-x');
+  await path.getByText('test-server', { exact: true }).click();
+  await expect(row(page, 'etc')).toBeVisible();
+  await expect(path).toHaveText('test-server');
+  await expect(path.locator('svg')).toHaveCount(1);
+});
+
+test('nothing of Windows is asked about a folder on a server', async ({ page }) => {
+  await start(page);
+  await go(page, 'sftp://test-server/srv');
+  await row(page, 'site').click();
+  for (const button of await pane(page).getByRole('group', { name: '패널 1 파일 작업', exact: true }).getByRole('button').all()) await expect(button).toBeDisabled();
+  for (const key of ['F2', 'Delete', 'Shift+Delete', 'Alt+Enter', 'Control+C', 'Control+X', 'Control+V', 'Control+Shift+V']) await page.keyboard.press(key);
+  await expect(dialog(page)).toHaveCount(0);
+  const items = page.getByRole('menuitem');
+  // With Shift Windows is asked for its menu on this PC.
+  for (const shift of [false, true]) {
+    await row(page, 'site').click({ button: 'right', modifiers: shift ? ['Shift'] : [] });
+    await expect(items).toHaveText(['열기', '여기서 SSH 터미널 열기', /^서버 경로 복사/, '새로 고침']);
+    await page.keyboard.press('Escape');
+  }
+  await files(page).click({ button: 'right', position: { x: 200, y: 300 } });
+  await expect(items).toHaveText(['여기서 SSH 터미널 열기', '새로 고침']);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+Shift+E');
+  await expect(page.getByRole('tree').first()).toBeVisible();
+  expect(await refusedCalls(page)).toEqual([]);
+  // On this PC they are there again.
+  await go(page, 'C:\\Alpha');
+  await expect(pane(page).getByRole('button', { name: '패널 1 새 폴더', exact: true })).toBeEnabled();
+});
+
+test('paths are copied as they are on the server', async ({ page }) => {
+  // A byte in the name that is not UTF-8.
+  const locked = { ...remoteFile('a\\xFFb', 0o644, { locked: true }), id: 'r-61ff62' };
+  await start(page, { folders: { ...WORLD.folders, 'sftp://test-server/srv': [remoteFolder('site'), remoteFolder('사진'), locked] } });
+  const said = page.locator('.transfer-status');
+  await go(page, 'sftp://test-server/srv');
+  await row(page, 'site').click();
+  await page.keyboard.press('Control+Shift+C');
+  await expect(said).toHaveText('서버 경로 1개를 텍스트로 복사했습니다');
+  await row(page, '사진').click({ modifiers: ['Control'] });
+  await row(page, '사진').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '서버 경로 복사' }).click();
+  await expect(said).toHaveText('서버 경로 2개를 텍스트로 복사했습니다');
+
+  await row(page, 'a\\xFFb').click({ modifiers: ['Control'] });
+  await page.keyboard.press('Control+Shift+C');
+  await expect(pane(page).getByText('경로로 쓸 수 없는 이름이 있어 복사하지 않았습니다.', { exact: false })).toBeVisible();
+  await row(page, 'a\\xFFb').click();
+  await row(page, 'a\\xFFb').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '이름 복사' }).click();
+  await expect(said).toHaveText('이름을 텍스트로 복사했습니다');
+  expect(await copiedTexts(page)).toEqual(['/srv/site', '/srv/site\r\n/srv/사진', 'a\\xFFb']);
+
+  await remoteFault(page, 'clipboard', 'refused');
+  await page.keyboard.press('Control+Shift+C');
+  await expect(page.getByRole('alert').filter({ hasText: '클립보드에 복사하지 못했습니다.' })).toBeVisible();
+  await expect(said).not.toContainText('복사했습니다');
+});
+
+test('two folders on servers are compared by exact names, and one on this PC as Windows does', async ({ page }) => {
+  await installProjects(page);
+  await installFeatures(page, { folders: { 'C:\\Alpha\\left': [{ name: 'readme', modifiedAtMs: 0, sizeBytes: 12 }, { name: 'notes', modifiedAtMs: 0, sizeBytes: 12 }] } });
+  await installRemote(page, { ...WORLD, folders: { 'sftp://test-server/a': [remoteFile('README'), remoteFile('same')], 'sftp://test-server/b': [remoteFile('readme'), remoteFile('same')] } });
+  await page.goto('/');
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  const second = page.getByRole('region', { name: '패널 2', exact: true }), other = page.getByRole('textbox', { name: '패널 2 주소', exact: true });
+  const marks = (area: ReturnType<typeof pane>) => area.locator('.file-name[data-compare]').evaluateAll(names => names.map(name => `${name.getAttribute('title')}: ${name.getAttribute('data-compare')}`));
+  await other.fill('sftp://test-server/b');
+  await other.press('Enter');
+  await expect(second.getByTitle('readme', { exact: true })).toBeVisible();
+  await go(page, 'sftp://test-server/a');
+  await expect(row(page, 'README')).toBeVisible();
+  await page.keyboard.press('Control+Shift+D');
+  await expect.poll(async () => [await marks(pane(page)), await marks(second)]).toEqual([['README: only'], ['readme: only']]);
+  await other.fill('C:\\Alpha\\left');
+  await other.press('Enter');
+  await expect.poll(async () => [await marks(pane(page)), await marks(second)]).toEqual([['same: only'], ['notes: only']]);
+});
+
+test('a folder on a server is read again when the person comes back to the app', async ({ page }) => {
+  await start(page);
+  await go(page, 'sftp://test-server/srv');
+  await expect(row(page, 'notes.txt')).toBeVisible();
+  await changeFolder(page, 'sftp://test-server/srv', [remoteFile('notes.txt'), remoteFile('new.txt')]);
+  await page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
+  await expect(row(page, 'new.txt')).toBeVisible();
+  // It does not ask the person for that, nor try again where it failed.
+  await silentLogin(page, 'test-server', 'login_needed');
+  await loseServer(page, 'test-server', 'login_needed');
+  await page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
+  await expect.poll(() => remoteReads(page)).toHaveLength(3);
+  expect(await remoteReads(page)).toEqual([['sftp://test-server/srv', true], ['sftp://test-server/srv', false], ['sftp://test-server/srv', false]]);
+  await expect(row(page, 'new.txt')).toBeVisible();
+  await expect(dialog(page)).toHaveCount(0);
 });
 
 test('without servers their addresses are refused', async ({ page }) => {

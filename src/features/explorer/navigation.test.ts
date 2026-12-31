@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addTab, childPath, closeTab, createPane, createTab, currentLocation, folderName, isPlainName, isVolumeRoot, moveTab, navigateTab, entryIdForName, upTarget, parentPath, rememberPosition, tabLabel, travelTab, travelToTab, updateTab, protectTab, reopenTab, type ExplorerTab } from './navigation';
+import { addTab, childPath, closeTab, createPane, createTab, currentLocation, folderName, isPlainName, isVolumeRoot, moveTab, navigateTab, entryIdForName, nameOfEntryId, upTarget, parentPath, rememberPosition, tabLabel, travelTab, travelToTab, updateTab, protectTab, reopenTab, type ExplorerTab } from './navigation';
 
 // These tests cover the 100,000-row synthetic tab, which a pane has only when a test asks for it.
 Reflect.set(globalThis, '__projectpaneTest', { syntheticTab: true });
@@ -171,6 +171,13 @@ describe('folders on a server', () => {
   it('entry ids are the bytes of the name, as in platform/worker/remote_name.rs', () => {
     expect(entryIdForName('가a', 'sftp://web/')).toBe('r-eab08061');
     expect(entryIdForName('가a', 'C:\\work')).toBe('w-ac000061');
+  });
+  it('an entry id leads back to the name, unless no path can hold it', () => {
+    for (const name of ['가a', 'back\\slash', ' ', '\uFEFFbom', '😀.png']) expect(nameOfEntryId(entryIdForName(name, 'sftp://web/')), name).toBe(name);
+    // Not UTF-8, a line break, a delete, a control character of two bytes, a slash.
+    for (const id of ['r-61ff62', 'r-610a62', 'r-7f', 'r-c285', 'r-612f62']) expect(nameOfEntryId(id), id).toBeNull();
+    // Not of a server.
+    for (const id of ['w-ac000061', 'r-', 'r-6', 'r-zz', 'entry-1', '']) expect(nameOfEntryId(id), id).toBeNull();
   });
 });
 

@@ -52,6 +52,12 @@ describe('what differs', () => {
     const later: CompareEntry = { ...folder('src', 'later'), modifiedAtMs: T + 60_000 };
     expect(marks([folder('src')], [later])).toEqual({ a: {}, b: {} });
   });
+  it('takes names that differ by case for different ones when asked to, as servers do', () => {
+    const a = [file('README'), file('Makefile')], b = [file('readme'), file('Makefile', T, 11)];
+    expect(marks(a, b)).toEqual({ a: { 'id:Makefile': 'size' }, b: { 'id:Makefile': 'size' } });
+    const exact = diffFolders(a, b, { exact: true });
+    expect([Object.fromEntries(exact.a), Object.fromEntries(exact.b)]).toEqual([{ 'id:README': 'only', 'id:Makefile': 'size' }, { 'id:readme': 'only', 'id:Makefile': 'size' }]);
+  });
   it('handles empty folders', () => {
     expect(marks([], [])).toEqual({ a: {}, b: {} });
     expect(marks([file('a')], [])).toEqual({ a: { 'id:a': 'only' }, b: {} });

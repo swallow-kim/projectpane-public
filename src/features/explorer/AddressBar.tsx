@@ -1,6 +1,6 @@
 import { Fragment, type Ref } from 'react';
 import { t, useLanguage } from '../../shared/i18n';
-import { GoIcon, ThisPcIcon } from '../../shared/icons';
+import { GoIcon, ServerIcon, ThisPcIcon } from '../../shared/icons';
 import { addressParts } from './address-parts';
 
 /**
@@ -8,7 +8,8 @@ import { addressParts } from './address-parts';
  * keyboards and screen readers use. While it is not focused and holds the
  * current folder, the path is drawn over it in short form: inside the project
  * root as the root's name followed by the relative folders, elsewhere as the
- * whole path. "This PC" is drawn by its name, since its path is empty. A drawn folder goes to that folder when clicked; any other click
+ * whole path. "This PC" is drawn by its name, since its path is empty, and the
+ * top of a server by the server's name in a frame. A drawn folder goes to that folder when clicked; any other click
  * or focus (Ctrl+L) shows the full path for editing.
  */
 export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot, projectName, homeRoot = false, atHome = false, navigate, canNavigate, composing, busy }: {
@@ -48,8 +49,8 @@ export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot,
         : <span className="address-root"><i className="root-marker" />{parts.root.label}</span>)}
       {parts.segments.map((segment, index) => <Fragment key={segment.path}>
         {(index > 0 || parts.root) && <span className="address-separator">›</span>}
-        {index === last ? <span className="address-segment" data-current="true">{segment.label}</span>
-          : <button type="button" tabIndex={-1} className="address-segment" disabled={!canNavigate} title={segment.path} onClick={() => navigate(segment.path)}>{segment.label}</button>}
+        {index === last ? <span className={segment.server ? 'address-segment address-server' : 'address-segment'} data-current="true">{segment.server && <ServerIcon />}{segment.label}</span>
+          : <button type="button" tabIndex={-1} className={segment.server ? 'address-segment address-server' : 'address-segment'} disabled={!canNavigate} title={segment.path} onClick={() => navigate(segment.path)}>{segment.server && <ServerIcon />}{segment.label}</button>}
       </Fragment>)}
     </div>}
     <button type="submit" className="address-go" aria-label={t("열기", "Open")} title={t("입력한 폴더 열기 (Enter)", "Open the entered folder (Enter)")} disabled={!canNavigate || !draft || busy}><GoIcon /></button>

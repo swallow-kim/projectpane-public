@@ -42,11 +42,15 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
     const previous = bridge.invoke;
     const calls: [string, Record<string, unknown>?][] = [];
+    const refused: string[] = [];
+    const copied: string[] = [];
     const open: Open[] = [];
     const rows: Row[] = list.map(row => ({ saved: null, state: 'idle', fault: null, savedLogin: false, ...row }));
-    const state = { calls, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
+    const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
       rows, folders: { ...folders }, starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed() };
     Object.assign(window, { remote: state });
+    // The real clipboard is neither read nor written.
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { if (state.faults.clipboard) throw new Error('refused'); copied.push(text); } } });
     let ids = 0;
     const changed = () => (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-remote', null);
     const end = () => { while (open.length) open.shift()!.answer(null); changed(); };
@@ -118,7 +122,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
           return page(shown, 0);
         }
         case 'locate_entry': { const index = shown.entries.findIndex(({ id }) => id === args.entryId); return { identity: shown.identity, revision: shown.revision, index: index < 0 ? null : index }; }
-        default: throw { code: 'unsupported_provider' };
+        default: refused.push(command); throw { code: 'unsupported_provider' };
       }
       const own = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_key_file'];
       if (!own.includes(command)) return previous(command, args);
@@ -175,5 +179,9 @@ export const silentLogin = (page: Page, name: string, fault?: string) => page.ev
 export const changeFolder = (page: Page, path: string, entries?: readonly Entry[]) => page.evaluate(([path, entries]) => { Reflect.get(window, 'remote').folders[path] = entries; }, [path, entries] as const);
 /** The folders on servers that were read, and whether that was to connect again. */
 export const remoteReads = async (page: Page) => (await remoteCalls(page)).filter(([command]) => command === 'start_listing').map(([, args]) => [args?.path, args?.again === true]);
+/** What was asked for a folder on a server though it only works for folders of this PC. */
+export const refusedCalls = (page: Page): Promise<string[]> => page.evaluate(() => Reflect.get(window, 'remote').refused as string[]);
+/** The texts put on the clipboard by the window itself. */
+export const copiedTexts = (page: Page): Promise<string[]> => page.evaluate(() => Reflect.get(window, 'remote').copied as string[]);
 /** The calls of the commands for servers so far, without those that only read the questions. */
 export const remoteCalls = (page: Page): Promise<RemoteCall[]> => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => command !== 'login_prompts'));

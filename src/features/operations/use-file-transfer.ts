@@ -368,6 +368,17 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       : operationError(error)); }
     finally { finish(); }
   };
+  // Text that the window has itself, as for paths on a server. It takes the place of what was copied before.
+  const copyText = async (text: string, told: () => string) => {
+    if (!begin()) return;
+    const epoch = generation.current;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (epoch === generation.current) { dropRecord(); setNotice(told); }
+    } catch {
+      if (epoch === generation.current) setError(() => t("텍스트를 클립보드에 복사하지 못했습니다. 다시 시도하세요.", "The text could not be copied to the clipboard. Try again."));
+    } finally { finish(); }
+  };
   // The Windows menu of the folder's empty space: no selection goes with it.
   const folderMenu = async (identity: Identity) => {
     if (!begin()) return;
@@ -505,6 +516,7 @@ export function useFileTransfer(projectId: string | null, open: (draft: FileActi
       return true;
     },
     exportNative: (selection: OperationSelection, action: Exclude<ExplorerExportAction, 'drag'>, basePath: string | null = null) => { void exportNative(selection, action, basePath); },
+    copyText: (text: string, told: () => string) => { void copyText(text, told); },
     folderMenu: (identity: Identity) => { void folderMenu(identity); },
     extensionItem: (identity: Identity, entryIds: readonly string[], item: ChosenExtensionItem) => { void extensionItem(identity, entryIds, item); },
     /** Copies items dropped from outside the app; the clipboard is never read. */
