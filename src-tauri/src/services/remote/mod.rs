@@ -14,11 +14,13 @@ mod links;
 pub mod listing;
 pub mod logins;
 pub mod manage;
+mod names;
 mod paths;
 pub mod replace;
 mod scan;
 mod sftp;
 pub mod transfer;
+mod turns;
 mod windows;
 
 use crate::{

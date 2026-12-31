@@ -445,21 +445,25 @@ async fn a_name_that_is_taken_meanwhile_is_not_overwritten() {
 }
 
 /// OpenSSH refuses it then, and that is not the time for the way which replaces.
+/// Where the usual way replaces as well, a file gets its new name by a link.
 #[tokio::test]
 async fn a_name_that_is_taken_in_the_last_moment_is_not_overwritten() {
-    let server = server(Login::Open);
-    server.make_folder("/srv");
-    let app = App::new([("web", &server)]);
-    let file = app.file("a.txt", "new");
-    server.when("rename /srv/.projectpane-", 1, |server| {
-        server.write("/srv/a.txt", "of somebody else");
-    });
+    for server in both_that_rename() {
+        server.make_folder("/srv");
+        let app = App::new([("web", &server)]);
+        let file = app.file("a.txt", "new");
+        for way in ["rename", "hardlink"] {
+            server.when(&format!("{way} /srv/.projectpane-"), 1, |server| {
+                server.write("/srv/a.txt", "of somebody else");
+            });
+        }
 
-    let done = app.upload([file], "/srv", Overwrite).await;
+        let done = app.upload([file], "/srv", Overwrite).await;
 
-    assert_eq!(done.problems(), [("a.txt", DestinationExists)]);
-    assert_eq!(server.read("/srv/a.txt"), b"of somebody else");
-    assert_eq!(server.names("/srv"), ["a.txt"]);
+        assert_eq!(done.problems(), [("a.txt", DestinationExists)]);
+        assert_eq!(server.read("/srv/a.txt"), b"of somebody else");
+        assert_eq!(server.names("/srv"), ["a.txt"]);
+    }
 }
 
 // ------------------------------------------------------------------ sending
@@ -523,21 +527,27 @@ async fn folders_merge_when_overwriting() {
     assert_eq!(server.read("/srv/site/more/new.txt"), b"new");
 }
 
+/// As with copies on this PC.
 #[tokio::test]
-async fn skipping_leaves_what_is_there_and_adds_the_rest() {
+async fn skipping_leaves_out_a_folder_that_is_there_with_everything_in_it() {
     let server = server(Login::Open);
     server.write("/srv/site/index.html", "old");
     let app = App::new([("web", &server)]);
     app.file("site/index.html", "new");
     app.file("site/new.txt", "new");
+    app.file("site/more/deep.txt", "new");
+    let sources = [app.pc("site"), app.file("a.txt", "a")];
 
-    let done = app.upload([app.pc("site")], "/srv", Skip).await;
+    let done = app.upload(sources, "/srv", Skip).await;
 
     assert_eq!(done.job.status, CopyStatus::Succeeded);
-    assert_eq!(done.problems(), [("index.html", DestinationExists)]);
+    assert_eq!(done.problems(), [("site", DestinationExists)]);
     assert_eq!(done.job.counts.skipped, 1);
+    // As much as is copied.
+    assert_eq!((done.job.bytes_found, done.job.bytes_copied), (1, 1));
+    assert_eq!(server.names("/srv/site"), ["index.html"]);
     assert_eq!(server.read("/srv/site/index.html"), b"old");
-    assert_eq!(server.read("/srv/site/new.txt"), b"new");
+    assert_eq!(server.read("/srv/a.txt"), b"a");
 }
 
 #[tokio::test]
@@ -779,6 +789,25 @@ async fn download_never_overwrites() {
     assert_eq!(done.job.status, CopyStatus::Succeeded);
     assert_eq!(app.read("down/there.txt"), b"mine");
     assert_eq!(app.read("down/there - 복사본.txt"), b"theirs");
+}
+
+#[tokio::test]
+async fn a_download_does_not_go_into_a_folder_that_is_there() {
+    let server = server(Login::Open);
+    server.write("/srv/site/index.html", "theirs");
+    server.write("/srv/site/new.txt", "theirs");
+    let app = App::new([("web", &server)]);
+    app.file("down/site/index.html", "mine");
+
+    let plan = app.plan(app.down(["/srv/site"], "down")).await.unwrap();
+    // Nobody has to be asked about what is in it.
+    assert_eq!((plan.conflict_count, plan.conflicts.len()), (1, 1));
+    let done = app.start(&plan, Skip).await;
+
+    assert_eq!(done.problems(), [("site", DestinationExists)]);
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(app.names("down/site"), ["index.html"]);
+    assert_eq!(app.read("down/site/index.html"), b"mine");
 }
 
 #[tokio::test]
@@ -1267,22 +1296,30 @@ async fn a_copy_keeps_mode_and_time() {
     assert!(place("/backup/closed/deep") < place("/backup/closed"));
 }
 
+/// Nobody was asked about it.
 #[tokio::test]
-async fn a_folder_that_comes_up_meanwhile_keeps_its_mode() {
+async fn a_folder_that_comes_up_after_the_question_is_not_gone_into() {
     let server = server(Login::Open);
     server.write("/srv/site/index.html", "new");
     server.make_folder("/backup");
     let app = App::new([("web", &server)]);
-    let plan = app.over(["web/srv/site"], "web/backup");
-    let plan = app.plan(plan).await.unwrap();
+    let there = app.plan(app.over(["web/srv/site"], "web/backup"));
+    let there = there.await.unwrap();
+    let here = app.plan(app.down(["/srv/site"], "down")).await.unwrap();
     server.make_folder("/backup/site");
     server.change("/backup/site", |folder| folder.mode = 0o040_700);
+    fs::create_dir(app.pc("down/site")).unwrap();
 
-    let done = app.start(&plan, Overwrite).await;
+    let there = app.start(&there, Overwrite).await;
+    let here = app.start(&here, Skip).await;
 
-    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    for done in [there, here] {
+        assert_eq!(done.problems(), [("site", DestinationExists)]);
+        assert_eq!(done.job.status, CopyStatus::Failed);
+    }
     assert_eq!(server.inode("/backup/site").unwrap().mode, 0o040_700);
-    assert_eq!(server.read("/backup/site/index.html"), b"new");
+    assert_eq!(server.names("/backup/site"), [""; 0]);
+    assert_eq!(app.names("down/site"), [""; 0]);
 }
 
 /// Some versions of OpenSSH say that a copy has worked when the disk was full.
@@ -1359,14 +1396,15 @@ async fn a_copy_into_its_own_folder_gets_a_new_name() {
 #[tokio::test]
 async fn outcomes_are_read_in_pages() {
     let server = server(Login::Open);
-    server.make_folder("/srv");
-    server.write("/srv/many/7", "there");
+    server.write("/srv/there", "there");
     let app = App::new([("web", &server)]);
-    for n in 0..40 {
+    for n in 0..39 {
         app.file(&format!("many/{n}"), "x");
     }
-    let done = app.upload([app.pc("many")], "/srv", Skip).await;
+    let sources = [app.file("there", "x"), app.pc("many")];
+    let done = app.upload(sources, "/srv", Skip).await;
     assert_eq!((done.job.outcome_count, done.outcomes.len()), (41, 41));
+    assert_eq!(done.job.counts.skipped, 1);
 
     let page = |offset, limit, filter| {
         let page = app.jobs.outcomes(&done.job.id, offset, limit, filter);

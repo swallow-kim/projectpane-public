@@ -29,7 +29,7 @@ const LINK: u32 = 0o120_000;
 
 type Result<T> = std::result::Result<T, StatusCode>;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Inode {
     /// With the bits for the type.
     pub mode: u32,
@@ -146,6 +146,21 @@ impl Disk {
     /// What has this path itself, also when it is a link.
     pub fn get(&self, path: &str) -> Option<&Node> {
         self.nodes.get(path.trim_end_matches('/').as_bytes())
+    }
+
+    /// Only the top is left.
+    pub fn clear(&mut self) {
+        self.nodes.retain(|path, _| path.is_empty());
+    }
+
+    /// Everything that is there, by its path. The numbers are the same for the
+    /// names of one file.
+    pub fn all(&self) -> Vec<(String, usize, Inode)> {
+        let path = |path: &Vec<u8>| String::from_utf8_lossy(path).into_owned();
+        let number = |node: &Node| Arc::as_ptr(&node.0) as usize;
+        let all = self.nodes.iter();
+        all.map(|(at, node)| (path(at), number(node), node.lock().clone()))
+            .collect()
     }
 
     // ------------------------------------------------- what the requests do
@@ -373,6 +388,22 @@ impl Disk {
         let node = Node::new(inode);
         self.nodes.insert(path, node.clone());
         Ok(node)
+    }
+
+    /// Another name for a file, which nothing may have. Nobody can tell the
+    /// two apart after that.
+    pub fn give_another_name(&mut self, file: &[u8], name: &[u8]) -> Result<()> {
+        let (file, name) = (self.resolve(file, false)?, self.resolve(name, false)?);
+        let node = self.nodes.get(&file).ok_or(StatusCode::NoSuchFile)?.clone();
+        if node.lock().is(FOLDER) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        if self.nodes.contains_key(&name) {
+            return Err(StatusCode::Failure);
+        }
+        self.change_folder(&name)?;
+        self.nodes.insert(name, node);
+        Ok(())
     }
 
     pub fn remove(&mut self, path: &[u8], is_folder: bool) -> Result<()> {

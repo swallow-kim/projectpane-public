@@ -1,6 +1,6 @@
 //! What goes on at servers, and what has become of it. It is kept only in the
 //! memory: nothing of it goes on after the app has ended.
-use super::files::Flow;
+use super::{files::Flow, turns::Stop};
 use crate::{
     domain::{
         Fault, FaultCode,
@@ -316,9 +316,8 @@ pub(super) struct Work {
 }
 
 impl Work {
-    /// Becomes true when nobody wants it any more.
-    pub(super) fn stopped(&self) -> watch::Receiver<bool> {
-        self.stopped.clone()
+    pub(super) fn stop(&self) -> Stop {
+        Stop::when(self.stopped.clone())
     }
 
     fn change(&self, work: impl FnOnce(&mut Job)) {
@@ -369,7 +368,7 @@ impl Drop for Work {
             let is_wanted = job.status != CopyStatus::CancelRequested;
             if !is_wanted && job.roots_completed < job.roots_total {
                 job.status = CopyStatus::Cancelled;
-            } else if failure.is_some() || job.counts.failed > 0 {
+            } else if failure.is_some() || job.counts.failed + job.counts.unknown > 0 {
                 job.status = CopyStatus::Failed;
                 job.failure = failure;
             } else {
@@ -436,7 +435,7 @@ mod tests {
         let work = begin(&jobs, "first").unwrap();
         jobs.close(true);
         assert_eq!(status(&jobs, "first"), CopyStatus::CancelRequested);
-        assert!(*work.stopped().borrow());
+        assert!(work.stop().has_come());
         // It is still there until it has cleaned up.
         assert!(jobs.is_active());
         drop(work);

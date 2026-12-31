@@ -7,7 +7,7 @@ use crate::{
 use russh_sftp::{
     client::error::Error,
     protocol::{
-        File, FileAttributes, Handle, OpenFlags, Packet, SftpHandle, SftpString, StatusCode,
+        File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString, StatusCode,
     },
 };
 use std::{
@@ -23,10 +23,13 @@ use tokio::{
     task::JoinSet,
 };
 
-/// Extensions of OpenSSH, by which a server copies files itself, and puts one
-/// file in the place of another.
+/// Extensions of OpenSSH, by which a server copies files itself, puts one file
+/// in the place of another, and gives a file a second name.
 pub(super) const COPY_DATA: &str = "copy-data";
 pub(super) const POSIX_RENAME: &str = "posix-rename@openssh.com";
+pub(super) const HARDLINK: &str = "hardlink@openssh.com";
+/// Servers with this one never replace a file by the usual way to rename one.
+pub(super) const FSYNC: &str = "fsync@openssh.com";
 
 /// As many files and folders fit into a job at once.
 pub(super) const MOST: usize = 500_000;
@@ -50,6 +53,17 @@ pub(super) fn fault(error: Error) -> Fault {
         // The client says both when the connection is gone.
         Error::IO(_) | Error::UnexpectedBehavior(_) => FaultCode::RemoteDisconnected,
     })
+}
+
+/// The same for the name that something new should get.
+pub(super) fn about_name(error: Error) -> Fault {
+    match &error {
+        // It is too long, or this disk has no such names.
+        Error::Status(status) if status.status_code == StatusCode::BadMessage => {
+            Fault::new(FaultCode::NameNotAllowed)
+        }
+        _ => fault(error),
+    }
 }
 
 /// Whether it is about more than the request that failed.
@@ -87,6 +101,18 @@ pub(super) fn stat(attributes: &FileAttributes) -> RemoteStat {
     }
 }
 
+/// Whether it is a file. Some servers do not tell what it is.
+pub(super) fn is_file(attributes: &FileAttributes) -> bool {
+    let mode = attributes.permissions.unwrap_or_default();
+    mode & TYPE == 0 || kind(mode) == EntryKind::File
+}
+
+/// What a link says about where it leads.
+pub(super) fn text(answer: Name) -> Result<SftpString, Fault> {
+    let text = answer.files.into_iter().next().map(|file| file.filename);
+    text.ok_or_else(|| Fault::new(FaultCode::ProtocolError))
+}
+
 /// The bits of the permissions that tell the type.
 const TYPE: u32 = 0o170_000;
 
@@ -110,6 +136,7 @@ pub(super) struct Opened {
     path: SftpString,
     handle: SftpHandle,
     is_closed: AtomicBool,
+    is_changed: AtomicBool,
 }
 
 impl Opened {
@@ -144,12 +171,12 @@ impl Opened {
     ) -> Result<Self, Fault> {
         let opening = tokio::spawn(async move {
             let handle = open.await.map_err(fault)?.handle;
-            let is_closed = AtomicBool::new(false);
             Ok(Self {
                 session,
                 path,
                 handle,
-                is_closed,
+                is_closed: AtomicBool::new(false),
+                is_changed: AtomicBool::new(false),
             })
         });
         let gone = |_| Fault::new(FaultCode::Cancelled);
@@ -191,6 +218,9 @@ impl Opened {
     }
 
     pub(super) async fn write(&self, at: u64, data: Vec<u8>) -> Result<(), Fault> {
+        if !data.is_empty() {
+            self.is_changed.store(true, Ordering::Relaxed);
+        }
         let written = self.session.sftp.write(self.handle.clone(), at, data);
         written.await.map(drop).map_err(fault)
     }
@@ -200,6 +230,7 @@ impl Opened {
     /// that all of them are there.
     pub(super) async fn copy_to(&self, to: &Self, at: u64, length: u64) -> Result<(), Fault> {
         let mut request = Vec::new();
+        to.is_changed.store(true, Ordering::Relaxed);
         let handle = |request: &mut Vec<u8>, handle: &SftpHandle| {
             request.extend((handle.as_ref().len() as u32).to_be_bytes());
             request.extend(handle.as_ref());
@@ -219,6 +250,11 @@ impl Opened {
             Ok(_) => Err(Fault::new(FaultCode::ProtocolError)),
             Err(error) => Err(fault(error)),
         }
+    }
+
+    /// Whether something may have been written into it.
+    pub(super) fn is_changed(&self) -> bool {
+        self.is_changed.load(Ordering::Relaxed)
     }
 
     pub(super) async fn stat(&self) -> Result<FileAttributes, Fault> {

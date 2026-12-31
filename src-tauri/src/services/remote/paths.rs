@@ -42,6 +42,21 @@ impl ServerPath {
         self.above().inside(name)
     }
 
+    /// Where a link in this folder leads that says `says`. It need not be a path
+    /// without `..`, so it is only good for a question.
+    pub(super) fn leads_to(&self, says: &[u8]) -> SftpString {
+        match says.starts_with(b"/") {
+            true => says.to_vec().into(),
+            false => self.0.join(says),
+        }
+    }
+
+    /// What it is called in its folder. The top has no name.
+    pub(super) fn name(&self) -> &[u8] {
+        let names = self.trimmed().rsplit(|byte| *byte == b'/');
+        names.into_iter().next().unwrap_or_default()
+    }
+
     /// The folder that this is in. The top is in itself.
     pub(super) fn above(&self) -> Self {
         let path = self.trimmed();
@@ -141,6 +156,9 @@ mod tests {
         assert_eq!(at("/a/b").above(), at("/a"));
         for top in ["/a", "/a/", "/"] {
             assert_eq!(at(top).above(), ServerPath::top(), "{top}");
+        }
+        for (path, name) in [("/a/b", "b"), ("/C:/", "C:"), ("/", "")] {
+            assert_eq!(at(path).name(), name.as_bytes(), "{path}");
         }
         assert_eq!(at("/").inside("a").unwrap(), at("/a"));
         assert_eq!(at("/C:/").inside("a").unwrap(), at("/C:/a"));

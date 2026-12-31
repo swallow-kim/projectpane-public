@@ -23,7 +23,7 @@ use projectpane_core::{
         },
     },
 };
-use remote_app::{App, Done, LARGE, count, on};
+use remote_app::{App, LARGE, count, delete, on};
 use ssh_client::server;
 use ssh_server::{Login, TestServer, TestServerOptions, disk::OTHER};
 
@@ -398,6 +398,29 @@ async fn a_file_behind_a_link_is_replaced_and_the_link_stays() {
     assert_eq!(server.names("/D:/data"), ["keep.txt"]);
 }
 
+#[tokio::test]
+async fn a_link_that_leads_to_another_file_since_the_question_is_not_followed() {
+    let server = windows();
+    for release in ["1", "2"] {
+        let path = format!("/D:/releases/{release}");
+        server.write(&path, "old");
+        server.change(&path, |file| file.time = 1_600_000_000);
+    }
+    server.link("/D:/srv/a.txt", "/D:/releases/1");
+    let app = App::new([("web", &server)]);
+    let request = app.up([app.file("a.txt", "new")], "/D:/srv");
+    let plan = app.plan(request).await.unwrap();
+    server.link("/D:/srv/a.txt", "/D:/releases/2");
+
+    let done = app.start(&plan, Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", RemoteChanged)]);
+    for release in ["1", "2"] {
+        let path = format!("/D:/releases/{release}");
+        assert_eq!(server.read(&path), b"old", "{release}");
+    }
+}
+
 /// Nobody is told what these are, so another file in its place could be open to
 /// more people.
 #[tokio::test]
@@ -454,18 +477,25 @@ async fn a_file_copied_onto_itself_through_a_junction_stays_whole() {
     assert_eq!(server.read("/D:/data/other.txt"), b"other");
 }
 
-/// The server does not say that the link leads there.
+/// The server only knows what the link says, and that need not be the way there
+/// without junctions.
 #[tokio::test]
 async fn a_link_does_not_replace_the_file_it_leads_to() {
-    let server = windows();
-    server.link("/D:/srv/keep.txt", "/D:/data/keep.txt");
-    let app = App::new([("web", &server)]);
+    for (says, why) in [
+        ("/D:/data/keep.txt", SameFile),
+        ("/D:/way/keep.txt", DestinationExists),
+    ] {
+        let server = windows();
+        server.junction("/D:/way", "/D:/data");
+        server.link("/D:/srv/keep.txt", says);
+        let app = App::new([("web", &server)]);
 
-    let done = app.copy(["web/D:/srv/keep.txt"], "web/D:/data", Overwrite);
+        let done = app.copy(["web/D:/srv/keep.txt"], "web/D:/data", Overwrite);
 
-    assert_eq!(done.await.problems(), [("keep.txt", DestinationExists)]);
-    assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
-    assert_eq!(server.names("/D:/data"), ["keep.txt"]);
+        assert_eq!(done.await.problems(), [("keep.txt", why)]);
+        assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
+        assert_eq!(server.names("/D:/data"), ["keep.txt"]);
+    }
 }
 
 // --------------------------------------------------------------- permissions
@@ -552,11 +582,4 @@ fn server_with_a_backup() -> TestServer {
     let server = server(Login::Open);
     server.make_folder("/backup");
     server
-}
-
-async fn delete<const N: usize>(app: &App, paths: [&str; N]) -> Result<Done, Fault> {
-    let id = app.new_id();
-    let paths = paths.map(on).into();
-    app.files.delete(id.clone(), paths).await?;
-    Ok(app.end(&id).await)
 }

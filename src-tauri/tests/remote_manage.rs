@@ -16,13 +16,13 @@ use std::time::{Duration, Instant};
 
 use FaultCode::*;
 use projectpane_core::{
-    domain::{Fault, FaultCode, operations::ItemStatus},
+    domain::{FaultCode, operations::ItemStatus},
     services::{
         copy_jobs::{CopyStatus, JobKind},
-        remote::manage::{ModeChange, NewKind},
+        remote::manage::NewKind,
     },
 };
-use remote_app::{App, Done, count, on};
+use remote_app::{App, Done, code, count, delete, move_into, on, set_mode};
 use russh_sftp::protocol::OpenFlags;
 use ssh_client::{both_that_rename, server, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions, disk::OTHER};
@@ -434,6 +434,26 @@ async fn a_recursive_change_leaves_alone_what_the_names_in_a_folder_lead_to() {
     assert_eq!(server.inode("/srv/site/a.txt").unwrap().mode, 0o100_666);
 }
 
+#[tokio::test]
+async fn a_folder_with_nothing_but_such_names_is_told_and_changed_once() {
+    let server = server(Login::Open);
+    server.make_folder("/srv/site");
+    let odd = Shown::new("../keep.txt", 0o100_644);
+    server.show("/srv/site", vec![odd]);
+    let app = App::new([("web", &server)]);
+
+    let done = set_mode(&app, ["web/srv/site"], 0o022, 0, true)
+        .await
+        .unwrap();
+    assert_eq!(odd_names(&done), ["../keep.txt"]);
+    assert_eq!(count(&server, "setstat /srv/site"), 1);
+
+    let done = delete(&app, ["web/srv/site"]).await.unwrap();
+    assert_eq!(odd_names(&done), ["../keep.txt"]);
+    assert_eq!(done.outcomes.len(), 2);
+    assert_eq!(done.problems().last(), Some(&("site", FolderKept)));
+}
+
 /// Some disks take more than 255 bytes for a name.
 #[tokio::test]
 async fn very_long_names_are_changed_and_removed_like_others() {
@@ -512,15 +532,6 @@ async fn a_link_that_was_a_folder_a_moment_ago_is_not_followed() {
 }
 
 /// Somebody puts a link in the place of `folder`, and what was there elsewhere.
-fn put_a_link(server: &ssh_server::Shared, folder: &str, target: &str) {
-    let mut disk = server.disk();
-    let old = format!("{folder}.old");
-    disk.rename(folder.as_bytes(), old.as_bytes(), false)
-        .unwrap();
-    disk.make_link(folder.as_bytes(), target.as_bytes())
-        .unwrap();
-}
-
 /// The folder itself still looks like one then.
 #[tokio::test]
 async fn a_link_that_comes_up_above_a_folder_is_not_followed() {
@@ -532,7 +543,7 @@ async fn a_link_that_comes_up_above_a_folder_is_not_followed() {
     server.make_folder("/srv/site/app/empty");
     let app = App::new([("web", &server)]);
     server.when("opendir /srv/site/app/logs", 1, |server| {
-        put_a_link(server, "/srv/site/app", "/data");
+        server.put_a_link("/srv/site/app", "/data");
     });
 
     let done = delete(&app, ["web/srv/site"]).await.unwrap();
@@ -543,7 +554,7 @@ async fn a_link_that_comes_up_above_a_folder_is_not_followed() {
     assert_eq!(server.names("/data/logs"), ["a.txt"]);
 
     server.when("opendir /srv/site/app.old/logs", 1, |server| {
-        put_a_link(server, "/srv/site/app.old", "/data");
+        server.put_a_link("/srv/site/app.old", "/data");
     });
     let done = set_mode(&app, ["web/srv/site"], 0, 0o044, true).await;
     let done = done.unwrap();
@@ -567,7 +578,7 @@ async fn a_link_that_comes_up_while_a_folder_is_emptied_is_noticed() {
     }
     let app = App::new([("web", &server)]);
     server.when("realpath /srv/current", 2, |server| {
-        put_a_link(server, "/srv/current", "/data");
+        server.put_a_link("/srv/current", "/data");
     });
 
     let done = delete(&app, ["web/srv/current"]).await.unwrap();
@@ -972,46 +983,4 @@ async fn a_change_without_sense_is_refused() {
 
     assert_eq!(app.jobs.list().len(), 0);
     assert_eq!(server.inode("/srv/a.txt").unwrap().mode, 0o100_644);
-}
-
-// ------------------------------------------------------------------- helpers
-
-fn code<T>(result: Result<T, Fault>) -> FaultCode {
-    match result {
-        Ok(_) => panic!("it has worked"),
-        Err(fault) => fault.code,
-    }
-}
-
-async fn move_into<const N: usize>(
-    app: &App,
-    sources: [&str; N],
-    target: &str,
-) -> Result<Done, Fault> {
-    let id = app.new_id();
-    let sources = sources.map(on).into();
-    app.files.move_into(id.clone(), sources, on(target)).await?;
-    Ok(app.end(&id).await)
-}
-
-async fn delete<const N: usize>(app: &App, paths: [&str; N]) -> Result<Done, Fault> {
-    let id = app.new_id();
-    app.files.delete(id.clone(), paths.map(on).into()).await?;
-    Ok(app.end(&id).await)
-}
-
-async fn set_mode<const N: usize>(
-    app: &App,
-    paths: [&str; N],
-    set: u32,
-    clear: u32,
-    recursive: bool,
-) -> Result<Done, Fault> {
-    let id = app.new_id();
-    let change = ModeChange { set, clear };
-    let paths = paths.map(on).into();
-    app.files
-        .set_mode(id.clone(), paths, change, recursive)
-        .await?;
-    Ok(app.end(&id).await)
 }

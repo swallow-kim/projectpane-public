@@ -28,7 +28,7 @@ use projectpane_core::{
             ConnectHow, RemoteHub,
             jobs::RemoteJobs,
             logins::LoginAnswer,
-            manage::RemoteFiles,
+            manage::{ModeChange, RemoteFiles},
             transfer::{Choice, RemoteTransfers, TransferPlan, TransferRequest},
         },
     },
@@ -39,7 +39,7 @@ use tokio::time::timeout;
 use crate::{
     credentials::MemoryCredentials,
     ssh_client::{self, HELPER, SOON, home, host, until},
-    ssh_server::TestServer,
+    ssh_server::{self, TestServer},
 };
 
 /// More than one request can hold.
@@ -277,6 +277,47 @@ impl App {
     }
 }
 
+/// Why something was refused.
+pub fn code<T>(result: Result<T, Fault>) -> FaultCode {
+    match result {
+        Ok(_) => panic!("it has worked"),
+        Err(fault) => fault.code,
+    }
+}
+
+pub async fn move_into<const N: usize>(
+    app: &App,
+    sources: [&str; N],
+    target: &str,
+) -> Result<Done, Fault> {
+    let id = app.new_id();
+    let sources = sources.map(on).into();
+    app.files.move_into(id.clone(), sources, on(target)).await?;
+    Ok(app.end(&id).await)
+}
+
+pub async fn delete<const N: usize>(app: &App, paths: [&str; N]) -> Result<Done, Fault> {
+    let id = app.new_id();
+    app.files.delete(id.clone(), paths.map(on).into()).await?;
+    Ok(app.end(&id).await)
+}
+
+pub async fn set_mode<const N: usize>(
+    app: &App,
+    paths: [&str; N],
+    set: u32,
+    clear: u32,
+    recursive: bool,
+) -> Result<Done, Fault> {
+    let id = app.new_id();
+    let change = ModeChange { set, clear };
+    let paths = paths.map(on).into();
+    app.files
+        .set_mode(id.clone(), paths, change, recursive)
+        .await?;
+    Ok(app.end(&id).await)
+}
+
 pub fn names(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).unwrap();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -312,7 +353,7 @@ pub fn set_time(file: &Path, seconds: u64) {
 }
 
 /// How many requests begin like this.
-pub fn count(server: &TestServer, request: &str) -> usize {
+pub fn count(server: &ssh_server::Shared, request: &str) -> usize {
     let requests = server.requests();
     requests.iter().filter(|it| it.starts_with(request)).count()
 }

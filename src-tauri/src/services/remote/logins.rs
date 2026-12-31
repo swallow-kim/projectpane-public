@@ -6,7 +6,7 @@
 //! that does. It stays in Windows, as a server can also mean the code behind it.
 //! Everything else that ssh.exe asks is shown to the person: new host keys,
 //! codes and the passwords of jump hosts.
-use super::windows::has_windows;
+use super::{turns::Turns, windows::has_windows};
 use crate::{
     domain::{
         Fault, FaultCode,
@@ -135,6 +135,8 @@ pub struct Session {
     pub extensions: HashMap<String, String>,
     /// What it says about files is different then.
     pub has_windows: bool,
+    /// The same for all servers.
+    pub(super) turns: Arc<Turns>,
     heard: Arc<Heard>,
     /// Whoever works over it has one of these.
     claims: Arc<()>,
@@ -185,6 +187,7 @@ impl Session {
             limits: Limits::default(),
             extensions: version.extensions,
             has_windows: false,
+            turns: Arc::default(),
             heard,
             claims: Arc::default(),
         }
@@ -220,6 +223,7 @@ pub struct Logins {
     /// Servers whose stored password did not work the last time. The person
     /// types instead: sending it again and again could lock the account.
     held_back: Mutex<HashMap<ServerName, Held>>,
+    turns: Arc<Turns>,
 }
 
 /// Why a stored password is not given.
@@ -242,6 +246,7 @@ impl Logins {
         Self {
             credentials,
             held_back: Mutex::default(),
+            turns: Arc::default(),
         }
     }
 
@@ -514,6 +519,7 @@ impl Login<'_> {
                 limits: limits.unwrap_or_default(),
                 extensions: version.extensions,
                 has_windows,
+                turns: self.logins.turns.clone(),
                 heard,
                 claims: Arc::default(),
             },

@@ -4,6 +4,7 @@ use super::{
     paths::ServerPath,
     replace::Content,
     sftp::{COPY_DATA, Opened},
+    turns::Stop,
 };
 use crate::domain::{Fault, FaultCode};
 use russh_sftp::protocol::FileAttributes;
@@ -19,7 +20,7 @@ use std::{
 };
 use tokio::{
     join,
-    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, watch},
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore},
     task::{JoinSet, spawn_blocking},
     time::Instant,
 };
@@ -37,7 +38,7 @@ pub(super) struct Flow {
     at_once: Mutex<usize>,
     pace: Pace,
     copied: AtomicU64,
-    stop: watch::Receiver<bool>,
+    stop: Stop,
     /// The files on the server that have another name until they are whole.
     parts: Mutex<HashSet<ServerPath>>,
 }
@@ -53,8 +54,8 @@ struct Pace {
 
 impl Flow {
     /// Over a connection that is `shared`, folders are read as well, and these
-    /// wait for all that is on its way. When `stop` becomes true nothing goes on.
-    pub(super) fn new(shared: bool, stop: watch::Receiver<bool>) -> Self {
+    /// wait for all that is on its way.
+    pub(super) fn new(shared: bool, stop: Stop) -> Self {
         let pace = if shared {
             Pace {
                 most: 8,
@@ -83,10 +84,8 @@ impl Flow {
         self.copied.load(Ordering::Relaxed)
     }
 
-    /// Resolves when nobody wants the files any more.
-    async fn stopped(&self) -> Fault {
-        let _ = self.stop.clone().wait_for(|stop| *stop).await;
-        Fault::new(FaultCode::Cancelled)
+    pub(super) fn stop(&self) -> &Stop {
+        &self.stop
     }
 
     /// Those that have been begun and neither finished nor removed.
@@ -180,7 +179,7 @@ impl Flow {
             }
             tokio::select! {
                 biased;
-                fault = self.stopped() => return Err(fault),
+                fault = self.stop.comes() => return Err(fault),
                 Some(piece) = pieces.join_next() => {
                     let piece = piece.map_err(|_| Fault::new(FaultCode::IoError))?;
                     let Piece { at, length, copied } = piece?;
@@ -228,6 +227,7 @@ impl Flow {
                 break;
             }
             let size = data.len() as u64;
+            self.stop.check()?;
             to.write(at, data).await?;
             piece.copied += size;
             self.copied.fetch_add(size, Ordering::Relaxed);
@@ -246,7 +246,7 @@ impl Flow {
             let copy = async { join!(biased; from.copy_to(to, at, length), to.stat()) };
             let (copied, told) = tokio::select! {
                 biased;
-                fault = self.stopped() => return Err(fault),
+                fault = self.stop.comes() => return Err(fault),
                 copied = copy => copied,
             };
             copied?;

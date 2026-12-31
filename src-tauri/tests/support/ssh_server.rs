@@ -67,8 +67,16 @@ pub struct TestServerOptions {
     pub no_copy_data: bool,
     pub no_posix_rename: bool,
     /// The usual way to rename a file replaces another one, which OpenSSH
-    /// refuses.
+    /// refuses. So do servers that are written in Go or Python.
     pub rename_replaces: bool,
+    pub no_hardlink: bool,
+    /// Changes no permissions and no times.
+    pub no_changes: bool,
+    /// Takes the two paths of a new link the other way round than OpenSSH, as
+    /// the draft of the protocol has it.
+    pub links_the_other_way: bool,
+    /// What it does not tell about files: `size`, `owner`, `mode` or `time`.
+    pub hides: &'static [&'static str],
     /// The way there and back together.
     pub latency: Duration,
     /// Bytes per second in each direction, for all connections together.
@@ -94,6 +102,10 @@ impl Default for TestServerOptions {
             no_copy_data: false,
             no_posix_rename: false,
             rename_replaces: false,
+            no_hardlink: false,
+            no_changes: false,
+            links_the_other_way: false,
+            hides: &[],
             latency: Duration::ZERO,
             rate: None,
             home: b"/",
@@ -184,6 +196,7 @@ impl TestServer {
             cut_copy: AtomicUsize::new(0),
             waits: Mutex::default(),
             hangs_at: Mutex::default(),
+            unclear: Mutex::default(),
             fails_after_the_end: AtomicBool::new(false),
             requests: Mutex::default(),
             passwords: AtomicUsize::new(0),
@@ -290,6 +303,14 @@ impl Shared {
         self.disk().put(path, 0o120_777, target.as_bytes());
     }
 
+    /// Moves away what has this path, and puts a link there.
+    pub fn put_a_link(&self, path: &str, target: &str) {
+        let mut disk = self.disk();
+        let old = format!("{path}.old");
+        disk.rename(path.as_bytes(), old.as_bytes(), false).unwrap();
+        disk.make_link(path.as_bytes(), target.as_bytes()).unwrap();
+    }
+
     /// Only Windows has these.
     pub fn junction(&self, path: &str, target: &str) {
         self.disk().put(path, 0o040_707, target.as_bytes());
@@ -359,6 +380,11 @@ impl Shared {
     /// after it on the same connection.
     pub fn hang_at(&self, path: &str) {
         *self.hangs_at.lock().unwrap() = path.to_owned();
+    }
+
+    /// Whoever asks what is at `path` only learns that something is wrong.
+    pub fn fail_to_tell(&self, path: &str) {
+        self.unclear.lock().unwrap().push(path.to_owned());
     }
 
     /// Fails when it is asked for more names after it has said that a folder
@@ -437,6 +463,7 @@ pub struct Shared {
     cut_copy: AtomicUsize,
     waits: Mutex<Vec<Wait>>,
     hangs_at: Mutex<String>,
+    unclear: Mutex<Vec<String>>,
     fails_after_the_end: AtomicBool,
     requests: Mutex<Vec<String>>,
     passwords: AtomicUsize,
@@ -913,6 +940,9 @@ impl Sftp {
     ) -> Result<FileAttributes, StatusCode> {
         let disk = self.disk(operation, path);
         let said = said(path);
+        if self.shared.unclear.lock().unwrap().contains(&said) {
+            return Err(StatusCode::Failure);
+        }
         if self.unstored.values().any(|path| *path == said) {
             return Err(StatusCode::NoSuchFile);
         }
@@ -930,11 +960,25 @@ impl Sftp {
 
     fn tell(&self, disk: &Disk, node: &Node, by_path: bool) -> FileAttributes {
         let told = disk.tell(&node.lock(), by_path);
-        let owner = self.shared.options.owner;
+        let options = &self.shared.options;
+        let tells = |what: &str| !options.hides.contains(&what);
+        let owner = options.owner;
         FileAttributes {
-            uid: owner.or(told.uid),
-            gid: owner.or(told.gid),
+            size: told.size.filter(|_| tells("size")),
+            uid: owner.or(told.uid).filter(|_| tells("owner")),
+            gid: owner.or(told.gid).filter(|_| tells("owner")),
+            permissions: told.permissions.filter(|_| tells("mode")),
+            atime: told.atime.filter(|_| tells("time")),
+            mtime: told.mtime.filter(|_| tells("time")),
             ..told
+        }
+    }
+
+    /// Changes what is known about a file besides its content.
+    fn set(&self, disk: &Disk, node: &Node, to: &FileAttributes) -> Result<(), StatusCode> {
+        match self.shared.options.no_changes {
+            true => Err(StatusCode::PermissionDenied),
+            false => disk.set(node, to),
         }
     }
 
@@ -1084,16 +1128,18 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusCode> {
         let mut version = Version::new();
-        version
-            .extensions
-            .insert("limits@openssh.com".into(), "1".into());
-        if !self.shared.options.no_copy_data {
-            version.extensions.insert("copy-data".into(), "1".into());
-        }
-        if !self.shared.options.no_posix_rename {
-            version
-                .extensions
-                .insert("posix-rename@openssh.com".into(), "1".into());
+        let options = &self.shared.options;
+        let offers = [
+            ("limits@openssh.com", true),
+            ("copy-data", !options.no_copy_data),
+            ("posix-rename@openssh.com", !options.no_posix_rename),
+            ("hardlink@openssh.com", !options.no_hardlink),
+            // Only by OpenSSH, and its way to rename files is another one.
+            ("fsync@openssh.com", !options.rename_replaces),
+            ("lsetstat@openssh.com", !options.rename_replaces),
+        ];
+        for (name, _) in offers.into_iter().filter(|(_, is_offered)| *is_offered) {
+            version.extensions.insert(name.into(), "1".into());
         }
         Ok(version)
     }
@@ -1123,6 +1169,25 @@ impl russh_sftp::server::Handler for Sftp {
                 let from = fields.bytes().ok_or(StatusCode::BadMessage)?;
                 let to = fields.bytes().ok_or(StatusCode::BadMessage)?;
                 self.rename_to("posix-rename", from, to, true)?;
+                Ok(Packet::Status(done(id)))
+            }
+            "hardlink@openssh.com" if !options.no_hardlink => {
+                let mut fields = Fields(&data);
+                let from = fields.bytes().ok_or(StatusCode::BadMessage)?;
+                let to = fields.bytes().ok_or(StatusCode::BadMessage)?;
+                let paths = format!("{} {}", said(from), said(to));
+                self.shared.log("hardlink", &paths);
+                self.shared.disk().give_another_name(from, to)?;
+                Ok(Packet::Status(done(id)))
+            }
+            // Never about what a link leads to.
+            "lsetstat@openssh.com" if !options.rename_replaces => {
+                let path = Fields(&data).bytes().ok_or(StatusCode::BadMessage)?;
+                let (_, attributes) = data.split_at(4 + path.len());
+                let attributes = russh_sftp::de::from_bytes(&mut attributes.to_vec().into())
+                    .map_err(|_| StatusCode::BadMessage)?;
+                let disk = self.disk("lsetstat", path);
+                self.set(&disk, &disk.find(path, false)?, &attributes)?;
                 Ok(Packet::Status(done(id)))
             }
             _ => Err(StatusCode::OpUnsupported),
@@ -1167,7 +1232,7 @@ impl russh_sftp::server::Handler for Sftp {
         attrs: FileAttributes,
     ) -> Result<Status, StatusCode> {
         let disk = self.disk("setstat", &path);
-        disk.set(&disk.find(&path, true)?, &attrs)?;
+        self.set(&disk, &disk.find(&path, true)?, &attrs)?;
         Ok(done(id))
     }
 
@@ -1178,7 +1243,7 @@ impl russh_sftp::server::Handler for Sftp {
         attrs: FileAttributes,
     ) -> Result<Status, StatusCode> {
         let file = self.file("fsetstat", handle.as_bytes())?;
-        self.shared.disk().set(&file, &attrs)?;
+        self.set(&self.shared.disk(), &file, &attrs)?;
         Ok(done(id))
     }
 
@@ -1243,6 +1308,9 @@ impl russh_sftp::server::Handler for Sftp {
     ) -> Result<Handle, StatusCode> {
         let mode = attrs.permissions.unwrap_or(0o666);
         let file = self.disk("open", &path).open(&path, flags, mode)?;
+        if flags.contains(OpenFlags::TRUNCATE) {
+            self.shared.log("truncate", &said(&path));
+        }
         let handle = self.handle();
         if self.shared.options.stores_at_close {
             if flags.contains(OpenFlags::EXCLUDE) {
@@ -1352,6 +1420,10 @@ impl russh_sftp::server::Handler for Sftp {
         target: SftpString,
         link: SftpString,
     ) -> Result<Status, StatusCode> {
+        let (link, target) = match self.shared.options.links_the_other_way {
+            true => (target, link),
+            false => (link, target),
+        };
         self.disk("symlink", &link).make_link(&link, &target)?;
         Ok(done(id))
     }

@@ -5,10 +5,11 @@ use super::{
     jobs::{About, Items, NewJob, RemoteJobs, Work},
     links::{self, Crew, Links, Route},
     logins::Session,
+    names::{Left, WriteError, put_at, refusal},
     paths::{ServerPath, show_all},
-    replace::{refusal, rename_new},
     scan::{Lies, find_itself, folded, is_in, name_refusal, real_folder, real_folders},
-    sftp::{Opened, POSIX_RENAME, all_names, fault, is_about_all, room, stat},
+    sftp::{Opened, all_names, fault, is_about_all, room, stat},
+    turns::Stop,
     windows::{HiddenHome, Junctions},
 };
 use crate::{
@@ -25,7 +26,7 @@ use serde::Deserialize;
 use std::{collections::HashMap, sync::Arc, vec};
 use tokio::{
     join, select,
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore},
     try_join,
 };
 
@@ -77,7 +78,7 @@ impl RemoteFiles {
         let new = named(folder, name)?;
         let path = ServerPath::from(&new);
         let make = |session: Arc<Session>| async move {
-            can_stand_for(&session, name)?;
+            can_stand_for(&session, name.as_bytes())?;
             let (sftp, attributes) = (&session.sftp, FileAttributes::empty());
             let made = match kind {
                 NewKind::Folder => sftp.mkdir(&path, attributes).await.map(|_| None),
@@ -105,8 +106,14 @@ impl RemoteFiles {
     ) -> Result<RemotePath, Fault> {
         let (from, to) = (folder.join(old)?, named(folder, new)?);
         if from != to {
-            let to = to.clone();
-            let rename = |session: Arc<Session>| async move { put_at(&session, &from, &to).await };
+            let (from, to) = (ServerPath::from(&from), ServerPath::from(&to));
+            let rename = |session: Arc<Session>| async move {
+                for path in [&from, &to] {
+                    can_stand_for(&session, path.name())?;
+                }
+                let renamed = put_at(&session, &from, &to, &Stop::never()).await;
+                renamed.map_err(|error| error.fault)
+            };
             self.hub.once(folder.server(), rename).await?;
         }
         Ok(to)
@@ -126,17 +133,19 @@ impl RemoteFiles {
         }
         let mut links = Links::to_work(&self.hub, &Route::only(server)).await?;
         let session = links.to()?.clone();
+        // Nothing goes over a link that somebody could change meanwhile.
         let find = async {
             let real = real_folder(&session, &target).await?;
-            find_itself(&session, &sources, &real).await
+            let lies = find_itself(&session, &sources, &real).await?;
+            Ok((real, lies))
         };
-        let lies = links.answer(&self.hub, find).await?;
+        let (real, lies) = links.answer(&self.hub, find).await?;
         let target = Some(target);
         let paths = sources;
-        let (chosen, work) = self.begin(id, JobKind::ServerMove, Chosen { paths, target })?;
-        let crew = Crew::new(links, work.stopped());
+        let (_, work) = self.begin(id, JobKind::ServerMove, Chosen { paths, target })?;
+        let crew = Crew::new(links, work.stop());
         tokio::spawn(async move {
-            let failure = move_all(crew, &chosen, lies, &work).await.err();
+            let failure = move_all(crew, lies, &real, &work).await.err();
             work.end(failure);
         });
         Ok(())
@@ -237,7 +246,7 @@ impl RemoteFiles {
         let session = links.to()?.clone();
         let target = None;
         let (chosen, work) = self.begin(id, kind, Chosen { paths, target })?;
-        let crew = Crew::new(links, work.stopped());
+        let crew = Crew::new(links, work.stop());
         tokio::spawn(async move {
             let steps = (0..chosen.paths.len() as u32).rev().map(Step::Look);
             let walk = Walk {
@@ -284,42 +293,9 @@ fn named(folder: &RemotePath, name: &str) -> Result<RemotePath, Fault> {
 
 /// Windows takes some names for others: `a.txt.` for `a.txt`. What has such a
 /// name cannot be reached by it.
-fn can_stand_for(session: &Session, name: &str) -> Result<(), Fault> {
-    let refusal = name_refusal(name.as_bytes(), true).filter(|_| session.has_windows);
+fn can_stand_for(session: &Session, name: &[u8]) -> Result<(), Fault> {
+    let refusal = name_refusal(name, true).filter(|_| session.has_windows);
     refusal.map_or(Ok(()), |code| Err(Fault::new(code)))
-}
-
-/// Gives something another path on its server, where nothing is.
-async fn put_at(session: &Arc<Session>, from: &RemotePath, to: &RemotePath) -> Result<(), Fault> {
-    for path in [from, to] {
-        can_stand_for(session, path.name().unwrap_or_default())?;
-    }
-    let (old, new) = (ServerPath::from(from), ServerPath::from(to));
-    // Some servers would replace what is there.
-    match session.sftp.lstat(&new).await.map_err(fault) {
-        Err(fault) if fault.code != FaultCode::NotFound => return Err(fault),
-        Err(_) => return rename_new(session, &old, &new).await,
-        Ok(_) => {}
-    }
-    // Windows and macOS find a file also by its name in other letters. Then it
-    // is this one, and has the name already for the usual way to rename it.
-    let lower = |path: &RemotePath| path.path().to_lowercase();
-    if lower(from) != lower(to) || is_listed(session, to).await? {
-        return Err(Fault::new(FaultCode::DestinationExists));
-    }
-    let renamed = match session.extensions.contains_key(POSIX_RENAME) {
-        true => session.sftp.posix_rename(&old, &new).await,
-        false => session.sftp.rename(&old, &new).await,
-    };
-    renamed.map(drop).map_err(fault)
-}
-
-/// Whether its folder has the name exactly so.
-async fn is_listed(session: &Arc<Session>, path: &RemotePath) -> Result<bool, Fault> {
-    let (folder, name) = path.parent().zip(path.name()).ok_or_else(invalid)?;
-    let folder = Opened::folder(session.clone(), folder.path()).await?;
-    let (names, _) = all_names(folder, 4, &room()).await?;
-    Ok(names.iter().any(|row| row.name == name.as_bytes()))
 }
 
 /// What a job is about.
@@ -346,13 +322,14 @@ impl Items for Chosen {
     }
 }
 
+/// Moves the chosen ones, each with its own path, into the folder `target`.
 async fn move_all(
-    mut crew: Crew<(u32, Result<(), Fault>)>,
-    chosen: &Arc<Chosen>,
-    lies: Vec<Lies>,
+    mut crew: Crew<(u32, Result<(), WriteError>)>,
+    lies: Vec<(ServerPath, Lies)>,
+    target: &ServerPath,
     work: &Work,
 ) -> Result<(), Fault> {
-    let session = crew.links.to()?.clone();
+    let (session, stop) = (crew.links.to()?.clone(), work.stop());
     let mut items = (0..).zip(lies);
     let tell = |item, status, reason| {
         work.record(About::Item(item), status, reason);
@@ -360,20 +337,20 @@ async fn move_all(
     };
     loop {
         while crew.has_room(links::Work::Change)
-            && let Some((item, lies)) = items.next()
+            && let Some((item, (from, lies))) = items.next()
         {
             match lies {
                 Lies::Inside => tell(item, ItemStatus::Skipped, Some(FaultCode::SameFile)),
                 Lies::Around => tell(item, ItemStatus::Failed, Some(FaultCode::IntoItself)),
                 Lies::Elsewhere => {
-                    let (chosen, session) = (chosen.clone(), session.clone());
+                    let (session, stop) = (session.clone(), stop.clone());
+                    let to = target.inside(from.name());
                     crew.begin(links::Work::Change, async move {
-                        let from = &chosen.paths[item as usize];
-                        let moved = match chosen.new_path(item) {
-                            Some(to) => put_at(&session, from, &to).await,
-                            None => Err(Fault::new(FaultCode::NameNotAllowed)),
+                        let put = async {
+                            can_stand_for(&session, from.name())?;
+                            put_at(&session, &from, &to?, &stop).await
                         };
-                        (item, moved)
+                        (item, put.await)
                     });
                 }
             }
@@ -381,13 +358,18 @@ async fn move_all(
         let Some((item, moved)) = crew.next().await else {
             return crew.end();
         };
-        match moved {
-            Ok(()) => tell(item, ItemStatus::Changed, None),
-            Err(fault) if is_about_all(&fault) => {
-                crew.failed(&fault);
+        let Err(WriteError { fault, left }) = moved else {
+            tell(item, ItemStatus::Changed, None);
+            continue;
+        };
+        crew.failed(&fault);
+        match left {
+            Left::Unclear(_) => {
                 work.record(About::Item(item), ItemStatus::Unknown, Some(fault.code));
             }
-            Err(fault) => tell(item, ItemStatus::Failed, Some(fault.code)),
+            // Nobody wants it any more, and it is where it was.
+            _ if crew.is_given_up(&fault) => {}
+            _ => tell(item, ItemStatus::Failed, Some(fault.code)),
         }
     }
 }
@@ -536,7 +518,7 @@ impl Walk<'_> {
                 let request = self.request(&step);
                 let is_asked = !matches!(request, Request::Nothing | Request::Refused(_));
                 let (session, room) = (self.session.clone(), self.room.clone());
-                let answer = ask(session, request, room, self.work.stopped());
+                let answer = ask(session, request, room, self.work.stop());
                 let answer = async move { (step, answer.await) };
                 match is_asked {
                     true => self.crew.begin(work, answer),
@@ -742,10 +724,11 @@ impl Walk<'_> {
         };
         folder.rest = names.into_iter();
         folder.taken = Some(taken);
+        // This is a step as well. Otherwise the folder could be done with before
+        // all of them had their turn.
+        folder.left += 1;
         self.go_on(number);
-        if self.folders.get(&number).is_some_and(|it| it.left == 0) {
-            self.leave(number);
-        }
+        self.one_less(number);
     }
 
     /// The next ones in a folder have their turn. The server only knows them by
@@ -904,10 +887,7 @@ impl Walk<'_> {
     fn about(&self, entry: &Entry) -> About {
         match entry.above {
             Above::Nothing(item) => About::Item(item),
-            Above::Folder(number) => {
-                let name = entry.path.rsplit(|byte| *byte == b'/').next();
-                self.about_inside(number, name.unwrap_or_default())
-            }
+            Above::Folder(number) => self.about_inside(number, entry.path.name()),
         }
     }
 
@@ -963,7 +943,7 @@ async fn ask(
     session: Arc<Session>,
     request: Request,
     room: Arc<Semaphore>,
-    mut stopped: watch::Receiver<bool>,
+    stop: Stop,
 ) -> Result<Answer, Fault> {
     let sftp = &session.sftp;
     match request {
@@ -989,7 +969,7 @@ async fn ask(
             // A server can have very many of them.
             let ((), (names, taken)) = select! {
                 read = read => read?,
-                _ = stopped.wait_for(|stop| *stop) => return Err(Fault::new(FaultCode::Cancelled)),
+                fault = stop.comes() => return Err(fault),
             };
             Ok(Answer::Names(names, taken))
         }
@@ -1005,10 +985,11 @@ async fn ask(
             {
                 return Err(Fault::new(FaultCode::ProtectedFolder));
             }
-            let removed = remove(&session, &path, kind, mode).await;
+            let removed = remove(&session, &path, kind, mode, &stop).await;
             removed.map(|()| Answer::Done)
         }
         Request::SetMode(path, mode) => {
+            stop.check()?;
             let set = set_mode(&session, &path, mode).await;
             set.map(|()| Answer::Done)
         }
@@ -1052,8 +1033,10 @@ async fn remove(
     path: &ServerPath,
     kind: EntryKind,
     mode: Option<u32>,
+    stop: &Stop,
 ) -> Result<(), Fault> {
     let remove = async |is_folder: bool| {
+        stop.check()?;
         let removed = match is_folder {
             true => session.sftp.rmdir(path).await,
             false => session.sftp.remove(path).await,
@@ -1066,6 +1049,7 @@ async fn remove(
         (removed, _) => return removed,
     };
     let (refused, mode) = refused;
+    stop.check()?;
     if kind == EntryKind::Link {
         return remove(true).await.map_err(|_| refused);
     }

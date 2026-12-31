@@ -4,7 +4,8 @@ use super::{
     logins::Session,
     paths::{ServerPath, is_leaf},
     replace::RemoteStamp,
-    sftp::{MOST, Opened, all_names, fault, is_about_all, room, stat},
+    sftp::{MOST, Opened, about_name, all_names, fault, is_about_all, is_file, room, stat, text},
+    turns::Stop,
     windows::Junctions,
 };
 use crate::{
@@ -27,10 +28,11 @@ use std::{
 };
 use tokio::{
     join,
-    sync::{Semaphore, watch},
+    sync::Semaphore,
     task::{JoinSet, spawn_blocking},
     try_join,
 };
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 
 /// How many folders of a server are read at once, and how many times at once
 /// each of them is asked for names.
@@ -70,7 +72,7 @@ impl Place {
     }
 
     /// What is under this one, for its server.
-    pub(super) fn on_server<'a>(
+    fn on_server<'a>(
         &self,
         mut names: impl Iterator<Item = &'a [u8]>,
     ) -> Result<ServerPath, Fault> {
@@ -117,17 +119,38 @@ pub(super) enum Kind {
 }
 
 /// What has the name already where an item should go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum There {
     Nothing,
-    /// Also at the end of a link.
-    File(RemoteStamp),
-    /// Also at the end of a link.
-    Folder,
-    /// As such, when a link should go there. Otherwise one that leads nowhere.
-    Link,
-    /// It is no file, or another chosen item that goes there too.
+    /// With where the link leads, when it is at the end of one.
+    File(RemoteStamp, Option<Box<Leads>>),
+    Folder(Option<Box<Leads>>),
+    /// What a link says, when another one should go there.
+    Link(Box<[u8]>),
+    /// It is no file, a link that leads nowhere, or another chosen item that
+    /// goes there too.
     Other,
+}
+
+/// Where a link leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Leads {
+    /// It has this path without links.
+    To(ServerPath),
+    /// Windows does not tell that, but what the link says.
+    Says(Box<[u8]>),
+}
+
+impl Leads {
+    pub(super) async fn of(session: &Session, link: &ServerPath) -> Result<Self, Fault> {
+        let sftp = &session.sftp;
+        if session.has_windows {
+            let says = text(sftp.readlink(link).await.map_err(fault)?)?;
+            return Ok(Self::Says(says.as_bytes().into()));
+        }
+        let real = sftp.realpath(link).await.map_err(fault)?;
+        ServerPath::told(real).map(Self::To)
+    }
 }
 
 /// Why an item is not copied, when that is known beforehand.
@@ -172,6 +195,8 @@ pub(super) struct Scan {
     pub(super) roots: Vec<Place>,
     /// The folder that they go to.
     pub(super) target: Place,
+    /// The same without links, when it is on a server.
+    pub(super) real: Option<ServerPath>,
     /// Whether the names in it are those of Windows.
     pub(super) has_windows: bool,
     pub(super) items: Vec<Item>,
@@ -182,12 +207,18 @@ pub(super) struct Scan {
 }
 
 impl Scan {
-    /// The names from the chosen one down to an item.
-    fn names(&self, item: u32) -> impl Iterator<Item = &[u8]> {
+    /// The chosen one, and all down to an item.
+    fn numbers(&self, item: u32) -> Vec<u32> {
         let above = |item: &u32| self.items[*item as usize].parent;
-        let way: Vec<_> = iter::successors(Some(item), above).collect();
-        let names = way.into_iter().rev();
-        names.map(|item| &*self.items[item as usize].name)
+        let mut way: Vec<_> = iter::successors(Some(item), above).collect();
+        way.reverse();
+        way
+    }
+
+    /// The names of these.
+    fn names(&self, item: u32) -> impl Iterator<Item = &[u8]> {
+        let way = self.numbers(item).into_iter();
+        way.map(|item| &*self.items[item as usize].name)
     }
 
     fn root(&self, item: u32) -> &Place {
@@ -216,6 +247,52 @@ impl Scan {
         let new = &new[self.items[item as usize].root as usize];
         let mut new = new.as_ref().map(|name| name.as_bytes());
         self.names(item).map(move |name| new.take().unwrap_or(name))
+    }
+
+    /// Where an item goes on its server. No link is on the way there, as
+    /// somebody could change where it leads.
+    pub(super) fn target_on_server(
+        &self,
+        item: u32,
+        new: &[Option<String>],
+    ) -> Result<ServerPath, Fault> {
+        let real = self.real.clone();
+        let mut path = real.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
+        let is_new = new[self.items[item as usize].root as usize].is_some();
+        for (number, name) in self.numbers(item).into_iter().zip(self.way(item, new)) {
+            path = path.inside(name)?;
+            if number != item
+                && !is_new
+                && let There::Folder(Some(leads)) = &self.items[number as usize].there
+                && let Leads::To(real) = &**leads
+            {
+                path = real.clone();
+            }
+        }
+        Ok(path)
+    }
+
+    /// For each item whether it is left out, by itself or with a folder that is.
+    pub(super) fn left_out(&self, is_out: impl Fn(&Item) -> bool) -> Vec<bool> {
+        let mut out: Vec<bool> = Vec::with_capacity(self.items.len());
+        for item in &self.items {
+            // A folder comes before everything in it.
+            let is_in_one = item.parent.is_some_and(|parent| out[parent as usize]);
+            out.push(is_in_one || is_out(item));
+        }
+        out
+    }
+
+    /// Fails when the target folder is another one by now.
+    pub(super) async fn is_there(&self, session: &Session) -> Result<(), Fault> {
+        let real = match &self.target {
+            Place::Server(path) => Some(real_folder(session, path).await?),
+            Place::Pc(_) => None,
+        };
+        match real == self.real {
+            true => Ok(()),
+            false => Err(Fault::new(FaultCode::RemoteChanged)),
+        }
     }
 
     /// Like `site/index.html`.
@@ -354,19 +431,8 @@ impl Tree {
     }
 }
 
-fn is_stopped(stop: &watch::Receiver<bool>) -> Result<(), Fault> {
-    if *stop.borrow() {
-        return Err(Fault::new(FaultCode::Cancelled));
-    }
-    Ok(())
-}
-
 /// Looks at files and folders of this PC that are to be sent to a server.
-fn walk_pc(
-    sources: &[PathBuf],
-    has_windows: bool,
-    stop: &watch::Receiver<bool>,
-) -> Result<Tree, Fault> {
+fn walk_pc(sources: &[PathBuf], has_windows: bool, stop: &Stop) -> Result<Tree, Fault> {
     let mut tree = Tree::new();
     let mut folders = Vec::new();
     for source in sources {
@@ -386,7 +452,7 @@ fn walk_pc(
     tree.end_level();
     while !folders.is_empty() {
         for (number, path) in mem::take(&mut folders) {
-            is_stopped(stop)?;
+            stop.check()?;
             let mut rules = Rules::new(has_windows);
             let mut read = || -> Result<_, Fault> {
                 let mut inside = Vec::new();
@@ -783,48 +849,44 @@ pub(super) enum Target {
     Server(Arc<Session>, RemotePath),
 }
 
-pub(super) async fn scan(
-    sources: Sources,
-    target: Target,
-    stop: watch::Receiver<bool>,
-) -> Result<Scan, Fault> {
+pub(super) async fn scan(sources: Sources, target: Target, stop: Stop) -> Result<Scan, Fault> {
     let (place, has_windows) = match &target {
         Target::Pc(path) => (Place::Pc(path.clone()), true),
         Target::Server(session, path) => (Place::Server(path.clone()), session.has_windows),
     };
-    let (roots, tree, in_place) = match sources {
+    let (roots, tree, in_place, real) = match sources {
         Sources::Pc(paths) => {
-            target.real().await?;
+            let real = target.real().await?;
             let in_place = vec![false; paths.len()];
             let roots = paths.iter().cloned().map(Place::Pc).collect();
             let walk = spawn_blocking(move || walk_pc(&paths, has_windows, &stop)).await;
             let tree = walk.map_err(|_| Fault::new(FaultCode::IoError))??;
-            (roots, tree, in_place)
+            (roots, tree, in_place, real)
         }
         Sources::Server(session, paths) => {
             let stays = matches!(&target, Target::Server(to, _) if Arc::ptr_eq(to, &session));
-            let in_place = async {
-                let Some(real) = target.real().await?.filter(|_| stays) else {
-                    return Ok(vec![false; paths.len()]);
+            let find = async {
+                let real = target.real().await?;
+                let Some(folder) = real.as_ref().filter(|_| stays) else {
+                    return Ok((vec![false; paths.len()], real));
                 };
-                let lies = find_itself(&session, &paths, &real).await?;
-                if lies.contains(&Lies::Around) {
-                    return Err(Fault::new(FaultCode::IntoItself));
-                }
-                Ok(lies.iter().map(|it| *it == Lies::Inside).collect())
+                let lies: Vec<_> = find_itself(&session, &paths, folder).await?;
+                let lies = lies.into_iter().map(|(_, lies)| match lies {
+                    Lies::Around => Err(Fault::new(FaultCode::IntoItself)),
+                    lies => Ok(lies == Lies::Inside),
+                });
+                Ok((lies.collect::<Result<_, _>>()?, real))
             };
             let walk = walk_server(&session, &paths, has_windows, !stays);
-            let (in_place, tree) = try_join!(in_place, walk)?;
-            (
-                paths.into_iter().map(Place::Server).collect(),
-                tree,
-                in_place,
-            )
+            let ((in_place, real), tree) = try_join!(find, walk)?;
+            let roots = paths.into_iter().map(Place::Server).collect();
+            (roots, tree, in_place, real)
         }
     };
     let mut scan = Scan {
         roots,
         target: place,
+        real,
         has_windows,
         items: tree.items,
         levels: tree.levels,
@@ -855,7 +917,9 @@ impl Target {
 pub(super) async fn real_folder(session: &Session, path: &RemotePath) -> Result<ServerPath, Fault> {
     let sftp = &session.sftp;
     let (told, real) = join!(biased; sftp.stat(path.path()), sftp.realpath(path.path()));
-    if stat(&told.map_err(fault)?.attrs).kind != EntryKind::Folder {
+    let told = told.map_err(fault)?.attrs;
+    // Some servers do not tell what it is.
+    if stat(&told).kind != EntryKind::Folder && told.permissions.is_some() {
         return Err(Fault::new(FaultCode::NotFound));
     }
     ServerPath::told(real.map_err(fault)?)
@@ -871,24 +935,26 @@ pub(super) enum Lies {
     Elsewhere,
 }
 
-/// How the chosen ones lie to the real folder `target` on their server.
+/// How the chosen ones lie to the real folder `target` on their server, and
+/// their own paths without links above them.
 pub(super) async fn find_itself(
     session: &Session,
     sources: &[RemotePath],
     target: &ServerPath,
-) -> Result<Vec<Lies>, Fault> {
+) -> Result<Vec<(ServerPath, Lies)>, Fault> {
     let above = real_folders(session, sources).await?;
     let lies = sources.iter().zip(above).map(|(source, above)| {
         let fold = |path: &[u8]| folded(path, session.has_windows);
         let target = fold(target);
         let itself = above.inside(source.name().unwrap_or_default())?;
-        Ok(if is_in(&target, &fold(&itself)) {
+        let lies = if is_in(&target, &fold(&itself)) {
             Lies::Around
         } else if fold(&above) == target {
             Lies::Inside
         } else {
             Lies::Elsewhere
-        })
+        };
+        Ok((itself, lies))
     });
     lies.collect()
 }
@@ -934,10 +1000,10 @@ impl Scan {
                     there,
                     ..
                 } = &self.items[*item];
-                let above = parent.map(|parent| self.items[parent as usize].there);
+                let above = parent.map(|parent| &self.items[parent as usize].there);
                 trouble.is_none()
                     && *there == There::Nothing
-                    && above.is_none_or(|above| above == There::Folder)
+                    && above.is_none_or(|above| matches!(above, There::Folder(_)))
                     && !self.in_place[*root as usize]
             };
             let open: Vec<_> = level.filter(is_open).collect();
@@ -948,38 +1014,51 @@ impl Scan {
                         self.target.on_pc(way)
                     });
                     let paths: Vec<_> = paths.collect::<Result<_, _>>()?;
-                    let look = move || paths.iter().map(|path| there_on_pc(path)).collect();
+                    let look = move || {
+                        let about = paths.iter().map(fs::symlink_metadata);
+                        about.map(there_on_pc).collect::<Vec<_>>()
+                    };
                     let looked = spawn_blocking(look).await;
                     looked.map_err(|_| Fault::new(FaultCode::IoError))?
                 }
                 Target::Server(session, _) => {
                     let paths = open.iter().map(|item| {
-                        let way = self.way(*item as u32, &new);
                         let is_link = self.items[*item].kind == Kind::Link;
-                        self.target.on_server(way).map(|path| (path, is_link))
+                        let path = self.target_on_server(*item as u32, &new)?;
+                        Ok((path, is_link))
                     });
                     there_on_server(session, paths).await?
                 }
             };
-            for (item, there) in open.into_iter().zip::<Vec<_>>(there) {
-                self.items[item].there = there;
+            for (item, there) in open.into_iter().zip(there) {
+                let item = &mut self.items[item];
+                match there {
+                    Ok(there) => item.there = there,
+                    // Nobody knows whether the name is free.
+                    Err(fault) => item.trouble = Some(Trouble::failed(&fault)),
+                }
+            }
+            // Folders on this PC never become one with others, so it does not
+            // matter what is in them.
+            if matches!(target, Target::Pc(_)) {
+                break;
             }
         }
         Ok(())
     }
 }
 
-fn there_on_pc(path: &Path) -> There {
-    match fs::symlink_metadata(path) {
+fn there_on_pc(about: std::io::Result<fs::Metadata>) -> Result<There, Fault> {
+    match about {
         // What comes from a server does not go where they lead.
-        Ok(about) if about.is_symlink() => There::Other,
-        Ok(about) if about.is_dir() => There::Folder,
-        Ok(about) => There::File(RemoteStamp {
-            size: about.len(),
-            mtime: 0,
-        }),
-        // Whatever is wrong shows when something is written there.
-        Err(_) => There::Nothing,
+        Ok(about) if about.is_symlink() => Ok(There::Other),
+        Ok(about) if about.is_dir() => Ok(There::Folder(None)),
+        Ok(_) => Ok(There::File(RemoteStamp::default(), None)),
+        // Not when the whole drive is gone, as `ErrorKind::NotFound` says too.
+        Err(error) => match error.raw_os_error().map(i32::cast_unsigned) {
+            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Ok(There::Nothing),
+            _ => Err(error.into()),
+        },
     }
 }
 
@@ -988,7 +1067,7 @@ fn there_on_pc(path: &Path) -> There {
 async fn there_on_server(
     session: &Arc<Session>,
     paths: impl Iterator<Item = Result<(ServerPath, bool), Fault>>,
-) -> Result<Vec<There>, Fault> {
+) -> Result<Vec<Result<There, Fault>>, Fault> {
     let mut paths = paths.enumerate();
     let (mut asked, mut there) = (JoinSet::new(), Vec::new());
     loop {
@@ -996,7 +1075,7 @@ async fn there_on_server(
             && let Some((place, path)) = paths.next()
         {
             let (path, is_link) = path?;
-            there.push(There::Nothing);
+            there.push(Ok(There::Nothing));
             let session = session.clone();
             asked.spawn(async move { (place, there_at(&session, &path, is_link).await) });
         }
@@ -1004,39 +1083,62 @@ async fn there_on_server(
             return Ok(there);
         };
         let (place, looked) = looked.map_err(|_| Fault::new(FaultCode::IoError))?;
-        there[place] = looked?;
+        there[place] = match looked {
+            Err(fault) if is_about_all(&fault) => return Err(fault),
+            looked => looked,
+        };
     }
 }
 
+/// Fails also when nobody can tell what is there. That does not make it free.
 pub(super) async fn there_at(
     session: &Session,
     path: &ServerPath,
     is_link: bool,
 ) -> Result<There, Fault> {
-    let there = |told: &FileAttributes| match stat(told).kind {
-        EntryKind::Folder => There::Folder,
-        EntryKind::Link => There::Link,
-        EntryKind::File => There::File(told.into()),
-        EntryKind::Unknown if told.permissions.unwrap_or_default() & 0o170_000 == 0 => {
-            There::File(told.into())
+    let sftp = &session.sftp;
+    let there = |told: &FileAttributes, leads: Option<Leads>| {
+        let leads = leads.map(Box::new);
+        match stat(told).kind {
+            EntryKind::Folder => There::Folder(leads),
+            _ if is_file(told) => There::File(told.into(), leads),
+            _ => There::Other,
         }
-        EntryKind::Unknown => There::Other,
     };
-    let found = match session.sftp.lstat(path).await {
-        Ok(told) => there(&told.attrs),
-        Err(error) => match fault(error) {
-            fault if is_about_all(&fault) => return Err(fault),
-            _ => return Ok(There::Nothing),
-        },
+    let itself = match sftp.lstat(path).await.map_err(about_name) {
+        Err(fault) if fault.code == FaultCode::NotFound => return Ok(There::Nothing),
+        itself => itself?.attrs,
     };
-    if found != There::Link || is_link {
-        return Ok(found);
+    if stat(&itself).kind != EntryKind::Link {
+        return Ok(there(&itself, None));
     }
-    match session.sftp.stat(path).await {
-        Ok(told) => Ok(there(&told.attrs)),
-        Err(error) => match fault(error) {
-            fault if is_about_all(&fault) => Err(fault),
-            _ => Ok(There::Link),
-        },
+    if is_link {
+        let says = text(sftp.readlink(path).await.map_err(fault)?)?;
+        return Ok(There::Link(says.as_bytes().into()));
+    }
+    let (told, leads) = join!(biased; sftp.stat(path), Leads::of(session, path));
+    match told.map_err(fault) {
+        // It leads nowhere.
+        Err(fault) if fault.code == FaultCode::NotFound => Ok(There::Other),
+        told => Ok(there(&told?.attrs, Some(leads?))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    #[test]
+    fn a_name_on_this_pc_is_only_free_when_windows_says_so() {
+        let not_found = [2, 3].map(io::Error::from_raw_os_error);
+        for error in not_found {
+            assert_eq!(there_on_pc(Err(error)), Ok(There::Nothing));
+        }
+        // ERROR_ACCESS_DENIED, and ERROR_BAD_NETPATH.
+        for (error, code) in [(5, FaultCode::AccessDenied), (53, FaultCode::NotFound)] {
+            let there = there_on_pc(Err(io::Error::from_raw_os_error(error)));
+            assert_eq!(there.unwrap_err().code, code, "{error}");
+        }
     }
 }

@@ -1,11 +1,16 @@
 //! Puts files on servers. A file gets its name when it is whole, unless the
 //! server leaves no other way than to write into the one that is there.
+//!
+//! What is there is looked at again right before it goes, as somebody else can
+//! have changed it since the person was asked. An answer that nobody understands
+//! never means that a name is free, or that two files are the same.
 use super::{
     files::{End, Flow},
     logins::Session,
+    names::{Free, Left, Unheard, WriteError, refusal, rename_new, swap},
     paths::ServerPath,
-    scan::{There, there_at},
-    sftp::{Opened, POSIX_RENAME, fault, is_about_all},
+    scan::{Leads, There, folded, there_at},
+    sftp::{Opened, POSIX_RENAME, fault, is_about_all, is_file, text},
 };
 use crate::{
     domain::{Fault, FaultCode},
@@ -13,40 +18,24 @@ use crate::{
 };
 use russh_sftp::{
     client::error::Error,
-    protocol::{FileAttributes, Name, OpenFlags, SftpString, StatusCode},
+    protocol::{FileAttributes, Name, OpenFlags, SftpString},
 };
 use std::{fs::File, io, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 use tokio::{join, task::spawn_blocking};
 
-/// What a file on a server is changed by nearly always when it is written.
+/// What a file on a server is changed by nearly always when it is written. The
+/// server need not tell it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RemoteStamp {
-    pub size: u64,
-    pub mtime: u32,
+    pub size: Option<u64>,
+    pub mtime: Option<u32>,
 }
 
 impl From<&FileAttributes> for RemoteStamp {
     fn from(told: &FileAttributes) -> Self {
         Self {
-            size: told.size.unwrap_or_default(),
-            mtime: told.mtime.unwrap_or_default(),
-        }
-    }
-}
-
-/// Why a file is not on the server.
-#[derive(Debug, PartialEq, Eq)]
-pub struct WriteError {
-    pub fault: Fault,
-    /// The file that was there is not whole any more.
-    pub partial: bool,
-}
-
-impl From<Fault> for WriteError {
-    fn from(fault: Fault) -> Self {
-        Self {
-            fault,
-            partial: false,
+            size: told.size,
+            mtime: told.mtime,
         }
     }
 }
@@ -122,11 +111,14 @@ impl Source {
 }
 
 impl Content {
-    /// The time, and on a server also the size, the owner and the permissions.
+    /// The size and the time, and on a server also the owner and the permissions.
     pub(super) async fn about(&self) -> Result<FileAttributes, Fault> {
         match &self.end {
             End::Server(file) => file.stat().await,
-            End::Pc(_) => Ok(times(self.modified)),
+            End::Pc(_) => Ok(FileAttributes {
+                size: Some(self.size),
+                ..times(self.modified)
+            }),
         }
     }
 }
@@ -148,74 +140,77 @@ fn permissions(mode: Option<u32>) -> FileAttributes {
 
 // --------------------------------------------------------------- the target
 
-/// Puts the content of `source` at `target`. Without `expected` nothing may be
-/// there. With it the file there is replaced as long as it is that one: it keeps
-/// its owner and permissions, and a link to it stays a link.
+/// Puts the content of `source` at `target`, where only `there` may be. A file
+/// that is replaced keeps its owner and permissions, and a link to it stays a
+/// link.
 pub(super) async fn put(
     flow: &Arc<Flow>,
     source: &Source,
     server: &Arc<Session>,
     target: &ServerPath,
-    expected: Option<RemoteStamp>,
-) -> Result<RemoteStamp, WriteError> {
-    let Some(expected) = expected else {
+    there: &There,
+) -> Result<(), WriteError> {
+    let There::File(stamp, leads) = there else {
         // Windows would only take a file for one that nobody may change.
         let mode = source.mode().filter(|_| !server.has_windows);
         let part = Part::make(flow, server, target, mode);
         let (content, part) = join!(biased; source.open(), part);
-        return Ok(part?.fill(content, target, None).await?);
+        return part?.fill(content, target, None).await;
     };
-    let (content, place) = join!(biased; source.open(), Place::of(flow, server, target, expected));
+    let old = Old {
+        target,
+        stamp: *stamp,
+        leads: leads.as_deref(),
+    };
+    let (content, place) = join!(biased; source.open(), Place::of(flow, server, &old));
     match place? {
-        Place::Beside(part, there) => Ok(part.fill(content, &there.path, Some(&there)).await?),
-        Place::Itself(there) => there.write_over(flow, content?, server).await,
+        Place::Beside(part, path) => part.fill(content, &path, Some(&old)).await,
+        Place::Itself => old.write_over(flow, content?, server).await,
     }
 }
 
-/// A file that is to be replaced.
-struct Original {
-    /// Without links.
+/// A file that is to be replaced, as the person was asked about it.
+struct Old<'a> {
+    target: &'a ServerPath,
+    stamp: RemoteStamp,
+    /// When there is a link at `target`.
+    leads: Option<&'a Leads>,
+}
+
+/// The same file as it is now.
+struct Found {
+    /// Without links, unless the server has Windows.
     path: ServerPath,
     about: FileAttributes,
 }
 
 enum Place {
-    /// It takes the place of the other when it is whole.
-    Beside(Part, Original),
+    /// It takes the place of the file with this path when it is whole.
+    Beside(Part, ServerPath),
     /// The content goes into the file that is there.
-    Itself(Original),
+    Itself,
 }
 
 impl Place {
-    async fn of(
-        flow: &Arc<Flow>,
-        server: &Arc<Session>,
-        target: &ServerPath,
-        expected: RemoteStamp,
-    ) -> Result<Self, Fault> {
-        let sftp = &server.sftp;
-        let (path, about) = join!(biased; sftp.realpath(target), sftp.stat(target));
-        let about = about.map_err(fault).map_err(gone)?.attrs;
-        let path = ServerPath::told(path.map_err(fault)?)?;
-        let there = Original { path, about };
-        there.is_still(expected, &there.about)?;
-        // Windows does not tell who may do what with a file, so nobody could
-        // give the same rights to another one.
-        if server.has_windows || !server.extensions.contains_key(POSIX_RENAME) {
-            return Ok(Self::Itself(there));
-        }
-        let mode = there.about.permissions.map(|mode| mode & MODE);
-        let part = match Part::make(flow, server, &there.path, mode).await {
+    async fn of(flow: &Arc<Flow>, server: &Arc<Session>, old: &Old<'_>) -> Result<Self, Fault> {
+        let there = old.find(server).await?;
+        // Another file must not be open to others than this one, and Windows
+        // does not tell who may do what with a file.
+        let can_swap = server.extensions.contains_key(POSIX_RENAME) && !server.has_windows;
+        let Some(rights) = Rights::of(&there.about).filter(|_| can_swap) else {
+            return Ok(Self::Itself);
+        };
+        let part = match Part::make(flow, server, &there.path, Some(rights.mode)).await {
             Ok(part) => part,
             // The folder takes no new files.
-            Err(fault) if fault.code == FaultCode::AccessDenied => return Ok(Self::Itself(there)),
+            Err(fault) if fault.code == FaultCode::AccessDenied => return Ok(Self::Itself),
             Err(fault) => return Err(fault),
         };
-        match part.take_after(&there.about).await {
-            Ok(true) => Ok(Self::Beside(part, there)),
+        match part.take_after(&rights).await {
+            Ok(true) => Ok(Self::Beside(part, there.path)),
             Ok(false) => {
                 part.remove().await;
-                Ok(Self::Itself(there))
+                Ok(Self::Itself)
             }
             Err(fault) => {
                 part.remove().await;
@@ -225,7 +220,7 @@ impl Place {
     }
 }
 
-/// The file that was to be replaced is not there any more.
+/// Something is not there any more.
 fn gone(fault: Fault) -> Fault {
     if fault.code == FaultCode::NotFound {
         return Fault::new(FaultCode::RemoteChanged);
@@ -233,43 +228,87 @@ fn gone(fault: Fault) -> Fault {
     fault
 }
 
-impl Original {
-    fn is_still(&self, expected: RemoteStamp, now: &FileAttributes) -> Result<(), Fault> {
-        if RemoteStamp::from(now) != expected {
+impl Old<'_> {
+    /// Fails when it is another file than the one that the person was asked
+    /// about, also when that is because a link leads somewhere else.
+    async fn find(&self, server: &Session) -> Result<Found, Fault> {
+        let sftp = &server.sftp;
+        let (path, leads, about) = match self.leads {
+            None => {
+                let about = sftp.lstat(self.target).await;
+                (self.target, Ok(None), about)
+            }
+            Some(Leads::To(real)) => {
+                let leads = Leads::of(server, self.target);
+                let (leads, about) = join!(biased; leads, sftp.lstat(real));
+                (real, leads.map(Some), about)
+            }
+            Some(Leads::Says(_)) => {
+                let leads = Leads::of(server, self.target);
+                let (leads, about) = join!(biased; leads, sftp.stat(self.target));
+                (self.target, leads.map(Some), about)
+            }
+        };
+        let leads = match leads {
+            Err(fault) if is_about_all(&fault) => return Err(fault),
+            // It is no link any more.
+            Err(_) => return Err(Fault::new(FaultCode::RemoteChanged)),
+            Ok(leads) => leads,
+        };
+        let about = about.map_err(fault).map_err(gone)?.attrs;
+        let is_same = is_file(&about) && RemoteStamp::from(&about) == self.stamp;
+        if !is_same || leads.as_ref() != self.leads {
             return Err(Fault::new(FaultCode::RemoteChanged));
         }
-        Ok(())
+        let path = path.clone();
+        Ok(Found { path, about })
     }
 
     /// Writes into the file that is there. The content can be from this very
     /// file: it can have another name, be on another server of the list as well,
-    /// or be on a network drive of this PC. Nobody can be sure of that, so it is
-    /// not emptied when it has the size of the content.
+    /// or be on a network drive of this PC. So it is only emptied when it is
+    /// certain that it has another size than the content.
     async fn write_over(
-        self,
+        &self,
         flow: &Arc<Flow>,
         content: Content,
         server: &Arc<Session>,
-    ) -> Result<RemoteStamp, WriteError> {
-        let (about, now) = join!(biased; content.about(), server.sftp.stat(&self.path));
-        let (about, now) = (about?, now.map_err(fault).map_err(gone)?.attrs);
-        self.is_still(RemoteStamp::from(&self.about), &now)?;
+    ) -> Result<(), WriteError> {
+        let stop = flow.stop();
+        let path = match self.leads {
+            Some(Leads::To(real)) => real,
+            _ => self.target,
+        };
+        // Until all of it is written.
+        let _turn = server.turns.take(path, stop).await?;
+        let (about, now) = join!(biased; content.about(), self.find(server));
+        let (about, now) = (about?, now?.about);
+        let Some((size, new_size)) = now.size.zip(about.size) else {
+            return Err(Fault::new(FaultCode::UnsupportedProvider).into());
+        };
         let open = async |flags| {
             let nothing = FileAttributes::empty();
-            Opened::file(server.clone(), &self.path, flags, nothing).await
+            stop.check()?;
+            Opened::file(server.clone(), path, flags, nothing).await
         };
         let mut full = None;
-        if now.size == Some(about.size.unwrap_or(content.size)) {
+        if size == new_size {
             let write_into = async {
                 let file = open(OpenFlags::WRITE).await?;
+                stop.check()?;
                 file.write(0, Vec::new()).await?;
                 Ok(file)
             };
+            let times = now.mtime.zip(about.mtime);
             match write_into.await {
                 Ok(file) => full = Some(file),
                 // Some servers only write a file anew. With another time it is
                 // not the one that the content is from.
-                Err(fault) if !is_about_all(&fault) && now.mtime != about.mtime => {}
+                Err(Fault { code })
+                    if !matches!(
+                        code,
+                        FaultCode::RemoteDisconnected | FaultCode::Timeout | FaultCode::Cancelled
+                    ) && times.is_some_and(|(there, new)| there != new) => {}
                 Err(fault) => return Err(gone(fault).into()),
             }
         }
@@ -280,45 +319,81 @@ impl Original {
                 let empty = open(OpenFlags::WRITE | OpenFlags::TRUNCATE).await;
                 empty.map_err(|fault| WriteError {
                     // Without an answer it can be empty by now.
-                    partial: is_about_all(&fault),
+                    left: match is_about_all(&fault) {
+                        true => Left::Partly,
+                        false => Left::Same,
+                    },
                     fault: gone(fault),
                 })?
             }
         };
+        let file = Arc::new(file);
         let write = async {
-            let file = Arc::new(file);
             let to = End::Server(file.clone());
             let (written, about) = flow.copy_all(&content, to, is_full).await?;
-            finish(&file, &self.path, written, times(about.mtime)).await
+            finish(&file, path, written, times(about.mtime)).await
         };
         write.await.map_err(|fault| WriteError {
             fault,
-            partial: true,
+            left: match is_full && !file.is_changed() {
+                true => Left::Same,
+                false => Left::Partly,
+            },
         })
     }
 }
 
-fn owner(file: &FileAttributes) -> (Option<u32>, Option<u32>) {
-    (file.uid, file.gid)
+/// Who may do what with a file. There are none of these when the server does not
+/// tell all of it.
+#[derive(PartialEq, Eq)]
+struct Rights {
+    owner: (u32, u32),
+    mode: u32,
 }
 
-/// The last requests about a file that has all its content. What it is given
-/// besides is not worth a failure. Some servers only store it when it is closed,
-/// so it is looked at after that.
+impl Rights {
+    fn of(file: &FileAttributes) -> Option<Self> {
+        Some(Self {
+            owner: (file.uid?, file.gid?),
+            mode: file.permissions? & MODE,
+        })
+    }
+}
+
+/// The last requests about a file that has all its content, and a look at what
+/// has its path then. What it is given besides is not worth a failure. Some
+/// servers only store it when it is closed.
 async fn finish(
     file: &Opened,
     path: &ServerPath,
     written: u64,
     besides: FileAttributes,
-) -> Result<RemoteStamp, Fault> {
-    let look = file.session.sftp.stat(path);
-    let (_, closed, told) = join!(biased; file.set(besides), file.close(), look);
+) -> Result<(), Fault> {
+    let sftp = &file.session.sftp;
+    let look = async {
+        match file.session.has_windows {
+            // It can be at the end of a link there.
+            true => sftp.stat(path).await,
+            false => sftp.lstat(path).await,
+        }
+    };
+    let (_, itself, closed, there) =
+        join!(biased; file.set(besides), file.stat(), file.close(), look);
     closed?;
-    let stamp = RemoteStamp::from(&told.map_err(fault)?.attrs);
-    if stamp.size != written {
-        return Err(Fault::new(FaultCode::IoError));
+    let there = there.map_err(fault).map_err(gone)?.attrs;
+    let owner = |file: &FileAttributes| file.uid.zip(file.gid);
+    let is_other = |itself: &FileAttributes| {
+        let owners = owner(itself).zip(owner(&there));
+        owners.is_some_and(|(itself, there)| itself != there)
+    };
+    // Somebody has put something else in its place.
+    if !is_file(&there) || itself.is_ok_and(|itself| is_other(&itself)) {
+        return Err(Fault::new(FaultCode::RemoteChanged));
     }
-    Ok(stamp)
+    match there.size.is_none_or(|size| size == written) {
+        true => Ok(()),
+        false => Err(Fault::new(FaultCode::IoError)),
+    }
 }
 
 /// A file on the server that has another name until it is whole.
@@ -338,6 +413,7 @@ impl Part {
         mode: Option<u32>,
     ) -> Result<Self, Fault> {
         let path = beside.beside(part_name()?)?;
+        flow.stop().check()?;
         // Whoever cleans up has to know it also when no answer comes.
         flow.parts().insert(path.clone());
         let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
@@ -359,79 +435,81 @@ impl Part {
         }
     }
 
-    /// Gets the owner and the permissions of the file that it will replace. It
-    /// is told whether that has worked.
-    async fn take_after(&self, other: &FileAttributes) -> Result<bool, Fault> {
+    /// Gets the rights of the file that it will replace. It is told whether that
+    /// has worked.
+    async fn take_after(&self, other: &Rights) -> Result<bool, Fault> {
         let mode = permissions(self.mode);
         let (_, told) = join!(biased; self.file.set(mode.clone()), self.file.stat());
         let mut told = match told {
             Err(fault) if !is_about_all(&fault) => return Ok(false),
             told => told?,
         };
-        if owner(&told) != owner(other) {
+        if told.uid.zip(told.gid) != Some(other.owner) {
             // Only for root, and for the groups that somebody is in.
             let owner = FileAttributes {
-                uid: other.uid,
-                gid: other.gid,
+                uid: Some(other.owner.0),
+                gid: Some(other.owner.1),
                 ..FileAttributes::empty()
             };
             let (set_owner, set_mode) = (self.file.set(owner), self.file.set(mode));
-            (_, _, told) = {
-                let (one, two, told) = join!(biased; set_owner, set_mode, self.file.stat());
-                (one, two, told?)
-            };
+            let (_, _, again) = join!(biased; set_owner, set_mode, self.file.stat());
+            told = again?;
         }
-        let about = |file: &FileAttributes| (owner(file), file.permissions.map(|it| it & MODE));
-        Ok(about(&told) == about(other))
+        Ok(Rights::of(&told).as_ref() == Some(other))
     }
 
-    /// Fills it with `content` and gives it the name `target`, where only
-    /// `there` may be.
+    /// Fills it with `content` and gives it the name `path`. There may only be
+    /// `old`, or nothing.
     async fn fill(
         self,
         content: Result<Content, Fault>,
-        target: &ServerPath,
-        there: Option<&Original>,
-    ) -> Result<RemoteStamp, Fault> {
-        let done = async {
-            let content = content?;
-            let to = End::Server(self.file.clone());
-            let (written, about) = self.flow.copy_all(&content, to, false).await?;
-            // Those of a file which was there are right by now.
-            let is_copy = there.is_none() && self.mode.is_some();
-            let besides = FileAttributes {
-                permissions: about.permissions.map(|it| it & MODE).filter(|_| is_copy),
-                ..times(about.mtime)
-            };
-            let sftp = &self.file.session.sftp;
-            let look = async {
-                match there {
-                    Some(_) => sftp.stat(target).await,
-                    None => sftp.lstat(target).await,
-                }
-            };
-            let finish = finish(&self.file, &self.path, written, besides);
-            let (stamp, now) = join!(biased; finish, look);
-            let stamp = stamp?;
-            match there {
-                Some(there) => {
-                    let now = now.map_err(fault).map_err(gone)?.attrs;
-                    there.is_still(RemoteStamp::from(&there.about), &now)?;
-                    let swapped = sftp.posix_rename(&self.path, target).await;
-                    swapped.map_err(fault)?;
-                }
-                None if now.is_ok() => return Err(Fault::new(FaultCode::DestinationExists)),
-                None => rename_new(&self.file.session, &self.path, target).await?,
+        path: &ServerPath,
+        old: Option<&Old<'_>>,
+    ) -> Result<(), WriteError> {
+        let done = self.try_fill(content, path, old).await;
+        match &done {
+            Ok(()) => {
+                self.flow.parts().remove(&self.path);
             }
-            Ok(stamp)
-        };
-        let done = done.await;
-        if done.is_ok() {
-            self.flow.parts().remove(&self.path);
-        } else {
-            self.remove().await;
+            // Whoever cleans up finds out whether it is still there.
+            Err(error) if matches!(error.left, Left::Unclear(_)) => {}
+            Err(_) => self.remove().await,
         }
         done
+    }
+
+    async fn try_fill(
+        &self,
+        content: Result<Content, Fault>,
+        path: &ServerPath,
+        old: Option<&Old<'_>>,
+    ) -> Result<(), WriteError> {
+        let (content, stop) = (content?, self.flow.stop());
+        let server = &self.file.session;
+        let to = End::Server(self.file.clone());
+        let (written, about) = self.flow.copy_all(&content, to, false).await?;
+        // Those of a file which was there are right by now.
+        let is_copy = old.is_none() && self.mode.is_some();
+        let besides = FileAttributes {
+            permissions: about.permissions.map(|it| it & MODE).filter(|_| is_copy),
+            ..times(about.mtime)
+        };
+        let finish = finish(&self.file, &self.path, written, besides);
+        let Some(old) = old else {
+            let (finished, free) = join!(biased; finish, Free::at(server, path, stop));
+            finished?;
+            let named = rename_new(server, &self.path, &free?, true, stop).await;
+            return named.map_err(|error| error.about(|| unheard(&self.path, path, true)));
+        };
+        let look = async {
+            let turn = server.turns.take(path, stop).await?;
+            old.find(server).await.map(|_| turn)
+        };
+        let (finished, turn) = join!(biased; finish, look);
+        finished?;
+        let _turn = turn?;
+        let swapped = swap(server, &self.path, path, stop).await;
+        swapped.map_err(|error| error.about(|| unheard(&self.path, path, false)))
     }
 
     async fn remove(&self) {
@@ -451,6 +529,11 @@ pub(super) fn part_name() -> Result<String, Fault> {
     Ok(format!(".projectpane-{}.part", &id[..16]))
 }
 
+fn unheard(part: &ServerPath, name: &ServerPath, is_new: bool) -> Unheard {
+    let (part, name) = (part.clone(), name.clone());
+    Unheard { part, name, is_new }
+}
+
 /// Closes and removes a file that did not become whole. It stays in the list of
 /// `flow` when that does not work.
 async fn remove_part(
@@ -460,10 +543,13 @@ async fn remove_part(
     close: impl Future<Output = Result<(), Fault>>,
 ) {
     let (_, removed) = join!(biased; close, server.sftp.remove(path));
-    if removed.is_ok() {
+    let left = removed.map_err(fault).err();
+    if left.is_none_or(|fault| fault.code == FaultCode::NotFound) {
         flow.parts().remove(path);
     }
 }
+
+// ---------------------------------------------------------------- the links
 
 /// Copies the link at `source` itself to `target`, where only `there` may be.
 pub(super) async fn put_link(
@@ -471,64 +557,107 @@ pub(super) async fn put_link(
     server: &Session,
     source: &ServerPath,
     target: &ServerPath,
-    there: There,
-) -> Result<(), Fault> {
-    let sftp = &server.sftp;
-    let text = text(sftp.readlink(source).await.map_err(fault)?)?;
-    if there == There::Nothing {
-        let made = sftp.symlink(&text, target).await;
-        return match made {
-            Ok(_) => Ok(()),
-            Err(error) => Err(refusal(server, target, error).await),
-        };
+    there: &There,
+) -> Result<(), WriteError> {
+    let stop = flow.stop();
+    let says = text(server.sftp.readlink(source).await.map_err(fault)?)?;
+    if *there == There::Nothing {
+        stop.check()?;
+        let made = make_link(server, &says, target).await;
+        return made.map_err(WriteError::after);
     }
-    let (old, from, to) = join!(
+    let (now, would_end) = join!(
         biased;
-        sftp.readlink(target),
-        sftp.realpath(source),
-        sftp.realpath(target),
+        there_at(server, target, true),
+        leads_back(server, source, &says, target, there),
     );
-    if old.is_ok_and(|old| self::text(old).is_ok_and(|old| old == text)) {
+    if now? != *there {
+        return Err(Fault::new(FaultCode::RemoteChanged).into());
+    }
+    if *there == There::Link(says.as_bytes().into()) {
         return Ok(());
     }
-    // It would lead to itself, and what is there would be gone.
-    let real = real_path(from)?;
-    if real.is_some() && real == real_path(to)? {
-        return Err(Fault::new(FaultCode::SameFile));
+    if would_end? {
+        return Err(Fault::new(FaultCode::SameFile).into());
     }
     // Windows does not say where a link leads.
-    let may_be_itself = server.has_windows && there != There::Link;
+    let may_be_itself = server.has_windows && !matches!(there, There::Link(_));
     if may_be_itself || !server.extensions.contains_key(POSIX_RENAME) {
-        return Err(Fault::new(FaultCode::DestinationExists));
+        return Err(Fault::new(FaultCode::DestinationExists).into());
     }
     let part = target.beside(part_name()?)?;
+    stop.check()?;
     flow.parts().insert(part.clone());
-    let swapped = async {
-        let (made, now) = join!(
-            biased;
-            sftp.symlink(&text, &part),
-            there_at(server, target, true),
-        );
-        made.map_err(fault)?;
-        if now? != there {
-            return Err(Fault::new(FaultCode::RemoteChanged));
+    let put = async {
+        make_link(server, &says, &part).await?;
+        let _turn = server.turns.take(target, stop).await?;
+        if there_at(server, target, true).await? != *there {
+            return Err(Fault::new(FaultCode::RemoteChanged).into());
         }
-        let swapped = sftp.posix_rename(&part, target).await;
-        swapped.map(drop).map_err(fault)
+        let swapped = swap(server, &part, target, stop).await;
+        swapped.map_err(|error| error.about(|| unheard(&part, target, false)))
     };
-    let swapped = swapped.await;
-    if swapped.is_ok() {
-        flow.parts().remove(&part);
-    } else {
-        remove_part(flow, server, &part, async { Ok(()) }).await;
+    let done = put.await;
+    match &done {
+        Ok(()) => {
+            flow.parts().remove(&part);
+        }
+        Err(error) if matches!(error.left, Left::Unclear(_)) => {}
+        Err(_) => remove_part(flow, server, &part, async { Ok(()) }).await,
     }
-    swapped
+    done
 }
 
-/// What a link says about where it leads.
-fn text(answer: Name) -> Result<SftpString, Fault> {
-    let text = answer.files.into_iter().next().map(|file| file.filename);
-    text.ok_or_else(|| Fault::new(FaultCode::ProtocolError))
+/// Whether a link that says `says` would lead to `target` when it is there, or
+/// does so already where it is now. Then the file that is there would be gone. Of
+/// another link only its text is, so that one may end at the same place.
+async fn leads_back(
+    server: &Session,
+    source: &ServerPath,
+    says: &SftpString,
+    target: &ServerPath,
+    there: &There,
+) -> Result<bool, Fault> {
+    let mut way = target.above().leads_to(says).into_bytes();
+    let name = match there {
+        There::Link(_) => {
+            let slash = way.iter().rposition(|byte| *byte == b'/');
+            Some(way.split_off(slash.map_or(0, |slash| slash + 1)))
+        }
+        _ => None,
+    };
+    let (sftp, way) = (&server.sftp, SftpString::from(way));
+    let (now, then) = join!(biased; sftp.realpath(source), sftp.realpath(way));
+    let (now, mut then) = (real_path(now)?, real_path(then)?);
+    if let Some(name) = name {
+        then = then.and_then(|folder| folder.inside(name).ok());
+    }
+    let is_target = |path: ServerPath| folded(&path, true) == folded(target, true);
+    Ok([now, then].into_iter().flatten().any(is_target))
+}
+
+/// Makes a link that says `says`, where nothing is.
+async fn make_link(server: &Session, says: &SftpString, at: &ServerPath) -> Result<(), Fault> {
+    let sftp = &server.sftp;
+    if let Err(error) = sftp.symlink(says, at).await {
+        return Err(refusal(server, at, error).await);
+    }
+    let read = async |path: SftpString| sftp.readlink(path).await.map_err(fault).and_then(text);
+    // Some servers take the two paths in the other order. Then it is where it
+    // should lead.
+    let wrong = match read(at.into()).await {
+        Ok(there) if there == *says => return Ok(()),
+        Ok(_) => Some(SftpString::from(at)),
+        Err(fault) if is_about_all(&fault) => return Err(fault),
+        Err(_) => {
+            let is_there = read(says.clone()).await.is_ok_and(|it| *it == **at);
+            is_there.then(|| says.clone())
+        }
+    };
+    if let Some(wrong) = wrong {
+        let _ = sftp.remove(wrong).await;
+    }
+    Err(Fault::new(FaultCode::UnsupportedProvider))
 }
 
 /// `None` for a link that leads nowhere.
@@ -537,40 +666,4 @@ fn real_path(told: Result<Name, Error>) -> Result<Option<ServerPath>, Fault> {
         Err(fault) if is_about_all(&fault) => Err(fault),
         told => Ok(told.ok()),
     }
-}
-
-// ----------------------------------------------------------------- the names
-
-/// Why nothing new could get the name `path`. A server does not say that the
-/// name is taken.
-pub(super) async fn refusal(server: &Session, path: &ServerPath, error: Error) -> Fault {
-    let is_about_name = |error: &Error| matches!(error, Error::Status(it) if it.status_code == StatusCode::BadMessage);
-    if is_about_name(&error) {
-        return Fault::new(FaultCode::NameNotAllowed);
-    }
-    let fault = fault(error);
-    if !is_about_all(&fault) && server.sftp.lstat(path).await.is_ok() {
-        return Fault::new(FaultCode::DestinationExists);
-    }
-    fault
-}
-
-/// Gives a file, a folder or a link another name that nothing has.
-pub(super) async fn rename_new(
-    server: &Session,
-    from: &ServerPath,
-    to: &ServerPath,
-) -> Result<(), Fault> {
-    let Err(error) = server.sftp.rename(from, to).await else {
-        return Ok(());
-    };
-    let refused = refusal(server, to, error).await;
-    let is_free = matches!(refused.code, FaultCode::AccessDenied | FaultCode::IoError);
-    if is_free && server.extensions.contains_key(POSIX_RENAME) {
-        // OpenSSH gives a file its new name by a hard link, as that replaces
-        // nothing. Some disks do not have them.
-        let renamed = server.sftp.posix_rename(from, to).await;
-        return renamed.map(drop).map_err(fault);
-    }
-    Err(refused)
 }

@@ -8,18 +8,23 @@ use super::{
     fetch::fetch,
     files::Flow,
     jobs::{About, Items, NewJob, RemoteJobs, Work},
-    links::{Crew, Links, Route, Work::Change},
+    links::{
+        self, Crew, Links, Route,
+        Work::{Change, Look},
+    },
     logins::Session,
+    names::{Left, Unheard, WriteError, refusal},
     paths::ServerPath,
-    replace::{RemoteStamp, Source, WriteError, put, put_link, refusal},
+    replace::{Source, put, put_link},
     scan::{Item, Kind, Scan, Sources, Target, There, folded, scan, there_at},
-    sftp::{Opened, all_names, fault, room},
+    sftp::{Opened, all_names, fault, is_about_all, room},
+    turns::Stop,
 };
 use crate::{
     domain::{
         Fault, FaultCode,
         operations::{ItemStatus, valid_token},
-        remote::RemotePath,
+        remote::{RemotePath, ServerName},
     },
     services::copy_jobs::{JobKind, NameLanguage, Units, new_name},
 };
@@ -29,6 +34,7 @@ use std::{
     collections::HashSet,
     fs,
     io::ErrorKind,
+    mem,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
@@ -67,7 +73,7 @@ pub enum TransferRequest {
 pub enum Choice {
     /// Files take the place of files, and folders become one. Not on this PC.
     Overwrite,
-    /// Folders become one, and whatever else is there stays.
+    /// What is there stays as it is, and nothing goes into its folders either.
     Skip,
     /// The chosen files and folders get other names.
     NewName,
@@ -137,7 +143,8 @@ impl RemoteTransfers {
     /// Looks at everything that would be copied. `id` is new, and the job gets
     /// it as well.
     pub async fn plan(&self, id: String, request: TransferRequest) -> Result<TransferPlan, Fault> {
-        let (stop, mut stopped) = watch::channel(false);
+        let (stop, stopped) = watch::channel(false);
+        let stopped = Stop::when(stopped);
         {
             let mut plans = self.lock();
             let is_known = plans.iter().any(|plan| plan.id == id) || self.0.jobs.has(&id);
@@ -155,8 +162,7 @@ impl RemoteTransfers {
         let look = look(&self.0.hub, request, stopped.clone());
         let ready = tokio::select! {
             ready = look => ready,
-            // Also when it is dropped.
-            _ = stopped.wait_for(|stop| *stop) => Err(Fault::new(FaultCode::Cancelled)),
+            fault = stopped.comes() => Err(fault),
         };
         let mut plans = self.lock();
         let Some(place) = plans.iter().position(|plan| plan.id == id) else {
@@ -200,6 +206,8 @@ impl RemoteTransfers {
         if ready.route.to.is_none() && choice == Choice::Overwrite {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
+        let scan = &ready.scan;
+        let out = scan.left_out(|item| choice.action(scan, item) == Action::Refuse);
         let Route { from, to } = &ready.route;
         let server = to.as_ref().or(from.as_ref());
         let new = NewJob {
@@ -208,8 +216,8 @@ impl RemoteTransfers {
             server: server
                 .cloned()
                 .ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?,
-            roots: ready.scan.roots.len(),
-            bytes: total(&ready.scan),
+            roots: scan.roots.len(),
+            bytes: total(scan, &out),
         };
         let named = Arc::new(Named {
             scan: ready.scan,
@@ -234,18 +242,20 @@ impl RemoteTransfers {
 
 impl TransferPlan {
     fn of(id: String, scan: &Scan) -> Self {
+        let out = scan.left_out(|item| item.trouble.is_some());
         let mut plan = Self {
             id,
             files: 0,
             folders: 0,
-            bytes: total(scan),
+            bytes: total(scan, &out),
             conflict_count: 0,
             conflicts: Vec::new(),
             skipped_count: 0,
         };
         for (number, item) in scan.items.iter().enumerate() {
-            if item.trouble.is_some() {
-                plan.skipped_count += 1;
+            if out[number] {
+                let is_in_one = item.parent.is_some_and(|parent| out[parent as usize]);
+                plan.skipped_count += u64::from(!is_in_one);
                 continue;
             }
             let folder = item.kind == Kind::Folder;
@@ -266,18 +276,15 @@ impl TransferPlan {
     }
 }
 
-/// How much there is to copy. A server can say anything.
-fn total(scan: &Scan) -> u64 {
-    let items = scan.items.iter().filter(|item| item.trouble.is_none());
-    items.fold(0, |sum, item| sum.saturating_add(item.size))
+/// How much there is to copy without what is left out. A server can say
+/// anything.
+fn total(scan: &Scan, out: &[bool]) -> u64 {
+    let items = scan.items.iter().zip(out).filter(|(_, is_out)| !**is_out);
+    items.fold(0, |sum, (item, _)| sum.saturating_add(item.size))
 }
 
 /// Connects to the servers and looks at everything there.
-async fn look(
-    hub: &RemoteHub,
-    request: TransferRequest,
-    stopped: watch::Receiver<bool>,
-) -> Result<Ready, Fault> {
+async fn look(hub: &RemoteHub, request: TransferRequest, stop: Stop) -> Result<Ready, Fault> {
     let server_of = |paths: &[RemotePath]| {
         let server = paths.first().map(RemotePath::server);
         let is_one = paths.iter().all(|path| Some(path.server()) == server);
@@ -316,7 +323,7 @@ async fn look(
             Target::Server(links.to()?.clone(), target),
         ),
     };
-    let scan = links.answer(hub, scan(sources, target, stopped)).await?;
+    let scan = links.answer(hub, scan(sources, target, stop)).await?;
     let scan = Arc::new(scan);
     Ok(Ready { kind, route, scan })
 }
@@ -341,9 +348,7 @@ impl Named {
     }
 
     fn target_on_server(&self, item: u32) -> Result<ServerPath, Fault> {
-        self.scan
-            .target
-            .on_server(self.scan.way(item, self.new_names()))
+        self.scan.target_on_server(item, self.new_names())
     }
 }
 
@@ -369,13 +374,35 @@ struct Copy {
 }
 
 /// What to do with an item.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Make,
     /// The folder is there.
     Merge,
-    Replace(There),
+    Replace,
     Refuse,
+}
+
+impl Choice {
+    /// Whether a chosen one gets a name that nothing has.
+    fn renames(self, scan: &Scan, root: usize) -> bool {
+        let is_taken = scan.items[root].there != There::Nothing;
+        scan.in_place[root] || (self == Self::NewName && is_taken)
+    }
+
+    /// What is not looked at because of a trouble is refused.
+    fn action(self, scan: &Scan, item: &Item) -> Action {
+        let overwrites = self == Self::Overwrite;
+        match (item.kind, &item.there) {
+            _ if item.trouble.is_some() => Action::Refuse,
+            _ if self.renames(scan, item.root as usize) => Action::Make,
+            (_, There::Nothing) => Action::Make,
+            (Kind::Folder, There::Folder(_)) if overwrites => Action::Merge,
+            (Kind::File, There::File(..)) if overwrites => Action::Replace,
+            (Kind::Link, There::File(..) | There::Link(_)) if overwrites => Action::Replace,
+            _ => Action::Refuse,
+        }
+    }
 }
 
 impl Copy {
@@ -383,26 +410,28 @@ impl Copy {
         let prepare = async {
             let mut links = Links::to_work(&self.hub, &self.route).await?;
             let to = links.to().ok().cloned();
-            let new = links.answer(&self.hub, self.new_names(to)).await?;
+            let find = async {
+                if let Some(session) = &to {
+                    self.named.scan.is_there(session).await?;
+                }
+                self.new_names(to).await
+            };
+            let new = links.answer(&self.hub, find).await?;
             Ok::<_, Fault>((links, new))
         };
-        let mut stopped = work.stopped();
+        let stop = work.stop();
         let (links, new) = tokio::select! {
             ready = prepare => ready?,
-            _ = stopped.wait_for(|stop| *stop) => {
-                return Err(Fault::new(FaultCode::Cancelled));
-            }
+            fault = stop.comes() => return Err(fault),
         };
         let _ = self.named.new.set(new);
-        let flow = Arc::new(Flow::new(links.is_shared(), work.stopped()));
+        let flow = Arc::new(Flow::new(links.is_shared(), stop));
         work.shows(&flow);
         let mut copying = Copying::new(self, links, &flow, work);
         let files = copying.make_folders().await;
         copying.copy_files(files).await;
         copying.set_modes().await;
-        let done = copying.crew.end();
-        self.clean_up(&flow, work).await;
-        done
+        copying.end().await
     }
 
     fn items(&self) -> &[Item] {
@@ -415,8 +444,7 @@ impl Copy {
         let mut names = vec![None; scan.roots.len()];
         let chosen = || self.items().iter().take(names.len()).enumerate();
         let needs = |(root, item): &(usize, &Item)| {
-            let is_taken = self.choice == Choice::NewName && item.there != There::Nothing;
-            item.trouble.is_none() && (scan.in_place[*root] || is_taken)
+            item.trouble.is_none() && self.choice.renames(scan, *root)
         };
         if !chosen().any(|item| needs(&item)) {
             return Ok(names);
@@ -425,8 +453,9 @@ impl Copy {
         let folded = |name: &[u8]| folded(name, has_windows);
         let mut taken: HashSet<_> = match to {
             Some(session) => {
-                let path = scan.target.on_server([].into_iter())?;
-                let folder = Opened::folder(session, &path).await?;
+                let folder = scan.real.as_ref();
+                let folder = folder.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
+                let folder = Opened::folder(session, folder).await?;
                 let (names, _) = all_names(folder, 8, &room()).await?;
                 names.iter().map(|row| folded(&row.name)).collect()
             }
@@ -459,56 +488,19 @@ impl Copy {
         }
         Ok(names)
     }
-
-    fn action(&self, item: &Item) -> Action {
-        let is_renamed = self.named.new_names()[item.root as usize].is_some();
-        let overwrites = self.choice == Choice::Overwrite;
-        match (item.kind, item.there) {
-            _ if is_renamed => Action::Make,
-            (_, There::Nothing) => Action::Make,
-            (Kind::Folder, There::Folder) => Action::Merge,
-            (Kind::File, there @ There::File(_)) if overwrites => Action::Replace(there),
-            (Kind::Link, there @ (There::File(_) | There::Link)) if overwrites => {
-                Action::Replace(there)
-            }
-            _ => Action::Refuse,
-        }
-    }
-
-    /// Removes the files that did not become whole and are still there, over a
-    /// new connection if that needs nobody.
-    async fn clean_up(&self, flow: &Flow, work: &Work) {
-        let parts: Vec<_> = flow.parts().iter().cloned().collect();
-        let Some(server) = self.route.to.as_ref().filter(|_| !parts.is_empty()) else {
-            return;
-        };
-        let remove = async {
-            let links = Links::to_work(&self.hub, &Route::only(server)).await?;
-            for part in &parts {
-                let removed = links.to()?.sftp.remove(part).await.map_err(fault);
-                let is_gone = |fault: &Fault| fault.code == FaultCode::NotFound;
-                if removed.as_ref().err().is_none_or(is_gone) {
-                    flow.parts().remove(part);
-                }
-            }
-            Ok::<_, Fault>(())
-        };
-        let _ = timeout(CLEAN_UP, remove).await;
-        let mut left: Vec<_> = flow.parts().iter().cloned().collect();
-        left.sort_unstable();
-        for part in left {
-            let address = format!("sftp://{server}{}", part.show());
-            work.record(
-                About::Other(address),
-                ItemStatus::Failed,
-                Some(FaultCode::PartLeft),
-            );
-        }
-    }
 }
 
 /// The number of an item, and whether it is new there.
 type Done = (u32, Result<bool, WriteError>);
+
+/// An item of which nobody has heard whether it was done.
+struct Unclear {
+    item: u32,
+    fault: Fault,
+    /// When it can be found out afterwards.
+    file: Option<Unheard>,
+    has_worked: Option<bool>,
+}
 
 /// A copy that goes on.
 struct Copying<'a> {
@@ -522,6 +514,9 @@ struct Copying<'a> {
     is_new: Vec<bool>,
     /// How many items of each chosen one are left.
     left: Vec<usize>,
+    unclear: Vec<Unclear>,
+    /// Something has failed only because the connection has ended.
+    is_lost: bool,
 }
 
 impl<'a> Copying<'a> {
@@ -532,12 +527,14 @@ impl<'a> Copying<'a> {
         }
         Self {
             copy,
-            crew: Crew::new(links, work.stopped()),
+            crew: Crew::new(links, work.stop()),
             flow,
             work,
             is_out: vec![false; copy.items().len()],
             is_new: vec![false; copy.items().len()],
             left,
+            unclear: Vec::new(),
+            is_lost: false,
         }
     }
 
@@ -557,34 +554,115 @@ impl<'a> Copying<'a> {
     }
 
     fn record(&mut self, (item, done): Done) {
-        let Err(WriteError { fault, partial }) = done else {
+        let Err(WriteError { fault, left }) = done else {
             self.work
                 .record(About::Item(item), ItemStatus::Changed, None);
             return self.finish(item);
         };
         self.crew.failed(&fault);
-        let reason = match partial {
+        let is_partly = match left {
+            Left::Same => false,
+            Left::Partly => true,
+            Left::Unclear(file) => {
+                self.is_out[item as usize] = true;
+                return self.unclear.push(Unclear {
+                    item,
+                    fault,
+                    file,
+                    has_worked: None,
+                });
+            }
+        };
+        self.is_lost |= is_about_all(&fault);
+        let reason = match is_partly {
             true => FaultCode::PartlyWritten,
             false => fault.code,
         };
         if !self.crew.is_given_up(&fault) {
             self.refuse(item, ItemStatus::Failed, reason);
-        } else if partial {
+        } else if is_partly {
             self.work
                 .record(About::Item(item), ItemStatus::Failed, Some(reason));
         }
+    }
+
+    async fn end(mut self) -> Result<(), Fault> {
+        let done = self.crew.end();
+        self.clean_up().await;
+        // As it has turned out the connection has only ended after everything.
+        let is_all = !self.is_lost && self.left.iter().all(|left| *left == 0);
+        match is_all {
+            true => Ok(()),
+            false => done,
+        }
+    }
+
+    /// Tells what has become of everything that was not done to its end.
+    async fn clean_up(&mut self) {
+        let flow = self.flow;
+        let Some(server) = &self.copy.route.to else {
+            return;
+        };
+        let mut unclear = mem::take(&mut self.unclear);
+        if !flow.parts().is_empty() {
+            let look = look_after(&self.copy.hub, server, flow, &mut unclear);
+            let _ = timeout(CLEAN_UP, look).await;
+        }
+        for Unclear {
+            item,
+            fault,
+            file,
+            has_worked,
+        } in unclear
+        {
+            if let Some(file) = file {
+                // If it is still there nobody knows.
+                flow.parts().remove(&file.part);
+            }
+            match has_worked {
+                Some(true) => self.record((item, Ok(true))),
+                Some(false) => self.record((item, Err(fault.into()))),
+                None => {
+                    self.is_lost = true;
+                    let (about, reason) = (About::Item(item), Some(fault.code));
+                    self.work.record(about, ItemStatus::Unknown, reason);
+                }
+            }
+        }
+        let mut left: Vec<_> = flow.parts().iter().cloned().collect();
+        left.sort_unstable();
+        for part in left {
+            let address = format!("sftp://{server}{}", part.show());
+            self.work.record(
+                About::Other(address),
+                ItemStatus::Failed,
+                Some(FaultCode::PartLeft),
+            );
+        }
+    }
+
+    /// Whether one more may begin after those before it are done. Otherwise
+    /// nothing begins any more.
+    async fn has_room(&mut self, work: links::Work) -> bool {
+        while !self.crew.has_room(work) {
+            let Some(done) = self.crew.next().await else {
+                return false;
+            };
+            self.folder_done(done);
+        }
+        true
     }
 
     /// Makes the folders, those above before those inside. What is left are the
     /// files.
     async fn make_folders(&mut self) -> Vec<(u32, Action)> {
         let mut files = Vec::new();
-        for level in &self.copy.named.scan.levels {
+        let copy = self.copy;
+        for level in &copy.named.scan.levels {
             for number in level.clone() {
                 if !self.crew.goes_on() {
                     break;
                 }
-                let copy = self.copy;
                 let (item, number) = (&copy.items()[number], number as u32);
                 if let Some(parent) = item.parent
                     && self.is_out[parent as usize]
@@ -597,7 +675,7 @@ impl<'a> Copying<'a> {
                     self.refuse(number, trouble.status, trouble.reason);
                     continue;
                 }
-                match (item.kind, copy.action(item)) {
+                match (item.kind, copy.choice.action(&copy.named.scan, item)) {
                     (_, Action::Refuse) => {
                         let status = match copy.choice {
                             Choice::Skip => ItemStatus::Skipped,
@@ -606,15 +684,17 @@ impl<'a> Copying<'a> {
                         self.refuse(number, status, FaultCode::DestinationExists);
                     }
                     (Kind::Folder, Action::Make) => {
-                        while !self.crew.has_room(Change)
-                            && let Some(done) = self.crew.next().await
-                        {
-                            self.folder_done(done);
+                        if self.has_room(Change).await {
+                            let make = self.make_folder(number);
+                            self.crew.begin(Change, async move { (number, make.await) });
                         }
-                        let make = self.make_folder(number);
-                        self.crew.begin(Change, async move { (number, make.await) });
                     }
-                    (Kind::Folder, _) => self.record((number, Ok(false))),
+                    (Kind::Folder, _) => {
+                        if self.has_room(Look).await {
+                            let look = self.look_again(number);
+                            self.crew.begin(Look, async move { (number, look.await) });
+                        }
+                    }
                     (_, action) => files.push((number, action)),
                 }
             }
@@ -630,11 +710,31 @@ impl<'a> Copying<'a> {
         self.record(done);
     }
 
+    /// Fails when a folder that others go into is another one than the person
+    /// was asked about.
+    fn look_again(
+        &self,
+        item: u32,
+    ) -> impl Future<Output = Result<bool, WriteError>> + Send + use<> {
+        let named = self.copy.named.clone();
+        let session = self.crew.links.to().cloned();
+        async move {
+            let path = named.target_on_server(item)?;
+            let there = there_at(&*session?, &path, false).await?;
+            match there == named.scan.items[item as usize].there {
+                true => Ok(false),
+                false => Err(Fault::new(FaultCode::RemoteChanged).into()),
+            }
+        }
+    }
+
+    /// Whatever has the name by then is not the folder.
     fn make_folder(
         &self,
         item: u32,
-    ) -> impl Future<Output = Result<bool, WriteError>> + Send + 'static {
+    ) -> impl Future<Output = Result<bool, WriteError>> + Send + use<> {
         let named = self.copy.named.clone();
+        let stop = self.flow.stop().clone();
         let session = self.crew.links.to().ok().cloned();
         // Whoever makes a folder has to write into it, whatever is allowed in
         // the end.
@@ -643,34 +743,27 @@ impl<'a> Copying<'a> {
         async move {
             let Some(session) = session else {
                 let path = named.target_on_pc(item)?;
-                let made = spawn_blocking(move || match fs::create_dir(&path) {
-                    // It has come up meanwhile.
-                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                        let there = fs::symlink_metadata(&path);
-                        match there.is_ok_and(|there| there.is_dir()) {
-                            true => Ok(false),
-                            false => Err(Fault::new(FaultCode::DestinationExists)),
-                        }
-                    }
-                    made => made.map(|()| true).map_err(Fault::from),
-                });
-                return Ok(made.await.map_err(|_| Fault::new(FaultCode::IoError))??);
+                let make = move || {
+                    stop.check()?;
+                    fs::create_dir(&path).map_err(|error| match error.kind() {
+                        ErrorKind::AlreadyExists => Fault::new(FaultCode::DestinationExists),
+                        _ => error.into(),
+                    })
+                };
+                let made = spawn_blocking(make).await;
+                made.map_err(|_| Fault::new(FaultCode::IoError))??;
+                return Ok(true);
             };
             let path = named.target_on_server(item)?;
             let attributes = FileAttributes {
                 permissions: mode,
                 ..FileAttributes::empty()
             };
-            let Err(error) = session.sftp.mkdir(&path, attributes).await else {
-                return Ok(true);
-            };
-            let refused = refusal(&session, &path, error).await;
-            if refused.code == FaultCode::DestinationExists
-                && there_at(&session, &path, false).await? == There::Folder
-            {
-                return Ok(false);
+            stop.check()?;
+            match session.sftp.mkdir(&path, attributes).await {
+                Ok(_) => Ok(true),
+                Err(error) => Err(WriteError::after(refusal(&session, &path, error).await)),
             }
-            Err(refused.into())
         }
     }
 
@@ -710,12 +803,12 @@ impl<'a> Copying<'a> {
         let from = self.crew.links.from().ok().cloned();
         let to = self.crew.links.to().ok().cloned();
         async move {
-            let there = match action {
-                Action::Replace(there) => there,
-                _ => There::Nothing,
-            };
             let copy = async {
                 let item = &named.scan.items[number as usize];
+                let there = match action {
+                    Action::Replace => &item.there,
+                    _ => &There::Nothing,
+                };
                 let source = match from {
                     None => Source::Pc(named.scan.source_on_pc(number)?),
                     Some(session) => Source::Server {
@@ -731,15 +824,11 @@ impl<'a> Copying<'a> {
                 };
                 let target = named.target_on_server(number)?;
                 if let (Kind::Link, Source::Server { path, .. }) = (item.kind, &source) {
-                    return Ok(put_link(&flow, &to, path, &target, there).await?);
+                    return put_link(&flow, &to, path, &target, there).await;
                 }
-                let expected: Option<RemoteStamp> = match there {
-                    There::File(stamp) => Some(stamp),
-                    _ => None,
-                };
-                put(&flow, &source, &to, &target, expected).await.map(drop)
+                put(&flow, &source, &to, &target, there).await
             };
-            (number, copy.await.map(|()| there == There::Nothing))
+            (number, copy.await.map(|()| action == Action::Make))
         }
     }
 
@@ -765,6 +854,10 @@ impl<'a> Copying<'a> {
         else {
             return;
         };
+        if !self.crew.goes_on() {
+            self.is_lost |= self.is_new.contains(&true);
+            return;
+        }
         for level in self.copy.named.scan.levels.iter().rev() {
             for item in level.clone() {
                 if !self.is_new[item] {
@@ -783,13 +876,42 @@ impl<'a> Copying<'a> {
                         return;
                     }
                 }
-                let session = to.clone();
+                let (session, stop) = (to.clone(), self.flow.stop().clone());
                 self.crew.begin(Change, async move {
-                    let _ = session.sftp.setstat(&path, attributes).await;
+                    if !stop.has_come() {
+                        let _ = session.sftp.setstat(&path, attributes).await;
+                    }
                     (item as u32, Ok(true))
                 });
             }
             while self.crew.next().await.is_some() {}
         }
     }
+}
+
+/// Removes the files that did not become whole and are still there, and finds
+/// out whether those that nobody has heard of have got their names. It takes a
+/// new connection if that needs nobody.
+async fn look_after(
+    hub: &RemoteHub,
+    server: &ServerName,
+    flow: &Flow,
+    unclear: &mut [Unclear],
+) -> Result<(), Fault> {
+    let links = Links::to_work(hub, &Route::only(server)).await?;
+    let session = links.to()?;
+    for item in unclear {
+        if let Some(file) = &item.file {
+            item.has_worked = file.settle(session).await.ok();
+        }
+    }
+    let parts: Vec<_> = flow.parts().iter().cloned().collect();
+    for part in &parts {
+        let removed = session.sftp.remove(part).await.map_err(fault);
+        let is_gone = |fault: Fault| fault.code == FaultCode::NotFound;
+        if removed.err().is_none_or(is_gone) {
+            flow.parts().remove(part);
+        }
+    }
+    Ok(())
 }

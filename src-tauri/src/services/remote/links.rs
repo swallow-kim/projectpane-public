@@ -3,10 +3,11 @@ use super::{
     Awaited, RemoteHub, TransferLink, is,
     logins::Session,
     sftp::{fault, is_about_all},
+    turns::Stop,
 };
 use crate::domain::{Fault, FaultCode, remote::ServerName};
 use std::{sync::Arc, time::Duration};
-use tokio::{sync::watch, task::JoinSet, time::Instant, try_join};
+use tokio::{task::JoinSet, time::Instant, try_join};
 
 /// How many files and folders a job is about at once at most.
 const AT_ONCE: usize = 64;
@@ -166,8 +167,7 @@ pub(super) enum Work {
 /// Does many things at once for a job.
 pub(super) struct Crew<T> {
     pub(super) links: Links,
-    /// Becomes true when nobody wants the job any more.
-    stopped: watch::Receiver<bool>,
+    stop: Stop,
     /// For each kind of work.
     at_once: [usize; 3],
     most: usize,
@@ -187,11 +187,11 @@ struct Took {
 }
 
 impl<T: Send + 'static> Crew<T> {
-    pub(super) fn new(links: Links, stopped: watch::Receiver<bool>) -> Self {
+    pub(super) fn new(links: Links, stop: Stop) -> Self {
         let most = links.at_once();
         Self {
             links,
-            stopped,
+            stop,
             at_once: [AT_FIRST.min(most); 3],
             most,
             under_way: 0,
@@ -201,17 +201,13 @@ impl<T: Send + 'static> Crew<T> {
     }
 
     pub(super) fn goes_on(&self) -> bool {
-        self.failure.is_none() && !self.is_stopped()
-    }
-
-    fn is_stopped(&self) -> bool {
-        *self.stopped.borrow()
+        self.failure.is_none() && !self.stop.has_come()
     }
 
     /// Whether something has only failed because nobody wants the job any more.
     /// The connection can have ended for that too.
     pub(super) fn is_given_up(&self, fault: &Fault) -> bool {
-        fault.code == FaultCode::Cancelled || (self.is_stopped() && is_about_all(fault))
+        fault.code == FaultCode::Cancelled || (self.stop.has_come() && is_about_all(fault))
     }
 
     /// How much of this work may be under way now.
@@ -259,7 +255,7 @@ impl<T: Send + 'static> Crew<T> {
             let next = if self.goes_on() {
                 tokio::select! {
                     next = self.tasks.join_next() => next,
-                    _ = self.stopped.wait_for(|stop| *stop) => continue,
+                    _ = self.stop.comes() => continue,
                 }
             } else {
                 self.links.leave();
@@ -288,7 +284,9 @@ impl<T: Send + 'static> Crew<T> {
         }
     }
 
-    pub(super) fn end(self) -> Result<(), Fault> {
-        self.failure.map_or(Ok(()), Err)
+    /// Nothing is under way any more, and nobody needs the connections.
+    pub(super) fn end(&mut self) -> Result<(), Fault> {
+        self.links.each.clear();
+        self.failure.clone().map_or(Ok(()), Err)
     }
 }

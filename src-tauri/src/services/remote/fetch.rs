@@ -41,12 +41,14 @@ pub(super) async fn fetch(flow: &Arc<Flow>, source: &Source, target: PathBuf) ->
     };
     // It waits for what is still being written. When something has gone wrong
     // the file is removed there too.
+    let stop = flow.stop().clone();
     let finish = move |file: &File| {
         if let Some(modified) = modified? {
             let modified = UNIX_EPOCH + Duration::from_secs(modified.into());
             // Not worth a failure.
             let _ = file.set_times(FileTimes::new().set_modified(modified));
         }
+        stop.check()?;
         part.rename(&target)
     };
     on_disk(file, finish).await
