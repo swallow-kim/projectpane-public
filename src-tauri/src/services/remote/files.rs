@@ -45,6 +45,8 @@ pub(super) struct Flow {
     chunk: u64,
     copied: AtomicU64,
     stop: Stop,
+    /// A file that is fetched may not be larger.
+    pub(super) most: u64,
     /// The files on the server that have another name until they are whole, and
     /// the links that wait to take the place of another.
     parts: Mutex<HashMap<ServerPath, Nameless>>,
@@ -72,6 +74,7 @@ impl Flow {
             chunk,
             copied: AtomicU64::default(),
             stop,
+            most: u64::MAX,
             parts: Mutex::default(),
             left_here: Mutex::default(),
         }

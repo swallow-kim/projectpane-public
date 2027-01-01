@@ -323,6 +323,8 @@ pub fn after_save(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = super::update_handoff::run(LiveHandoff { app: app.clone() }).await {
             fail_pending(&app, error);
+            // Not when its workers have ended. The list of edits says so then.
+            operation_close::stays(&app);
         }
     });
 }

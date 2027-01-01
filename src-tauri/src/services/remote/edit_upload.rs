@@ -3,7 +3,7 @@
 use super::{
     RemoteHub,
     changes::{Left, WriteError},
-    edit_copies::{Files, on_pc},
+    edit_copies::Files,
     fetch::fetch,
     files::Flow,
     links::{Host, Links, Route},
@@ -23,7 +23,7 @@ use crate::{
     persistence::edits::Digest,
 };
 use sha2::{Digest as _, Sha256};
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 use tokio::time::timeout;
 
 /// More than this is not opened by a double click.
@@ -78,14 +78,20 @@ impl Target {
         self.there == There::Nothing
     }
 
+    /// Whether there is something that is no file.
+    pub(super) fn is_blocked(&self) -> bool {
+        !matches!(self.there, There::Nothing | There::File(..))
+    }
+
     /// Whether this is not what was there at the other look.
     pub(super) fn is_another(&self, before: &Self) -> bool {
         self.place != before.place || self.there != before.there
     }
 
-    /// What nothing else in this app may be about meanwhile.
-    pub(super) fn key(&self) -> Key {
-        Key::path(&self.path)
+    /// Only one thing at a time may be about this file at `address`, by whichever
+    /// way it comes there.
+    pub(super) fn key(&self, address: &str) -> Key {
+        Key::Path([address.as_bytes(), &[0], &self.place.0].concat())
     }
 }
 
@@ -95,10 +101,12 @@ impl Line {
         let route = Route::only(host);
         let links = stop.unless_it_comes(Links::to_work(hub, &route)).await?;
         let host = links.route().to;
+        let mut flow = Flow::new(links.budgets(), stop);
+        flow.most = MOST;
         Ok(Self {
             hub: hub.clone(),
             host: host.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?,
-            flow: Arc::new(Flow::new(links.budgets(), stop)),
+            flow: Arc::new(flow),
             links,
         })
     }
@@ -106,6 +114,11 @@ impl Line {
     /// Who logs in where.
     pub(super) fn address(&self) -> Result<String, Fault> {
         Ok(self.links.to()?.address.clone())
+    }
+
+    /// How much of a file one request writes.
+    pub(super) fn piece(&self) -> Result<u64, Fault> {
+        Ok(self.links.to()?.piece())
     }
 
     /// What is at `path` now. Fails when its folder is not there.
@@ -137,13 +150,13 @@ impl Line {
         Some(Fault::new(code))
     }
 
-    /// Puts what is at `path` into the file `to` on this PC, one of those of the
-    /// edit. Tells what was there before and after that. When it `may_grow`, as
-    /// logs do all the time, this can be how it began.
+    /// Puts what is at `path` beside the copy of an edit. Tells what was there
+    /// before and after that. When it `may_grow`, as logs do all the time, this
+    /// can be how it began.
     pub(super) async fn fetch(
         &mut self,
         path: &RemotePath,
-        to: &Path,
+        files: &Files,
         may_grow: bool,
     ) -> Result<Target, Fault> {
         for more in (0..TRIES).rev() {
@@ -151,27 +164,31 @@ impl Line {
             if let Some(refusal) = self.refusal(&target).await {
                 return Err(refusal);
             }
-            let source = Source::Server {
-                session: self.links.to()?.clone(),
-                path: target.path.clone(),
-                size: target.stamp().and_then(|stamp| stamp.size),
-                mode: None,
-                place: None,
-            };
-            let place = to.to_owned();
-            let place = on_pc(move || Files::place(&place)).await?;
-            let fetched = fetch(&self.flow, &source, place, to).await;
-            let note = fetched.inspect_err(|fault| self.leave_after(fault))?;
-            if note == Some(FaultCode::SourceGrew) {
-                if may_grow && more == 0 {
-                    return Ok(target);
-                }
-            } else if !self.look(path).await?.is_another(&target) {
-                // It belongs to what was seen only if that is there still.
+            let is_whole = self.read(&target, files).await?;
+            // It belongs to what was seen only if that is there still.
+            if (is_whole && !self.look(path).await?.is_another(&target))
+                || (may_grow && more == 0 && !is_whole)
+            {
                 return Ok(target);
             }
         }
         Err(changed())
+    }
+
+    /// The same without another look, for whoever has one after this. `false`
+    /// when more has come to its end meanwhile.
+    pub(super) async fn read(&mut self, target: &Target, files: &Files) -> Result<bool, Fault> {
+        let source = Source::Server {
+            session: self.links.to()?.clone(),
+            path: target.path.clone(),
+            size: target.stamp().and_then(|stamp| stamp.size),
+            mode: None,
+            place: None,
+        };
+        let place = files.run(Files::place).await?;
+        let fetched = fetch(&self.flow, &source, place, &files.theirs()).await;
+        let note = fetched.inspect_err(|fault| self.leave_after(fault))?;
+        Ok(note != Some(FaultCode::SourceGrew))
     }
 
     /// Waits until nobody else writes into a file that is there.

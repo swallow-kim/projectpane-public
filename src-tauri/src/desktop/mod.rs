@@ -183,6 +183,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             remote_files::remote_delete,
             remote_files::remote_set_mode,
             remote_edits::begin_edit,
+            remote_edits::cancel_edit_opening,
             remote_edits::list_edits,
             remote_edits::reopen_edit,
             remote_edits::resolve_edit,

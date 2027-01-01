@@ -197,20 +197,43 @@ fn complete_close(app: &AppHandle, attempt: u32, saved: bool) -> Result<(), Proj
         .complete(attempt, saved);
     match completion {
         Completion::Exit => {
-            if super::updates::pending(app) {
-                super::updates::after_save(app);
-            } else {
-                app.exit(0);
-            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { exit(&app).await });
         }
         Completion::Keep => {
             super::updates::fail_pending(app, "save_failed");
             eprintln!("project_close_kept_unsaved");
+            super::operation_close::stays(app);
             let _ = app.emit_to("main", "projectpane-close-failed", CloseFailed { attempt });
         }
         Completion::Ignore => {}
     }
     Ok(())
+}
+
+/// Everything is saved, and the app ends or makes way for an update. Somebody can
+/// have saved a file from a server meanwhile. Then that is asked first.
+async fn exit(app: &AppHandle) {
+    if super::operation_close::is_held_by_edits(app).await {
+        if let Ok(mut gate) = app.state::<DesktopProjects>().closing.lock() {
+            gate.reopen();
+        }
+        super::operation_close::request_close(app);
+    } else if super::updates::pending(app) {
+        super::updates::after_save(app);
+    } else {
+        app.exit(0);
+    }
+}
+
+/// The window stays open, although file operations have ended for good. It tells
+/// what that means.
+pub fn tell_kept(app: &AppHandle) {
+    let state = app.state::<DesktopProjects>();
+    let attempt = state.closing.lock().map(|gate| gate.last());
+    if let Ok(attempt) = attempt {
+        let _ = app.emit_to("main", "projectpane-close-failed", CloseFailed { attempt });
+    }
 }
 
 pub fn request_close(app: &AppHandle) {

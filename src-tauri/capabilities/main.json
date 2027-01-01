@@ -126,6 +126,7 @@
     "allow-remote-delete",
     "allow-remote-set-mode",
     "allow-begin-edit",
+    "allow-cancel-edit-opening",
     "allow-list-edits",
     "allow-reopen-edit",
     "allow-resolve-edit",

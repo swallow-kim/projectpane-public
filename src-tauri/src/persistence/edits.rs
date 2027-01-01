@@ -15,7 +15,7 @@ use std::{
 };
 
 const SCHEMA_VERSION: u32 = 1;
-/// How many can be edited at once.
+/// How many can be opened at once.
 pub const MAX_EDITS: usize = 100;
 /// How many are remembered of which the copy is gone. An editor that still has
 /// one open can make it anew.
@@ -28,7 +28,7 @@ static WRITER: Mutex<()> = Mutex::new(());
 pub struct Digest(pub [u8; 32]);
 
 impl Digest {
-    /// Of a file that is just being fetched for the first time.
+    /// Of something that nobody has read. No content has this.
     pub const NOTHING: Self = Self([0; 32]);
 }
 
@@ -82,8 +82,9 @@ pub struct CopyStamp {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Pending {
     pub digest: Digest,
-    /// It went into the file that was there, so there can be a part of it now.
-    pub is_partly: bool,
+    /// It went into the file that was there, this much at once. So there can be
+    /// some of these pieces now.
+    pub piece: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -98,6 +99,9 @@ pub struct EditRecord {
     /// What the copy is called. It keeps that when it is uploaded to another
     /// path.
     pub name: String,
+    /// Where somebody wants to have it instead. It goes there only if nothing
+    /// else is there, and not to `path` any more.
+    pub to: Option<RemotePath>,
     /// Of the folder on the server and of where the file leads, without links.
     pub place: Digest,
     pub size: Option<u64>,
@@ -108,6 +112,8 @@ pub struct EditRecord {
     pub is_broken: bool,
     /// The copy when it was last the same as what was on the server.
     pub copy: CopyStamp,
+    /// What somebody has thrown away when a program did not let go of it.
+    pub unwanted: Option<Digest>,
     pub uploaded_at_ms: Option<i64>,
     pub pending: Option<Pending>,
     /// For a copy that was removed.
@@ -123,6 +129,31 @@ impl EditRecord {
     pub fn settle(&mut self) {
         (self.pending, self.is_broken) = (None, false);
     }
+
+    /// Nobody asks any more what has become of an upload. So nobody knows what is
+    /// on the server.
+    pub fn give_up(&mut self) {
+        if !self.is_settled() {
+            self.digest = Digest::NOTHING;
+            self.settle();
+        }
+    }
+
+    /// Whether this content is not needed here: it is on the server, and whole,
+    /// or somebody has thrown it away.
+    pub fn may_lose(&self, content: &Digest) -> bool {
+        let is_there = self.is_settled() && self.digest == *content;
+        is_there || self.unwanted.as_ref() == Some(content)
+    }
+}
+
+/// What earlier runs have written down.
+#[derive(Debug)]
+pub struct Loaded {
+    pub edits: Vec<EditRecord>,
+    /// The newest list is damaged or gone, and this is the one before it. Nobody
+    /// knows what has happened since then.
+    pub is_old: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -157,17 +188,25 @@ impl EditStore {
 
     /// A file that is damaged goes out of the way, and the one before it counts.
     /// The copies stay in any case.
-    pub fn load(&self) -> Result<Vec<EditRecord>, Fault> {
-        let path = self.path();
-        for path in [&path, &path.with_extension("json.bak")] {
-            match read(path) {
-                Ok(None) => {}
-                Ok(Some(edits)) => return Ok(edits),
-                Err(fault) if fault.code == FaultCode::InvalidState => self.set_aside(path)?,
-                Err(fault) => return Err(fault),
+    pub fn load(&self) -> Result<Loaded, Fault> {
+        let [list, before] = self.paths();
+        for (path, is_old) in [(list, false), (before, true)] {
+            if let Some(edits) = self.read_or_set_aside(&path)? {
+                return Ok(Loaded { edits, is_old });
             }
         }
-        Ok(Vec::new())
+        let (edits, is_old) = (Vec::new(), false);
+        Ok(Loaded { edits, is_old })
+    }
+
+    fn read_or_set_aside(&self, path: &Path) -> Result<Option<Vec<EditRecord>>, Fault> {
+        match read(path) {
+            Err(fault) if fault.code == FaultCode::InvalidState => {
+                self.set_aside(path)?;
+                Ok(None)
+            }
+            read => read,
+        }
     }
 
     fn set_aside(&self, path: &Path) -> Result<(), Fault> {
@@ -179,13 +218,15 @@ impl EditStore {
     }
 
     /// Writes all of them. The oldest that have ended are left out when they are
-    /// too many.
+    /// too many, but none of which the copy is still there.
     pub fn save(&self, edits: &[EditRecord]) -> Result<(), Fault> {
         let _writer = WRITER.lock().unwrap_or_else(PoisonError::into_inner);
         let has_ended = |edit: &&EditRecord| edit.ended_at_ms.is_some();
         let mut ended: Vec<_> = edits.iter().filter(has_ended).collect();
-        ended.sort_by_key(|edit| edit.ended_at_ms);
         let mut left_out = ended.len().saturating_sub(MAX_ENDED);
+        ended.sort_by_key(|edit| edit.ended_at_ms);
+        ended.retain(|edit| !self.has_copy(edit));
+        left_out = left_out.min(ended.len());
         let bytes = loop {
             let stays =
                 |edit: &&EditRecord| !ended[..left_out].iter().any(|out| ptr::eq(*out, *edit));
@@ -206,15 +247,40 @@ impl EditStore {
         };
         atomic::check(&self.folder)?;
         fs::create_dir_all(&self.folder)?;
-        atomic::write_json(&self.path(), &bytes, |bytes| {
-            let damaged = |_| io::Error::new(io::ErrorKind::InvalidData, "invalid_document");
-            parse(bytes).map(drop).map_err(damaged)
-        })?;
-        Ok(())
+        let write = || {
+            atomic::write_json(&self.path(), &bytes, |bytes| {
+                let damaged = |_| io::Error::new(io::ErrorKind::InvalidData, "invalid_document");
+                parse(bytes).map(drop).map_err(damaged)
+            })
+        };
+        match write() {
+            // One of the two that are there is damaged. Without this nothing
+            // would be written any more.
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                for path in self.paths() {
+                    self.read_or_set_aside(&path)?;
+                }
+                Ok(write()?)
+            }
+            written => Ok(written?),
+        }
+    }
+
+    /// Also when nobody can tell.
+    fn has_copy(&self, edit: &EditRecord) -> bool {
+        let copy = self.folder.join(&edit.id).join(&edit.name);
+        !matches!(copy.try_exists(), Ok(false))
     }
 
     fn path(&self) -> PathBuf {
         self.folder.join("index.json")
+    }
+
+    /// The list, and the one before it.
+    fn paths(&self) -> [PathBuf; 2] {
+        let path = self.path();
+        let before = path.with_extension("json.bak");
+        [path, before]
     }
 }
 
@@ -248,20 +314,22 @@ fn parse(bytes: &[u8]) -> Result<Vec<EditRecord>, Fault> {
 
 /// The id and the name lead to files that are read and removed.
 fn check(document: &Document) -> Result<(), Fault> {
-    let is_open = |edit: &&EditRecord| edit.ended_at_ms.is_none();
-    let open = document.edits.iter().filter(is_open).count();
-    if open > MAX_EDITS || document.edits.len() - open > MAX_ENDED {
-        return Err(Fault::new(FaultCode::ResourceLimit));
-    }
     let mut ids = HashSet::new();
-    for EditRecord { id, name, path, .. } in &document.edits {
-        let is_id = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-');
-        if id.len() != 36 || !id.bytes().all(is_id) || !ids.insert(id) || path.name().is_none() {
+    for edit in &document.edits {
+        let paths = [Some(&edit.path), edit.to.as_ref()];
+        let has_name = |path: &RemotePath| path.name().is_some();
+        if !is_id(&edit.id) || !ids.insert(&edit.id) || !paths.into_iter().flatten().all(has_name) {
             return Err(Fault::new(FaultCode::InvalidRequest));
         }
-        validate_leaf_name(name)?;
+        validate_leaf_name(&edit.name)?;
     }
     Ok(())
+}
+
+/// Whether a folder with this name can be the one of a copy.
+pub fn is_id(name: &str) -> bool {
+    let is_digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-');
+    name.len() == 36 && name.bytes().all(is_digit)
 }
 
 #[cfg(test)]
@@ -280,6 +348,7 @@ mod tests {
                 .unwrap(),
             address: "tester@127.0.0.1:22".into(),
             name: "한글.conf".into(),
+            to: None,
             place: digest(1),
             size: Some(3),
             mtime: Some(1_600_000_000),
@@ -289,6 +358,7 @@ mod tests {
                 size: 3,
                 modified: 132_444_736_000_000_000,
             },
+            unwanted: None,
             uploaded_at_ms: None,
             pending: None,
             ended_at_ms: None,
@@ -306,10 +376,45 @@ mod tests {
         result.unwrap_err().code
     }
 
+    /// The newest list.
+    fn load(store: &EditStore) -> Vec<EditRecord> {
+        let Loaded { edits, is_old } = store.load().unwrap();
+        assert!(!is_old);
+        edits
+    }
+
+    /// Also the version before an upload can be gone there as long as nobody knows
+    /// how that has ended.
+    #[test]
+    fn a_copy_is_needed_until_it_is_known_to_be_whole_on_the_server() {
+        let (before, sent, unwanted) = (digest(0xab), digest(7), digest(8));
+        let mut edit = edit(1);
+        let lost = |edit: &EditRecord| [before, sent, unwanted].map(|it| edit.may_lose(&it));
+        assert_eq!(lost(&edit), [true, false, false]);
+        for piece in [None, Some(32 << 10)] {
+            edit.pending = Some(Pending {
+                digest: sent,
+                piece,
+            });
+            assert_eq!(lost(&edit), [false; 3]);
+        }
+        // What is there is some of a copy.
+        (edit.pending, edit.is_broken) = (None, true);
+        assert_eq!(lost(&edit), [false; 3]);
+        edit.unwanted = Some(unwanted);
+        assert_eq!(lost(&edit), [false, false, true]);
+
+        let mut whole = edit.clone();
+        whole.settle();
+        assert_eq!(lost(&whole), [true, false, true]);
+        edit.give_up();
+        assert_eq!(lost(&edit), [false, false, true]);
+    }
+
     #[test]
     fn looking_for_edits_makes_no_folder() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(EditStore::open(root.path()).load().unwrap(), []);
+        assert_eq!(load(&EditStore::open(root.path())), []);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
@@ -320,15 +425,17 @@ mod tests {
         let mut edits = vec![edit(1), edit(2), ended(3, 5)];
         edits[1].pending = Some(Pending {
             digest: digest(7),
-            is_partly: true,
+            piece: Some(32 << 10),
         });
         edits[1].uploaded_at_ms = Some(9);
+        edits[1].to = Some(edits[0].path.clone());
         (edits[2].size, edits[2].mtime) = (None, None);
         edits[2].is_broken = true;
+        edits[2].unwanted = Some(digest(8));
         store.save(&edits).unwrap();
-        assert_eq!(EditStore::open(root.path()).load().unwrap(), edits);
+        assert_eq!(load(&EditStore::open(root.path())), edits);
         store.save(&edits[1..]).unwrap();
-        assert_eq!(store.load().unwrap(), edits[1..]);
+        assert_eq!(load(&store), edits[1..]);
     }
 
     #[test]
@@ -339,7 +446,7 @@ mod tests {
         let mut edits = vec![edit(0)];
         edits.extend((1..=number).map(|number| ended(number, number as i64)));
         store.save(&edits).unwrap();
-        let kept = store.load().unwrap();
+        let kept = load(&store);
         assert_eq!(kept.len(), 1 + MAX_ENDED);
         assert_eq!(kept[..2], [edit(0), ended(11, 11)]);
 
@@ -350,10 +457,28 @@ mod tests {
             edit.address = "a".repeat(4_000);
         }
         store.save(&edits).unwrap();
-        let kept = store.load().unwrap();
+        let kept = load(&store);
         assert!((10..50).contains(&kept.len()), "{}", kept.len());
         assert_eq!(kept.first(), edits.first());
         assert_eq!(kept.last(), edits.last());
+    }
+
+    /// Nobody could say any more whose it is.
+    #[test]
+    fn what_has_ended_is_remembered_as_long_as_its_copy_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let store = EditStore::open(root.path());
+        let edits: Vec<_> = (0..MAX_ENDED + 10)
+            .map(|number| ended(number, number as i64))
+            .collect();
+        for EditRecord { id, name, .. } in &edits[..3] {
+            fs::create_dir_all(store.folder().join(id)).unwrap();
+            fs::write(store.folder().join(id).join(name), "x").unwrap();
+        }
+        store.save(&edits).unwrap();
+        let kept = load(&store);
+        assert_eq!(kept[..3], edits[..3]);
+        assert_eq!(kept[3..], edits[edits.len() - (MAX_ENDED - 3)..]);
     }
 
     /// As after a crash, when the next start ends all that were uploaded.
@@ -363,7 +488,7 @@ mod tests {
         let store = EditStore::open(root.path());
         let edits: Vec<_> = (0..MAX_EDITS).map(|number| ended(number, 7)).collect();
         store.save(&edits).unwrap();
-        assert_eq!(store.load().unwrap(), edits[MAX_EDITS - MAX_ENDED..]);
+        assert_eq!(load(&store), edits[MAX_EDITS - MAX_ENDED..]);
     }
 
     #[test]
@@ -382,7 +507,7 @@ mod tests {
 
         edits.last_mut().unwrap().ended_at_ms = Some(7);
         store.save(&edits).unwrap();
-        assert_eq!(store.load().unwrap(), edits[..edits.len() - 1]);
+        assert_eq!(load(&store), edits[..edits.len() - 1]);
     }
 
     #[test]
@@ -397,13 +522,15 @@ mod tests {
         assert!(store.is_used());
     }
 
+    /// Those that have ended can come back. Without a list none of all these
+    /// could be uploaded any more.
     #[test]
-    fn no_more_than_can_be_looked_after_are_saved() {
+    fn more_than_can_be_opened_are_saved() {
         let root = tempfile::tempdir().unwrap();
         let store = EditStore::open(root.path());
-        let edits: Vec<_> = (0..=MAX_EDITS).map(edit).collect();
-        assert_eq!(code(store.save(&edits)), FaultCode::ResourceLimit);
-        assert_eq!(store.load().unwrap(), []);
+        let edits: Vec<_> = (0..MAX_EDITS + MAX_ENDED).map(edit).collect();
+        store.save(&edits).unwrap();
+        assert_eq!(load(&store), edits);
     }
 
     #[test]
@@ -427,8 +554,11 @@ mod tests {
             store.save(&[edit(1), edit(2)]).unwrap();
             assert_ne!(damaged, good);
             fs::write(store.path(), &damaged).unwrap();
-            // Those of the save before.
-            assert_eq!(store.load().unwrap(), [edit(1)], "{damaged}");
+            // Those of the save before. It has to be known that they are, as they
+            // can have been uploaded or saved since then.
+            let loaded = store.load().unwrap();
+            assert_eq!(loaded.edits, [edit(1)], "{damaged}");
+            assert!(loaded.is_old);
             let aside = store
                 .folder()
                 .join(format!("index.json.damaged-{}", number + 1));
@@ -439,9 +569,42 @@ mod tests {
         for name in ["index.json", "index.json.bak"] {
             fs::write(store.folder().join(name), "x").unwrap();
         }
-        assert_eq!(store.load().unwrap(), []);
+        assert_eq!(store.load().unwrap().edits, []);
         store.save(&[edit(4)]).unwrap();
-        assert_eq!(store.load().unwrap(), [edit(4)]);
+        assert_eq!(load(&store), [edit(4)]);
+    }
+
+    /// Something can have removed only that.
+    #[test]
+    fn a_list_that_is_gone_is_told_from_the_one_before_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store = EditStore::open(root.path());
+        store.save(&[edit(1)]).unwrap();
+        store.save(&[edit(2)]).unwrap();
+        fs::remove_file(store.path()).unwrap();
+        for _ in 0..2 {
+            // Also at another start, when the app has crashed in between.
+            let loaded = store.load().unwrap();
+            assert_eq!((loaded.edits, loaded.is_old), (vec![edit(1)], true));
+        }
+        store.save(&[edit(1)]).unwrap();
+        assert_eq!(load(&store), [edit(1)]);
+    }
+
+    /// Nothing could be uploaded any more otherwise.
+    #[test]
+    fn a_damaged_file_does_not_stop_a_save() {
+        for name in ["index.json", "index.json.bak"] {
+            let root = tempfile::tempdir().unwrap();
+            let store = EditStore::open(root.path());
+            store.save(&[edit(1)]).unwrap();
+            store.save(&[edit(2)]).unwrap();
+            fs::write(store.folder().join(name), "x").unwrap();
+            store.save(&[edit(3)]).unwrap();
+            assert_eq!(load(&store), [edit(3)], "{name}");
+            let aside = store.folder().join(format!("{name}.damaged-1"));
+            assert_eq!(fs::read(aside).unwrap(), b"x");
+        }
     }
 
     #[test]

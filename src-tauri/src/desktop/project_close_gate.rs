@@ -38,6 +38,17 @@ impl CloseGate {
     pub fn exit_allowed(&self) -> bool {
         self.exit_confirmed
     }
+
+    /// The app does not end yet, although everything was saved. The next attempt
+    /// saves it again.
+    pub fn reopen(&mut self) {
+        self.exit_confirmed = false;
+    }
+
+    /// The attempt that the window has heard of last.
+    pub fn last(&self) -> u32 {
+        self.sequence
+    }
 }
 
 #[cfg(test)]
@@ -59,6 +70,22 @@ mod tests {
         assert_eq!(gate.complete(second, true), Completion::Exit);
         assert!(gate.exit_allowed());
         assert_eq!(gate.begin(), None);
+    }
+
+    /// Somebody has saved a file from a server while the projects were saved.
+    #[test]
+    fn an_exit_that_is_put_off_needs_another_save() {
+        let mut gate = CloseGate::default();
+        let first = gate.begin().unwrap();
+        assert_eq!(gate.complete(first, true), Completion::Exit);
+        gate.reopen();
+        assert!(!gate.exit_allowed());
+        let second = gate.begin().unwrap();
+        assert_eq!(gate.last(), second);
+        assert_eq!(gate.complete(first, true), Completion::Ignore);
+        assert!(!gate.exit_allowed());
+        assert_eq!(gate.complete(second, true), Completion::Exit);
+        assert!(gate.exit_allowed());
     }
 
     #[test]

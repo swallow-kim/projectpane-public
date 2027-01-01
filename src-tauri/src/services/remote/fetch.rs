@@ -40,6 +40,10 @@ pub(super) async fn fetch(
     let to = End::pc(file);
     let fill = async {
         let mut content = content?;
+        // The list of a folder does not always tell it.
+        if content.size().is_some_and(|size| size > flow.most) {
+            return Err(Fault::new(FaultCode::TooLargeToEdit));
+        }
         flow.copy_all(&mut content, &to, false).await?;
         Ok((content.has_grown().await?, content.modified()))
     };

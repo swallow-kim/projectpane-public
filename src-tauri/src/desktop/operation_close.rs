@@ -12,7 +12,10 @@ use projectpane_core::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -212,60 +215,69 @@ async fn settle<'a>(
     true
 }
 
-/// Files from servers that are edited here.
-trait Edits: Sync {
-    /// In how many something was saved that is not on the server.
-    fn unsent(&self) -> impl Future<Output = usize> + Send;
-    /// Whether something goes into a file there that would stay broken if the
-    /// app ended now.
-    fn is_writing(&self) -> bool;
+fn tell(app: &AppHandle, close_state: OperationCloseState) {
+    let notice = CloseNotice { close_state };
+    let _ = app.emit_to("main", "projectpane-operation-close", notice);
 }
 
-impl Edits for RemoteEdits {
-    fn unsent(&self) -> impl Future<Output = usize> + Send {
-        RemoteEdits::unsent(self)
-    }
-    fn is_writing(&self) -> bool {
-        RemoteEdits::is_writing(self)
+/// Waits until nobody can lose what they have saved in files from servers.
+/// `false` when the app stays open after all.
+async fn settle_edits(app: &AppHandle, is_closing: impl Fn() -> bool) -> bool {
+    match edits(app) {
+        Some(edits) => edits.settle(is_closing, |state| tell(app, state)).await,
+        None => true,
     }
 }
 
-/// Waits until everything that was saved is on its server, or until somebody
-/// leaves the rest on this PC. Even then nothing is cut off that would leave a
-/// broken file there. `tell` gets what the window shows meanwhile. `false` when
-/// the app stays open after all.
-async fn settle_edits(
-    edits: &impl Edits,
-    is_left: impl Fn() -> bool,
-    is_closing: impl Fn() -> bool,
-    tell: impl Fn(OperationCloseState),
-) -> bool {
-    let mut told = None;
-    while is_closing() {
-        let state = match is_left() {
-            true if edits.is_writing() => OperationCloseState::Stopping,
-            false if edits.unsent().await > 0 => OperationCloseState::EditsUnsent,
-            _ => return is_closing(),
-        };
-        if told != Some(state) {
-            tell(state);
-            told = Some(state);
+/// Whether somebody has saved a file from a server that is not there yet, and has
+/// not said that it can stay here.
+pub async fn is_held_by_edits(app: &AppHandle) -> bool {
+    match edits(app) {
+        Some(edits) => edits.obstacle().await.is_some(),
+        None => false,
+    }
+}
+
+/// The app does not end after all. So files from servers are edited as before.
+pub fn stays(app: &AppHandle) {
+    if let Some(edits) = edits(app) {
+        edits.go_on();
+    }
+}
+
+/// The same as `request_close` when everything else has ended already, and the
+/// app is still there.
+fn close_again(app: &AppHandle) {
+    if edits(app).is_none() {
+        projects::request_close(app);
+        return;
+    }
+    let state = app.state::<DesktopOperations>();
+    if state.asks_again.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<DesktopOperations>();
+        let is_closing = || state.asks_again.load(Ordering::Acquire);
+        if settle_edits(&app, is_closing).await {
+            state.asks_again.store(false, Ordering::Release);
+            tell(&app, OperationCloseState::Stopped);
+            projects::request_close(&app);
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    false
+    });
 }
 
 pub fn request_close(app: &AppHandle) {
     if exit_allowed(app) {
-        projects::request_close(app);
+        close_again(app);
         return;
     }
     let state = app.state::<DesktopOperations>();
     if state.closing.swap(true, Ordering::AcqRel) {
         return;
     }
-    state.edits_left.store(false, Ordering::Release);
+    state.ends_service.store(false, Ordering::Release);
     state.shell_menu.cancel();
     // Closes a Windows menu showing in the host; the host process itself ends
     // with the app.
@@ -319,18 +331,11 @@ pub fn request_close(app: &AppHandle) {
         // jobs have settled. The close dialog can cancel or continue meanwhile.
         let _ = jobs(&app).close(false);
         let is_closing = || state.closing.load(Ordering::Acquire);
-        let tell = |close_state| {
-            let notice = CloseNotice { close_state };
-            let _ = app.emit_to("main", "projectpane-operation-close", notice);
-        };
-        if !settle(|| jobs(&app), is_closing, tell).await {
+        if !settle(|| jobs(&app), is_closing, |state| tell(&app, state)).await {
             return;
         }
-        if let Some(edits) = edits(&app) {
-            let is_left = || state.edits_left.load(Ordering::Acquire);
-            if !settle_edits(edits, is_left, is_closing, tell).await {
-                return;
-            }
+        if !settle_edits(&app, is_closing).await {
+            return;
         }
         let service = match state.service().await {
             Ok(service) => service,
@@ -338,12 +343,14 @@ pub fn request_close(app: &AppHandle) {
                 if stays_open(&jobs(&app), super::updates::pending(&app)) {
                     super::updates::fail_pending(&app, "operations_unconfirmed");
                     state.closing.store(false, Ordering::Release);
+                    stays(&app);
                     return;
                 }
                 finish(&app);
                 return;
             }
         };
+        state.ends_service.store(true, Ordering::Release);
         if service.ask_close().await.is_err() {
             let _ = app.emit_to(
                 "main",
@@ -396,7 +403,15 @@ pub async fn operation_close_choice(
             return Ok(());
         }
         CloseChoice::LeaveEdits => {
-            state.edits_left.store(true, Ordering::Release);
+            if let Some(edits) = edits(app) {
+                edits.leave_unsent();
+            }
+            return Ok(());
+        }
+        CloseChoice::Continue if state.asks_again.swap(false, Ordering::AcqRel) => {
+            super::updates::cancel(app);
+            stays(app);
+            projects::tell_kept(app);
             return Ok(());
         }
         _ => {}
@@ -411,6 +426,7 @@ pub async fn operation_close_choice(
             if copy_close_fallback(&jobs, choice)? {
                 super::updates::cancel(app);
                 state.closing.store(false, Ordering::Release);
+                stays(app);
             }
             return Ok(());
         }
@@ -419,11 +435,9 @@ pub async fn operation_close_choice(
         CloseChoice::Wait | CloseChoice::Cancel => {
             let cancel = matches!(choice, CloseChoice::Cancel);
             jobs(app).close(cancel)?;
-            // The last one can have ended just before.
-            if jobs(app).active() || jobs(app).has_unclear() {
-                return Ok(());
+            if ends_service(&jobs(app), &state.ends_service) {
+                service.request_close(cancel).await?;
             }
-            service.request_close(cancel).await?;
         }
         CloseChoice::Continue => {
             jobs(app).keep_open()?;
@@ -435,6 +449,7 @@ pub async fn operation_close_choice(
                 service.keep_open().await?;
             }
             state.closing.store(false, Ordering::Release);
+            stays(app);
         }
         CloseChoice::ExitWithoutResults => {
             if jobs(app).active() {
@@ -452,6 +467,13 @@ pub async fn operation_close_choice(
         CloseChoice::UploadEdits | CloseChoice::LeaveEdits => {}
     }
     Ok(())
+}
+
+/// Whether an answer about what still goes on is for the service that cannot go
+/// on after its end. The last of the `jobs` can have ended just before, when
+/// there is still something else to ask.
+fn ends_service(jobs: &Jobs, is_asked: &AtomicBool) -> bool {
+    is_asked.load(Ordering::Acquire) && !jobs.active() && !jobs.has_unclear()
 }
 
 /// What happens when nobody knows how earlier operations have ended. An update
@@ -617,6 +639,20 @@ mod copy_close_tests {
         assert!(!copy_close_fallback(&jobs, CloseChoice::ExitWithoutResults).unwrap());
     }
 
+    /// What comes after that is a question about files from servers, and somebody
+    /// can answer it with a wish to go on.
+    #[test]
+    fn an_answer_about_jobs_does_not_end_what_cannot_begin_again() {
+        let (others, is_asked) = (Others::default(), AtomicBool::new(false));
+        let jobs = Jobs(vec![&others]);
+        // The last one has ended just before the answer.
+        assert!(!ends_service(&jobs, &is_asked));
+        is_asked.store(true, Ordering::Relaxed);
+        assert!(ends_service(&jobs, &is_asked));
+        others.are_unclear.store(true, Ordering::Relaxed);
+        assert!(!ends_service(&jobs, &is_asked));
+    }
+
     #[test]
     fn jobs_can_begin_again_when_an_update_is_not_installed() {
         let others = Others::default();
@@ -638,121 +674,6 @@ mod copy_close_tests {
         assert_eq!(jobs.close(true).unwrap_err().code, FaultCode::IoError);
         assert_eq!(jobs.keep_open().unwrap_err().code, FaultCode::IoError);
         assert_eq!(*others.asked.lock().unwrap(), ["cancel", "keep open"]);
-    }
-}
-
-#[cfg(test)]
-mod edits_close_tests {
-    use super::*;
-    use OperationCloseState::{EditsUnsent, Stopping};
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize},
-    };
-
-    #[derive(Default)]
-    struct Saved {
-        unsent: AtomicUsize,
-        is_writing: AtomicBool,
-    }
-
-    impl Edits for Saved {
-        async fn unsent(&self) -> usize {
-            self.unsent.load(Ordering::Relaxed)
-        }
-        fn is_writing(&self) -> bool {
-            self.is_writing.load(Ordering::Relaxed)
-        }
-    }
-
-    #[derive(Default)]
-    struct Person {
-        has_left: AtomicBool,
-        stays: AtomicBool,
-    }
-
-    /// Lets the app close with two files that are not uploaded, and does `then`
-    /// a second later. Tells whether the app closes, when, and what the window
-    /// has shown until then.
-    async fn close(
-        edits: &Saved,
-        then: impl AsyncFn(&Person),
-    ) -> (bool, Duration, Vec<OperationCloseState>) {
-        edits.unsent.store(2, Ordering::Relaxed);
-        let (person, told) = (Person::default(), Mutex::new(Vec::new()));
-        let start = tokio::time::Instant::now();
-        let settled = async {
-            let settled = settle_edits(
-                edits,
-                || person.has_left.load(Ordering::Relaxed),
-                || !person.stays.load(Ordering::Relaxed),
-                |state| told.lock().unwrap().push(state),
-            );
-            (settled.await, start.elapsed())
-        };
-        let acts = async {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            then(&person).await;
-        };
-        let ((closes, after), ()) = tokio::join!(settled, acts);
-        (closes, after, told.into_inner().unwrap())
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_app_without_unsent_edits_closes_at_once_and_asks_nothing() {
-        let start = tokio::time::Instant::now();
-        let asked = |_| panic!("nobody is asked");
-        assert!(settle_edits(&Saved::default(), || false, || true, asked).await);
-        assert_eq!(start.elapsed(), Duration::ZERO);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_app_closes_by_itself_when_everything_is_uploaded() {
-        let edits = Saved::default();
-        let (closes, after, told) = close(&edits, async |_| {
-            edits.unsent.store(1, Ordering::Relaxed);
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            edits.unsent.store(0, Ordering::Relaxed);
-        })
-        .await;
-        assert!(closes && after >= Duration::from_secs(2));
-        // It is told only once, as the window follows the edits by itself.
-        assert_eq!(told, [EditsUnsent]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_app_closes_when_somebody_leaves_what_is_not_uploaded() {
-        let edits = Saved::default();
-        let (closes, after, _) = close(&edits, async |person| {
-            person.has_left.store(true, Ordering::Relaxed);
-        })
-        .await;
-        assert!(closes && after < Duration::from_secs(2));
-        assert_eq!(edits.unsent.load(Ordering::Relaxed), 2);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn what_goes_into_a_file_that_is_there_is_waited_for_also_then() {
-        let edits = Saved::default();
-        edits.is_writing.store(true, Ordering::Relaxed);
-        let (closes, after, told) = close(&edits, async |person| {
-            person.has_left.store(true, Ordering::Relaxed);
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            edits.is_writing.store(false, Ordering::Relaxed);
-        })
-        .await;
-        assert!(closes && after >= Duration::from_secs(6));
-        assert_eq!(told, [EditsUnsent, Stopping]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_app_stays_open_when_somebody_wants_to_see_the_edits() {
-        let (closes, _, told) = close(&Saved::default(), async |person| {
-            person.stays.store(true, Ordering::Relaxed);
-        })
-        .await;
-        assert!(!closes);
-        assert_eq!(told, [EditsUnsent]);
     }
 }
 

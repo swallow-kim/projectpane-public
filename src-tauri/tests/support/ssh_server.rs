@@ -82,7 +82,7 @@ pub struct TestServerOptions {
     /// the draft of the protocol has it.
     pub links_the_other_way: bool,
     /// What it does not tell about files: `size`, `owner`, `mode` or `time`, or
-    /// `size when open`.
+    /// `size when open` or `size by path`.
     pub hides: &'static [&'static str],
     /// The way there and back together.
     pub latency: Duration,
@@ -1065,8 +1065,9 @@ impl Sftp {
         let options = &self.shared.options;
         let tells = |what: &str| !options.hides.contains(&what);
         let owner = options.owner;
+        let tells_size = tells("size") && !(by_path && !tells("size by path"));
         FileAttributes {
-            size: told.size.filter(|_| tells("size")),
+            size: told.size.filter(|_| tells_size),
             uid: owner.or(told.uid).filter(|_| tells("owner")),
             gid: owner.or(told.gid).filter(|_| tells("owner")),
             permissions: told.permissions.filter(|_| tells("mode")),

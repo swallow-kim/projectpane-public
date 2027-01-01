@@ -2,14 +2,18 @@
 //!
 //! `projectpane-edits` is sent without a payload after every change, and the
 //! window then reads them with `list_edits`.
-use super::{operation_runtime::main_window, remote::DesktopRemote};
+use super::{
+    copy_jobs::not_closing,
+    operation_runtime::{DesktopOperations, main_window},
+    remote::DesktopRemote,
+};
 use projectpane_core::{
     domain::{Fault, remote::RemotePath},
     platform::editors::{self, EditorChoice},
     services::{
         Broker,
         copy_jobs::NameLanguage,
-        remote::edits::{ConflictAnswer, EditView},
+        remote::edits::{ConflictAnswer, EditList, EditView},
     },
 };
 use tauri::{Manager, State, WebviewWindow};
@@ -25,11 +29,13 @@ fn owner(window: &WebviewWindow) -> Option<isize> {
 pub async fn begin_edit(
     window: WebviewWindow,
     broker: State<'_, Broker>,
+    operations: State<'_, DesktopOperations>,
     remote: State<'_, DesktopRemote>,
     path: RemotePath,
     editor: EditorChoice,
 ) -> Result<EditView, Fault> {
     main_window(&window)?;
+    not_closing(&operations)?;
     let (edits, owner) = (remote.edits(window.app_handle())?, owner(&window));
     let begin = edits.begin(path, editor, |copy, editor| {
         broker.launch_unlisted(move || editors::open(editor, &copy, owner))
@@ -37,16 +43,28 @@ pub async fn begin_edit(
     begin.await
 }
 
-/// Those of this run, and those that an earlier one has left.
+/// Gives up a file that is still on its way here.
+#[tauri::command]
+pub async fn cancel_edit_opening(
+    window: WebviewWindow,
+    remote: State<'_, DesktopRemote>,
+    id: String,
+) -> Result<(), Fault> {
+    main_window(&window)?;
+    remote.edits(window.app_handle())?.cancel_opening(&id)
+}
+
+/// Those of this run, and those that an earlier one has left. `None` when no file
+/// was ever edited here, so that nobody has to ask again.
 #[tauri::command]
 pub async fn list_edits(
     window: WebviewWindow,
     remote: State<'_, DesktopRemote>,
-) -> Result<Vec<EditView>, Fault> {
+) -> Result<Option<EditList>, Fault> {
     main_window(&window)?;
     match remote.edits_if_used(window.app_handle()).await? {
-        Some(edits) => Ok(edits.list().await),
-        None => Ok(Vec::new()),
+        Some(edits) => edits.list().await.map(Some),
+        None => Ok(None),
     }
 }
 
@@ -55,11 +73,13 @@ pub async fn list_edits(
 pub async fn reopen_edit(
     window: WebviewWindow,
     broker: State<'_, Broker>,
+    operations: State<'_, DesktopOperations>,
     remote: State<'_, DesktopRemote>,
     id: String,
     editor: EditorChoice,
 ) -> Result<(), Fault> {
     main_window(&window)?;
+    not_closing(&operations)?;
     let (edits, owner) = (remote.edits(window.app_handle())?, owner(&window));
     let reopen = edits.reopen(&id, editor, |copy, editor| {
         broker.launch_unlisted(move || editors::open(editor, &copy, owner))
@@ -120,13 +140,16 @@ pub async fn finish_edit(
     remote.edits(window.app_handle())?.finish(&id).await
 }
 
-/// Ends an edit and throws away what is not on the server.
+/// Ends an edit and throws away what is not on the server, as long as that is the
+/// `version` that the person has seen.
 #[tauri::command]
 pub async fn discard_edit(
     window: WebviewWindow,
     remote: State<'_, DesktopRemote>,
     id: String,
+    version: String,
 ) -> Result<(), Fault> {
     main_window(&window)?;
-    remote.edits(window.app_handle())?.discard(&id).await
+    let edits = remote.edits(window.app_handle())?;
+    edits.discard(&id, &version).await
 }

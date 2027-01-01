@@ -137,6 +137,7 @@ fn main() {
             "remote_delete",
             "remote_set_mode",
             "begin_edit",
+            "cancel_edit_opening",
             "list_edits",
             "reopen_edit",
             "resolve_edit",

@@ -25,7 +25,7 @@ const diagnosticCommands = ['log_location', 'open_log_folder', 'record_client_ev
 // Servers over SSH: the list of them, their connections, what a login asks, their files, and those that are edited here.
 const remoteCommands = ['list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features',
   'plan_transfer', 'start_transfer', 'cancel_transfer', 'list_transfers', 'read_transfer_outcomes', 'remote_create', 'remote_rename', 'remote_move', 'remote_delete', 'remote_set_mode',
-  'begin_edit', 'list_edits', 'reopen_edit', 'resolve_edit', 'compare_edit', 'upload_edit', 'finish_edit', 'discard_edit'];
+  'begin_edit', 'cancel_edit_opening', 'list_edits', 'reopen_edit', 'resolve_edit', 'compare_edit', 'upload_edit', 'finish_edit', 'discard_edit'];
 const appCommands = [...p2Commands, ...projectCommands, ...rootCommands, ...operationCommands, ...copyCommands, ...updateCommands, ...diagnosticCommands, ...remoteCommands, 'poll_watch'].sort();
 const eventPermissions = ['core:event:allow-listen', 'core:event:allow-unlisten'];
 // The custom title bar: its window buttons, and dragging or double-clicking the bar (data-tauri-drag-region).

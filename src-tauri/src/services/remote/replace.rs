@@ -754,13 +754,6 @@ pub(super) fn part_name() -> Result<String, Fault> {
     Ok(format!(".projectpane-{}.part", &id[..16]))
 }
 
-pub(super) fn is_part_name(name: &str) -> bool {
-    let id = name.strip_prefix(".projectpane-");
-    let id = id.and_then(|name| name.strip_suffix(".part"));
-    let is_digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-    id.is_some_and(|id| id.len() == 16 && id.bytes().all(is_digit))
-}
-
 // ---------------------------------------------------------------- the links
 
 /// Copies the link at `source` itself to `target` in the folder `place`, where

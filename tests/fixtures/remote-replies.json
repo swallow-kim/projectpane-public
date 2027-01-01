@@ -30,5 +30,17 @@
       { "source": "C:\\work\\a.txt", "destination": "sftp://test-server/srv/a.txt", "status": "unknown", "reason": "remote_disconnected" }
     ],
     "nextOffset": 4, "done": true
+  },
+  "edits": {
+    "edits": [
+      { "id": "edit-1", "path": "sftp://test-server/srv/a.txt", "to": null, "state": { "kind": "watching" }, "uploadedAtMs": 1798700000000, "opened": { "size": 12, "mtime": 1798700000 }, "mine": { "size": 12, "modifiedMs": 1798700000123 }, "unsent": true, "held": true, "broken": false, "leftover": false, "version": "12 134431736001230000" },
+      { "id": "edit-2", "path": "sftp://test-server/srv/b.txt", "to": null, "state": { "kind": "conflict", "server": { "size": 9, "mtime": null }, "blocked": false }, "uploadedAtMs": null, "opened": { "size": null, "mtime": null }, "mine": null, "unsent": true, "held": false, "broken": false, "leftover": false, "version": "none" },
+      { "id": "edit-3", "path": "sftp://test-server/srv/c.txt", "to": null, "state": { "kind": "conflict", "server": null, "blocked": true }, "uploadedAtMs": null, "opened": { "size": 3, "mtime": 1798700000 }, "mine": null, "unsent": true, "held": false, "broken": false, "leftover": false, "version": "none" },
+      { "id": "edit-4", "path": "sftp://test-server/srv/d.txt", "to": "sftp://test-server/srv/d (내 수정본).txt", "state": { "kind": "failed", "code": "remote_disconnected" }, "uploadedAtMs": null, "opened": { "size": 3, "mtime": 1798700000 }, "mine": null, "unsent": true, "held": false, "broken": true, "leftover": true, "version": "none broken" },
+      { "id": "edit-5", "path": "sftp://test-server/srv/e.txt", "to": null, "state": { "kind": "opening" }, "uploadedAtMs": null, "opened": { "size": null, "mtime": null }, "mine": null, "unsent": false, "held": false, "broken": false, "leftover": false, "version": "none" },
+      { "id": "edit-6", "path": "sftp://test-server/srv/f.txt", "to": null, "state": { "kind": "uploading" }, "uploadedAtMs": null, "opened": { "size": null, "mtime": null }, "mine": null, "unsent": false, "held": false, "broken": false, "leftover": false, "version": "none" },
+      { "id": "edit-7", "path": "sftp://test-server/srv/g.txt", "to": null, "state": { "kind": "leftover" }, "uploadedAtMs": null, "opened": { "size": null, "mtime": null }, "mine": null, "unsent": true, "held": false, "broken": false, "leftover": true, "version": "none" }
+    ],
+    "lost": [{ "id": "00000000-0000-4000-8000-000000000001/notes.txt", "name": "notes.txt", "mine": { "size": 4, "modifiedMs": 1798700000000 }, "version": "4 134431736000000000" }]
   }
 }
