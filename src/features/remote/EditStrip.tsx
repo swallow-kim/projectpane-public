@@ -1,7 +1,7 @@
 import { t, useLanguage } from '../../shared/i18n';
 import { uploadEdit } from '../../shared/remote-edit-ipc';
 import { editName, editsOn, problemOf, stripText } from './edit-view';
-import { remoteEdits, useRemoteEdits } from './remote-edits';
+import { onServer, remoteEdits, useRemoteEdits } from './remote-edits';
 import type { ServerTab } from './use-server-tab';
 
 /** At the bottom of a pane that shows a server: its files that are edited on this PC. One that waits for the person is shown alone. */
@@ -20,7 +20,7 @@ export function EditStrip({ server }: { readonly server: ServerTab }) {
     {waiting && (problem === 'ask' ? <button type="button" onClick={() => remoteEdits.show({ conflict: waiting.id })}>{t('확인', 'Review')}</button>
       : connects ? <button type="button" aria-disabled={server.connecting || undefined} onClick={() => { if (!server.connecting) server.connect(); }}>{t('다시 연결', 'Reconnect')}</button>
       // Whether it has worked stands in the strip.
-      : <button type="button" onClick={() => { void uploadEdit(waiting.id).catch(() => undefined); }}>{t('올리기', 'Upload')}</button>)}
+      : <button type="button" onClick={() => { void onServer(waiting, uploadEdit).catch(() => undefined); }}>{t('올리기', 'Upload')}</button>)}
     <button type="button" aria-haspopup="dialog" onClick={() => remoteEdits.show({ list: true })}>{t('편집 목록', 'List of edits')}</button>
   </div>;
 }

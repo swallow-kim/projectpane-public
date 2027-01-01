@@ -6,7 +6,7 @@ import { compareEdit, resolveEdit, type EditView, type RemoteStamp } from '../..
 import { useMenuPrograms } from '../explorer/menu-programs';
 import { formatModifiedAt, formatSize } from '../explorer/metadata';
 import { editFolder, editName } from './edit-view';
-import { useRemoteEdits } from './remote-edits';
+import { onServer, useRemoteEdits } from './remote-edits';
 import { useServerDialog } from './use-server-dialog';
 
 const modified = (stamp: RemoteStamp) => formatModifiedAt(stamp.mtime === null ? null : stamp.mtime * 1000);
@@ -34,6 +34,7 @@ export function EditConflictDialog({ edit, close }: { readonly edit: EditView; r
   // Somebody has ended it in the list, or it was uploaded elsewhere.
   const isOver = now?.state.kind !== 'conflict';
   useEffect(() => { if (isOver && !dialog.isBusy) close(); }, [isOver, dialog.isBusy]);
+  const resolve = (answer: 'new_name' | 'overwrite') => dialog.run(() => onServer(edit, id => resolveEdit(id, answer)));
   const rows = [
     { what: t('내가 저장한 파일', 'The file you saved'), size: mine?.size ?? null, time: formatModifiedAt(mine?.modifiedMs ?? null) },
     ...(server ? [{ what: t('서버의 현재 파일', 'The file on the server now'), size: server.size, time: modified(server), isNew: true }] : []),
@@ -50,10 +51,10 @@ export function EditConflictDialog({ edit, close }: { readonly edit: EditView; r
     </table>
     {dialog.alert}
     <div className="operation-dialog__actions">
-      {hasCode && server && <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => compareEdit(edit.id), () => undefined)}>{t('VS Code로 비교', 'Compare in VS Code')}</button>}
+      {hasCode && server && <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => onServer(edit, compareEdit), () => undefined)}>{t('VS Code로 비교', 'Compare in VS Code')}</button>}
       <button type="button" ref={first} className="primary" aria-disabled={dialog.isBusy || undefined} title={t('{name} 옆에 새 이름으로 올립니다. 그다음에 저장하는 내용도 그 파일에 올라갑니다.', 'Uploads it beside {name} with a new name. What you save after that goes into the new file, too.', { name: editName(edit) })}
-        onClick={() => dialog.run(() => resolveEdit(edit.id, 'new_name'))}>{t('새 이름으로 올리기', 'Upload with a new name')}</button>
-      <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => resolveEdit(edit.id, 'overwrite'))}>{server ? t('서버 파일 덮어쓰기', 'Replace the file on the server') : t('원래 이름으로 올리기', 'Upload with the same name')}</button>
+        onClick={() => resolve('new_name')}>{t('새 이름으로 올리기', 'Upload with a new name')}</button>
+      <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => resolve('overwrite')}>{server ? t('서버 파일 덮어쓰기', 'Replace the file on the server') : t('원래 이름으로 올리기', 'Upload with the same name')}</button>
       <button type="button" onClick={dialog.leave}>{t('나중에', 'Later')}</button>
     </div>
   </dialog>, document.body);

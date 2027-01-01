@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
-import { answerNext, callsOf, changeEdits, holdAnswers, installRemote, loseServer, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, remoteReads, type RemoteEdit, type RemoteWorld } from './remote-fixture';
+import { answerNext, callsOf, changeEdits, holdAnswers, installRemote, loseServer, nextLogin, nothingComes, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, type RemoteEdit, type RemoteWorld } from './remote-fixture';
 import { closeSettings, openSettings } from './v2-ui-fixture';
 
 // Files on servers that are edited with a program on this PC. The core is a mock: it fetches the files, follows their copies and uploads them.
@@ -28,6 +28,7 @@ const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, ex
 const allEdits = (page: Page) => dialog(page, '편집 중인 서버 파일');
 const question = (page: Page) => dialog(page, '서버의 파일이 그사이 바뀌었습니다');
 const closing = (page: Page) => dialog(page, '서버에 올리지 않은 변경이 있습니다');
+const login = (page: Page) => dialog(page, 'test-server에 로그인');
 const choices = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p3Calls') as { command: string; args: { choice: string } }[]).filter(({ command }) => command === 'operation_close_choice').map(({ args }) => args.choice));
 
 async function go(page: Page, path: string, number = 1) {
@@ -52,6 +53,18 @@ async function fromMenu(page: Page, name: string, item: string) {
   await row(page, name).click({ button: 'right' });
   await page.getByRole('menuitem', { name: item, exact: true }).click();
 }
+/** The line to the server was cut, and only a person can log in there. */
+async function needLogin(page: Page) {
+  await loseServer(page, 'test-server', 'login_needed');
+  await nextLogin(page, { asks: [{ kind: 'password' }] });
+}
+async function logIn(page: Page) {
+  await login(page).getByLabel('비밀번호', { exact: true }).fill('right');
+  await login(page).getByRole('button', { name: '접속', exact: true }).click();
+  await expect(login(page)).toHaveCount(0);
+}
+/** What was wanted from the server so far, in this order. */
+const wanted = async (page: Page) => (await remoteCalls(page)).map(([command]) => command).filter(command => command === 'connect_server' || command.endsWith('_edit'));
 /** Windows has VS Code. */
 const installCode = (page: Page) => page.addInitScript(() => {
   const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> }, { invoke } = bridge;
@@ -221,6 +234,55 @@ test('the list shows all edits, and ends those that are uploaded', async ({ page
   await expect(strip(page)).toHaveCount(0);
 });
 
+test('a file that takes long to open can be given up in the list', async ({ page }) => {
+  await start(page, [{ path: NOTES, state: { kind: 'opening' } }]);
+  await inStatusBar(page).click();
+  const opening = allEdits(page).getByRole('listitem');
+  await expect(opening).toContainText('여는 중…');
+  await expect(opening.getByRole('button')).toHaveText(['열기 취소']);
+  await opening.getByRole('button', { name: 'notes.txt: 열기 취소' }).click();
+  await expect(allEdits(page).getByText('편집 중인 서버 파일이 없습니다.')).toBeVisible();
+  expect(await callsOf(page, 'discard_edit')).toEqual([{ id: 'edit-1' }]);
+});
+
+test('whoever uploads a file by hand is asked what a login takes', async ({ page }) => {
+  await start(page, [{ path: NOTES, state: { kind: 'failed', code: 'login_needed' }, unsent: true }]);
+  await needLogin(page);
+  await inStatusBar(page).click();
+  const upload = allEdits(page).getByRole('button', { name: 'notes.txt: 올리기' });
+  await upload.click();
+  await login(page).getByRole('button', { name: '취소', exact: true }).click();
+  await expect(allEdits(page).getByRole('alert')).toHaveText('올리기를 멈췄습니다.');
+  expect(await wanted(page)).toEqual(['connect_server']);
+  await upload.click();
+  await logIn(page);
+  await expect(allEdits(page).getByRole('listitem')).toContainText(/\d\d:\d\d 올림/);
+  expect(await wanted(page)).toEqual(['connect_server', 'connect_server', 'upload_edit']);
+});
+
+test('whoever answers the question about two versions is asked what a login takes', async ({ page }) => {
+  await start(page, [CONFLICT], undefined, true);
+  await needLogin(page);
+  await button(page, '확인').click();
+  await question(page).getByRole('button', { name: 'VS Code로 비교' }).click();
+  await logIn(page);
+  await expect.poll(() => wanted(page)).toEqual(['connect_server', 'compare_edit']);
+  await loseServer(page, 'test-server', 'login_needed');
+  await question(page).getByRole('button', { name: '서버 파일 덮어쓰기' }).click();
+  await logIn(page);
+  await expect(question(page)).toHaveCount(0);
+  expect(await wanted(page)).toEqual(['connect_server', 'compare_edit', 'connect_server', 'resolve_edit']);
+});
+
+test('an edit that is uploaded ends without its server', async ({ page }) => {
+  await start(page, [{ path: NOTES, uploadedAtMs: 1_798_700_000_000 }]);
+  await needLogin(page);
+  await inStatusBar(page).click();
+  await allEdits(page).getByRole('button', { name: 'notes.txt: 편집 끝내기' }).click();
+  await expect(allEdits(page).getByRole('listitem')).toHaveCount(0);
+  expect(await wanted(page)).toEqual(['finish_edit']);
+});
+
 test('what was saved is only thrown away after a second click', async ({ page }) => {
   await start(page, [{ path: NOTES, state: { kind: 'failed', code: 'access_denied' }, unsent: true }]);
   await button(page, '편집 목록').click();
@@ -291,6 +353,20 @@ test('closing asks when something that was saved is not on a server', async ({ p
   await expect(upload).toBeEnabled();
   await closing(page).getByRole('button', { name: '그대로 두고 종료' }).click();
   await expect.poll(() => choices(page)).toEqual(['upload_edits', 'leave_edits']);
+});
+
+test('closing asks what the logins take for what is uploaded then', async ({ page }) => {
+  const failed = { state: { kind: 'failed', code: 'login_needed' }, unsent: true } as const;
+  await start(page, [{ path: NOTES, ...failed }, { path: DEPLOY, ...failed }, { path: HOSTS, unsent: true }]);
+  await needLogin(page);
+  await page.evaluate(() => Reflect.get(window, 'p3OperationClose')('edits_unsent'));
+  await closing(page).getByRole('button', { name: '올리고 종료', exact: true }).click();
+  // What can go by itself does not wait for that.
+  await expect.poll(() => choices(page)).toEqual(['upload_edits']);
+  await logIn(page);
+  // The core uploads the others when the server is there.
+  expect(await callsOf(page, 'connect_server')).toEqual([{ name: 'test-server', how: 'ask' }]);
+  await expect(closing(page)).toBeVisible();
 });
 
 test('the window stays open to look at what was not uploaded', async ({ page }) => {

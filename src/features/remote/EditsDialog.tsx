@@ -8,7 +8,7 @@ import { useImeDialog } from '../../shared/use-ime-dialog';
 import { useModal } from '../../shared/use-modal';
 import { EditConflictDialog } from './EditConflictDialog';
 import { editFolder, editName, problemOf, stripText } from './edit-view';
-import { remoteEdits, useEditDialogs, useRemoteEdits } from './remote-edits';
+import { onServer, remoteEdits, useEditDialogs, useRemoteEdits } from './remote-edits';
 
 /** All files on servers that are edited on this PC, with what can be done about each. */
 function EditsDialog({ edits, close }: { readonly edits: readonly EditView[]; readonly close: () => void }) {
@@ -60,13 +60,13 @@ function EditRow({ edit, now }: { readonly edit: EditView; readonly now: number 
     {isAsked ? <div className="edit-list__actions" role="group" aria-label={t('{name}의 변경 버리기', 'Discard the changes of {name}', { name })}>
       <p>{edit.broken ? t('서버의 파일이 덜 써진 상태입니다. PC에 저장한 내용을 버리면 온전하게 되돌릴 수 없습니다.', 'The file on the server is incomplete. Once what you saved on this PC is discarded, it cannot be made whole again.')
         : t('PC에 저장한 내용이 사라집니다. 서버의 파일은 그대로 둡니다.', 'What you saved on this PC is removed. The file on the server stays as it is.')}</p>
-      <button type="button" className="danger" aria-disabled={isBusy || undefined} onClick={() => run(async () => { await discardEdit(edit.id); })}>{t('버리기', 'Discard')}</button>
+      <button type="button" className="danger" aria-disabled={isBusy || undefined} onClick={() => run(() => discardEdit(edit.id))}>{t('버리기', 'Discard')}</button>
       <button type="button" ref={asked} onClick={() => { setAsked(false); requestAnimationFrame(() => row.current?.querySelector('button')?.focus()); }}>{t('취소', 'Cancel')}</button>
-    </div> : state.kind !== 'opening' && <div className="edit-list__actions">
-      {problem === 'ask' ? button(t('확인…', 'Review…'), () => remoteEdits.show({ conflict: edit.id })) : problem !== null && button(t('올리기', 'Upload'), () => run(() => uploadEdit(edit.id)))}
+    </div> : <div className="edit-list__actions">{state.kind === 'opening' ? button(t('열기 취소', 'Cancel opening'), () => run(() => discardEdit(edit.id))) : <>
+      {problem === 'ask' ? button(t('확인…', 'Review…'), () => remoteEdits.show({ conflict: edit.id })) : problem !== null && button(t('올리기', 'Upload'), () => run(() => onServer(edit, uploadEdit)))}
       {button(t('편집기로 열기', 'Open in the editor'), () => run(() => reopenEdit(edit.id, readPreference('remoteEditor')), remoteLaunchFaultMessage))}
       {problem === null ? button(t('편집 끝내기', 'End editing'), () => run(() => finishEdit(edit.id))) : button(t('변경 버리기…', 'Discard changes…'), () => { setWrong(null); setAsked(true); })}
-    </div>}
+    </>}</div>}
   </li>;
 }
 

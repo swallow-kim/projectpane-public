@@ -3,7 +3,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '../../shared/client-log';
 import { listen } from '@tauri-apps/api/event';
 import { closeNoticeSchema, parseOperationState, type CloseChoice, type OperationCloseState } from '../../shared/operations';
-import { editName, stripText } from '../remote/edit-view';
+import { editName, editServer, problemOf, stripText } from '../remote/edit-view';
+import { connect } from '../remote/remote-client';
 import { useRemoteEdits } from '../remote/remote-edits';
 
 // The core says what comes after an upload: the end, or the same question.
@@ -65,6 +66,12 @@ export function OperationCloseDialog({ updating = false, showResults, showEdits 
   if (!unsent) asked.current.clear();
   else for (const edit of edits) if (edit.unsent) asked.current.add(edit.id);
   const askedEdits = edits.filter(edit => asked.current.has(edit.id)), now = Date.now();
+  const upload = () => {
+    void choose('upload_edits');
+    // The core goes on with these when somebody has logged in.
+    const cut = askedEdits.filter(edit => problemOf(edit) === 'connect').map(editServer);
+    for (const server of new Set(cut)) void connect(server, 'ask').catch(() => undefined);
+  };
   return <dialog ref={dialog} className="operation-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`}
     onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); if (!busy && state !== 'stopping') void choose('continue'); }}>
     <h2 id={`${id}-title`}>{unsent ? t('서버에 올리지 않은 변경이 있습니다', 'Some changes are not on a server yet') : t("파일 작업을 마친 뒤 닫기", "Close after file operations finish")}</h2>
@@ -82,7 +89,7 @@ export function OperationCloseDialog({ updating = false, showResults, showEdits 
       {(deciding || state === 'waiting') && <button disabled={busy} onClick={() => void choose('cancel')}>{t("취소 요청 후 닫기", "Cancel operations, then close")}</button>}
       {(state === 'results_unsaved' || unclear) && !updating && <button disabled={busy} onClick={() => void choose('exit_without_results')}>{unclear ? t('그대로 닫기', 'Close anyway') : t("기록 미저장 상태로 닫기", "Close without saving records")}</button>}
       {unsent && <>
-        <button disabled={busy || askedEdits.some(edit => edit.state.kind === 'uploading')} onClick={() => void choose('upload_edits')}>{t('올리고 종료', 'Upload and close')}</button>
+        <button disabled={busy || askedEdits.some(edit => edit.state.kind === 'uploading')} onClick={upload}>{t('올리고 종료', 'Upload and close')}</button>
         <button disabled={busy} onClick={() => void choose('leave_edits')}>{t('그대로 두고 종료', 'Leave them and close')}</button>
       </>}
       <button ref={keep} disabled={busy || state === 'stopping'} onClick={() => void choose('continue', unclear ? showResults : unsent ? showEdits : undefined)}>{unclear ? t('결과 보기', 'View results') : unsent ? t('편집 목록 보기', 'Show the list') : t("창 유지", "Keep window open")}</button>

@@ -2,8 +2,9 @@ import { useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { EDITS_EVENT } from '../../shared/push-events';
 import { beginEdit, listEdits, type Editor, type EditView } from '../../shared/remote-edit-ipc';
-import { editFolder } from './edit-view';
+import { editFolder, editServer } from './edit-view';
 import { Followed } from './followed';
+import { connect } from './remote-client';
 
 export interface EditService {
   listen(changed: () => void): Promise<unknown>;
@@ -87,6 +88,12 @@ export class RemoteEditList {
 }
 
 export const remoteEdits = new RemoteEditList({ listen: changed => listen(EDITS_EVENT, changed), list: listEdits, begin: beginEdit });
+
+/** Does something with an edit that needs its server. Whoever wants it now is asked what a login takes. */
+export async function onServer(edit: EditView, action: (id: string) => Promise<void>): Promise<void> {
+  await connect(editServer(edit), 'ask');
+  await action(edit.id);
+}
 
 export const useRemoteEdits = (): readonly EditView[] => useSyncExternalStore(remoteEdits.subscribe, remoteEdits.current, remoteEdits.current);
 export const useEditDialogs = (): EditDialogs => useSyncExternalStore(remoteEdits.subscribe, remoteEdits.shown, remoteEdits.shown);

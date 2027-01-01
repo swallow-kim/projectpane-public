@@ -439,10 +439,12 @@ test('with the setting on, nothing about servers runs before something shows the
   // The tab on the screen shows a folder of this PC that is gone.
   await expect(page.getByRole('region', { name: '패널 1' }).getByRole('alert')).toBeVisible();
   await settle(page);
-  expect([await calls(), await listening()]).toEqual([[], 0]);
+  // What an earlier run could not upload is asked for once.
+  const left = ['list_edits', {}];
+  expect([await calls(), await listening()]).toEqual([[left], 0]);
   // The palette shows the favorites on servers.
   await addServer(page);
-  expect([await calls(), await listening()]).toEqual([[['list_servers', {}]], 1]);
+  expect([await calls(), await listening()]).toEqual([[left, ['list_servers', {}]], 1]);
   await fill(page);
   await button(page, '접속 시험').click();
   await expect(dialog(page).getByRole('status')).toHaveText('접속했습니다.');
