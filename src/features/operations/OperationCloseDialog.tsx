@@ -3,9 +3,9 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '../../shared/client-log';
 import { listen } from '@tauri-apps/api/event';
 import { closeNoticeSchema, parseOperationState, type CloseChoice, type OperationCloseState } from '../../shared/operations';
-import { editName, editServer, problemOf, stripText } from '../remote/edit-view';
+import { editName, editServer, holdsUpTheEnd, problemOf, stripText } from '../remote/edit-view';
 import { connect } from '../remote/remote-client';
-import { useRemoteEdits } from '../remote/remote-edits';
+import { remoteEdits, useRemoteEdits } from '../remote/remote-edits';
 
 // The core says what comes after an upload: the end, or the same question.
 const afterChoice = { wait: 'waiting', cancel: 'waiting', continue: 'open', exit_without_results: 'stopping', upload_edits: 'edits_unsent', leave_edits: 'stopping' } as const satisfies Record<CloseChoice, OperationCloseState>;
@@ -61,10 +61,12 @@ export function OperationCloseDialog({ updating = false, showResults, showEdits 
   };
   const deciding = state === 'deciding', unclear = state === 'servers_unclear', unsent = state === 'edits_unsent';
   const edits = useRemoteEdits();
+  // The core has just looked at the copies, and the window does not know yet what it has found.
+  useEffect(() => { if (unsent) void remoteEdits.refresh().catch(() => { /* What is known stays. */ }); }, [unsent]);
   // One that is uploaded meanwhile stays in the question until the window closes.
   const asked = useRef(new Set<string>());
   if (!unsent) asked.current.clear();
-  else for (const edit of edits) if (edit.unsent) asked.current.add(edit.id);
+  else for (const edit of edits) if (holdsUpTheEnd(edit)) asked.current.add(edit.id);
   const askedEdits = edits.filter(edit => asked.current.has(edit.id)), now = Date.now();
   const upload = () => {
     void choose('upload_edits');
@@ -89,7 +91,7 @@ export function OperationCloseDialog({ updating = false, showResults, showEdits 
       {(deciding || state === 'waiting') && <button disabled={busy} onClick={() => void choose('cancel')}>{t("취소 요청 후 닫기", "Cancel operations, then close")}</button>}
       {(state === 'results_unsaved' || unclear) && !updating && <button disabled={busy} onClick={() => void choose('exit_without_results')}>{unclear ? t('그대로 닫기', 'Close anyway') : t("기록 미저장 상태로 닫기", "Close without saving records")}</button>}
       {unsent && <>
-        <button disabled={busy || askedEdits.some(edit => edit.state.kind === 'uploading')} onClick={upload}>{t('올리고 종료', 'Upload and close')}</button>
+        <button disabled={busy || askedEdits.some(edit => edit.state.kind === 'uploading' || problemOf(edit) === 'restart')} onClick={upload}>{t('올리고 종료', 'Upload and close')}</button>
         <button disabled={busy} onClick={() => void choose('leave_edits')}>{t('그대로 두고 종료', 'Leave them and close')}</button>
       </>}
       <button ref={keep} disabled={busy || state === 'stopping'} onClick={() => void choose('continue', unclear ? showResults : unsent ? showEdits : undefined)}>{unclear ? t('결과 보기', 'View results') : unsent ? t('편집 목록 보기', 'Show the list') : t("창 유지", "Keep window open")}</button>

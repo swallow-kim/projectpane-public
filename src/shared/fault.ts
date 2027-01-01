@@ -162,6 +162,14 @@ export function launchFaultMessage(code: FaultCode): string {
     default: return faultMessage(code);
   }
 }
+/** Why nobody knows which files from servers are edited. What was saved in them stays where it is. */
+export function editListFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'invalid_state':
+    case 'newer_data': return t('편집하던 파일의 목록을 읽을 수 없습니다. 더 새로운 ProjectPane이 만든 것이면 ProjectPane을 업데이트하세요. 저장한 파일은 이 PC에 그대로 있습니다.', 'The list of edited files cannot be read. If a newer ProjectPane wrote it, update ProjectPane. What you saved is still on this PC.');
+    default: return t('편집하던 파일의 목록을 읽지 못했습니다. 잠시 후 다시 여세요. 저장한 파일은 이 PC에 그대로 있습니다.', 'The list of edited files could not be read. Open it again in a moment. What you saved is still on this PC.');
+  }
+}
 /** Why something in a folder on a server did not open. */
 export function remoteLaunchFaultMessage(code: FaultCode): string {
   switch (code) {
@@ -171,9 +179,8 @@ export function remoteLaunchFaultMessage(code: FaultCode): string {
     case 'size_unknown': return t('파일의 크기를 알 수 없어 열지 않았습니다.', 'The size of the file is not known, so it was not opened.');
     case 'remote_changed': return t('여는 동안 서버에 있는 파일이 바뀌었습니다. 다시 여세요.', 'The file on the server changed while it was opened. Open it again.');
     case 'resource_limit': return t('서버 파일은 한 번에 100개까지 편집할 수 있습니다. 편집 목록에서 다 쓴 파일을 끝낸 뒤 다시 여세요.', 'Up to 100 files on servers can be edited at once. End some that you do not need any more in the list of edits, then open it again.');
-    // What the app keeps about edits on this PC cannot be read.
     case 'invalid_state':
-    case 'newer_data': return t('편집하던 파일의 목록을 읽을 수 없습니다. 더 새로운 ProjectPane이 만든 것이면 ProjectPane을 업데이트하세요.', 'The list of edited files cannot be read. If a newer ProjectPane wrote it, update ProjectPane.');
+    case 'newer_data': return editListFaultMessage(code);
     case 'timeout':
     case 'worker_unavailable': return serverFaultMessage(code);
     default: return launchFaultMessage(code);

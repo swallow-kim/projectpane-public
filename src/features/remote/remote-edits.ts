@@ -1,16 +1,20 @@
 import { useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { IpcFault, toFaultCode, type FaultCode } from '../../shared/fault';
 import { EDITS_EVENT } from '../../shared/push-events';
-import { beginEdit, listEdits, type Editor, type EditView } from '../../shared/remote-edit-ipc';
+import { beginEdit, listEdits, type EditList, type Editor, type EditView, type LostEdit } from '../../shared/remote-edit-ipc';
 import { editFolder, editServer } from './edit-view';
 import { Followed } from './followed';
 import { connect } from './remote-client';
+import { noteServers } from './server-changes';
 
 export interface EditService {
   listen(changed: () => void): Promise<unknown>;
-  list(): Promise<readonly EditView[]>;
+  list(): Promise<EditList | null>;
   begin(path: string, editor: Editor): Promise<EditView>;
 }
+
+type Reading = { readonly list: EditList | null } | { readonly fault: FaultCode };
 
 /** What the dialogs about edits show. The question about two versions can be asked from the list, and comes back to it. */
 export type EditDialogs = { readonly list: boolean; readonly conflict: string | null };
@@ -18,16 +22,22 @@ export type EditDialogs = { readonly list: boolean; readonly conflict: string | 
 /** The files on servers that are edited on this PC, as the core knows them, and the dialogs about them. */
 export class RemoteEditList {
   private edits: readonly EditView[] = [];
+  private lostFiles: readonly LostEdit[] = [];
+  private unread: FaultCode | null = null;
   private dialogs: EditDialogs = { list: false, conflict: null };
   private readonly listeners = new Set<() => void>();
   private readonly uploaded = new Set<(folder: string) => void>();
-  private readonly followed: Followed<readonly EditView[]>;
+  private readonly followed: Followed<Reading>;
 
   constructor(private readonly service: EditService) {
-    this.followed = new Followed({ listen: changed => service.listen(changed), read: () => service.list() }, edits => this.arrived(edits));
+    this.followed = new Followed({ listen: changed => service.listen(changed), read: () => this.read() }, reading => this.arrived(reading));
   }
 
   readonly current = (): readonly EditView[] => this.edits;
+  /** Files that nobody knows the server of any more. */
+  readonly lost = (): readonly LostEdit[] => this.lostFiles;
+  /** Why the list could not be read the last time. What was known before stays. */
+  readonly fault = (): FaultCode | null => this.unread;
   readonly shown = (): EditDialogs => this.dialogs;
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -41,22 +51,26 @@ export class RemoteEditList {
     return () => { this.uploaded.delete(listener); };
   }
 
-  /** After the start of the app: shows what an earlier run has left. Nobody hears of changes as long as there is nothing. */
+  /**
+   * After the start of the app: shows what an earlier run has left. Nobody hears of changes when no file was ever edited here. An editor
+   * that still has one open can make its copy again at any time, and the core tells that.
+   */
   async look(): Promise<void> {
-    const left = await this.service.list();
-    if (!left.length) return;
+    const left = await this.read();
+    if ('list' in left && left.list === null) return;
     await this.followed.start();
-    if (this.edits.some(edit => edit.state.kind === 'leftover')) this.show({ list: true });
+    if (this.unread || this.lostFiles.length || this.edits.some(edit => edit.state.kind === 'leftover')) this.show({ list: true });
   }
 
-  /** An editor can make a copy again after its edit has ended. Only a look at the disk finds that, so it is asked for when the person comes back. */
-  async refresh(): Promise<void> { if (this.isFollowed) await this.followed.refresh(); }
+  /** Looks at the copies as they are now. */
+  refresh(): Promise<void> { return this.followed.refresh(); }
 
-  /** Opens a file in an editor, or shows what the person has to decide first. */
-  async begin(path: string, editor: Editor): Promise<void> {
+  /** Opens a file in an editor, or shows what the person has to decide first. `isAnother` tells whether its server is another one since the person has chosen it. */
+  async begin(path: string, editor: Editor, isAnother = noteServers(path)): Promise<void> {
     await this.followed.start();
+    if (isAnother()) throw new IpcFault('server_changed');
     const edit = await this.service.begin(path, editor);
-    if (edit.state.kind !== 'leftover' && edit.state.kind !== 'conflict') return;
+    if (!edit.leftover && edit.state.kind !== 'conflict') return;
     // The dialogs show what is in the list.
     await this.followed.read();
     this.show(edit.state.kind === 'conflict' ? { conflict: edit.id } : { list: true });
@@ -67,12 +81,16 @@ export class RemoteEditList {
     this.tell();
   }
 
-  private isFollowed = false;
+  private read(): Promise<Reading> {
+    return this.service.list().then(list => ({ list }), (error: unknown) => ({ fault: toFaultCode(error) }));
+  }
 
-  private arrived(next: readonly EditView[]): void {
-    const before = this.edits;
+  private arrived(reading: Reading): void {
+    this.unread = 'fault' in reading ? reading.fault : null;
+    if ('fault' in reading) { this.tell(); return; }
+    const before = this.edits, next = reading.list?.edits ?? [];
     this.edits = next;
-    if (next.length) this.isFollowed = true;
+    this.lostFiles = reading.list?.lost ?? [];
     this.tell();
     const folders = new Set<string>();
     for (const edit of before) {
@@ -95,4 +113,6 @@ export async function onServer(edit: EditView, action: (id: string) => Promise<v
 }
 
 export const useRemoteEdits = (): readonly EditView[] => useSyncExternalStore(remoteEdits.subscribe, remoteEdits.current, remoteEdits.current);
+export const useLostEdits = (): readonly LostEdit[] => useSyncExternalStore(remoteEdits.subscribe, remoteEdits.lost, remoteEdits.lost);
+export const useEditListFault = (): FaultCode | null => useSyncExternalStore(remoteEdits.subscribe, remoteEdits.fault, remoteEdits.fault);
 export const useEditDialogs = (): EditDialogs => useSyncExternalStore(remoteEdits.subscribe, remoteEdits.shown, remoteEdits.shown);

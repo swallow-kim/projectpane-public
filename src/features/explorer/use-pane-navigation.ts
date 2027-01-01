@@ -14,7 +14,7 @@ import type { Entry, LaunchVerb } from '../../shared/contracts';
 import type { ListingPrefetch } from './listing-prefetch';
 import { ROW_HEIGHT } from './fixed-list';
 import { placeId } from '../places/places';
-import { onServerChange } from '../remote/server-changes';
+import { noteServers, onServerChange } from '../remote/server-changes';
 import { remoteEdits } from '../remote/remote-edits';
 import { readPreference } from '../../shared/preferences';
 
@@ -207,7 +207,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     setActionError(null);
     setLaunchError(null);
     setKeptDropped(null);
-    const token = showOpening(options.name ?? null);
+    const token = showOpening(options.name ?? null), isAnother = noteServers(path);
     const shown = () => generation.current === epoch && current.current.tab.id === id && currentLocation(current.current.tab).path === path && current.current.visible;
     return (async () => {
       if (listing.state.refreshing || listing.state.viewPending) {
@@ -222,7 +222,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
       try {
         const result = await listing.activate(entryId, options.verb);
         // A file on a server is edited here. It is on its way until the editor has it.
-        if (result.kind === 'file' && result.path !== null) await remoteEdits.begin(result.path, options.verb === 'open_with' ? 'open_with' : readPreference('remoteEditor'));
+        if (result.kind === 'file' && result.path !== null) await remoteEdits.begin(result.path, options.verb === 'open_with' ? 'open_with' : readPreference('remoteEditor'), isAnother);
         finishOpening(token, result.kind === 'folder');
         if (shown() && result.kind === 'folder' && result.path !== null) go(result.path, undefined, clickedAt);
         return true;

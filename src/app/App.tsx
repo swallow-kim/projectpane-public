@@ -414,10 +414,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   useEffect(() => { watchBinding.current?.check(); }, [layout, watchOn]);
   useEffect(() => {
     if (!desktop) return;
-    const binding = bindFocusRefresh(window, document, () => {
-      refreshFiles('unwatched');
-      void remoteEdits.refresh().catch(() => { /* What is known stays. */ });
-    }, () => !refreshBusy.current && !composing.current && !document.querySelector('dialog[open]'));
+    const binding = bindFocusRefresh(window, document, () => refreshFiles('unwatched'), () => !refreshBusy.current && !composing.current && !document.querySelector('dialog[open]'));
     focusRefresh.current = binding;
     return () => { binding.dispose(); focusRefresh.current = null; };
   }, [refreshFiles]);

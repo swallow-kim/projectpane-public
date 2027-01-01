@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from './i18n';
-import { editFaultMessage, faultMessage, folderLaunchFaultMessage, serverFileFaultMessage, serverNameFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
+import { editFaultMessage, editListFaultMessage, faultMessage, folderLaunchFaultMessage, serverFileFaultMessage, serverNameFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
 
 const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
@@ -157,6 +157,14 @@ describe('messages for a file that is edited and was not uploaded', () => {
     expect(editFaultMessage('cancelled')).toBe('올리기를 멈췄습니다.');
     setLanguage('en');
     for (const code of ['remote_disconnected', 'server_changed', 'partly_written', 'outcome_unknown', 'not_found', 'invalid_request', 'cancelled'] as const) expect(editFaultMessage(code), code).not.toMatch(/listing|[가-힣]/);
+  });
+
+  it('say that nothing is lost when the list of these files cannot be read', () => {
+    for (const code of ['newer_data', 'invalid_state', 'io_error'] as const) expect(editListFaultMessage(code), code).toContain('저장한 파일은 이 PC에 그대로 있습니다');
+    expect(editListFaultMessage('newer_data')).toContain('업데이트');
+    expect(editListFaultMessage('io_error')).not.toContain('업데이트');
+    setLanguage('en');
+    for (const code of ['newer_data', 'io_error'] as const) expect(editListFaultMessage(code), code).not.toMatch(/[가-힣]/);
   });
 });
 

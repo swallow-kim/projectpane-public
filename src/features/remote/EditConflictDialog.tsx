@@ -30,7 +30,7 @@ export function EditConflictDialog({ edit, close }: { readonly edit: EditView; r
   // What was asked about stays there while the answer is carried out.
   const asked = useRef(edit);
   if (now?.state.kind === 'conflict') asked.current = now;
-  const { state, mine, opened } = asked.current, server = state.kind === 'conflict' ? state.server : null;
+  const { state, mine, opened } = asked.current, server = state.kind === 'conflict' ? state.server : null, isBlocked = state.kind === 'conflict' && state.blocked;
   // Somebody has ended it in the list, or it was uploaded elsewhere.
   const isOver = now?.state.kind !== 'conflict';
   useEffect(() => { if (isOver && !dialog.isBusy) close(); }, [isOver, dialog.isBusy]);
@@ -41,9 +41,10 @@ export function EditConflictDialog({ edit, close }: { readonly edit: EditView; r
     { what: t('열었을 때의 파일', 'The file when it was opened'), size: opened.size, time: modified(opened) },
   ];
   return createPortal(<dialog {...dialog.props} className="operation-dialog edit-conflict" aria-labelledby={`${id}-title`} aria-describedby={`${id}-body`}>
-    <h2 id={`${id}-title`}>{server ? t('서버의 파일이 그사이 바뀌었습니다', 'The file on the server has changed') : t('서버에 이 파일이 없습니다', 'The file is not on the server any more')}</h2>
+    <h2 id={`${id}-title`}>{isBlocked ? t('서버의 그 자리에 파일이 아닌 것이 있습니다', 'Something that is not a file is in its place') : server ? t('서버의 파일이 그사이 바뀌었습니다', 'The file on the server has changed') : t('서버에 이 파일이 없습니다', 'The file is not on the server any more')}</h2>
     <p className="operation-path">{edit.path}</p>
-    <p id={`${id}-body`}>{server ? t('이 파일을 연 뒤에 서버의 파일이 바뀌었습니다. 저장한 내용은 아직 올리지 않았습니다.', 'The file on the server is not the one you opened any more. What you saved has not been uploaded yet.')
+    <p id={`${id}-body`}>{isBlocked ? t('이 파일이 있던 자리에 지금은 폴더처럼 파일이 아닌 것이 있습니다. 저장한 내용은 아직 올리지 않았습니다.', 'There is something else now where this file was, such as a folder. What you saved has not been uploaded yet.')
+      : server ? t('이 파일을 연 뒤에 서버의 파일이 바뀌었습니다. 저장한 내용은 아직 올리지 않았습니다.', 'The file on the server is not the one you opened any more. What you saved has not been uploaded yet.')
       : t('이 파일을 연 뒤에 서버에서 지워졌거나 이름이 바뀌었습니다. 저장한 내용은 아직 올리지 않았습니다.', 'It was deleted or renamed there after you opened it. What you saved has not been uploaded yet.')}</p>
     <table className="edit-versions">
       <thead><tr><td /><th scope="col">{t('크기', 'Size')}</th><th scope="col">{t('수정한 날짜', 'Date modified')}</th></tr></thead>
@@ -54,7 +55,7 @@ export function EditConflictDialog({ edit, close }: { readonly edit: EditView; r
       {hasCode && server && <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.run(() => onServer(edit, compareEdit), () => undefined)}>{t('VS Code로 비교', 'Compare in VS Code')}</button>}
       <button type="button" ref={first} className="primary" aria-disabled={dialog.isBusy || undefined} title={t('{name} 옆에 새 이름으로 올립니다. 그다음에 저장하는 내용도 그 파일에 올라갑니다.', 'Uploads it beside {name} with a new name. What you save after that goes into the new file, too.', { name: editName(edit) })}
         onClick={() => resolve('new_name')}>{t('새 이름으로 올리기', 'Upload with a new name')}</button>
-      <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => resolve('overwrite')}>{server ? t('서버 파일 덮어쓰기', 'Replace the file on the server') : t('원래 이름으로 올리기', 'Upload with the same name')}</button>
+      {!isBlocked && <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => resolve('overwrite')}>{server ? t('서버 파일 덮어쓰기', 'Replace the file on the server') : t('원래 이름으로 올리기', 'Upload with the same name')}</button>}
       <button type="button" onClick={dialog.leave}>{t('나중에', 'Later')}</button>
     </div>
   </dialog>, document.body);
