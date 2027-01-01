@@ -1,5 +1,6 @@
 use super::entry::UNKNOWN_MODIFIED_AT_MS;
 use super::*;
+use crate::domain::remote::RemotePath;
 use std::path::PathBuf;
 
 fn with_root(root: &str) -> Listing {
@@ -42,6 +43,39 @@ fn root_cost_is_paid_once_and_100k_names_fit_without_raising_budget() {
     assert!(!last.capped);
     assert!(!long.retain(entry("overflow".into())).unwrap());
     assert_eq!(long.cap_reason, Some("entry_limit"));
+}
+
+/// A server can fail to tell some names of a folder. Then all of them come once
+/// more.
+#[test]
+fn names_that_come_once_more_are_found_without_a_search() {
+    let folder = RemotePath::parse("sftp://web/srv").unwrap().unwrap();
+    let mut list = Listing::on_server(folder, ListingView::default()).unwrap();
+    let rows = |from: usize| {
+        let names = (from..from + 1_000).map(|n| format!("{n}.txt").into_bytes());
+        let rows = names.map(|name| RemoteRow {
+            name,
+            stat: RemoteStat {
+                kind: EntryKind::File,
+                mode: None,
+                size: None,
+                modified: None,
+            },
+        });
+        rows.collect::<Vec<_>>()
+    };
+    let pieces = || (0..MAX_ENTRIES).step_by(1_000);
+    for from in pieces() {
+        assert_eq!(list.push_remote(rows(from)), Ok(Pushed::New));
+    }
+
+    let start = std::time::Instant::now();
+    for from in pieces() {
+        assert_eq!(list.push_remote(rows(from)), Ok(Pushed::Nothing));
+        // It would be a minute and more.
+        assert!(start.elapsed().as_secs() < 10, "{from}");
+    }
+    assert_eq!(list.entries.len(), MAX_ENTRIES);
 }
 
 #[test]
