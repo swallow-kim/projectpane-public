@@ -207,10 +207,14 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   }, [created, refreshFiles]);
   const operations = useOperationState(operationDone, startup.push?.operations === true);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
+  /** So many panes were on the screen since the project was opened, each with what the person has left in it. */
+  const panesShown = useRef(0);
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
     { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
     if (!loaded) return;
     const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
+    // A change of the open project gives its panes back as they were.
+    panesShown.current = Math.max(loaded.source === 'session' && loaded.project.id === projectId.current ? panesShown.current : 0, next.layout);
     setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide); folderTrees.restore(loaded.project.id, loaded.workspace.trees);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
@@ -509,9 +513,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
 
   const changeLayout = (count: LayoutCount, side: TallSide = tallSide) => {
     setTallSide(side);
-    if (count > layout && uiRoot) {
-      for (let index = layout; index < count; index++) panes.current[index]?.initializeRoot?.(uiRoot);
-    }
+    // A pane that comes for the first time and shows no folder begins at the root. This PC can be where the person has gone.
+    if (uiRoot) for (let index = Math.max(layout, panesShown.current); index < count; index++) panes.current[index]?.initializeRoot?.(uiRoot);
+    panesShown.current = Math.max(panesShown.current, count);
     setLayout(count);
     if (active.current !== null && active.current >= count) {
       setActive(0);

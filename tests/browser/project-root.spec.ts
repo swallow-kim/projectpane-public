@@ -60,6 +60,54 @@ test('newly revealed empty panes use root and existing hidden panes preserve sav
   await expect(address(page, 2)).toHaveValue('C:\\Alpha\\chosen');
 });
 
+test('a pane that only another project has shown begins at the root of this one', async ({ page }) => {
+  await fixture(page);
+  const project = (name: string) => page.getByRole('tablist', { name: '프로젝트', exact: true }).getByRole('tab', { name, exact: true });
+  await project('Beta').click();
+  await expect(address(page, 2)).toBeVisible();
+  await project('Alpha').click();
+  await expect(address(page, 2)).toBeHidden();
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  await expect(address(page, 2)).toHaveValue('C:\\Alpha');
+});
+
+test('a pane that was taken to This PC is still there when it comes back, with all its tabs', async ({ page }) => {
+  await fixture(page);
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  await expect(address(page, 2)).toHaveValue('C:\\Alpha');
+  const pane = page.getByRole('region', { name: '패널 2', exact: true });
+  const home = async () => { await address(page, 2).fill('C:\\'); await address(page, 2).press('Enter'); await address(page, 2).press('Alt+ArrowUp'); await expect(pane.getByRole('tab', { name: '내 PC', exact: true, selected: true })).toBeVisible(); };
+  await home();
+  await pane.getByRole('button', { name: '새 탭', exact: true }).click();
+  await expect(address(page, 2)).toHaveValue('C:\\Alpha');
+  await home();
+  // Renaming the project does not change that.
+  await page.getByRole('button', { name: '1패널', exact: true }).click();
+  await projectAction(page, '프로젝트 편집');
+  await page.getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill('Renamed');
+  await page.getByRole('button', { name: '변경하기', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Renamed', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: '4패널', exact: true }).click();
+  await expect(address(page, 2)).toHaveValue('');
+  await expect(pane.getByRole('tab', { name: '내 PC', exact: true })).toHaveCount(2);
+  // Panes that come for the first time still begin at the root, or where they were saved.
+  await expect(address(page, 3)).toHaveValue('C:\\Alpha\\kept');
+});
+
+test('a tab at the root takes the place of the last one that is closed', async ({ page }) => {
+  await fixture(page);
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  await address(page, 2).fill('C:\\Alpha\\nested'); await address(page, 2).press('Enter');
+  const tabs = page.getByRole('region', { name: '패널 2', exact: true }).getByRole('tab');
+  for (let left = await tabs.count(); left > 1; left--) await address(page, 2).press('Control+w');
+  await expect(address(page, 2)).toHaveValue('C:\\Alpha\\nested');
+  await address(page, 2).press('Control+w');
+  await expect(address(page, 2)).toHaveValue('C:\\Alpha');
+  await expect(tabs).toHaveCount(1);
+  await address(page, 2).press('Control+Shift+t');
+  await expect(address(page, 2)).toHaveValue('C:\\Alpha\\nested');
+});
+
 test('unavailable root stays visible and reports an error instead of silently choosing another folder', async ({ page }) => {
   await fixture(page);
   await page.evaluate(() => Reflect.set(window, 'missingRoot', true));

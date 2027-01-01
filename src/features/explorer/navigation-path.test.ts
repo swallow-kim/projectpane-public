@@ -58,6 +58,14 @@ describe('project relative navigation', () => {
     expect(resolveNavigationPath('/etc', root, false, 'sftp://db/var')).toBe('sftp://db/etc');
     for (const input of ['/etc', '\\Users', 'C:', 'C:notes']) expect(() => resolveNavigationPath(input, root, false, 'C:\\Work'), input).toThrow('invalid_path');
   });
+  it('leaves the folder that it goes from as it is, whatever it is called', () => {
+    // On Linux.
+    const root = 'sftp://web/C:\\old';
+    for (const [input, place] of [['.', root], ['docs', `${root}/docs`], ['a\\b', `${root}/a\\b`], ['..', 'sftp://web/'], ['../srv', 'sftp://web/srv']] as const) expect(resolveNavigationPath(input, root), input).toBe(place);
+    expect(resolveNavigationPath('..\\Other\\.', 'sftp://web/C:/Work')).toBe('sftp://web/C:/Other');
+    expect(resolveNavigationPath('docs\\new', 'sftp://web/C:')).toBe('sftp://web/C:/docs/new');
+    expect(() => resolveNavigationPath('a\0b', root)).toThrow('invalid_path');
+  });
   it('takes only full paths in a project rooted at This PC', () => {
     expect(resolveNavigationPath('D:\\Work', undefined, true)).toBe('D:\\Work');
     expect(resolveNavigationPath('\\\\nas\\share', undefined, true)).toBe('\\\\nas\\share');

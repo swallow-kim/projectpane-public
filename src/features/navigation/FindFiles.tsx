@@ -102,6 +102,8 @@ export function FindFiles({ id, place, query, changeQuery, input, keys, close, n
   // A new search starts at its first match; more matches of the same search keep the place.
   useEffect(() => { setIndex(0); }, [state.query]);
   const active = Math.min(index, Math.max(0, items.length - 1));
+  // That row may be scrolled out of those that are drawn.
+  const isDrawn = list.rows.some(row => row.index === active);
   const move = (next: number) => {
     const target = Math.max(0, Math.min(items.length - 1, next));
     setIndex(target);
@@ -123,7 +125,7 @@ export function FindFiles({ id, place, query, changeQuery, input, keys, close, n
   useEffect(() => () => { keys.current = null; }, [keys]);
   return <>
     <input ref={input} role="combobox" aria-label={t("파일 이름 검색", "Search file names")} aria-autocomplete="list" aria-expanded={items.length > 0} aria-controls={`${id}-found`}
-      aria-activedescendant={items.length ? `${id}-found-${active}` : undefined} aria-describedby={`${id}-find-hint`} autoComplete="off" maxLength={MAX_SEARCH_QUERY_UNITS} value={query} disabled={root === null}
+      aria-activedescendant={isDrawn ? `${id}-found-${active}` : undefined} aria-describedby={`${id}-find-hint`} autoComplete="off" maxLength={MAX_SEARCH_QUERY_UNITS} value={query} disabled={root === null}
       placeholder={isProject ? t("프로젝트 폴더에서 찾을 파일 이름", "File name to find in the project folder") : t("지금 보는 서버 폴더에서 찾을 파일 이름", "File name to find in the server folder shown")} onChange={event => changeQuery(event.target.value)} />
     {root === null
       ? <p id={`${id}-find-hint`} className="find-unavailable">{t("열린 프로젝트가 없어 파일을 찾을 수 없습니다. 프로젝트를 열면 그 폴더 아래의 파일과 폴더 이름을 찾습니다.", "No project is open, so there is nowhere to search. Open a project to find file and folder names under its folder.")}</p>

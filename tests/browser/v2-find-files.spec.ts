@@ -118,6 +118,41 @@ test('a search stopped by a limit says so plainly, and 2,000 results stay a shor
   expect(Number(await palette(page).locator('.find-row[aria-selected=true]').getAttribute('aria-posinset'))).toBeGreaterThan(5);
 });
 
+test('the field names no row that was scrolled away', async ({ page }) => {
+  await open(page, { folders: { ...TREE, 'C:\\Alpha\\docs': { generate: 500, prefix: 'note-' } } });
+  await page.keyboard.press('Control+Shift+F');
+  await field(page).fill('note-');
+  await expect(status(page)).toHaveText('500개 찾음');
+  const named = () => field(page).getAttribute('aria-activedescendant');
+  const isThere = async () => { const id = await named(); return id === null || await page.evaluate(id => document.getElementById(id) !== null, id); };
+  expect(await named()).toMatch(/-found-0$/);
+  await palette(page).getByRole('listbox', { name: '찾은 파일' }).evaluate(list => { list.scrollTop = list.scrollHeight; });
+  await expect(found(page).last()).toHaveAttribute('aria-posinset', '500');
+  expect(await isThere()).toBe(true);
+  expect(await named()).toBeNull();
+  // The keys go on from the row that was chosen.
+  await field(page).press('ArrowDown');
+  await expect(palette(page).locator('.find-row[aria-selected=true]')).toHaveAttribute('aria-posinset', '2');
+  expect(await named()).toMatch(/-found-1$/);
+});
+
+test('the switch at the top does not take the focus back when the next key was faster', async ({ page }) => {
+  await open(page);
+  await page.keyboard.press('Control+Shift+P');
+  await page.evaluate(() => { const frame = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = run => window.setTimeout(() => frame(run), 200); });
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Control+Shift+P');
+  const go = palette(page).getByRole('combobox', { name: '빠른 이동 검색', exact: true });
+  await expect(go).toBeFocused();
+  await page.waitForTimeout(500);
+  await expect(go).toBeFocused();
+  // Without another key the chosen tab has it.
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('ArrowRight');
+  await expect(palette(page).getByRole('tab', { name: /^파일 찾기/ })).toBeFocused();
+});
+
 test('a search that stops after checking too many items names that limit, and an error uses the common fault text', async ({ page }) => {
   await open(page, { search: { visitedLimit: 4, faults: { main: 'access_denied' } } });
   await page.keyboard.press('Control+Shift+F');

@@ -97,9 +97,11 @@ export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, di
       onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         event.preventDefault();
-        focusedMode.current = mode === 'go' ? 'find' : 'go';
-        setMode(focusedMode.current);
-        requestAnimationFrame(() => modes.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus());
+        const to = mode === 'go' ? 'find' : 'go';
+        focusedMode.current = to;
+        setMode(to);
+        // A shortcut can have gone to the other mode's field by then.
+        requestAnimationFrame(() => { if (focusedMode.current === to) modes.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus(); });
       }}>
       {MODES.map(([value, keys, aria]) => <button type="button" role="tab" key={value} id={`${id}-mode-${value}`} aria-selected={mode === value} aria-controls={`${id}-panel`} aria-keyshortcuts={aria}
         tabIndex={mode === value ? 0 : -1} onClick={() => setMode(value)}>{value === 'go' ? t("이동", "Go to") : t("파일 찾기", "Find files")}<kbd>{keys}</kbd></button>)}

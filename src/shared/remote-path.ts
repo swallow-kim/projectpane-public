@@ -40,6 +40,9 @@ export const showRemotePath = ({ server, path }: RemotePath): string => `${PREFI
 /** Whether the path begins with a drive such as `/C:`, as OpenSSH for Windows writes it. */
 export const hasDrive = (path: string): boolean => /^\/[A-Za-z]:(\/|$)/.test(parseRemotePath(path)?.path ?? '');
 
+/** Reads what a person has typed to go on from `folder`, which is known and stays as it is: a name on Linux can look like a path of Windows. */
+export const typedBelow = (folder: string, text: string): RemotePath | null => parseRemotePath(`${folder}/${hasDrive(folder) ? text.replaceAll('\\', '/') : text}`);
+
 /** The place of `name` directly inside `folder`. */
 export function joinRemote(folder: string, name: string): string {
   const parsed = parseRemotePath(folder);

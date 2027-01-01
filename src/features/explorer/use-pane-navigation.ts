@@ -302,7 +302,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     select: (tabId: string) => { flushScroll(); setState(value => value.tabs.some(item => item.id === tabId) ? { ...value, activeId: tabId } : value); },
     add: (path?: string) => { flushScroll(); setState(value => addTab(value, path ?? projectRoot)); },
     initializeRoot: (root: string) => setState(value => initializePaneRoot(value, root)),
-    close: (tabId: string) => { flushScroll(); setState(value => closeTab(value, tabId)); },
+    close: (tabId: string) => { flushScroll(); setState(value => closeTab(value, tabId, projectRoot)); },
     reopen: () => { flushScroll(); setState(reopenTab); },
     protect: () => setState(value => protectTab(value, value.activeId)),
     travel: (delta: -1 | 1) => {

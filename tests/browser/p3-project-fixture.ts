@@ -88,11 +88,13 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
     let restoredOrder = false;
     const orderStorageKey = 'projectpane.test.project-order';
     // Opt-in stored sessions: a spec sets window.p3PersistSessions before loading so that saved
-    // sessions and the last project survive a reload of the page, like the desktop store.
+    // sessions and the last project survive a reload of the page, like the desktop store. With
+    // window.p3PersistProjects the projects themselves do too, with what was created or edited.
     const sessionStorageKey = 'projectpane.test.sessions';
     let restoredSessions = false;
     const persistSessions = () => {
-      if (Reflect.get(window, 'p3PersistSessions')) sessionStorage.setItem(sessionStorageKey, JSON.stringify({ lastProjectId, sessions: [...sessions] }));
+      if (Reflect.get(window, 'p3PersistSessions')) sessionStorage.setItem(sessionStorageKey, JSON.stringify({ lastProjectId, sessions: [...sessions],
+        ...(Reflect.get(window, 'p3PersistProjects') ? { projects: [...projects], presets: [...presets] } : {}) }));
     };
     // Opt-in colors: a spec sets window.p3ProjectColors = { [projectId]: color } before loading.
     let colored = false;
@@ -191,7 +193,10 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
             restoredSessions = true;
             const stored = sessionStorage.getItem(sessionStorageKey);
             if (stored) {
-              const saved = JSON.parse(stored) as { lastProjectId: string | null; sessions: [string, { revision: number; workspace: ReturnType<typeof workspace> }][] };
+              const saved = JSON.parse(stored) as { lastProjectId: string | null; sessions: [string, { revision: number; workspace: ReturnType<typeof workspace> }][];
+                projects?: [string, Stored][]; presets?: [string, ReturnType<typeof workspace>][] };
+              if (saved.projects) { projects.clear(); for (const [id, project] of saved.projects) projects.set(id, project); }
+              if (saved.presets) { presets.clear(); for (const [id, preset] of saved.presets) presets.set(id, preset); }
               for (const [id, session] of saved.sessions) if (projects.has(id)) sessions.set(id, session);
               if (saved.lastProjectId === null || projects.has(saved.lastProjectId)) lastProjectId = saved.lastProjectId;
             }

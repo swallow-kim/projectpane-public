@@ -99,14 +99,15 @@ export function addTab(pane: PaneState, path = ''): PaneState {
   const tab = createTab(path);
   return { ...pane, tabs: [...pane.tabs, tab], activeId: tab.id };
 }
-export function closeTab(pane: PaneState, id: string): PaneState {
+/** A tab at the folder `root` takes the place of the last one. */
+export function closeTab(pane: PaneState, id: string, root = ''): PaneState {
   const index = pane.tabs.findIndex(tab => tab.id === id);
   if (index < 0 || pane.tabs[index].protected) return pane;
   const closed = pane.tabs[index];
   let closedTabs: readonly ClosedTab[] = [{ path: currentLocation(closed).path, view: { ...closed.view }, source: closed.source }, ...(pane.closedTabs ?? [])].slice(0, 10);
   while (closedTabs.length && new TextEncoder().encode(JSON.stringify(closedTabs)).length > 64 * 1024) closedTabs = closedTabs.slice(0, -1);
   const tabs = pane.tabs.filter(tab => tab.id !== id);
-  if (!tabs.length) { const tab = createTab(); return { ...pane, tabs: [tab], activeId: tab.id, closedTabs }; }
+  if (!tabs.length) { const tab = createTab(root); return { ...pane, tabs: [tab], activeId: tab.id, closedTabs }; }
   const activeId = pane.activeId === id ? (tabs[Math.min(index, tabs.length - 1)]?.id ?? pane.activeId) : pane.activeId;
   return { ...pane, tabs, activeId, closedTabs };
 }
