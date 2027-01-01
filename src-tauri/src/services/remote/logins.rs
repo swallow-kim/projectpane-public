@@ -6,6 +6,11 @@
 //! that does. It stays in Windows, as a server can also mean the code behind it.
 //! Everything else that ssh.exe asks is shown to the person: new host keys,
 //! codes and the passwords of jump hosts.
+use super::{
+    budget::Budget,
+    turns::Turns,
+    windows::{Junctions, has_windows},
+};
 use crate::{
     domain::{
         Fault, FaultCode,
@@ -30,6 +35,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::AtomicBool,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll},
@@ -37,7 +43,8 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, ReadBuf},
-    sync::{mpsc, oneshot},
+    join,
+    sync::{OnceCell, mpsc, oneshot},
     time::{Instant, sleep_until, timeout},
 };
 
@@ -131,10 +138,40 @@ pub struct Session {
     pub limits: Limits,
     /// What the server can do beyond the basics.
     pub extensions: HashMap<String, String>,
+    /// What it says about files is different then.
+    pub has_windows: bool,
+    /// It can only change permissions by following links, whatever it offers.
+    pub(super) is_old: AtomicBool,
+    /// Whether it takes what a new link says before the path of that, as OpenSSH
+    /// does, once somebody has made one.
+    pub(super) says_first: OnceCell<bool>,
+    /// How it tells junctions, once somebody had to know it.
+    pub(super) junctions: OnceCell<Junctions>,
+    /// Whether that is certain, once somebody was to remove something there.
+    pub(super) tells_junctions: OnceCell<bool>,
+    /// Who has logged in where. The name in the list can be given to another
+    /// server while this one is still connected.
+    pub(super) address: String,
+    /// The same for everybody who logs in there.
+    pub(super) machine: String,
+    /// The same for all servers.
+    pub(super) turns: Arc<Turns>,
+    pub(super) budget: Arc<Budget>,
     heard: Arc<Heard>,
+    /// Whoever works over it has one of these.
+    claims: Arc<()>,
 }
 
 impl Session {
+    /// As long as this lives the session is in use.
+    pub(super) fn claim(&self) -> Arc<()> {
+        self.claims.clone()
+    }
+
+    pub(super) fn is_in_use(&self) -> bool {
+        Arc::strong_count(&self.claims) > 1
+    }
+
     /// `None` when the server says nothing at all for `time`. One that is slow
     /// answers what others have asked before, and is not stuck.
     pub(super) async fn unless_silent<T>(
@@ -169,7 +206,17 @@ impl Session {
             sftp,
             limits: Limits::default(),
             extensions: version.extensions,
+            has_windows: false,
+            is_old: AtomicBool::new(false),
+            says_first: OnceCell::new(),
+            junctions: OnceCell::new(),
+            tells_junctions: OnceCell::new(),
+            address: String::new(),
+            machine: String::new(),
+            turns: Arc::default(),
+            budget: Arc::new(Budget::new(true, None)),
             heard,
+            claims: Arc::default(),
         }
     }
 }
@@ -203,6 +250,7 @@ pub struct Logins {
     /// Servers whose stored password did not work the last time. The person
     /// types instead: sending it again and again could lock the account.
     held_back: Mutex<HashMap<ServerName, Held>>,
+    turns: Arc<Turns>,
 }
 
 /// Why a stored password is not given.
@@ -225,6 +273,7 @@ impl Logins {
         Self {
             credentials,
             held_back: Mutex::default(),
+            turns: Arc::default(),
         }
     }
 
@@ -477,14 +526,19 @@ impl Login<'_> {
         self.in_doubt = false;
         stream.end.logged_in();
         sftp.set_timeout(REQUEST.as_secs());
-        let mut limits = Limits::default();
-        if version.extensions.contains_key("limits@openssh.com") {
-            let told = sftp.limits().await;
-            limits = told
-                .map_err(|_| Fault::new(FaultCode::RemoteDisconnected))?
-                .into();
+        let ask_limits = async {
+            match version.extensions.contains_key("limits@openssh.com") {
+                true => sftp.limits().await.map(|told| Some(told.into())),
+                false => Ok(None),
+            }
+        };
+        let (limits, has_windows) = join!(biased; ask_limits, has_windows(&sftp));
+        let gone = |_| Fault::new(FaultCode::RemoteDisconnected);
+        let (limits, has_windows) = (limits.map_err(gone)?, has_windows.map_err(gone)?);
+        if let Some(limits) = limits {
             sftp.set_limits(limits);
         }
+        let limits = limits.unwrap_or_default();
         // Last, so that nothing is stored for a login that is given up.
         let record = self.succeeded();
         Ok(Connection {
@@ -492,7 +546,18 @@ impl Login<'_> {
                 sftp,
                 limits,
                 extensions: version.extensions,
+                has_windows,
+                is_old: AtomicBool::new(false),
+                says_first: OnceCell::new(),
+                junctions: OnceCell::new(),
+                tells_junctions: OnceCell::new(),
+                address: self.target.identity(),
+                machine: self.target.machine(),
+                turns: self.logins.turns.clone(),
+                // Another one is only for jobs.
+                budget: Arc::new(Budget::new(!self.again, limits.open_handles)),
                 heard,
+                claims: Arc::default(),
             },
             end: stream.end,
             login: record,

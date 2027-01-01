@@ -56,8 +56,11 @@ test('Ctrl+V pressed three times during a refresh pastes once, whatever is selec
   await expect(waiting(pane, '붙여넣기')).toBeVisible();
   await row(list, 2).click();
   expect(await pastes(page)).toEqual([]);
+  // For a folder of this PC the clipboard is only looked at when the paste runs.
+  expect([...await calls(page, 'clipboard_sequence'), ...await calls(page, 'clipboard_state')]).toEqual([]);
   await release(page);
   await expect.poll(() => pastes(page)).toHaveLength(1);
+  expect([...await calls(page, 'clipboard_sequence'), ...await calls(page, 'clipboard_state')]).toEqual([{}]);
   await expect(list).toHaveAttribute('aria-busy', 'false');
   await page.waitForTimeout(300);
   expect(await pastes(page)).toHaveLength(1);

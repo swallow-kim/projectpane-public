@@ -5,6 +5,8 @@ import { clearDropFeedback, showDropFeedback } from './drop-feedback';
 export function trackPointerTransfer(start: PointerEvent, callbacks: {
   started: () => void;
   target: (x: number, y: number) => string | null;
+  /** Whether the items cannot go there that way. */
+  refuses: (root: string, move: boolean) => boolean;
   internal: (root: string, move: boolean) => void;
   external: () => void;
 }) {
@@ -36,8 +38,10 @@ export function trackPointerTransfer(start: PointerEvent, callbacks: {
     }
     if (dragging) {
       event.preventDefault();
-      document.body.dataset.dragEffect = event.shiftKey ? 'move' : 'copy';
-      if (callbacks.target(event.clientX, event.clientY)) showDropFeedback(event.clientX, event.clientY, event.shiftKey ? 'move' : 'copy');
+      const root = callbacks.target(event.clientX, event.clientY);
+      const effect = root && callbacks.refuses(root, event.shiftKey) ? 'none' : event.shiftKey ? 'move' : 'copy';
+      document.body.dataset.dragEffect = effect;
+      if (root) showDropFeedback(event.clientX, event.clientY, effect);
       else clearDropFeedback();
     }
     if (event.clientX < 0 || event.clientY < 0 || event.clientX >= innerWidth || event.clientY >= innerHeight) external();

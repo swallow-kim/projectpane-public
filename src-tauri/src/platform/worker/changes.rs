@@ -175,7 +175,7 @@ pub(super) fn recheck_name(root: &Path, name: &OsStr) -> Recheck {
 /// reaches the file system unchanged (no trailing dot or space trimming)
 /// and long paths work, as they do for the enumeration.
 #[cfg(windows)]
-fn verbatim(root: &Path) -> Option<Vec<u16>> {
+pub(crate) fn verbatim(root: &Path) -> Option<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
     let absolute: Vec<u16> = std::path::absolute(root)

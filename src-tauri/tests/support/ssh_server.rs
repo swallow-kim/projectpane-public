@@ -1,5 +1,5 @@
-//! An SSH server with SFTP for the tests. Every test starts its own; it serves
-//! one folder on 127.0.0.1 and ends when its value is dropped.
+//! An SSH server with SFTP for the tests. Every test starts its own; it answers
+//! on 127.0.0.1, keeps its files in memory and ends when its value is dropped.
 //!
 //! A small relay stands between the client and the server. It holds the bytes
 //! back (`latency`, `rate`), swallows the answers (`stall`) or cuts the line
@@ -8,15 +8,17 @@
 // Each test file uses a part of this.
 #![allow(dead_code)]
 
+#[path = "disk.rs"]
+pub mod disk;
+
 use std::{
     collections::HashMap,
-    fs,
     future::pending,
     io,
-    os::windows::fs::FileExt,
-    path::{Path, PathBuf},
+    ops::Deref,
+    path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -24,6 +26,7 @@ use std::{
     vec,
 };
 
+use disk::{Disk, Inode, Node};
 use russh::{
     Channel, ChannelId, MethodKind,
     keys::{Algorithm, HashAlg, PrivateKey, PublicKey, key::safe_rng, load_public_key},
@@ -39,6 +42,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream},
     net::{TcpListener, TcpStream},
     sync::{Semaphore, mpsc, oneshot, watch},
+    task::block_in_place,
 };
 use windows_sys::Win32::Media::timeBeginPeriod;
 
@@ -62,33 +66,102 @@ pub struct TestServerOptions {
     pub banner_noise: bool,
     pub no_sftp: bool,
     pub no_copy_data: bool,
+    pub no_posix_rename: bool,
+    /// The usual way to rename a file replaces another one, which OpenSSH
+    /// refuses. So do servers that are written in Go or Python.
+    pub rename_replaces: bool,
+    /// It has none of what only OpenSSH has, and need not do one thing after the
+    /// other.
+    pub no_openssh: bool,
+    pub no_hardlink: bool,
+    /// What it does when it should change permissions or times.
+    pub changes: Changes,
+    /// Its lists tell nothing about a file but its name and the line for people.
+    pub bare_lists: bool,
+    /// Takes the two paths of a new link the other way round than OpenSSH, as
+    /// the draft of the protocol has it.
+    pub links_the_other_way: bool,
+    /// What it does not tell about files: `size`, `owner`, `mode` or `time`, or
+    /// `size when open`.
+    pub hides: &'static [&'static str],
     /// The way there and back together.
     pub latency: Duration,
     /// Bytes per second in each direction, for all connections together.
     pub rate: Option<u64>,
     /// Where a login starts.
     pub home: &'static [u8],
-    pub root: PathBuf,
+    /// Everything seems to belong to them, whoever it belongs to. So it is on
+    /// some network disks.
+    pub owner: Option<u32>,
+    /// A new file is there when it is closed, and one that is there can only be
+    /// written anew or added to. So do servers that keep their files in the
+    /// storage of a cloud.
+    pub stores_at_close: bool,
+    /// Whoever reads behind the end of a file gets an answer with nothing in it,
+    /// which does not say that this is the end.
+    pub no_end: bool,
+    /// Its system can only change permissions by following links, so it cannot do
+    /// what it offers.
+    pub is_old: bool,
+    /// It says nothing about the top folder and the names in it.
+    pub closed_top: bool,
+    /// Nobody is told where links lead.
+    pub no_readlink: bool,
+    /// Everybody may read a new file, whatever it is asked for.
+    pub makes_files_open: bool,
+    /// How many files and folders a connection can have open.
+    pub handles: u64,
+    /// On Windows nobody can tell a junction from a folder.
+    pub junctions_look_like_folders: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changes {
+    Made,
+    Refused,
+    /// It says that it has made them.
+    Ignored,
 }
 
 impl TestServerOptions {
+    fn is_openssh(&self) -> bool {
+        !(self.no_openssh || self.rename_replaces || self.stores_at_close)
+    }
+}
+
+impl Default for TestServerOptions {
     /// Everything works, nobody has to log in and the line is fast.
-    pub fn new(root: impl Into<PathBuf>) -> Self {
+    fn default() -> Self {
         Self {
             login: Login::Open,
             banner_noise: false,
             no_sftp: false,
             no_copy_data: false,
+            no_posix_rename: false,
+            rename_replaces: false,
+            no_openssh: false,
+            no_hardlink: false,
+            changes: Changes::Made,
+            bare_lists: false,
+            links_the_other_way: false,
+            hides: &[],
             latency: Duration::ZERO,
             rate: None,
             home: b"/",
-            root: root.into(),
+            owner: None,
+            stores_at_close: false,
+            no_end: false,
+            is_old: false,
+            closed_top: false,
+            no_readlink: false,
+            makes_files_open: false,
+            handles: MAX_HANDLES,
+            junctions_look_like_folders: false,
         }
     }
 }
 
-/// An entry that need not be on the disk: one that Windows cannot hold, or one
-/// of very many.
+/// An entry that is not on the disk, such as one of very many.
 #[derive(Clone)]
 pub struct Shown {
     name: Vec<u8>,
@@ -135,10 +208,16 @@ pub struct TestServer {
 }
 
 impl TestServer {
-    pub fn start(mut options: TestServerOptions) -> Self {
-        // This form of a path begins with \\?\, and behind that Windows takes
-        // names as they are, also `NUL` and `name.`.
-        options.root = fs::canonicalize(&options.root).expect("a folder to serve");
+    pub fn start(options: TestServerOptions) -> Self {
+        Self::with(options, Arc::new(Mutex::new(Disk::new())))
+    }
+
+    /// Another server that has the disk of this one.
+    pub fn beside(&self, options: TestServerOptions) -> Self {
+        Self::with(options, self.shared.disk.clone())
+    }
+
+    fn with(options: TestServerOptions, disk: Arc<Mutex<Disk>>) -> Self {
         if options.rate.is_some() || !options.latency.is_zero() {
             // Windows rounds a sleep up to 15 ms otherwise.
             unsafe { timeBeginPeriod(1) };
@@ -156,8 +235,17 @@ impl TestServer {
             visits: AtomicUsize::new(0),
             up: Throttle::new(options.rate),
             down: Throttle::new(options.rate),
+            disk,
             shown: Mutex::default(),
+            strays: Mutex::default(),
+            copies_short: AtomicBool::new(false),
+            cut_copy: AtomicUsize::new(0),
+            left_out_names: Mutex::default(),
+            waits: Mutex::default(),
             hangs_at: Mutex::default(),
+            unclear: Mutex::default(),
+            unresolved: Mutex::default(),
+            strange: Mutex::default(),
             fails_after_the_end: AtomicBool::new(false),
             requests: Mutex::default(),
             passwords: AtomicUsize::new(0),
@@ -172,7 +260,7 @@ impl TestServer {
         let port = listener.local_addr().unwrap().port();
         let (stop, stopped) = oneshot::channel();
         // The runtime ends on its own thread, which waits there until every
-        // connection is gone and every file closed.
+        // connection is gone.
         let thread = thread::spawn({
             let shared = shared.clone();
             move || {
@@ -197,42 +285,142 @@ impl TestServer {
             thread: Some(thread),
         }
     }
+}
 
+/// What the server has and does belongs to all connections. The tests look at it
+/// and change it here.
+impl Deref for TestServer {
+    type Target = Shared;
+
+    fn deref(&self) -> &Shared {
+        &self.shared
+    }
+}
+
+impl Shared {
     /// New connections are shown another host key.
     pub fn rotate_host_key(&self) {
-        *self.shared.host_key.lock().unwrap() = new_key();
+        *self.host_key.lock().unwrap() = new_key();
     }
 
     /// Cuts the connections there are. New ones work.
     pub fn drop_connections(&self) {
-        self.shared.set_lines(Line::Cut);
+        self.set_lines(Line::Cut);
     }
 
     /// The connections there are stay open, but no answer comes through any
     /// more. New ones work.
     pub fn stall(&self) {
-        self.shared.set_lines(Line::Silent);
+        self.set_lines(Line::Silent);
+    }
+
+    /// What was held back since then comes through.
+    pub fn go_on(&self) {
+        self.set_lines(Line::Open);
     }
 
     /// Hangs up without a word when the next password arrives, right or wrong.
     pub fn hang_up_on_the_next_password(&self) {
-        *self.shared.next_password.lock().unwrap() = Some(Turn::HangUp);
+        *self.next_password.lock().unwrap() = Some(Turn::HangUp);
     }
 
     /// Turns down the next password, also the right one, as some servers do for
     /// a second login.
     pub fn refuse_the_next_password(&self) {
-        *self.shared.next_password.lock().unwrap() = Some(Turn::Refuse);
+        *self.next_password.lock().unwrap() = Some(Turn::Refuse);
     }
 
     /// Says nothing at all about the next password.
     pub fn leave_the_next_password_unanswered(&self) {
-        *self.shared.next_password.lock().unwrap() = Some(Turn::Wait);
+        *self.next_password.lock().unwrap() = Some(Turn::Wait);
+    }
+
+    pub fn disk(&self) -> MutexGuard<'_, Disk> {
+        self.disk.lock().unwrap()
+    }
+
+    /// Puts a file there, with the folders above it.
+    pub fn write(&self, path: &str, data: impl AsRef<[u8]>) {
+        self.disk().put(path, 0o100_644, data.as_ref());
+    }
+
+    pub fn make_folder(&self, path: &str) {
+        self.disk().put(path, 0o040_755, b"");
+    }
+
+    pub fn link(&self, path: &str, target: &str) {
+        self.disk().put(path, 0o120_777, target.as_bytes());
+    }
+
+    /// Moves away what has this path, and puts a link there.
+    pub fn put_a_link(&self, path: &str, target: &str) {
+        let mut disk = self.disk();
+        let old = format!("{path}.old");
+        disk.rename(path.as_bytes(), old.as_bytes(), false).unwrap();
+        disk.make_link(path.as_bytes(), target.as_bytes()).unwrap();
+    }
+
+    /// Only Windows has these.
+    pub fn junction(&self, path: &str, target: &str) {
+        self.disk().put(path, 0o040_707, target.as_bytes());
+    }
+
+    /// Something else changes what is there.
+    pub fn change(&self, path: &str, change: impl FnOnce(&mut Inode)) {
+        change(&mut self.disk().get(path).expect(path).lock());
+    }
+
+    /// What has this path itself, also when it is a link.
+    pub fn inode(&self, path: &str) -> Option<Inode> {
+        self.disk().get(path).map(|node| node.lock().clone())
+    }
+
+    /// What is in the file, or in the one that a link leads to.
+    pub fn read(&self, path: &str) -> Vec<u8> {
+        let node = self.disk().find(path.as_bytes(), true);
+        node.unwrap_or_else(|_| panic!("{path} is not there"))
+            .lock()
+            .data
+            .clone()
+    }
+
+    /// Whether somebody has the file open.
+    pub fn has_open(&self, path: &str) -> bool {
+        self.disk().get(path).expect(path).is_open()
+    }
+
+    pub fn names(&self, folder: &str) -> Vec<String> {
+        let names = self.disk().names(folder.as_bytes()).expect(folder);
+        let names = names.into_iter();
+        names
+            .map(|(name, _)| String::from_utf8_lossy(&name).into_owned())
+            .collect()
+    }
+
+    /// Does something when the request that begins like this comes for the
+    /// `number`th time, before it is answered.
+    pub fn when(&self, request: &str, number: usize, act: impl FnOnce(&Shared) + Send + 'static) {
+        self.waits.lock().unwrap().push(Wait {
+            request: request.to_owned(),
+            left: number,
+            act: Box::new(act),
+        });
+    }
+
+    /// Copies half of what it is asked to copy, and calls that a success.
+    pub fn copy_too_little(&self) {
+        self.copies_short.store(true, Ordering::SeqCst);
+    }
+
+    /// Leaves out the end of what the `number`th request to copy is about, and
+    /// calls that a success. OpenSSH 9.0 to 10.6 does so when the disk fails.
+    pub fn cut_copy(&self, number: usize) {
+        self.cut_copy.store(number, Ordering::SeqCst);
     }
 
     /// Shows these too in the folder. It need not be on the disk itself then.
     pub fn show(&self, folder: &str, entries: Vec<Shown>) {
-        let mut shown = self.shared.shown.lock().unwrap();
+        let mut shown = self.shown.lock().unwrap();
         shown.insert(folder.to_owned(), entries.into());
     }
 
@@ -240,48 +428,74 @@ impl TestServer {
     /// as behind a mount whose own server is gone. So does all that is asked
     /// after it on the same connection.
     pub fn hang_at(&self, path: &str) {
-        *self.shared.hangs_at.lock().unwrap() = path.to_owned();
+        *self.hangs_at.lock().unwrap() = path.to_owned();
+    }
+
+    /// Whoever asks what is at `path` only learns that something is wrong.
+    pub fn fail_to_tell(&self, path: &str) {
+        self.unclear.lock().unwrap().push(path.to_owned());
+    }
+
+    /// Whoever asks which path `path` has without links does not learn it.
+    pub fn fail_to_resolve(&self, path: &str) {
+        self.unresolved.lock().unwrap().push(path.to_owned());
+    }
+
+    /// Does what requests that begin like this ask for, and answers with
+    /// something that has no sense.
+    pub fn answer_strangely(&self, request: &str) {
+        self.strange.lock().unwrap().push(request.to_owned());
+    }
+
+    fn is_strange(&self, request: &str) -> bool {
+        let strange = self.strange.lock().unwrap();
+        strange.iter().any(|strange| request.starts_with(strange))
+    }
+
+    /// Fails to tell the names that the `number`th request for those of a folder
+    /// is about. Whoever goes on asking gets those after them. It does so only
+    /// once, or `always` when somebody opens a folder.
+    pub fn leave_out_names(&self, number: usize, always: bool) {
+        *self.left_out_names.lock().unwrap() = Some((number, always));
     }
 
     /// Fails when it is asked for more names after it has said that a folder
     /// has no more.
     pub fn fail_after_the_end(&self) {
-        self.shared
-            .fails_after_the_end
-            .store(true, Ordering::SeqCst);
+        self.fails_after_the_end.store(true, Ordering::SeqCst);
     }
 
     /// The SFTP requests so far, as `<operation> <path>`. An operation on an
     /// open file or folder has the path it was opened with.
     pub fn requests(&self) -> Vec<String> {
-        self.shared.requests.lock().unwrap().clone()
+        self.requests.lock().unwrap().clone()
     }
 
     /// How many passwords arrived, right or wrong. Codes do not count.
     pub fn passwords(&self) -> usize {
-        self.shared.passwords.load(Ordering::SeqCst)
+        self.passwords.load(Ordering::SeqCst)
     }
 
     /// The kinds of the keys that clients had, also of those that it did not
     /// take.
     pub fn offered_keys(&self) -> Vec<String> {
-        self.shared.offered_keys.lock().unwrap().clone()
+        self.offered_keys.lock().unwrap().clone()
     }
 
     /// How many clients are connected now.
     pub fn connections(&self) -> usize {
-        let lines = self.shared.lines.lock().unwrap();
+        let lines = self.lines.lock().unwrap();
         lines.iter().filter(|line| !line.is_closed()).count()
     }
 
     /// How many clients have connected so far.
     pub fn visits(&self) -> usize {
-        self.shared.visits.load(Ordering::SeqCst)
+        self.visits.load(Ordering::SeqCst)
     }
 
     /// The most bytes a client sent in one piece.
     pub fn largest_piece(&self) -> usize {
-        self.shared.largest_piece.load(Ordering::SeqCst)
+        self.largest_piece.load(Ordering::SeqCst)
     }
 }
 
@@ -291,6 +505,10 @@ impl Drop for TestServer {
         let ended = self.thread.take().unwrap().join();
         if !thread::panicking() {
             ended.expect("the test server works");
+            // OpenSSH gives the number of a file that was closed to the next
+            // one, so that would have been done to another file.
+            let strays = self.strays.lock().unwrap();
+            assert_eq!(*strays, [""; 0], "after it was closed");
         }
     }
 }
@@ -299,7 +517,7 @@ pub fn new_key() -> PrivateKey {
     PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519).unwrap()
 }
 
-struct Shared {
+pub struct Shared {
     options: TestServerOptions,
     key: Option<PublicKey>,
     host_key: Mutex<PrivateKey>,
@@ -307,15 +525,35 @@ struct Shared {
     visits: AtomicUsize,
     up: Throttle,
     down: Throttle,
+    disk: Arc<Mutex<Disk>>,
     /// By the path of the folder.
     shown: Mutex<HashMap<String, Arc<[Shown]>>>,
+    /// What was asked about files that were not open any more.
+    strays: Mutex<Vec<String>>,
+    copies_short: AtomicBool,
+    /// How many requests to copy come until one is cut.
+    cut_copy: AtomicUsize,
+    /// How many requests for names come until one fails.
+    left_out_names: Mutex<Option<(usize, bool)>>,
+    waits: Mutex<Vec<Wait>>,
     hangs_at: Mutex<String>,
+    unclear: Mutex<Vec<String>>,
+    unresolved: Mutex<Vec<String>>,
+    /// The requests that get an answer without sense.
+    strange: Mutex<Vec<String>>,
     fails_after_the_end: AtomicBool,
     requests: Mutex<Vec<String>>,
     passwords: AtomicUsize,
     next_password: Mutex<Option<Turn>>,
     offered_keys: Mutex<Vec<String>>,
     largest_piece: AtomicUsize,
+}
+
+struct Wait {
+    request: String,
+    /// How many more like this come.
+    left: usize,
+    act: Box<dyn FnOnce(&Shared) + Send>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -333,10 +571,20 @@ impl Shared {
     }
 
     fn log(&self, operation: &str, path: &str) {
-        self.requests
-            .lock()
-            .unwrap()
-            .push(format!("{operation} {path}"));
+        let request = format!("{operation} {path}");
+        let mut waits = self.waits.lock().unwrap();
+        for wait in waits.iter_mut() {
+            if request.starts_with(&wait.request) {
+                wait.left -= 1;
+            }
+        }
+        let due: Vec<_> = waits.extract_if(.., |wait| wait.left == 0).collect();
+        drop(waits);
+        self.requests.lock().unwrap().push(request);
+        for wait in due {
+            // What was answered before is on its way, however long this takes.
+            block_in_place(|| (wait.act)(self));
+        }
     }
 
     fn shown_in(&self, folder: &str) -> Option<Arc<[Shown]>> {
@@ -725,6 +973,8 @@ impl server::Handler for Connection {
             shared: self.shared.clone(),
             handles: 0,
             files: HashMap::new(),
+            unstored: HashMap::new(),
+            stored: HashMap::new(),
             folders: HashMap::new(),
         };
         russh_sftp::server::run(channel.into_stream(), sftp).await;
@@ -742,18 +992,30 @@ const NAMES_PER_REPLY: usize = 100;
 
 struct Sftp {
     shared: Arc<Shared>,
+    /// Each number is only given out once.
     handles: u64,
-    files: HashMap<Vec<u8>, (String, fs::File)>,
-    /// `None` in place of the names when it must not be asked for more.
-    folders: HashMap<Vec<u8>, (String, Option<vec::IntoIter<File>>)>,
+    files: HashMap<Vec<u8>, (String, Node)>,
+    /// The open files that nobody else sees yet.
+    unstored: HashMap<Vec<u8>, String>,
+    /// How much of the open files can only be read.
+    stored: HashMap<Vec<u8>, u64>,
+    folders: HashMap<Vec<u8>, OpenFolder>,
+}
+
+/// A folder whose names are being read.
+struct OpenFolder {
+    path: String,
+    /// `None` when it must not be asked for more.
+    names: Option<vec::IntoIter<File>>,
+    /// How many times it was asked.
+    asked: usize,
 }
 
 impl Sftp {
-    /// Writes the request down and finds the file it is about.
-    fn find(&self, operation: &str, path: &[u8]) -> Result<PathBuf, StatusCode> {
-        let path = absolute(path)?;
-        self.shared.log(operation, &path);
-        Ok(self.local(&path))
+    /// Writes the request down before it is carried out.
+    fn disk(&self, operation: &str, path: &[u8]) -> MutexGuard<'_, Disk> {
+        self.shared.log(operation, &said(path));
+        self.shared.disk()
     }
 
     fn attributes(
@@ -762,9 +1024,15 @@ impl Sftp {
         path: &[u8],
         follow: bool,
     ) -> Result<FileAttributes, StatusCode> {
-        let path = absolute(path)?;
-        self.shared.log(operation, &path);
-        let (folder, name) = path.rsplit_once('/').unwrap();
+        let disk = self.disk(operation, path);
+        let said = said(path);
+        if self.shared.unclear.lock().unwrap().contains(&said) {
+            return Err(StatusCode::Failure);
+        }
+        if self.unstored.values().any(|path| *path == said) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let (folder, name) = said.rsplit_once('/').unwrap();
         let shown = self
             .shared
             .shown_in(if folder.is_empty() { "/" } else { folder });
@@ -772,23 +1040,81 @@ impl Sftp {
         match shown.find(|shown| shown.name == name.as_bytes()) {
             Some(shown) if follow => shown.target.map(with_mode).ok_or(StatusCode::NoSuchFile),
             Some(shown) => Ok(with_mode(shown.mode)),
-            None => attributes(&self.local(&path), follow),
+            None => Ok(self.tell(&disk, &disk.find(path, follow)?, true)),
         }
     }
 
-    fn local(&self, path: &str) -> PathBuf {
-        self.shared.options.root.join(path[1..].replace('/', r"\"))
+    fn tell(&self, disk: &Disk, node: &Node, by_path: bool) -> FileAttributes {
+        let told = disk.tell(&node.lock(), by_path);
+        let options = &self.shared.options;
+        let tells = |what: &str| !options.hides.contains(&what);
+        let owner = options.owner;
+        FileAttributes {
+            size: told.size.filter(|_| tells("size")),
+            uid: owner.or(told.uid).filter(|_| tells("owner")),
+            gid: owner.or(told.gid).filter(|_| tells("owner")),
+            permissions: told.permissions.filter(|_| tells("mode")),
+            atime: told.atime.filter(|_| tells("time")),
+            mtime: told.mtime.filter(|_| tells("time")),
+            ..told
+        }
     }
 
-    fn handle(&mut self) -> Vec<u8> {
+    /// Changes what is known about a file besides its content.
+    fn set(&self, disk: &Disk, node: &Node, to: &FileAttributes) -> Result<(), StatusCode> {
+        match self.shared.options.changes {
+            Changes::Made => disk.set(node, to),
+            Changes::Refused => Err(StatusCode::PermissionDenied),
+            Changes::Ignored => Ok(()),
+        }
+    }
+
+    /// Nothing is open that has this number.
+    fn stray(&self, operation: &str) -> StatusCode {
+        self.shared.strays.lock().unwrap().push(operation.into());
+        StatusCode::Failure
+    }
+
+    fn handle(&mut self) -> Result<Vec<u8>, StatusCode> {
+        let open = self.files.len() + self.folders.len();
+        if open as u64 >= self.shared.options.handles {
+            return Err(StatusCode::Failure);
+        }
         self.handles += 1;
-        self.handles.to_be_bytes().to_vec()
+        Ok(self.handles.to_be_bytes().to_vec())
     }
 
-    fn file(&self, operation: &str, handle: &[u8]) -> Result<&fs::File, StatusCode> {
-        let (path, file) = self.files.get(handle).ok_or(StatusCode::Failure)?;
+    fn file(&self, operation: &str, handle: &[u8]) -> Result<Node, StatusCode> {
+        let open = self.files.get(handle);
+        let (path, file) = open.ok_or_else(|| self.stray(operation))?;
         self.shared.log(operation, path);
-        Ok(file)
+        Ok(file.clone())
+    }
+
+    fn rename_to(
+        &self,
+        operation: &str,
+        from: &[u8],
+        to: &[u8],
+        replaces: bool,
+    ) -> Result<(), StatusCode> {
+        self.shared
+            .log(operation, &format!("{} {}", said(from), said(to)));
+        if self.unstored.values().any(|path| **path == said(from)) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        self.shared.disk().rename(from, to, replaces)
+    }
+
+    /// The answer to a request that has worked.
+    fn done(&self, id: u32, request: &str) -> Packet {
+        match self.shared.is_strange(request) {
+            true => Packet::Handle(Handle {
+                id,
+                handle: vec![0].into(),
+            }),
+            false => Packet::Status(done(id)),
+        }
     }
 
     async fn hang(&self, path: &str) {
@@ -815,28 +1141,41 @@ impl Sftp {
         let (to_path, to) = self.files.get(to).ok_or(StatusCode::Failure)?;
         self.shared
             .log("copy-data", &format!("{from_path} {to_path}"));
+        // It compares the names. A file with two of them is copied onto itself.
         if from_path == to_path {
             return Err(StatusCode::Failure);
         }
+        let is_cut = is_due(&self.shared.cut_copy);
         let mut left = if length == 0 { u64::MAX } else { length };
-        let mut buffer = vec![0; 64 << 10];
         while left > 0 {
             // What is asked for goes off the length, whether it is there or not.
-            let most = left.min(buffer.len() as u64) as usize;
+            let most = left.min(64 << 10) as usize;
             left -= most as u64;
-            let n = from.seek_read(&mut buffer[..most], offset).map_err(code)?;
-            if n == 0 && length > 0 && left > 0 {
-                return Err(StatusCode::Eof);
-            }
-            if n == 0 {
+            if is_cut && left == 0 {
                 break;
             }
-            write_at(to, &buffer[..n], target)?;
-            offset += n as u64;
-            target += n as u64;
+            let mut data = piece(&from.lock().data, offset, most).to_vec();
+            if data.is_empty() && length > 0 && left > 0 {
+                return Err(StatusCode::Eof);
+            }
+            if data.is_empty() {
+                break;
+            }
+            offset += data.len() as u64;
+            if self.shared.copies_short.load(Ordering::SeqCst) {
+                data.truncate(data.len() / 2);
+            }
+            self.shared.disk().write(to, &data, target)?;
+            target += data.len() as u64;
         }
         Ok(())
     }
+}
+
+/// Whether this is the last request that was counted down to.
+fn is_due(left: &AtomicUsize) -> bool {
+    let less = |left: usize| left.checked_sub(1);
+    left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less) == Ok(1)
 }
 
 struct Fields<'a>(&'a [u8]);
@@ -856,10 +1195,14 @@ impl<'a> Fields<'a> {
     }
 }
 
-/// The path without `.` and `..`. A name that Windows would split is not found,
-/// so that no request leaves the served folder.
-fn absolute(path: &[u8]) -> Result<String, StatusCode> {
-    let path = str::from_utf8(path).map_err(|_| StatusCode::NoSuchFile)?;
+fn piece(data: &[u8], offset: u64, most: usize) -> &[u8] {
+    let rest = data.get(offset as usize..).unwrap_or_default();
+    &rest[..most.min(rest.len())]
+}
+
+/// A path in the list of the requests: without `.` and `..`.
+fn said(path: &[u8]) -> String {
+    let path = String::from_utf8_lossy(path);
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
@@ -867,37 +1210,10 @@ fn absolute(path: &[u8]) -> Result<String, StatusCode> {
             ".." => {
                 parts.pop();
             }
-            part if part.contains(['\\', ':']) => return Err(StatusCode::NoSuchFile),
             part => parts.push(part),
         }
     }
-    Ok(format!("/{}", parts.join("/")))
-}
-
-fn attributes(path: &Path, follow: bool) -> Result<FileAttributes, StatusCode> {
-    let metadata = if follow {
-        fs::metadata(path)
-    } else {
-        fs::symlink_metadata(path)
-    };
-    Ok((&metadata.map_err(code)?).into())
-}
-
-fn write_at(file: &fs::File, mut data: &[u8], mut offset: u64) -> Result<(), StatusCode> {
-    while !data.is_empty() {
-        let n = file.seek_write(data, offset).map_err(code)?;
-        data = &data[n..];
-        offset += n as u64;
-    }
-    Ok(())
-}
-
-fn code(error: io::Error) -> StatusCode {
-    match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => StatusCode::NoSuchFile,
-        io::ErrorKind::PermissionDenied => StatusCode::PermissionDenied,
-        _ => StatusCode::Failure,
-    }
+    format!("/{}", parts.join("/"))
 }
 
 fn done(id: u32) -> Status {
@@ -918,11 +1234,19 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusCode> {
         let mut version = Version::new();
-        version
-            .extensions
-            .insert("limits@openssh.com".into(), "1".into());
-        if !self.shared.options.no_copy_data {
-            version.extensions.insert("copy-data".into(), "1".into());
+        let options = &self.shared.options;
+        let offers = [
+            ("limits@openssh.com", true),
+            ("copy-data", !options.no_copy_data),
+            ("posix-rename@openssh.com", !options.no_posix_rename),
+            ("hardlink@openssh.com", !options.no_hardlink),
+            // Only by OpenSSH, and its way to rename files is another one.
+            ("fsync@openssh.com", options.is_openssh()),
+            ("lsetstat@openssh.com", options.is_openssh()),
+            ("statvfs@openssh.com", options.is_openssh()),
+        ];
+        for (name, _) in offers.into_iter().filter(|(_, is_offered)| *is_offered) {
+            version.extensions.insert(name.into(), "1".into());
         }
         Ok(version)
     }
@@ -933,29 +1257,71 @@ impl russh_sftp::server::Handler for Sftp {
         request: String,
         data: Vec<u8>,
     ) -> Result<Packet, StatusCode> {
+        let options = &self.shared.options;
         match request.as_str() {
             "limits@openssh.com" => {
-                let limits = [MAX_PACKET, MAX_DATA, MAX_DATA, MAX_HANDLES];
+                let limits = [MAX_PACKET, MAX_DATA, MAX_DATA, options.handles];
                 let data = limits
                     .iter()
                     .flat_map(|limit| limit.to_be_bytes())
                     .collect();
                 Ok(Packet::ExtendedReply(ExtendedReply { id, data }))
             }
-            "copy-data" if !self.shared.options.no_copy_data => {
+            "copy-data" if !options.no_copy_data => {
                 self.copy_data(&data)?;
                 Ok(Packet::Status(done(id)))
+            }
+            "posix-rename@openssh.com" if !options.no_posix_rename => {
+                let mut fields = Fields(&data);
+                let from = fields.bytes().ok_or(StatusCode::BadMessage)?;
+                let to = fields.bytes().ok_or(StatusCode::BadMessage)?;
+                self.rename_to("posix-rename", from, to, true)?;
+                Ok(self.done(id, &format!("posix-rename {}", said(from))))
+            }
+            "hardlink@openssh.com" if !options.no_hardlink => {
+                let mut fields = Fields(&data);
+                let from = fields.bytes().ok_or(StatusCode::BadMessage)?;
+                let to = fields.bytes().ok_or(StatusCode::BadMessage)?;
+                let paths = format!("{} {}", said(from), said(to));
+                self.shared.log("hardlink", &paths);
+                self.shared.disk().give_another_name(from, to)?;
+                Ok(self.done(id, &format!("hardlink {paths}")))
+            }
+            // Never about what a link leads to.
+            "lsetstat@openssh.com" if options.is_openssh() => {
+                let path = Fields(&data).bytes().ok_or(StatusCode::BadMessage)?;
+                let (_, attributes) = data.split_at(4 + path.len());
+                let attributes = russh_sftp::de::from_bytes(&mut attributes.to_vec().into())
+                    .map_err(|_| StatusCode::BadMessage)?;
+                let disk = self.disk("lsetstat", path);
+                let found = disk.find(path, false)?;
+                let is_link = found.lock().target().is_some();
+                // Linux keeps no permissions for links.
+                if is_link || options.is_old {
+                    return Err(StatusCode::Failure);
+                }
+                self.set(&disk, &found, &attributes)?;
+                Ok(self.done(id, &format!("lsetstat {}", said(path))))
             }
             _ => Err(StatusCode::OpUnsupported),
         }
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
+        let is_in_top = path.as_bytes().iter().rposition(|byte| *byte == b'/') == Some(0);
         let path = match path.as_bytes() {
             b"." => self.shared.options.home.to_vec(),
-            path => absolute(path)?.into_bytes(),
+            path => {
+                let disk = self.disk("realpath", path);
+                if self.shared.unresolved.lock().unwrap().contains(&said(path)) {
+                    return Err(StatusCode::Failure);
+                }
+                disk.real(path)?
+            }
         };
-        self.shared.log("realpath", &String::from_utf8_lossy(&path));
+        if is_in_top && self.shared.options.closed_top {
+            return Err(StatusCode::PermissionDenied);
+        }
         Ok(Name {
             id,
             files: vec![File::dummy(path)],
@@ -964,7 +1330,7 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
         let attrs = self.attributes("stat", &path, true)?;
-        self.hang(&absolute(&path)?).await;
+        self.hang(&said(&path)).await;
         Ok(Attrs { id, attrs })
     }
 
@@ -974,42 +1340,82 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, StatusCode> {
-        let metadata = self
-            .file("fstat", handle.as_bytes())?
-            .metadata()
-            .map_err(code)?;
-        Ok(Attrs {
-            id,
-            attrs: (&metadata).into(),
-        })
+        let file = self.file("fstat", handle.as_bytes())?;
+        if self.unstored.contains_key(handle.as_bytes()) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let mut attrs = self.tell(&self.shared.disk(), &file, false);
+        if self.shared.options.hides.contains(&"size when open") {
+            attrs.size = None;
+        }
+        Ok(Attrs { id, attrs })
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        attrs: FileAttributes,
+    ) -> Result<Status, StatusCode> {
+        let disk = self.disk("setstat", &path);
+        self.set(&disk, &disk.find(&path, true)?, &attrs)?;
+        Ok(done(id))
+    }
+
+    async fn fsetstat(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        attrs: FileAttributes,
+    ) -> Result<Status, StatusCode> {
+        let file = self.file("fsetstat", handle.as_bytes())?;
+        self.set(&self.shared.disk(), &file, &attrs)?;
+        Ok(done(id))
     }
 
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
-        let path = absolute(&path)?;
-        self.shared.log("opendir", &path);
-        self.hang(&path).await;
-        let folder = self.local(&path);
-        let shown = self.shared.shown_in(&path);
+        let found = self.disk("opendir", &path).names(&path);
+        let said = said(&path);
+        self.hang(&said).await;
+        let shown = self.shared.shown_in(&said);
+        let mut found = match found {
+            Err(StatusCode::NoSuchFile) if shown.is_some() => Vec::new(),
+            found => found?,
+        };
         let mut files = Vec::new();
-        for name in [".", ".."] {
-            files.push(File::new(name, with_mode(0o040_755)));
-        }
-        if shown.is_none() || folder.exists() {
-            for entry in fs::read_dir(&folder).map_err(code)? {
-                let entry = entry.map_err(code)?;
-                let metadata = entry.metadata().map_err(code)?;
-                files.push(File::new(
-                    entry.file_name().to_string_lossy().into_owned(),
-                    (&metadata).into(),
-                ));
+        let itself = [path.as_bytes(), b"/."].concat();
+        if shown.is_none() && self.shared.disk().find(&itself, true).is_err() {
+            // OpenSSH asks about each of them, and leaves out those that it
+            // may not know anything about.
+            found.clear();
+        } else {
+            for name in [".", ".."] {
+                files.push(File::new(name, with_mode(0o040_755)));
             }
+        }
+        for (name, node) in found {
+            let disk = self.shared.disk();
+            // The line for people has it all.
+            let mut file = File::new(name, disk.tell(&node.lock(), true));
+            if node.lock().target().is_some() {
+                file.longname.replace_range(..1, "l");
+            }
+            file.attrs = match self.shared.options.bare_lists {
+                true => FileAttributes::empty(),
+                false => self.tell(&disk, &node, true),
+            };
+            files.push(file);
         }
         for shown in shown.iter().flat_map(|shown| shown.iter()) {
             files.push(File::new(shown.name.clone(), with_mode(shown.mode)));
         }
-        let handle = self.handle();
-        self.folders
-            .insert(handle.clone(), (path, Some(files.into_iter())));
+        let handle = self.handle()?;
+        let folder = OpenFolder {
+            path: said,
+            names: Some(files.into_iter()),
+            asked: 0,
+        };
+        self.folders.insert(handle.clone(), folder);
         Ok(Handle {
             id,
             handle: handle.into(),
@@ -1017,18 +1423,24 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusCode> {
-        let (path, folder) = self
-            .folders
-            .get_mut(handle.as_bytes())
-            .ok_or(StatusCode::Failure)?;
-        self.shared.log("readdir", path);
-        let names = folder.as_mut().ok_or(StatusCode::Failure)?;
+        let Some(folder) = self.folders.get_mut(handle.as_bytes()) else {
+            return Err(self.stray("readdir"));
+        };
+        self.shared.log("readdir", &folder.path);
+        let names = folder.names.as_mut().ok_or(StatusCode::Failure)?;
         let files: Vec<File> = names.take(NAMES_PER_REPLY).collect();
+        folder.asked += 1;
+        let mut left_out = self.shared.left_out_names.lock().unwrap();
+        if let Some((_, always)) = left_out.filter(|(number, _)| *number == folder.asked) {
+            *left_out = left_out.filter(|_| always);
+            return Err(StatusCode::Failure);
+        }
+        drop(left_out);
         if !files.is_empty() {
             return Ok(Name { id, files });
         }
         if self.shared.fails_after_the_end.load(Ordering::SeqCst) {
-            *folder = None;
+            folder.names = None;
         }
         Err(StatusCode::Eof)
     }
@@ -1038,15 +1450,27 @@ impl russh_sftp::server::Handler for Sftp {
         id: u32,
         path: SftpString,
         flags: OpenFlags,
-        _: FileAttributes,
+        attrs: FileAttributes,
     ) -> Result<Handle, StatusCode> {
-        let path = absolute(&path)?;
-        self.shared.log("open", &path);
-        let file = fs::OpenOptions::from(flags)
-            .open(self.local(&path))
-            .map_err(code)?;
-        let handle = self.handle();
-        self.files.insert(handle.clone(), (path, file));
+        let mode = attrs.permissions;
+        let mode = mode.filter(|_| !self.shared.options.makes_files_open);
+        let mode = mode.unwrap_or(0o666);
+        let file = self.disk("open", &path).open(&path, flags, mode)?;
+        if flags.contains(OpenFlags::TRUNCATE) {
+            self.shared.log("truncate", &said(&path));
+            if self.shared.is_strange(&format!("truncate {}", said(&path))) {
+                return Err(StatusCode::Ok);
+            }
+        }
+        let handle = self.handle()?;
+        if self.shared.options.stores_at_close {
+            if flags.contains(OpenFlags::EXCLUDE) {
+                self.unstored.insert(handle.clone(), said(&path));
+            }
+            let size = file.lock().data.len() as u64;
+            self.stored.insert(handle.clone(), size);
+        }
+        self.files.insert(handle.clone(), (said(&path), file));
         Ok(Handle {
             id,
             handle: handle.into(),
@@ -1055,11 +1479,17 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, StatusCode> {
         let handle = handle.as_bytes();
+        self.unstored.remove(handle);
+        self.stored.remove(handle);
         let file = self.files.remove(handle).map(|(path, _)| path);
-        let folder = self.folders.remove(handle).map(|(path, _)| path);
-        self.shared
-            .log("close", &file.or(folder).ok_or(StatusCode::Failure)?);
-        Ok(done(id))
+        let folder = self.folders.remove(handle).map(|folder| folder.path);
+        let path = file.or(folder).ok_or_else(|| self.stray("close"))?;
+        self.shared.log("close", &path);
+        // So says a server that has not been able to store it.
+        match self.shared.is_strange(&format!("close {path}")) {
+            true => Err(StatusCode::Failure),
+            false => Ok(done(id)),
+        }
     }
 
     async fn read(
@@ -1070,21 +1500,15 @@ impl russh_sftp::server::Handler for Sftp {
         len: u32,
     ) -> Result<Data, StatusCode> {
         let file = self.file("read", handle.as_bytes())?;
-        let mut data = vec![0; u64::from(len).min(MAX_DATA) as usize];
-        let mut filled = 0;
-        while filled < data.len() {
-            match file
-                .seek_read(&mut data[filled..], offset + filled as u64)
-                .map_err(code)?
-            {
-                0 => break,
-                n => filled += n,
-            }
+        let file = file.lock();
+        if file.is_folder() {
+            return Err(StatusCode::Failure);
         }
-        if filled == 0 {
+        let most = u64::from(len).min(MAX_DATA) as usize;
+        let data = piece(&file.data, offset, most).to_vec();
+        if data.is_empty() && !self.shared.options.no_end {
             return Err(StatusCode::Eof);
         }
-        data.truncate(filled);
         Ok(Data { id, data })
     }
 
@@ -1095,44 +1519,81 @@ impl russh_sftp::server::Handler for Sftp {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
-        write_at(self.file("write", handle.as_bytes())?, &data, offset)?;
+        let file = self.file("write", handle.as_bytes())?;
+        let stored = self.stored.get(handle.as_bytes());
+        if stored.is_some_and(|stored| offset < *stored) {
+            return Err(StatusCode::Failure);
+        }
+        self.shared.disk().write(&file, &data, offset)?;
         Ok(done(id))
     }
 
     async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
-        fs::remove_file(self.find("remove", &path)?).map_err(code)?;
-        Ok(done(id))
+        self.disk("remove", &path).remove(&path, false)?;
+        match self.shared.is_strange(&format!("remove {}", said(&path))) {
+            true => Err(StatusCode::Eof),
+            false => Ok(done(id)),
+        }
     }
 
     async fn mkdir(
         &mut self,
         id: u32,
         path: SftpString,
-        _: FileAttributes,
+        attrs: FileAttributes,
     ) -> Result<Status, StatusCode> {
-        fs::create_dir(self.find("mkdir", &path)?).map_err(code)?;
+        let mode = attrs.permissions.unwrap_or(0o777);
+        self.disk("mkdir", &path).make_folder(&path, mode)?;
         Ok(done(id))
     }
 
     async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
-        fs::remove_dir(self.find("rmdir", &path)?).map_err(code)?;
+        self.disk("rmdir", &path).remove(&path, true)?;
         Ok(done(id))
     }
 
-    /// Never replaces anything, as in OpenSSH.
     async fn rename(
         &mut self,
         id: u32,
         from: SftpString,
         to: SftpString,
     ) -> Result<Status, StatusCode> {
-        let (from, to) = (absolute(&from)?, absolute(&to)?);
-        self.shared.log("rename", &format!("{from} {to}"));
-        let (from, to) = (self.local(&from), self.local(&to));
-        if fs::symlink_metadata(&to).is_ok() {
-            return Err(StatusCode::Failure);
+        let replaces = self.shared.options.rename_replaces;
+        self.rename_to("rename", &from, &to, replaces)?;
+        Ok(done(id))
+    }
+
+    async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
+        let target = self.disk("readlink", &path).target(&path);
+        if self.shared.is_strange(&format!("readlink {}", said(&path))) {
+            return Err(StatusCode::Eof);
         }
-        fs::rename(from, to).map_err(code)?;
+        let options = &self.shared.options;
+        if options.no_readlink {
+            return Err(StatusCode::OpUnsupported);
+        }
+        let target = target.map_err(|status| match status {
+            StatusCode::BadMessage if options.junctions_look_like_folders => StatusCode::Failure,
+            status => status,
+        })?;
+        Ok(Name {
+            id,
+            files: vec![File::dummy(target)],
+        })
+    }
+
+    /// OpenSSH takes the two the other way round than the draft of the protocol.
+    async fn symlink(
+        &mut self,
+        id: u32,
+        target: SftpString,
+        link: SftpString,
+    ) -> Result<Status, StatusCode> {
+        let (link, target) = match self.shared.options.links_the_other_way {
+            true => (target, link),
+            false => (link, target),
+        };
+        self.disk("symlink", &link).make_link(&link, &target)?;
         Ok(done(id))
     }
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-transfer-outcomes"
+description = "Enables the read_transfer_outcomes command without any pre-configured scope."
+commands.allow = ["read_transfer_outcomes"]
+
+[[permission]]
+identifier = "deny-read-transfer-outcomes"
+description = "Denies the read_transfer_outcomes command without any pre-configured scope."
+commands.deny = ["read_transfer_outcomes"]

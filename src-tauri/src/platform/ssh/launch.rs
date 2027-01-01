@@ -155,6 +155,11 @@ impl ResolvedTarget {
         }
     }
 
+    /// The same for everybody who logs in there.
+    pub fn machine(&self) -> String {
+        format!("{}:{}", self.host.to_ascii_lowercase(), self.port)
+    }
+
     /// Reads the settings that `ssh -G` prints, one per line.
     fn parse(settings: &str) -> Option<Self> {
         let find = |name: &str| {

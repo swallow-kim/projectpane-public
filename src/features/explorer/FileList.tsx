@@ -382,7 +382,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
   const pageRows = () => Math.max(1, Math.floor((scroller.current?.clientHeight ?? ROW_HEIGHT) / ROW_HEIGHT));
   const hold = (key: HeldKey) => {
     const before = latestHeld.current, last = before.at(-1), first = latestKept.current;
-    const ticket = () => waits?.pasteTicket(isCollecting(first?.id) || before.some(collects));
+    const ticket = () => waits?.pasteTicket(isCollecting(first?.id) || before.some(collects), path);
     // The same shortcut again, while the first press still waits. It counts once, but from now on:
     // something may have been copied elsewhere in between.
     const renewed = (ask: number | undefined) => ask !== undefined && ask !== waits?.newestAsk() ? waits?.askCopy() : ask;
@@ -395,8 +395,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
     changeHeld([...before, isPaste(key) ? { ...key, ticket: ticket() } : collects(key) ? { ...key, ask: waits?.askCopy() } : key]);
   };
   // A key's own work, on settled rows with the focused index at the focused row.
-  const runAction = (action: FileMenuAction, at: { x: number; y: number }, ask: number | undefined) => {
-    if (waits) waits.runInTurn(ask, () => action.run(at)); else action.run(at);
+  const runAction = (action: FileMenuAction, at: { x: number; y: number }, ask: number | undefined, ticket?: PasteTicket) => {
+    if (waits) waits.runInTurn(ask, () => action.run(at), ticket); else action.run(at);
   };
   const runHeld = (key: Held) => {
     const at = focusedRowPoint() ?? { x: 0, y: 0 };
@@ -406,8 +406,8 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
       case 'select-all': void selection.all(); break;
       case 'open': if (position.focusedId) activate(position.focusedId, focusedEntry(position.focusedId), true); break;
       case 'menu': if (!(key.native && onNativeMenu?.(at))) setMenu(at); break;
-      case 'paste-legacy': waits?.runInTurn(undefined, () => transfer?.('paste_legacy')); break;
-      case 'action': { const action = findMenuAction(menuActions, key.id); if (action) runAction(action, at, key.ask); }
+      case 'paste-legacy': waits?.runInTurn(undefined, () => transfer?.('paste_legacy'), key.ticket); break;
+      case 'action': { const action = findMenuAction(menuActions, key.id); if (action) runAction(action, at, key.ask, key.ticket); }
     }
   };
   // The focused row was looked up in these rows: after a swap the focused index
@@ -524,7 +524,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
           }
           return;
         }
-        const key = synthetic ? null : listKey(event);
+        const key = synthetic ? null : listKey(event, isRemotePath(path));
         // A movement or Ctrl+A takes the place of a selection still being collected; other keys wait for it.
         const direct = key?.kind === 'move' || key?.kind === 'open';
         if (key && ((settling && !(partly && direct)) || held.length || kept || searching || opening || (pasteWaits && isPaste(key)) || (selection.pending && key.kind !== 'move' && key.kind !== 'select-all'))) {
@@ -544,7 +544,7 @@ export function FileList({ pane, path, tabId, visible, synthetic, listing, compo
         // Shift reaches the menu only with Delete; other Shift chords keep their own meaning.
         if (!synthetic && menuReady && !selection.pending && !event.ctrlKey && !event.metaKey && (!event.shiftKey || event.key === 'Delete')) {
           const shortcut = event.altKey ? event.key === 'Enter' ? 'Alt+Enter' : null : event.shiftKey ? 'Shift+Delete' : event.key;
-          const action = menuActions?.find(action => action.shortcut === shortcut);
+          const action = key?.kind === 'action' && key.id === 'delete' ? findMenuAction(menuActions, key.id) : menuActions?.find(action => action.shortcut === shortcut);
           if (action) { event.preventDefault(); event.stopPropagation(); if (!event.repeat && !action.disabled) action.run(); return; }
         }
         if (event.altKey) return;

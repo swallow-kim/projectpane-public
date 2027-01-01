@@ -46,17 +46,22 @@ pub struct Export {
     id: String,
     action: ExportAction,
 }
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|_| Fault::new(FaultCode::WorkerUnavailable))?
 }
-async fn ready(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fault> {
+/// Nothing starts any more while the app closes.
+pub(super) fn not_closing(state: &DesktopOperations) -> Result<(), Fault> {
     if state.closing.load(Ordering::Acquire) {
         return Err(Fault::new(FaultCode::Busy));
     }
+    Ok(())
+}
+pub(super) async fn ready(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fault> {
+    not_closing(state)?;
     copies(state).await
 }
 pub(super) async fn copies(state: &DesktopOperations) -> Result<std::sync::Arc<CopyJobs>, Fault> {
@@ -128,13 +133,14 @@ pub async fn capture_copy_clipboard(
     window: WebviewWindow,
     state: tauri::State<'_, DesktopOperations>,
     accept_cut: Option<bool>,
+    sequence: Option<u32>,
 ) -> Result<Capture, Fault> {
     main_window(&window)?;
     let accept_cut = accept_cut.unwrap_or(false);
     let jobs = ready(&state).await?;
     blocking(move || {
         let capture = jobs.begin_capture()?;
-        let result = explorer::visit_clipboard_paths(accept_cut, |path| {
+        let result = explorer::visit_clipboard_paths(accept_cut, sequence, |path| {
             jobs.append(&capture.id, vec![path]).map(|_| ())
         });
         match result {
@@ -251,7 +257,7 @@ pub async fn publish_copy_capture(
     main_window(&window)?;
     let jobs = ready(&state).await?;
     let Publish { id, marker } = request;
-    let paths = blocking(move || jobs.export_paths(&id)).await?;
+    let paths = blocking(move || jobs.export_paths(&id, || Ok(()))).await?;
     blocking(move || explorer::clipboard::publish_copy(paths, &marker)).await
 }
 #[tauri::command]
@@ -262,7 +268,7 @@ pub async fn export_copy_capture(
 ) -> Result<bool, Fault> {
     main_window(&window)?;
     let jobs = ready(&state).await?;
-    let paths = blocking(move || jobs.export_paths(&request.id)).await?;
+    let paths = blocking(move || jobs.export_paths(&request.id, || Ok(()))).await?;
     let ExportAction::Drag = request.action;
     let (tx, rx) = tokio::sync::oneshot::channel();
     window

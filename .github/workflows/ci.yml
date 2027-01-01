@@ -70,9 +70,10 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets --features desktop -- -D warnings
 
+      # A test program that fails does not hide what the ones after it find.
       - name: Rust tests
         working-directory: src-tauri
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       - name: Install Chromium for the browser tests
         run: npx playwright install --with-deps chromium

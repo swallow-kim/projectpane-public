@@ -4,12 +4,32 @@
 //! needed it for a while. As long as a server opens without the person it is
 //! connected again by itself. Otherwise it waits until the person wants it, so
 //! a dialog never comes up on its own.
+mod budget;
+mod changes;
 mod directory;
+mod fetch;
+mod files;
 #[cfg(test)]
 mod in_memory;
+pub mod jobs;
+mod links;
 pub mod listing;
 pub mod logins;
+pub mod manage;
+mod modes;
+mod names;
+mod paths;
+mod removal;
+pub mod replace;
+mod scan;
 mod sftp;
+mod source;
+pub mod transfer;
+mod turns;
+mod watched;
+mod windows;
+
+pub use turns::Stop;
 
 use crate::{
     domain::{
@@ -25,6 +45,7 @@ use crate::{
         },
     },
 };
+use changes::WriteError;
 use directory::{Directory, Listing};
 use logins::{Connection, Failure, LoginAnswer, LoginPrompt, Logins, Prompt, Session};
 use russh_sftp::protocol::Name;
@@ -37,9 +58,10 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    runtime::Handle,
     sync::{Notify, mpsc, oneshot, watch},
     task::{JoinSet, spawn_blocking},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until},
 };
 
 /// How long a connection stays when nothing needs it.
@@ -121,7 +143,28 @@ pub struct TransferLink {
     pub session: Arc<Session>,
     /// Folders are read over it as well, so a transfer has to leave room.
     pub shared: bool,
-    _hold: ServerHold,
+    hold: ServerHold,
+    claim: Option<Arc<()>>,
+}
+
+impl TransferLink {
+    /// Nobody waits any more for what was asked over this. If the server is
+    /// stuck with it, all that comes next would wait too, so the connection
+    /// ends then. It does not when somebody else works over it.
+    fn leave(&mut self) {
+        let hub = self.hold.hub.upgrade().map(RemoteHub);
+        let Some((hub, _)) = hub.zip(self.claim.take()) else {
+            return;
+        };
+        let (server, session) = (self.hold.server.clone(), self.session.clone());
+        tokio::spawn(async move {
+            let answer = session.sftp.realpath(".");
+            let answer = session.unless_silent(2 * QUICK_ANSWER, answer).await;
+            if answer.is_none() && !session.is_in_use() {
+                hub.lose(&server, &session);
+            }
+        });
+    }
 }
 
 /// Keeps a server connected as long as this lives.
@@ -143,6 +186,37 @@ impl Drop for ServerHold {
             }
         }
         state.set_clocks();
+    }
+}
+
+/// An answer of the server. When this is dropped before it `has_come`, nobody
+/// waits for it any more, and the server may be stuck with it.
+struct Awaited {
+    hub: RemoteHub,
+    server: ServerName,
+    session: Option<Arc<Session>>,
+}
+
+impl Awaited {
+    fn new(hub: &RemoteHub, server: &ServerName, session: &Arc<Session>) -> Self {
+        Self {
+            hub: hub.clone(),
+            server: server.clone(),
+            session: Some(session.clone()),
+        }
+    }
+
+    fn has_come(mut self) {
+        self.session = None;
+    }
+}
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        if let (Some(session), Ok(runtime)) = (self.session.take(), Handle::try_current()) {
+            let (hub, server) = (self.hub.clone(), self.server.clone());
+            runtime.spawn(async move { hub.revive(&server, &session).await });
+        }
     }
 }
 
@@ -517,20 +591,13 @@ impl RemoteHub {
         Ok(found.await??.0)
     }
 
-    /// Whether the server of a folder has Windows. Only the top does not say it
-    /// by itself, and then no is the answer as long as nobody knows.
-    pub async fn has_windows(&self, folder: &RemotePath) -> bool {
-        if folder.path() != "/" {
-            return folder.has_drive();
+    /// Whether the server of a folder has Windows. Without a connection only a
+    /// drive says so.
+    pub fn has_windows(&self, folder: &RemotePath) -> bool {
+        match self.0.lock().links.get(&browse(folder.server())) {
+            Some(Link::Up(live)) => live.entered.session.has_windows,
+            _ => folder.has_drive(),
         }
-        let session = match self.0.lock().links.get(&browse(folder.server())) {
-            Some(Link::Up(live)) => live.entered.session.clone(),
-            _ => return false,
-        };
-        let answer = timeout(QUICK_ANSWER, session.sftp.realpath(".")).await;
-        let home = answer.ok().and_then(Result::ok);
-        let home = home.and_then(|home| home_folder(folder.server(), &home));
-        home.is_some_and(|home| home.has_drive())
     }
 
     /// Where a server opens. Nobody is asked anything for it.
@@ -542,7 +609,7 @@ impl RemoteHub {
         }
         let ask = |session: Arc<Session>| async move {
             let answer = session.sftp.realpath(".").await;
-            answer.map_err(|error| sftp::fault(&error))
+            answer.map_err(sftp::fault)
         };
         let home = home_folder(server, &self.with_session(server, ask).await?);
         // The top is always there.
@@ -568,6 +635,28 @@ impl RemoteHub {
         done
     }
 
+    /// Changes something on a server by something quick that must not be done
+    /// twice. So it is certain before that the connection has not ended.
+    async fn once<T, F: Future<Output = Result<T, WriteError>>>(
+        &self,
+        server: &ServerName,
+        work: impl FnOnce(Arc<Session>) -> F,
+    ) -> Result<T, Fault> {
+        let ask = |session: Arc<Session>| async move {
+            let answer = session.sftp.realpath(".").await;
+            answer.map_err(sftp::fault)?;
+            Ok(session)
+        };
+        let session = self.with_session(server, ask).await?;
+        let done = work(session.clone()).await;
+        if let Err(WriteError { fault, .. }) = &done
+            && fault.code == FaultCode::Timeout
+        {
+            self.give_up(server, &session);
+        }
+        done.map_err(WriteError::into_fault)
+    }
+
     /// The connection for folders after `gone` has turned out to have ended.
     pub async fn renew(
         &self,
@@ -581,8 +670,7 @@ impl RemoteHub {
     /// The server has not answered in time. What comes next needs another
     /// connection, unless something goes on over this one.
     fn give_up(&self, server: &ServerName, silent: &Arc<Session>) {
-        let is_held = self.0.lock().holds.contains_key(server);
-        if !is_held {
+        if !silent.is_in_use() {
             self.lose(server, silent);
         }
     }
@@ -596,25 +684,32 @@ impl RemoteHub {
         let answer = session.unless_silent(QUICK_ANSWER, answer).await;
         let is_free = answer.is_none() && {
             let state = self.0.lock();
-            let link = state.links.get(&browse(server));
-            let is_typed = matches!(link, Some(Link::Up(live)) if live.entered.typed);
-            !is_typed && !state.holds.contains_key(server)
+            let mut links = state.links.values();
+            let is_typed = links.any(|link| match link {
+                Link::Up(Live { entered, .. }) => {
+                    entered.typed && Arc::ptr_eq(&entered.session, session)
+                }
+                _ => false,
+            });
+            !is_typed && !session.is_in_use()
         };
         if is_free {
             let _ = self.renew(server, session).await;
         }
     }
 
-    /// Forgets `session`, if it is still the one for folders.
+    /// Forgets `session`, if it is still in use. What goes on over it fails.
     fn lose(&self, server: &ServerName, session: &Arc<Session>) {
         let mut state = self.0.lock();
-        if let Some(link) = state.links.get_mut(&browse(server))
-            && let Link::Up(live) = &*link
-            && Arc::ptr_eq(&live.entered.session, session)
-        {
-            *link = live.entered.lost();
-            drop(state);
-            self.0.changed.notify_one();
+        for purpose in [Purpose::Browse, Purpose::Transfer] {
+            let server = server.clone();
+            if let Some(link) = state.links.get_mut(&LinkKey { server, purpose })
+                && let Link::Up(live) = &*link
+                && Arc::ptr_eq(&live.entered.session, session)
+            {
+                *link = live.entered.lost();
+                self.0.changed.notify_one();
+            }
         }
     }
 
@@ -630,10 +725,13 @@ impl RemoteHub {
             purpose: Purpose::Transfer,
         };
         let second = self.enter(key, ConnectHow::Silent, false).await.ok();
+        let shared = second.is_none();
+        let session = second.unwrap_or(first).session;
         Ok(TransferLink {
-            shared: second.is_none(),
-            session: second.unwrap_or(first).session,
-            _hold: hold,
+            claim: Some(session.claim()),
+            session,
+            shared,
+            hold,
         })
     }
 

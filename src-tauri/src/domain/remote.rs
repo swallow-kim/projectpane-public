@@ -80,13 +80,29 @@ impl RemotePath {
         Some(ServerName::parse(server).and_then(|server| Self::new(server, path)))
     }
 
-    /// `..` goes up in the text, without asking the server about links.
+    /// `..` goes up in the text, without asking the server about links. A
+    /// backslash is a letter like any other: Linux has names with it.
     pub fn new(server: ServerName, path: &str) -> Result<Self, Fault> {
+        Self::between(server, path, &['/'])
+    }
+
+    /// The same for what a person has typed. After a drive a backslash stands
+    /// between two folders too, as Windows writes it.
+    pub fn typed(server: ServerName, path: &str) -> Result<Self, Fault> {
+        let is_windows = match path.as_bytes() {
+            [b'/', letter, b':', b'\\', ..] => letter.is_ascii_alphabetic(),
+            path => drive(path).is_some(),
+        };
+        let is_between: &[char] = if is_windows { &['/', '\\'] } else { &['/'] };
+        Self::between(server, path, is_between)
+    }
+
+    fn between(server: ServerName, path: &str, is_between: &[char]) -> Result<Self, Fault> {
         if !path.starts_with('/') || path.len() > MAX_PATH_BYTES || path.contains('\0') {
             return Err(invalid_path());
         }
         let mut parts = Vec::new();
-        for part in path.split('/') {
+        for part in path.split(is_between) {
             match part {
                 "" | "." => {}
                 ".." => {
@@ -108,11 +124,9 @@ impl RemotePath {
         &self.path
     }
 
-    /// Whether it begins with a drive, as OpenSSH for Windows writes it:
-    /// `/C:/Users`.
+    /// Whether it is on a server with Windows.
     pub fn has_drive(&self) -> bool {
-        let first = self.path.split('/').nth(1).unwrap_or_default();
-        matches!(first.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
+        drive(self.path.as_bytes()).is_some()
     }
 
     /// The last part, or `None` at the top.
@@ -143,6 +157,17 @@ impl RemotePath {
             server: self.server.clone(),
             path: if above.is_empty() { "/" } else { above }.to_owned(),
         })
+    }
+}
+
+/// The first part of a path on a server when it is a drive, as OpenSSH for
+/// Windows writes it: `/C:` of `/C:/Users`.
+pub fn drive(path: &[u8]) -> Option<&[u8]> {
+    match path {
+        [b'/', letter, b':'] | [b'/', letter, b':', b'/', ..] if letter.is_ascii_alphabetic() => {
+            Some(&path[..3])
+        }
+        _ => None,
     }
 }
 
@@ -214,7 +239,7 @@ impl SavedServer {
     /// ssh.exe gets these as arguments, so they are held to its own rules.
     pub fn validate(&self) -> Result<(), Fault> {
         let good_start = self.start_path.is_empty()
-            || RemotePath::new(self.name.clone(), &self.start_path).is_ok();
+            || RemotePath::typed(self.name.clone(), &self.start_path).is_ok();
         let good_key = match &self.auth {
             ServerAuth::Auto | ServerAuth::Password => true,
             ServerAuth::KeyFile { path } => {
@@ -371,11 +396,25 @@ mod tests {
         struct Row {
             r#in: String,
             out: Option<String>,
+            /// Where it is when a person has typed the text.
+            typed: Option<String>,
         }
         let table = include_str!("../../tests/fixtures/remote-paths.json");
         let rows: Vec<Row> = serde_json::from_str(table).unwrap();
         assert!(rows.len() > 10);
-        for Row { r#in: text, out } in rows {
+        for Row {
+            r#in: text,
+            out,
+            typed,
+        } in rows
+        {
+            if let Some(wanted) = typed.as_ref().or(out.as_ref())
+                && let Some(path) = text.strip_prefix("sftp://web/")
+            {
+                let server = ServerName::parse("web").unwrap();
+                let path = RemotePath::typed(server, &format!("/{path}")).unwrap();
+                assert_eq!(&path.to_string(), wanted, "{text:?}");
+            }
             match (RemotePath::parse(&text), out.as_deref()) {
                 (None, Some("local")) => {}
                 (Some(Err(fault)), None) => assert_eq!(fault.code, FaultCode::InvalidPath),
@@ -444,6 +483,16 @@ mod tests {
                 FaultCode::InvalidPath,
                 "{bad:?}"
             );
+        }
+    }
+
+    /// Names on Linux can look like paths of Windows.
+    #[test]
+    fn a_path_that_was_told_is_read_as_the_same_one() {
+        for name in [r"C:\..\report", r"C:\", "C:", r"a\..\b"] {
+            let path = at("sftp://web/").join(name).unwrap();
+            assert_eq!(at(&path.to_string()), path);
+            assert_eq!(path.name(), Some(name));
         }
     }
 

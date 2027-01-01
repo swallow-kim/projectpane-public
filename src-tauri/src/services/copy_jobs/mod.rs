@@ -20,6 +20,7 @@ use crate::{
 };
 use names::{CopyNames, Naming, occupied};
 pub use names::{NameLanguage, NewNameScope, NewNames};
+pub(crate) use names::{Units, new_name};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -71,7 +72,7 @@ pub struct Counts {
     pub unknown: u64,
 }
 impl Counts {
-    fn add(&mut self, status: ItemStatus) {
+    pub(crate) fn add(&mut self, status: ItemStatus) {
         match status {
             ItemStatus::Changed => self.changed += 1,
             ItemStatus::Skipped => self.skipped += 1,
@@ -116,7 +117,8 @@ pub struct Snapshot {
     pub entries_removed: u64,
 }
 /// What a job does. The header decides it: no `delete` is a copy, `Recycle`
-/// a recycle, `Permanent` a delete.
+/// a recycle, `Permanent` a delete. The other kinds are for servers, and never
+/// written to the disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
@@ -124,6 +126,14 @@ pub enum JobKind {
     Copy,
     Recycle,
     Delete,
+    Upload,
+    Download,
+    /// On a server, or from one to another.
+    ServerCopy,
+    ServerMove,
+    ServerDelete,
+    /// Changes permissions.
+    ServerMode,
 }
 impl JobKind {
     pub fn is_copy(&self) -> bool {
@@ -327,7 +337,7 @@ pub enum OutcomeFilter {
     Problems,
 }
 impl OutcomeFilter {
-    fn keeps(self, status: ItemStatus) -> bool {
+    pub(crate) fn keeps(self, status: ItemStatus) -> bool {
         self == Self::All || matches!(status, ItemStatus::Failed | ItemStatus::Unknown)
     }
 }
@@ -539,7 +549,13 @@ impl CopyJobs {
         // Durable jobs retain their source manifest; never replay or remove evidence.
         Ok(())
     }
-    pub fn export_paths(&self, id: &str) -> Result<Vec<String>, Fault> {
+    /// The paths in a sealed capture, when they still are what was captured.
+    /// `go_on` is asked before each of them, and an error of it ends this.
+    pub fn export_paths(
+        &self,
+        id: &str,
+        go_on: impl Fn() -> Result<(), Fault>,
+    ) -> Result<Vec<String>, Fault> {
         let capture = self
             .lock()?
             .captures
@@ -551,6 +567,7 @@ impl CopyJobs {
         let mut paths = Vec::new();
         let mut bytes = 0usize;
         for _ in 0..capture.count {
+            go_on()?;
             let source: OperationSource =
                 read_record(&mut reader)?.ok_or_else(|| Fault::new(FaultCode::InvalidState))?;
             if capture_source(&source.path)? != source {

@@ -41,6 +41,13 @@ describe('choosePasteSource', () => {
     expect(choosePasteSource({ transfer: move, marker: M, windows: { kind: 'not_written', sequenceBefore: 4 } }, state(6, null))).toBe('cut_expired'));
   test('uses an app-only cut while the clipboard is unchanged', () =>
     expect(choosePasteSource({ transfer: move, marker: M, windows: { kind: 'not_written', sequenceBefore: 4 } }, state(4, null))).toBe('record'));
+  test('keeps an app-only record when only asking for the files of another program has raised the number', () => {
+    const record = { transfer: copy, marker: M, windows: { kind: 'not_written', sequenceBefore: 4 } } as const;
+    expect(choosePasteSource(record, state(6, null), 4)).toBe('record');
+    // Another program had copied something before that.
+    expect(choosePasteSource(record, state(6, null), 5)).toBe('windows_copy');
+    expect(choosePasteSource(record, state(4, null), null)).toBe('windows_copy');
+  });
   test('refuses to paste when the clipboard cannot be read', () =>
     expect(choosePasteSource({ transfer: copy, marker: M, windows: { kind: 'written', sequence: 7 } }, null)).toBe('unavailable'));
 });

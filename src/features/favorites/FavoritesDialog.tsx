@@ -22,9 +22,9 @@ export function FavoritesDialog({ close, open, canNewTab = true }: { readonly cl
   const edit = (folder?: Favorite) => { setEditing(folder ?? 'new'); setName(folder?.name ?? ''); setPath(folder?.path ?? ''); setError(null); };
   const submit = async () => {
     if (composing.current || store.busy || editing === null) return;
-    const folder = typedFavorite(name, path);
+    const old = editing === 'new' ? undefined : editing, folder = typedFavorite(name, path, old?.path);
     if (!folder) { setError('invalid'); return; }
-    const old = editing === 'new' ? undefined : editing, same = store.find(folder.path);
+    const same = store.find(folder.path);
     if (same && same.path !== old?.path) { setError('duplicate'); return; }
     const staysInPlace = old && isRemotePath(old.path) === isRemotePath(folder.path);
     if (!staysInPlace && store.isFull(folder.path)) { setError('full'); return; }

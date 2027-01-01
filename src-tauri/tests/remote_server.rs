@@ -9,7 +9,6 @@ mod ssh_server;
 
 use std::{
     fs,
-    os::windows::fs::OpenOptionsExt,
     path::Path,
     pin::pin,
     process::Stdio,
@@ -26,8 +25,11 @@ use russh_sftp::{
     client::{Config, RawSftpSession, SftpSession, error::Error},
     protocol::{FileAttributes, OpenFlags, Packet, StatusCode},
 };
-use ssh_server::{Login, TestServer, TestServerOptions, new_key};
-use tempfile::TempDir;
+use ssh_server::{
+    Login, TestServer, TestServerOptions,
+    disk::{OTHER, USER},
+    new_key,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, Join},
     process::{Child, ChildStdin, ChildStdout},
@@ -40,12 +42,11 @@ const SOON: Duration = Duration::from_secs(20);
 
 #[tokio::test]
 async fn serves_a_folder_over_sftp() {
-    let folder = tempfile::tempdir().unwrap();
+    let server = server(|_| {});
     let expected = ["a b.txt", "one.txt", "한글.txt"];
     for name in expected {
-        fs::write(folder.path().join(name), name).unwrap();
+        server.write(&format!("/{name}"), name);
     }
-    let server = TestServer::start(TestServerOptions::new(folder.path()));
 
     let own = tempfile::tempdir().unwrap();
     let mut ssh = start_ssh(server.port, own.path());
@@ -69,21 +70,20 @@ async fn serves_a_folder_over_sftp() {
 
 #[tokio::test]
 async fn a_killed_ssh_leaves_no_file_open() {
-    let (folder, server) = server(|_| {});
-    let file = folder.path().join("file");
-    fs::write(&file, "x").unwrap();
+    let server = server(|_| {});
+    server.write("/file", "x");
     let own = tempfile::tempdir().unwrap();
     let mut ssh = start_ssh(server.port, own.path());
     let raw = RawSftpSession::new(stream_of(&mut ssh));
     raw.set_timeout(SOON.as_secs());
     raw.init().await.unwrap();
     open(&raw, "/file", OpenFlags::READ).await;
-    assert!(!is_free(&file));
+    assert!(server.has_open("/file"));
 
     ssh.kill().await.unwrap();
 
     let closed = async {
-        while !is_free(&file) {
+        while server.has_open("/file") {
             sleep(Duration::from_millis(10)).await;
         }
     };
@@ -134,7 +134,7 @@ fn stream_of(ssh: &mut Child) -> Join<ChildStdout, ChildStdin> {
 
 #[tokio::test]
 async fn a_password_login_takes_only_that_password_and_counts_every_try() {
-    let (_folder, server) = server(|o| o.login = Login::Password("right"));
+    let server = server(|o| o.login = Login::Password("right"));
     let mut ssh = connect(&server).await.ssh;
 
     assert_eq!(
@@ -152,7 +152,7 @@ async fn a_password_login_takes_only_that_password_and_counts_every_try() {
 
 #[tokio::test]
 async fn a_code_is_asked_after_the_password_and_is_not_counted_as_one() {
-    let (_folder, server) = server(|o| o.login = Login::PasswordThenOtp("right", "123456"));
+    let server = server(|o| o.login = Login::PasswordThenOtp("right", "123456"));
     let mut ssh = connect(&server).await.ssh;
 
     let answer = ssh.authenticate_password("tester", "right").await.unwrap();
@@ -173,7 +173,7 @@ async fn a_code_is_asked_after_the_password_and_is_not_counted_as_one() {
 
 #[tokio::test]
 async fn a_server_with_two_password_methods_offers_and_counts_both() {
-    let (_folder, server) = server(|o| o.login = Login::PasswordOrInteractive("right"));
+    let server = server(|o| o.login = Login::PasswordOrInteractive("right"));
     let mut ssh = connect(&server).await.ssh;
 
     assert_eq!(
@@ -193,7 +193,7 @@ async fn only_the_given_key_gets_in() {
     let (known, stranger) = (new_key(), new_key());
     let file = keys.path().join("id.pub");
     fs::write(&file, known.public_key().to_openssh().unwrap()).unwrap();
-    let (_folder, server) = server(|o| o.login = Login::Key(file));
+    let server = server(|o| o.login = Login::Key(file));
     let mut ssh = connect(&server).await.ssh;
 
     let stranger = stranger.public_key().clone();
@@ -226,7 +226,7 @@ impl Signer for Locked {
 
 #[tokio::test]
 async fn a_password_counts_where_none_is_taken() {
-    let (_folder, server) = server(|_| {});
+    let server = server(|_| {});
     let mut ssh = connect(&server).await.ssh;
 
     let answer = ssh.authenticate_password("tester", "any").await.unwrap();
@@ -239,7 +239,7 @@ async fn a_password_counts_where_none_is_taken() {
 
 #[tokio::test]
 async fn a_new_host_key_is_shown_to_the_next_connection() {
-    let (_folder, server) = server(|_| {});
+    let server = server(|_| {});
     assert_eq!(connect(&server).await.fingerprint, server.fingerprint);
 
     server.rotate_host_key();
@@ -251,7 +251,7 @@ async fn a_new_host_key_is_shown_to_the_next_connection() {
 
 #[tokio::test]
 async fn dropped_connections_end_and_new_ones_work() {
-    let (_folder, server) = server(|_| {});
+    let server = server(|_| {});
     let before = visit(&server).await;
     let sftp = before.sftp().await;
 
@@ -273,7 +273,7 @@ async fn dropped_connections_end_and_new_ones_work() {
 
 #[tokio::test]
 async fn a_stalled_connection_stays_open_and_silent() {
-    let (_folder, server) = server(|_| {});
+    let server = server(|_| {});
     let before = visit(&server).await;
     let sftp = before.sftp().await;
 
@@ -293,7 +293,7 @@ async fn a_stalled_connection_stays_open_and_silent() {
 
 #[tokio::test]
 async fn a_swallowed_answer_does_not_come_back() {
-    let (_folder, server) = server(|_| {});
+    let server = server(|_| {});
     // Which of the server's tasks runs first is up to chance.
     for _ in 0..10 {
         let visit = visit(&server).await;
@@ -312,15 +312,11 @@ async fn a_swallowed_answer_does_not_come_back() {
 
 #[tokio::test]
 async fn the_server_ends_with_its_value() {
-    let (folder, server) = server(|_| {});
-    let file = folder.path().join("file");
-    fs::write(&file, "x").unwrap();
+    let server = server(|_| {});
     let port = server.port;
     let visit = visit(&server).await;
     let raw = visit.raw().await;
     raw.init().await.unwrap();
-    open(&raw, "/file", OpenFlags::READ).await;
-    assert!(!is_free(&file));
 
     drop(server);
 
@@ -329,13 +325,12 @@ async fn the_server_ends_with_its_value() {
             .await
             .is_err()
     );
-    assert!(is_free(&file));
 }
 
 #[tokio::test]
 async fn latency_is_added_to_every_round_trip() {
     let latency = Duration::from_millis(150);
-    let (_folder, server) = server(|o| o.latency = latency);
+    let server = server(|o| o.latency = latency);
     let sftp = visit(&server).await.sftp().await;
 
     let mut fastest = Duration::MAX;
@@ -351,8 +346,8 @@ async fn latency_is_added_to_every_round_trip() {
 
 #[tokio::test]
 async fn the_rate_is_shared_by_all_connections() {
-    let (folder, server) = server(|o| o.rate = Some(1_000_000));
-    fs::write(folder.path().join("file"), vec![7; 500_000]).unwrap();
+    let server = server(|o| o.rate = Some(1_000_000));
+    server.write("/file", vec![7; 500_000]);
     let (one, two) = (
         visit(&server).await.sftp().await,
         visit(&server).await.sftp().await,
@@ -376,17 +371,14 @@ async fn the_rate_is_shared_by_all_connections() {
 
 #[tokio::test]
 async fn files_and_folders_can_be_made_read_renamed_and_removed() {
-    let (folder, server) = server(|_| {});
+    let server = server(|_| {});
     let sftp = visit(&server).await.sftp().await;
 
     sftp.create_dir("/sub").await.unwrap();
     let mut file = sftp.create("/sub/new.txt").await.unwrap();
     file.write_all("내용".as_bytes()).await.unwrap();
     file.shutdown().await.unwrap();
-    assert_eq!(
-        fs::read_to_string(folder.path().join(r"sub\new.txt")).unwrap(),
-        "내용"
-    );
+    assert_eq!(server.read("/sub/new.txt"), "내용".as_bytes());
     assert_eq!(sftp.read("/sub/new.txt").await.unwrap(), "내용".as_bytes());
 
     sftp.rename("/sub/new.txt", "/sub/other.txt").await.unwrap();
@@ -405,64 +397,240 @@ async fn files_and_folders_can_be_made_read_renamed_and_removed() {
     sftp.remove_file("/sub/other.txt").await.unwrap();
     sftp.remove_dir("/sub").await.unwrap();
     assert_eq!(names(&sftp, "/").await, [""; 0]);
-    assert!(folder.path().is_dir());
-}
-
-#[tokio::test]
-async fn a_path_cannot_leave_the_served_folder() {
-    let around = tempfile::tempdir().unwrap();
-    let root = around.path().join("served");
-    fs::create_dir(&root).unwrap();
-    let server = TestServer::start(TestServerOptions::new(&root));
-    let sftp = visit(&server).await.sftp().await;
-
-    assert_eq!(sftp.canonicalize("/a/../../..").await.unwrap(), "/");
-    for path in [r"/..\out.txt", "/C:out.txt"] {
-        assert!(sftp.create(path).await.is_err(), "{path} was made");
-    }
-    sftp.create("/../out.txt").await.unwrap();
-    assert_eq!(names(&sftp, "/").await, ["out.txt"]);
-    assert_eq!(fs::read_dir(around.path()).unwrap().count(), 1);
 }
 
 #[tokio::test]
 async fn names_are_taken_as_they_are() {
-    let (folder, server) = server(|_| {});
+    let server = server(|_| {});
     let sftp = visit(&server).await.sftp().await;
 
-    // To Windows these are a device, a name without the dot and one without
-    // the space.
-    let odd = ["NUL", "dot.", "space "];
+    // Windows cannot have any of these, or not both.
+    let odd = ["A.txt", "NUL", "a.txt", "a:b", r"back\slash", "dot."];
     for name in odd {
         sftp.create(format!("/{name}")).await.unwrap();
     }
 
     assert_eq!(names(&sftp, "/").await, odd);
-    drop(server);
-    folder.close().unwrap();
+}
+
+#[tokio::test]
+async fn a_link_is_followed_as_on_linux() {
+    let server = server(|_| {});
+    server.write("/srv/site/index.html", "hello");
+    server.link("/www", "srv/site");
+    server.link("/srv/up", "../www/index.html");
+    server.link("/dead", "/nowhere");
+    server.link("/round", "round");
+    let raw = visit(&server).await.raw().await;
+    raw.init().await.unwrap();
+    let real = async |path| {
+        let real = raw.realpath(path).await.map_err(|error| status(&error))?;
+        Ok(real.files[0].filename.to_string())
+    };
+
+    // The kinds of the link itself and of what it leads to.
+    let kind = |attrs: FileAttributes| attrs.permissions.unwrap() >> 12;
+    let link = raw.lstat("/www").await.unwrap().attrs;
+    let folder = raw.stat("/www").await.unwrap().attrs;
+    assert_eq!((kind(link), kind(folder)), (0o12, 0o4));
+    assert_eq!(raw.stat("/srv/up").await.unwrap().attrs.size, Some(5));
+    let target = raw.readlink("/www").await.unwrap();
+    assert_eq!(target.files[0].filename.to_string(), "srv/site");
+
+    assert_eq!(
+        real("/www/index.html").await,
+        Ok("/srv/site/index.html".into())
+    );
+    assert_eq!(real("/srv/up").await, Ok("/srv/site/index.html".into()));
+    // `..` leads out of the folder that the link leads to.
+    assert_eq!(real("/www/..").await, Ok("/srv".into()));
+    assert_eq!(real("/../..").await, Ok("/".into()));
+    // Only the last part may be missing.
+    assert_eq!(real("/www/new").await, Ok("/srv/site/new".into()));
+    assert_eq!(real("/gone/new").await, Err(StatusCode::NoSuchFile));
+    for path in ["/dead", "/round"] {
+        let error = raw.stat(path).await.unwrap_err();
+        assert_eq!(status(&error), StatusCode::NoSuchFile, "{path}");
+        assert!(raw.lstat(path).await.is_ok());
+    }
+
+    // The two go out the other way round than in the draft of the protocol.
+    raw.symlink("target", "/made").await.unwrap();
+    assert_eq!(server.inode("/made").unwrap().target().unwrap(), b"target");
+    // A file goes with its link, not with what that leads to.
+    raw.remove("/srv/up").await.unwrap();
+    assert_eq!(server.names("/srv"), ["site"]);
+    assert_eq!(server.read("/www/index.html"), b"hello");
+}
+
+#[tokio::test]
+async fn owner_and_mode_decide_who_may_do_what() {
+    let server = server(|_| {});
+    for (path, mode, uid, gid) in [
+        ("/mine/closed", 0o000, USER, USER),
+        ("/theirs/open", 0o666, OTHER, OTHER),
+        ("/theirs/shown", 0o644, OTHER, OTHER),
+        ("/theirs/of the group", 0o420, OTHER, 33),
+    ] {
+        server.write(path, "x");
+        server.change(path, |file| {
+            (file.mode, file.uid, file.gid) = (0o100_000 | mode, uid, gid);
+        });
+    }
+    server.change("/theirs", |folder| folder.uid = OTHER);
+    let raw = visit(&server).await.raw().await;
+    raw.init().await.unwrap();
+    let code =
+        |done: Result<_, Error>| done.map_or_else(|error| status(&error), |_| StatusCode::Ok);
+    let open = async |path: &str, flags| {
+        code(
+            raw.open(path, flags, FileAttributes::empty())
+                .await
+                .map(drop),
+        )
+    };
+    let set =
+        async |path: &str, attrs: FileAttributes| code(raw.setstat(path, attrs).await.map(drop));
+    let mode = |mode| FileAttributes {
+        permissions: Some(mode),
+        ..FileAttributes::empty()
+    };
+    let owner = |uid, gid| FileAttributes {
+        uid: Some(uid),
+        gid: Some(gid),
+        ..FileAttributes::empty()
+    };
+    let (read, write) = (OpenFlags::READ, OpenFlags::WRITE);
+    let (no, yes) = (StatusCode::PermissionDenied, StatusCode::Ok);
+
+    assert_eq!(open("/mine/closed", read).await, no);
+    assert_eq!(set("/mine/closed", mode(0o4_640)).await, yes);
+    assert_eq!(open("/mine/closed", write).await, yes);
+    assert_eq!(server.inode("/mine/closed").unwrap().mode, 0o104_640);
+    assert_eq!(set("/mine/closed", owner(OTHER, OTHER)).await, no);
+    assert_eq!(set("/mine/closed", owner(USER, 33)).await, no);
+
+    assert_eq!(open("/theirs/open", write).await, yes);
+    assert_eq!(open("/theirs/shown", read).await, yes);
+    assert_eq!(open("/theirs/shown", write).await, no);
+    assert_eq!(open("/theirs/of the group", write).await, no);
+    assert_eq!(set("/theirs/open", mode(0o600)).await, no);
+    // The folder decides what gets a place in it and what loses it.
+    assert_eq!(open("/theirs/new", write | OpenFlags::CREATE).await, no);
+    assert_eq!(code(raw.remove("/theirs/open").await.map(drop)), no);
+    assert_eq!(
+        code(raw.rename("/theirs/open", "/open").await.map(drop)),
+        no
+    );
+
+    server.disk().groups = vec![33];
+    assert_eq!(open("/theirs/of the group", write).await, yes);
+    assert_eq!(open("/theirs/of the group", read).await, no);
+    assert_eq!(set("/mine/closed", owner(USER, 33)).await, yes);
+
+    server.disk().is_root = true;
+    assert_eq!(open("/theirs/shown", write).await, yes);
+    assert_eq!(set("/theirs/shown", owner(USER, USER)).await, yes);
+    assert_eq!(code(raw.remove("/theirs/open").await.map(drop)), yes);
+}
+
+#[tokio::test]
+async fn posix_rename_replaces_and_rename_does_not() {
+    let server = server(|_| {});
+    server.write("/new", "new");
+    server.write("/old", "old");
+    server.write("/folder/inside/file", "x");
+    server.make_folder("/empty");
+    server.link("/dead", "/nowhere");
+    let raw = visit(&server).await.raw().await;
+    let version = raw.init().await.unwrap();
+    assert!(version.extensions.contains_key("posix-rename@openssh.com"));
+    let refused = |done: Result<_, Error>| done.map(drop).unwrap_err();
+
+    refused(raw.rename("/new", "/old").await);
+    refused(raw.rename("/new", "/dead").await);
+    raw.posix_rename("/new", "/old").await.unwrap();
+    assert_eq!(server.read("/old"), b"new");
+    assert!(server.inode("/new").is_none());
+
+    let error = refused(raw.posix_rename("/folder", "/folder/inside/deeper").await);
+    assert_eq!(status(&error), StatusCode::BadMessage);
+    refused(raw.posix_rename("/empty", "/folder").await);
+    refused(raw.posix_rename("/old", "/empty").await);
+    raw.posix_rename("/folder", "/empty").await.unwrap();
+    assert_eq!(server.read("/empty/inside/file"), b"x");
+    // OpenSSH takes a dead link for nothing when it moves a folder or a link.
+    // The system then refuses the folder.
+    let error = refused(raw.rename("/empty", "/dead").await);
+    assert_eq!(status(&error), StatusCode::NoSuchFile);
+    server.link("/link", "/old");
+    raw.rename("/link", "/dead").await.unwrap();
+    let moved = server.inode("/dead").unwrap();
+    assert_eq!(moved.target().unwrap(), b"/old");
+}
+
+#[tokio::test]
+async fn a_server_can_be_without_posix_rename() {
+    let server = server(|o| o.no_posix_rename = true);
+    server.write("/file", "x");
+    let raw = visit(&server).await.raw().await;
+
+    let version = raw.init().await.unwrap();
+
+    assert!(!version.extensions.contains_key("posix-rename@openssh.com"));
+    let error = raw.posix_rename("/file", "/other").await.unwrap_err();
+    assert_eq!(status(&error), StatusCode::OpUnsupported);
+}
+
+#[tokio::test]
+async fn a_full_disk_takes_no_more() {
+    let server = server(|_| {});
+    server.disk().room = 10;
+    let raw = visit(&server).await.raw().await;
+    raw.init().await.unwrap();
+    let file = open(&raw, "/file", OpenFlags::CREATE | OpenFlags::WRITE).await;
+
+    raw.write(file.clone(), 0, vec![1; 10]).await.unwrap();
+    // What is written over takes no room.
+    raw.write(file.clone(), 0, vec![2; 10]).await.unwrap();
+    let error = raw.write(file, 10, vec![3]).await.unwrap_err();
+
+    assert_eq!(status(&error), StatusCode::Failure);
+    assert_eq!(server.read("/file"), [2; 10]);
+}
+
+#[tokio::test]
+async fn something_can_happen_right_before_a_request() {
+    let server = server(|_| {});
+    server.write("/file", "x");
+    server.when("stat /fi", 2, |server| server.write("/file", "longer"));
+    server.when("read /file", 1, |server| server.drop_connections());
+    let raw = visit(&server).await.raw().await;
+    raw.init().await.unwrap();
+    let size = async || raw.stat("/file").await.unwrap().attrs.size;
+
+    assert_eq!([size().await, size().await], [Some(1), Some(6)]);
+    let file = open(&raw, "/file", OpenFlags::READ).await;
+    assert!(raw.read(file, 0, 10).await.is_err());
 }
 
 #[tokio::test]
 async fn a_file_is_not_found_as_a_folder() {
-    let (folder, server) = server(|_| {});
-    fs::write(folder.path().join("file"), "x").unwrap();
+    let server = server(|_| {});
+    server.write("/file", "x");
     let raw = visit(&server).await.raw().await;
     raw.init().await.unwrap();
 
     for path in ["/missing", "/file"] {
-        match raw.opendir(path).await {
-            Err(Error::Status(status)) => {
-                assert_eq!(status.status_code, StatusCode::NoSuchFile, "{path}");
-            }
-            other => panic!("{path}: {other:?}"),
-        }
+        let error = raw.opendir(path).await.unwrap_err();
+        assert_eq!(status(&error), StatusCode::NoSuchFile, "{path}");
     }
 }
 
 #[tokio::test]
 async fn requests_are_kept_in_order_with_their_paths() {
-    let (folder, server) = server(|_| {});
-    fs::write(folder.path().join("a.txt"), "a").unwrap();
+    let server = server(|_| {});
+    server.write("/a.txt", "a");
     let sftp = visit(&server).await.sftp().await;
     let before = server.requests().len();
 
@@ -483,9 +651,9 @@ async fn requests_are_kept_in_order_with_their_paths() {
 
 #[tokio::test]
 async fn copy_data_copies_on_the_server() {
-    let (folder, server) = server(|_| {});
+    let server = server(|_| {});
     let content: Vec<u8> = (0..300_000_u32).map(|n| (n % 251) as u8).collect();
-    fs::write(folder.path().join("from"), &content).unwrap();
+    server.write("/from", &content);
     let raw = visit(&server).await.raw().await;
     let version = raw.init().await.unwrap();
     assert_eq!(
@@ -514,7 +682,7 @@ async fn copy_data_copies_on_the_server() {
     );
     raw.close(to).await.unwrap();
 
-    let copy = fs::read(folder.path().join("to")).unwrap();
+    let copy = server.read("/to");
     assert!(copy[..content.len()] == content);
     assert_eq!(copy[content.len()..], content[1_000..1_010]);
     assert!(
@@ -530,8 +698,8 @@ async fn copy_data_copies_on_the_server() {
 /// nothing at all.
 #[tokio::test]
 async fn copy_data_rarely_tells_that_the_source_is_too_short() {
-    let (folder, server) = server(|_| {});
-    fs::write(folder.path().join("from"), "0123456789").unwrap();
+    let server = server(|_| {});
+    server.write("/from", "0123456789");
     let raw = visit(&server).await.raw().await;
     raw.init().await.unwrap();
     let from = open(&raw, "/from", OpenFlags::READ).await;
@@ -546,15 +714,21 @@ async fn copy_data_rarely_tells_that_the_source_is_too_short() {
         let answer = copy_data(&raw, (&from, offset, length), (&to, 0)).await;
         assert_eq!(answer, expected, "{length} from {offset}");
         raw.close(to).await.unwrap();
-        let copy = fs::read(folder.path().join("to")).unwrap();
-        assert_eq!(copy, b"0123456789"[offset as usize..]);
+        assert_eq!(server.read("/to"), b"0123456789"[offset as usize..]);
     }
+    server.copy_too_little();
+    let to = open(&raw, "/half", OpenFlags::CREATE | OpenFlags::WRITE).await;
+    let answer = copy_data(&raw, (&from, 0, 0), (&to, 0)).await;
+    assert_eq!(
+        (answer, server.read("/half")),
+        (StatusCode::Ok, b"01234".into())
+    );
 }
 
 #[tokio::test]
 async fn an_old_server_does_not_know_copy_data() {
-    let (folder, server) = server(|o| o.no_copy_data = true);
-    fs::write(folder.path().join("from"), "x").unwrap();
+    let server = server(|o| o.no_copy_data = true);
+    server.write("/from", "x");
     let raw = visit(&server).await.raw().await;
 
     assert!(
@@ -572,7 +746,7 @@ async fn an_old_server_does_not_know_copy_data() {
 
 #[tokio::test]
 async fn a_server_without_sftp_refuses_it() {
-    let (_folder, server) = server(|o| o.no_sftp = true);
+    let server = server(|o| o.no_sftp = true);
     let visit = visit(&server).await;
 
     let mut channel = visit.ssh.channel_open_session().await.unwrap();
@@ -590,7 +764,7 @@ async fn a_server_without_sftp_refuses_it() {
 
 #[tokio::test]
 async fn login_noise_comes_in_front_of_sftp() {
-    let (_folder, server) = server(|o| o.banner_noise = true);
+    let server = server(|o| o.banner_noise = true);
     let mut stream = visit(&server).await.channel().await;
 
     let mut noise = [0; 24];
@@ -605,13 +779,17 @@ async fn login_noise_comes_in_front_of_sftp() {
 
 // ------------------------------------------------------------------ helpers
 
-/// The folder comes first so that it goes last, after the server has closed its
-/// files.
-fn server(change: impl FnOnce(&mut TestServerOptions)) -> (TempDir, TestServer) {
-    let folder = tempfile::tempdir().unwrap();
-    let mut options = TestServerOptions::new(folder.path());
+fn server(change: impl FnOnce(&mut TestServerOptions)) -> TestServer {
+    let mut options = TestServerOptions::default();
     change(&mut options);
-    (folder, TestServer::start(options))
+    TestServer::start(options)
+}
+
+fn status(error: &Error) -> StatusCode {
+    match error {
+        Error::Status(status) => status.status_code,
+        other => panic!("not a status: {other:?}"),
+    }
 }
 
 struct Visit {
@@ -684,12 +862,6 @@ impl Visit {
             .unwrap()
             .unwrap()
     }
-}
-
-/// Nobody else has the file open.
-fn is_free(file: &Path) -> bool {
-    let mut options = fs::OpenOptions::new();
-    options.read(true).share_mode(0).open(file).is_ok()
 }
 
 async fn names(sftp: &SftpSession, folder: &str) -> Vec<String> {

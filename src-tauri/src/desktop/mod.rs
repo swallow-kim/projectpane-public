@@ -15,6 +15,7 @@ mod project_roots;
 mod projects;
 mod push;
 mod remote;
+mod remote_files;
 mod runtime;
 mod startup;
 mod update_handoff;
@@ -169,7 +170,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             remote::login_prompts,
             remote::answer_login_prompt,
             remote::outdated_ssh_version,
-            remote::open_optional_features
+            remote::open_optional_features,
+            remote_files::plan_transfer,
+            remote_files::start_transfer,
+            remote_files::cancel_transfer,
+            remote_files::list_transfers,
+            remote_files::read_transfer_outcomes,
+            remote_files::remote_create,
+            remote_files::remote_rename,
+            remote_files::remote_move,
+            remote_files::remote_delete,
+            remote_files::remote_set_mode
         ])
         .setup(move |app| {
             app.manage(updates::DesktopUpdates::initialize(app.handle()));

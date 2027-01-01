@@ -2,7 +2,7 @@
 //! from outside, and the app itself holds the list instead of the worker.
 use super::{Listing, entry::StoredEntry, remote_name};
 use crate::domain::{remote::RemotePath, *};
-use std::{collections::HashSet, ffi::OsStr, hash::BuildHasher};
+use std::{collections::HashMap, ffi::OsStr, hash::BuildHasher};
 
 /// One entry of a folder, as its server tells it.
 #[derive(Clone, Debug)]
@@ -15,7 +15,7 @@ pub struct RemoteRow {
 #[derive(Clone, Copy, Debug)]
 pub struct RemoteStat {
     pub kind: EntryKind,
-    pub mode: u32,
+    pub mode: Option<u32>,
     pub size: Option<u64>,
     /// In seconds since 1970.
     pub modified: Option<u32>,
@@ -41,8 +41,9 @@ pub struct RemoteTarget {
 
 pub(super) struct RemoteFolder {
     pub(super) path: RemotePath,
-    /// The hashes of the names, as long as more rows are on their way.
-    pub(super) reading: Option<HashSet<u64>>,
+    /// Where the first entry is in the list whose name has this hash, as long as
+    /// more rows are on their way.
+    pub(super) reading: Option<HashMap<u64, usize>>,
 }
 
 /// What tells an entry from all others in its folder.
@@ -59,7 +60,7 @@ impl Listing {
             revision: 1,
             remote: Some(RemoteFolder {
                 path: folder,
-                reading: Some(HashSet::new()),
+                reading: Some(HashMap::new()),
             }),
             ..Self::default()
         })
@@ -85,16 +86,20 @@ impl Listing {
     }
 
     /// A name can come twice when a file is replaced while its folder is read,
-    /// but there is one row for it.
+    /// and all of them do when the server has failed to tell one. There is one
+    /// row for each.
     fn has_name_of(&mut self, entry: &StoredEntry) -> bool {
         let folder = self.remote.as_mut();
-        let Some(hashes) = folder.and_then(|folder| folder.reading.as_mut()) else {
+        let Some(places) = folder.and_then(|folder| folder.reading.as_mut()) else {
             return false;
         };
-        let hash = hashes.hasher().hash_one(identity(entry));
-        let has_hash = !hashes.insert(hash);
-        let mut entries = self.entries.iter();
-        has_hash && entries.any(|other| identity(other) == identity(entry))
+        let hash = places.hasher().hash_one(identity(entry));
+        let place = *places.entry(hash).or_insert(self.entries.len());
+        let is_it = |other: &StoredEntry| identity(other) == identity(entry);
+        self.entries.get(place).is_some_and(|first| {
+            // Two names hardly ever have the same hash.
+            is_it(first) || self.entries.iter().any(is_it)
+        })
     }
 
     /// The names of the links, and their places in the list. These stay.

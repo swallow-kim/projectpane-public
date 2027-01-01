@@ -102,6 +102,22 @@ test('a favorite can be renamed, and moved between this PC and a server', async 
   ]);
 });
 
+test('the path of a favorite can be typed as Windows writes it, and one that nobody edits stays as it is', async ({ page }) => {
+  const odd = 'sftp://test-server/C:\\Users';
+  await start(page, [{ name: '이상한 이름', path: odd }]);
+  await openMore(page, 'favorites');
+  await button(page, '수정').nth(1).click();
+  await manager(page).getByLabel('즐겨찾기 이름', { exact: true }).fill('사용자');
+  await button(page, '저장').click();
+  await expect(shown(page)).toHaveText([`문서${HERE.path}`, `사용자${odd}`]);
+  await button(page, '즐겨찾기 추가').click();
+  await manager(page).getByLabel('즐겨찾기 이름', { exact: true }).fill('배포');
+  await manager(page).getByLabel('폴더 경로', { exact: true }).fill(`${odd}\\deploy`);
+  await button(page, '저장').click();
+  await expect(shown(page)).toHaveText([`문서${HERE.path}`, `사용자${odd}`, '배포sftp://test-server/C:/Users/deploy']);
+  expect((await changes(page)).map(([, args]) => args?.replaces)).toEqual([odd, null]);
+});
+
 test('a favorite that is not taken stays where it is', async ({ page }) => {
   await start(page, [SITE]);
   await openMore(page, 'favorites');

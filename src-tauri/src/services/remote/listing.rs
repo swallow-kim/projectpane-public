@@ -2,25 +2,21 @@
 //! the folders of this PC, but the app reads these itself: a request that gets
 //! no answer blocks nothing, and it can be given up.
 use super::{
-    ConnectHow, QUICK_ANSWER, RemoteHub,
+    Awaited, ConnectHow, QUICK_ANSWER, RemoteHub,
     logins::Session,
-    sftp::{self, OpenFolder},
+    paths::ServerPath,
+    sftp::{self, IN_VAIN, Names, Opened, Told, stat},
 };
 use crate::{
-    domain::{
-        remote::{RemotePath, ServerName},
-        *,
-    },
-    platform::worker::{Listing, Pushed, RemoteRow, RemoteStat, RemoteTarget},
+    domain::{remote::RemotePath, *},
+    platform::worker::{Listing, Pushed, RemoteStat, RemoteTarget},
 };
-use russh_sftp::protocol::{File, FileAttributes, SftpString};
 use std::{
     mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{
-    runtime::Handle,
     sync::{Mutex as AsyncMutex, watch},
     task::{JoinSet, spawn_blocking},
     time::{Instant, timeout, timeout_at},
@@ -29,8 +25,6 @@ use tokio::{
 /// How many times at once a folder is asked for more names, and how many links
 /// are followed at first.
 const AT_ONCE: usize = 8;
-/// A folder whose server has said nothing new this many times has no end.
-const IN_VAIN: usize = 16;
 /// How many links are followed at once by a server that is quick.
 const LINKS_AT_ONCE: usize = 256;
 /// As long as a folder waits for the next link to be followed.
@@ -240,7 +234,7 @@ impl RemoteListings {
                 return Ok(None);
             };
             awaited.has_come();
-            let target = target.map_err(|error| sftp::fault(&error))?;
+            let target = target.map_err(sftp::fault)?;
             Ok(Some(stat(&target.attrs)))
         };
         let target = self.hub.with_session(link.server(), ask).await?;
@@ -337,37 +331,6 @@ async fn read_folder(source: Source, rows: Rows, progress: watch::Sender<Progres
     progress.send_modify(|now| now.end = Some(end));
 }
 
-/// An answer of the server. When this is dropped before it `has_come`, nobody
-/// waits for it any more, and the server may be stuck with it.
-struct Awaited {
-    hub: RemoteHub,
-    server: ServerName,
-    session: Option<Arc<Session>>,
-}
-
-impl Awaited {
-    fn new(hub: &RemoteHub, server: &ServerName, session: &Arc<Session>) -> Self {
-        Self {
-            hub: hub.clone(),
-            server: server.clone(),
-            session: Some(session.clone()),
-        }
-    }
-
-    fn has_come(mut self) {
-        self.session = None;
-    }
-}
-
-impl Drop for Awaited {
-    fn drop(&mut self) {
-        if let (Some(session), Ok(runtime)) = (self.session.take(), Handle::try_current()) {
-            let (hub, server) = (self.hub.clone(), self.server.clone());
-            runtime.spawn(async move { hub.revive(&server, &session).await });
-        }
-    }
-}
-
 impl Source {
     async fn read(&self, rows: &Rows, progress: &watch::Sender<Progress>) -> Result<(), Fault> {
         let (hub, server) = (&self.hub, self.folder.server());
@@ -376,7 +339,7 @@ impl Source {
         }
         let open = |session| async move {
             let awaited = Awaited::new(hub, server, &session);
-            let folder = OpenFolder::open(session, self.folder.path()).await;
+            let folder = Opened::folder(session, self.folder.path()).await;
             awaited.has_come();
             folder
         };
@@ -403,7 +366,7 @@ impl Source {
     /// What the links lead to, as far as the server tells it soon.
     async fn follow_links(&self, session: &Arc<Session>, rows: &Rows) -> Vec<(usize, RemoteStat)> {
         let mut links = rows.lock().await.remote_links().into_iter();
-        let folder = SftpString::from(self.folder.path());
+        let folder = ServerPath::from(&self.folder);
         let end = Instant::now() + LINKS;
         let awaited = Awaited::new(&self.hub, self.folder.server(), session);
         let (mut asked, mut at_once, mut targets) = (JoinSet::new(), AT_ONCE, Vec::new());
@@ -413,8 +376,12 @@ impl Source {
             while asked.len() < at_once
                 && let Some((place, name)) = links.next()
             {
-                let (session, link) = (session.clone(), folder.join(name));
-                asked.spawn(async move { (place, session.sftp.stat(link).await) });
+                // Nobody can say what others are.
+                let Ok(link) = folder.inside(name) else {
+                    continue;
+                };
+                let session = session.clone();
+                asked.spawn(async move { (place, session.sftp.stat(&link).await) });
             }
             let next = end.min(Instant::now() + LINK);
             match timeout_at(next, asked.join_next()).await {
@@ -436,102 +403,36 @@ impl Source {
 
 /// Adds the names as they come, until there are no more or no more fit.
 async fn read_names(
-    folder: OpenFolder,
+    folder: Opened,
     rows: &Rows,
     progress: &watch::Sender<Progress>,
 ) -> Result<(), Fault> {
-    let folder = Arc::new(folder);
-    let mut asked = JoinSet::new();
-    let ask = |asked: &mut JoinSet<_>| {
-        let folder = folder.clone();
-        asked.spawn(async move { folder.next().await });
-    };
-    for _ in 0..AT_ONCE {
-        ask(&mut asked);
-    }
-    let (mut end, mut is_first, mut in_vain) = (None, true, 0);
-    while let Some(answer) = asked.join_next().await {
-        let files = match answer.map_err(|_| Fault::new(FaultCode::IoError))? {
-            Ok(files) => files,
-            Err(fault) if is_about_all(&fault) => return Err(fault),
-            // Some servers fail when they are asked again after the end.
-            Err(fault) => {
-                end.get_or_insert(Err(fault));
-                continue;
-            }
-        };
-        if files.is_empty() {
-            end = Some(Ok(()));
+    let mut names = Names::of(folder, AT_ONCE);
+    // How many names have come, and how many of them come once more.
+    let (mut count, mut again) = (0_usize, 0_usize);
+    let mut in_vain = 0;
+    while let Some(told) = names.next().await? {
+        let Told::Names(new) = told else {
+            again = count;
             continue;
-        }
-        // The folder itself and the one above are in the list too.
-        let files = files.into_iter();
-        let files = files.filter(|file| !matches!(file.filename.as_bytes(), b"" | b"." | b".."));
-        match rows.lock().await.push_remote(files.map(row).collect())? {
+        };
+        let is_known = !new.is_empty() && again > 0;
+        count += new.len();
+        again = again.saturating_sub(new.len());
+        match rows.lock().await.push_remote(new)? {
             Pushed::Full => return Ok(()),
             Pushed::New => {
                 in_vain = 0;
                 progress.send_if_modified(|now| !mem::replace(&mut now.has_rows, true));
             }
+            Pushed::Nothing if is_known => {}
             Pushed::Nothing if in_vain == IN_VAIN => {
                 return Err(Fault::new(FaultCode::ProtocolError));
             }
             Pushed::Nothing => in_vain += 1,
         }
-        // The first names are followed by the answer whether there are more, so
-        // it is not asked for these again: a small folder is read by then.
-        if end.is_none() && !mem::take(&mut is_first) {
-            ask(&mut asked);
-        }
     }
-    end.unwrap_or(Ok(()))
-}
-
-/// Whether it is about more than the request that failed.
-fn is_about_all(fault: &Fault) -> bool {
-    matches!(
-        fault.code,
-        FaultCode::RemoteDisconnected | FaultCode::Timeout
-    )
-}
-
-fn row(file: File) -> RemoteRow {
-    let mut stat = stat(&file.attrs);
-    if file.attrs.permissions.unwrap_or_default() & TYPE == 0 {
-        // Some servers only tell it in the line for people.
-        stat.kind = match file.longname.bytes().next() {
-            Some(b'd') => EntryKind::Folder,
-            Some(b'-') => EntryKind::File,
-            Some(b'l') => EntryKind::Link,
-            _ => EntryKind::Unknown,
-        };
-    }
-    RemoteRow {
-        name: file.filename.into_bytes(),
-        stat,
-    }
-}
-
-fn stat(attributes: &FileAttributes) -> RemoteStat {
-    let mode = attributes.permissions.unwrap_or_default();
-    RemoteStat {
-        kind: kind(mode),
-        mode,
-        size: attributes.size,
-        modified: attributes.mtime,
-    }
-}
-
-/// The bits of the permissions that tell the type.
-const TYPE: u32 = 0o170_000;
-
-fn kind(mode: u32) -> EntryKind {
-    match mode & TYPE {
-        0o040_000 => EntryKind::Folder,
-        0o100_000 => EntryKind::File,
-        0o120_000 => EntryKind::Link,
-        _ => EntryKind::Unknown,
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -598,6 +499,7 @@ mod tests {
             mode: 0o120_777,
             names: (100, Duration::ZERO),
             link: Duration::from_secs(1),
+            ..Slow::default()
         };
         let (hub, _data) = hub(folder().server(), server).await;
         let listings = RemoteListings::new(hub);

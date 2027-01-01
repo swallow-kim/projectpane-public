@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { REMOTE_SERVERS } from '../../shared/features';
 import { absoluteProjectPathSchema, normalizeAbsolutePath } from '../../shared/projects-path';
 import { IpcFault } from '../../shared/fault';
-import { isRemotePath, parseRemotePath, showRemotePath } from '../../shared/remote-path';
+import { isRemotePath, parseRemotePath, showRemotePath, typedRemotePath } from '../../shared/remote-path';
 import { folderName } from '../explorer/navigation';
 
 /** At most so many folders of this PC, and as many on servers. */
@@ -24,11 +24,11 @@ export function favoriteName(path: string): string {
   const name = folderName(path);
   return [...(name.trim() ? name : path)].slice(0, 128).join('');
 }
-/** What was typed as a favorite, or null when it cannot be one. */
-export function typedFavorite(typed: string, path: string): Favorite | null {
+/** What was typed as a favorite, or null when it cannot be one. `old` is the path before, which stays as it is while nobody edits it. */
+export function typedFavorite(typed: string, path: string, old?: string): Favorite | null {
   const name = nameSchema.safeParse(typed.trim());
   if (!name.success) return null;
-  const remote = REMOTE_SERVERS ? parseRemotePath(path) : null;
+  const remote = REMOTE_SERVERS ? (path === old ? parseRemotePath : typedRemotePath)(path) : null;
   if (remote) return { name: name.data, path: showRemotePath(remote) };
   return absoluteProjectPathSchema.safeParse(path).success ? { name: name.data, path: normalizeAbsolutePath(path) } : null;
 }

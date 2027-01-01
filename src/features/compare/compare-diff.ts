@@ -39,7 +39,9 @@ function pairKind(a: CompareEntry, b: CompareEntry): readonly [DiffKind | null, 
 }
 
 /**
- * Compares the entries of two folders by name, ignoring case unless `exact`.
+ * Compares the entries of two folders by name, ignoring case. For two folders on
+ * servers `exact` goes by id: that is made of the bytes of the name, and a name
+ * that is not text is shown with escapes, as another one may really be spelled.
  * Entries are marked by id; an entry with no mark is the same on both sides.
  *
  * A folder that is case-sensitive can hold names that differ only by case. Such
@@ -48,7 +50,7 @@ function pairKind(a: CompareEntry, b: CompareEntry): readonly [DiffKind | null, 
  */
 export function diffFolders(a: readonly CompareEntry[], b: readonly CompareEntry[], { exact = false }: { readonly exact?: boolean } = {}): FolderDiff {
   const marksA = new Map<string, DiffKind>(), marksB = new Map<string, DiffKind>();
-  const keyOf = (entry: CompareEntry) => exact ? entry.name : compareKey(entry.name);
+  const keyOf = (entry: CompareEntry) => exact ? entry.id : compareKey(entry.name);
   const others = new Map<string, CompareEntry[]>();
   for (const entry of b) {
     const key = keyOf(entry), group = others.get(key);

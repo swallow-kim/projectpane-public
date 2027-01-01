@@ -28,6 +28,23 @@
 .operation-progress { display: inline-flex; align-items: center; gap: var(--space-3); }
 .operation-progress progress { width: 96px; }
 
+/* The permissions of items on a server. */
+.operation-dialog.mode-dialog { width: min(480px, calc(100vw - 32px)); }
+.mode-dialog .operation-path { margin: 0; color: var(--text-2); }
+.mode-dialog__table { width: 100%; border-collapse: collapse; }
+.mode-dialog__table :is(th, td) { padding: var(--space-3) 0; border-bottom: 1px solid var(--line-2); font-weight: 400; text-align: center; }
+.mode-dialog__table thead th { font-size: var(--fs-2); color: var(--text-2); }
+.mode-dialog__table tbody th { text-align: left; }
+.mode-dialog__table input { margin: 0; vertical-align: middle; }
+.mode-dialog__number { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); font-size: var(--fs-2); color: var(--text-2); }
+.mode-dialog__number input { width: 96px; }
+.mode-dialog__inside { display: flex; align-items: center; gap: var(--space-3); }
+.mode-dialog__inside input { flex: none; margin: 0; }
+
+/* The names that are taken where files are copied to. */
+.transfer-conflicts { max-height: 200px; margin: 0; padding: var(--space-3) var(--space-4); overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--field); }
+.transfer-conflicts li { line-height: 1.6; overflow-wrap: anywhere; }
+
 /* The file operation log and the copy and delete jobs. */
 .operation-dialog.operation-history { width: min(680px, calc(100vw - 32px)); max-width: min(680px, calc(100vw - 32px)); max-height: 80dvh; }
 .operation-history ol { max-height: 45dvh; margin: var(--space-4) 0 0; padding-left: 22px; overflow: auto; }
@@ -122,7 +139,7 @@
 .operation-dialog.server-dialog, .operation-dialog.login-dialog { width: min(480px, calc(100vw - 32px)); }
 .operation-dialog.server-dialog p, .operation-dialog.login-dialog p { margin: 0; }
 .operation-dialog.server-dialog h2, .operation-dialog.login-dialog h2 { margin-bottom: 0; }
-.operation-dialog :is(.server-dialog__note, .login-dialog__note) { font-size: var(--fs-2); color: var(--text-2); overflow-wrap: anywhere; }
+.operation-dialog :is(.server-dialog__note, .login-dialog__note, .mode-dialog__note) { font-size: var(--fs-2); color: var(--text-2); overflow-wrap: anywhere; }
 .server-dialog__fields { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-5) var(--space-4); align-items: start; margin: 0; padding: 0; border: 0; }
 .server-dialog__fields:disabled { opacity: .6; }
 .server-dialog__host { grid-column: span 5; }
@@ -139,8 +156,8 @@
 .server-dialog__line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-4); }
 .server-dialog__result:empty { display: none; }
 /* It cannot be pressed now, but keeps the focus. */
-:is(.server-dialog, .remote-banner) button[aria-disabled=true] { opacity: .45; background: var(--surface); cursor: default; }
-@media (forced-colors: active) { :is(.server-dialog, .remote-banner) button[aria-disabled=true] { opacity: 1; color: GrayText; } }
+:is(.operation-dialog__actions, .server-dialog, .remote-banner) button[aria-disabled=true] { opacity: .45; background: var(--surface); cursor: default; }
+@media (forced-colors: active) { :is(.operation-dialog__actions, .server-dialog, .remote-banner) button[aria-disabled=true] { opacity: 1; color: GrayText; } }
 .remote-fault { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-4); }
 .login-dialog [id$="-hint"] { display: flex; flex-direction: column; gap: var(--space-4); }
 /* What a server or ssh.exe wrote: as it came, and it can be copied to compare it. */

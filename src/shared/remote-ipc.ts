@@ -59,14 +59,16 @@ export type LoginPrompt = z.infer<typeof promptSchema>;
 /** `silent` never asks the person, and fails with `login_needed` instead. */
 export type ConnectHow = 'silent' | 'ask';
 
-async function call<T>(schema: z.ZodType<T>, command: string, args?: Record<string, unknown>): Promise<T> {
+/** Calls a command for servers and checks its answer. */
+export async function call<T>(schema: z.ZodType<T>, command: string, args?: Record<string, unknown>): Promise<T> {
   let reply: unknown;
   try { reply = await (args ? invoke<unknown>(command, args) : invoke<unknown>(command)); } catch (error) { throw new IpcFault(toFaultCode(error)); }
   const parsed = schema.safeParse(reply);
   if (!parsed.success) throw new IpcFault('protocol_error');
   return parsed.data;
 }
-const run = async (command: string, args?: Record<string, unknown>): Promise<void> => { await call(z.nullish(z.never()), command, args); };
+/** The same for a command without an answer. */
+export const run = async (command: string, args?: Record<string, unknown>): Promise<void> => { await call(z.nullish(z.never()), command, args); };
 
 export const listServers = () => call(listSchema, 'list_servers');
 /** Adds a server or, with `replace`, changes the one of this name. */

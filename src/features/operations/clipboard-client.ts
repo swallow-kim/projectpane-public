@@ -23,9 +23,13 @@ async function parsed<T>(command: string, args: Record<string, unknown>, schema:
 export function clipboardSequence(): Promise<number> {
   return parsed('clipboard_sequence', {}, sequenceSchema);
 }
-/** The clipboard's number, this app's marker on it, whether it offers files and its drop effect; never the file list. */
-export function readClipboardState(): Promise<ClipboardState> {
-  return parsed('clipboard_state', {}, clipboardStateSchema);
+/**
+ * The clipboard's number, this app's marker on it, whether it offers files and its drop effect; never the file list.
+ * With `sequence`, for files that go to a server, it is about those that were there with that number. Their program makes its list
+ * now, if it has not done so yet, and the new number that this gives stays.
+ */
+export function readClipboardState(sequence?: number): Promise<ClipboardState> {
+  return parsed('clipboard_state', sequence === undefined ? {} : { sequence }, clipboardStateSchema);
 }
 /**
  * Puts a sealed capture's items on the Windows clipboard as a copy, tagged with `marker`.

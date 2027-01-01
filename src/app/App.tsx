@@ -13,7 +13,7 @@ import { projectActionAllowed, projectPresetMissing, selectedProject, type Proje
 import { useProjectWorkspace } from '../features/projects/use-project-workspace';
 import { captureWorkspace, restoreWorkspace } from '../features/projects/workspace-adapter';
 import { PROJECT_SWITCH_WAIT_MS, waitAtMost } from '../features/projects/switch-hold';
-import { currentLocation, type PaneState } from '../features/explorer/navigation';
+import { currentLocation, entryIdForName, type PaneState } from '../features/explorer/navigation';
 import type { TallSide } from '../shared/projects';
 import { OperationCloseDialog } from '../features/operations/OperationCloseDialog';
 import { FileActionDialog } from '../features/operations/FileActionDialog';
@@ -58,7 +58,11 @@ import { ServerDialog } from '../features/remote/ServerDialog';
 import { version as packageVersion } from '../../package.json';
 import { fileActionNow, warmShellMenu } from '../features/operations/operation-client';
 import { folderKey, ownChanges } from '../features/operations/own-changes';
-import type { CopyJob, StartedCopy } from '../features/operations/copy-job-client';
+import type { StartedCopy } from '../features/operations/copy-job-client';
+import { isRemotePath } from '../shared/remote-path';
+import { ServerActionDialog } from '../features/remote/ServerActionDialog';
+import type { Naming, ServerAction } from '../features/remote/use-server-transfers';
+import type { Job } from '../features/operations/job-text';
 import { followCreatedEntries } from '../features/operations/created-entries';
 import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
@@ -84,6 +88,7 @@ function recordStatus(record: ClipboardRecord | null): string | null {
   if (!record) return null;
   const count = record.transfer.count.toLocaleString(locale());
   if (record.transfer.mode === 'move') return t('잘라내기 {count}개 · ProjectPane 안에서 Ctrl+V (탐색기에는 붙여넣을 수 없음)', '{count} items cut · Ctrl+V inside ProjectPane (cannot be pasted in File Explorer)', { count });
+  if ('items' in record.transfer) return t('복사 {count}개 · ProjectPane 안에서 Ctrl+V (탐색기에는 붙여넣을 수 없음)', '{count} items copied · Ctrl+V inside ProjectPane (cannot be pasted in File Explorer)', { count });
   return record.windows.kind === 'written'
     ? t('복사 {count}개 · Ctrl+V로 붙여넣기 (탐색기에서도 가능)', '{count} items copied · Ctrl+V to paste (also in File Explorer)', { count })
     : t('복사 {count}개 · 앱 안에서만 Ctrl+V (Windows 클립보드에 없음)', '{count} items copied · Ctrl+V in the app only (not on the Windows clipboard)', { count });
@@ -115,6 +120,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const closeUpdate = useCallback(() => setShowUpdate(false), []);
   const [showJobs, setShowJobs] = useState(false);
   const closeJobs = useCallback(() => setShowJobs(false), []);
+  // Raised to show the results that tell which files on servers are not whole.
+  const [unclear, setUnclear] = useState(0);
   const [update, setUpdate] = useState<UpdateSummary>({ currentVersion: null, available: false });
   const [projectAction, setProjectAction] = useState<ProjectAction | null>(null);
   const [copyJobs, setCopyJobs] = useState<JobsState>({ present: false, attention: false, running: null });
@@ -155,7 +162,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [treeTargets] = useState(() => new TreeTargets());
   const windowTree = treeAt(folderTrees.trees, WINDOW_TREE);
   const treeShown = desktop && windowTree?.visible === true;
-  const [fileAction, setFileAction] = useState<FileActionDraft | null>(null);
+  const [fileAction, setFileAction] = useState<FileActionDraft | ServerAction | null>(null);
   const fileActionOpen = useRef(false);
   const pendingRefresh = useRef<'all' | 'unwatched' | null>(null);
   const focusRefresh = useRef<ReturnType<typeof bindFocusRefresh> | null>(null);
@@ -176,10 +183,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     ({ pane, mark, names, renamed }) => panes.current[pane]?.selectCreated?.(mark, names, renamed),
     () => fileActionOpen.current || refreshBusy.current));
   const operationDone = useCallback((ended: readonly EndedOperation[]) => { created.ended(ended); watchBinding.current?.expedite(); refreshFiles('unwatched'); }, [created, refreshFiles]);
-  const copyJobsDone = useCallback((ended: readonly CopyJob[]) => operationDone(ended.map(job => ({ id: job.id, succeeded: job.status === 'succeeded' }))), [operationDone]);
+  const copyJobsDone = useCallback((ended: readonly Job[]) => operationDone(ended.map(job => ({ id: job.id, succeeded: job.status === 'succeeded' }))), [operationDone]);
   const paneWatchRead = useCallback((pane: number, result: Parameters<NonNullable<typeof watchBinding.current>['track']>[1]) => { watchBinding.current?.track(pane, result); }, []);
   const paneReloaded = useCallback((pane: number) => { watchBinding.current?.reloaded(pane); }, []);
-  const changeFileAction = useCallback((draft: FileActionDraft | null) => {
+  const changeFileAction = useCallback((draft: FileActionDraft | ServerAction | null) => {
     fileActionOpen.current = draft !== null;
     setFileAction(draft);
     if (draft) return;
@@ -210,9 +217,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   // A pane's folder or tab changed, so its watch target may have too.
   const projectId = useRef(projects.toolbar.selectedId); projectId.current = projects.toolbar.selectedId;
   const serverUse = useRef<ServerUse>(null); serverUse.current ??= new ServerUse();
+  const [serversShown, setServersShown] = useState(false);
   const workspaceChanged = useCallback(() => {
     capture(); watchBinding.current?.check();
-    if (desktop && REMOTE_SERVERS) serverUse.current?.show(projectId.current, panes.current.flatMap(pane => pane?.snapshot().tabs.map(tab => currentLocation(tab).path) ?? []));
+    if (!desktop || !REMOTE_SERVERS) return;
+    const folders = panes.current.flatMap(pane => pane?.snapshot().tabs.map(tab => currentLocation(tab).path) ?? []);
+    serverUse.current?.show(projectId.current, folders);
+    if (folders.some(isRemotePath)) setServersShown(true);
   }, [capture]);
   const transferTarget = useCallback((x: number, y: number) => {
     if (document.querySelector('dialog[open]') || composing.current || !Number.isFinite(x) || !Number.isFinite(y)) return null;
@@ -239,8 +250,24 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     operations.refresh();
     return id !== null;
   };
+  // The core has done it when it answers: the lists are read again, and the item is selected unless something else is by then.
+  const namingOnServer = ({ folder, old, pane: at }: Naming) => {
+    const { pane, mark } = shownNow(at);
+    const isShown = mark?.path === folder && (old === undefined || (mark.selected.size === 1 && mark.selected.has(entryIdForName(old, folder))));
+    return (name: string) => {
+      const id = crypto.randomUUID();
+      if (mark && isShown) created.expect(id, { pane, mark, names: [name], renamed: old !== undefined }); else created.forget();
+      operationDone([{ id, succeeded: true }]);
+    };
+  };
   const transfer = useFileTransfer(projects.toolbar.selectedId, changeFileAction, transferTarget, operations.refresh,
-    () => { const shown = shownNow(); return (job, destination) => copyStarted(job, destination, shown); }, projects.busy);
+    () => { const shown = shownNow(); return (job, destination) => copyStarted(job, destination, shown); }, namingOnServer, projects.busy);
+  /** The folder of this PC that is shown beside `pane`, as the comparison of two panes takes it. */
+  const besideFolder = (pane: number) => {
+    const pair = comparePair(pane, previousActive.current, layout);
+    const folder = pair && panes.current[pair[1]]?.folder?.();
+    return folder && !isRemotePath(folder) ? folder : null;
+  };
   useEffect(() => { if (desktop && projects.ready && projects.available) void favorites.reload(); }, [projects.ready, projects.available, favorites.reload]);
   const importNative = useRef(transfer.importNative);
   importNative.current = transfer.importNative;
@@ -516,7 +543,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   return <FavoritesContext.Provider value={favorites}><main data-switching={projects.switching || undefined} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => event.preventDefault()}>
     {shellMenuPending && <div className="shell-menu-pending" role="status" style={{ left: shellMenuPending.x, top: shellMenuPending.y }}>{t("Windows 메뉴 준비 중…", "Preparing the Windows menu…")}</div>}
-    {desktop && <OperationCloseDialog updating={updatePreparing} />}
+    {desktop && <OperationCloseDialog updating={updatePreparing} showResults={() => setUnclear(count => count + 1)} />}
     {addingServer && <ServerDialog close={() => setAddingServer(false)} />}
     {desktop && REMOTE_SERVERS && <LoginDialog />}
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
@@ -550,13 +577,13 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
           <MenuButton className="icon-button more-button" label={t("더 보기", "More")} title={jobsAttention ? t("더 보기 · 진행 중이거나 확인이 필요한 작업이 있습니다", "More · A job is running or needs review") : t("더 보기", "More")} describedBy="jobs-state" items={moreItems} align="end">
             <MoreIcon />{jobsAttention && <span className="attention-dot" aria-hidden="true" />}</MenuButton>
           <span id="jobs-state" className="sr-only">{jobsAttention ? t("진행 중이거나 확인이 필요한 작업이 있습니다.", "A job is running or needs review.") : ''}</span></>}>
-          {desktop && <CopyJobTray revision={transfer.copyRevision} refresh={copyJobsDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />}
+          {desktop && <CopyJobTray revision={transfer.copyRevision} servers={serversShown} unclear={unclear} refresh={copyJobsDone} push={startup.push?.copyJobs === true} onState={setCopyJobs} />}
           {desktop && <OperationTray state={operations.state} unavailable={operations.error || operations.state?.closeState === 'blocked'} refresh={operations.refresh} onState={setOperationJobs} />}
         </JobsPanel>
       </div>
       {desktop && <WindowControls />}
     </header>
-    {fileAction && (fileAction.kind === 'recycle' || fileAction.kind === 'delete'
+    {fileAction && ('ask' in fileAction ? <ServerActionDialog action={fileAction} close={() => changeFileAction(null)} servers={transfer.servers} /> : fileAction.kind === 'recycle' || fileAction.kind === 'delete'
       ? <DeleteDialog draft={fileAction} mode={fileAction.kind === 'recycle' ? 'recycle' : 'permanent'} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} submitted={() => transfer.submitted(fileAction)} />
       : <FileActionDialog draft={fileAction} projectId={projects.toolbar.selectedId} close={() => changeFileAction(null)} renamed={renameStarted} submitted={(draft, copy) => { if (copy) copyStarted(copy.job, copy.destination); transfer.submitted(draft); operations.refresh(); }} />)}
     <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")} data-tree={treeShown || undefined}>
@@ -568,7 +595,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     </div>}
     <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) var(--pane-gap) minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) var(--pane-gap) minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
       {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.homeRoot ? '' : projects.rootPath ?? startup.folders[pane]} projectRoot={uiRoot} homeRoot={projects.homeRoot} projectName={project?.name}
-        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} onFileAction={changeFileAction} onRename={(draft, name) => rename(pane, draft, name)} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead} onTreeTarget={treeShown ? treeTargets.report : undefined}
+        restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} serverActionsAvailable={!shownBusy} beside={() => besideFolder(pane)} onFileAction={changeFileAction} onRename={(draft, name) => rename(pane, draft, name)} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead} onTreeTarget={treeShown ? treeTargets.report : undefined}
         compare={compare && compare.panes.includes(pane) ? { other: compare.panes[compare.panes[0] === pane ? 1 : 0], status: compare.result.status, marks: compare.result.marks[compare.panes[0] === pane ? 0 : 1], changed: compareChanged, off: stopCompare } : undefined}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { if (active.current !== pane) setActive(pane); projects.capture(); }} />)}
       {layout > 1 && <Splitter axis="columns" value={columns} change={setColumns} />}

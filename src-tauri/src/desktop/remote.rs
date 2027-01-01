@@ -4,7 +4,7 @@
 //! `projectpane-remote` is sent without a payload after every change: of the
 //! list, of a connection or of a question. The window then reads what it shows
 //! with `list_servers` and `login_prompts`.
-use super::operation_runtime::main_window;
+use super::operation_runtime::{DesktopOperations, main_window};
 use projectpane_core::{
     domain::{
         Fault, FaultCode,
@@ -19,8 +19,11 @@ use projectpane_core::{
         Broker,
         remote::{
             ConnectHow, LoginNote, RemoteHub, ServerList,
+            jobs::RemoteJobs,
             listing::RemoteListings,
             logins::{LoginAnswer, Prompt},
+            manage::RemoteFiles,
+            transfer::RemoteTransfers,
         },
     },
 };
@@ -44,6 +47,9 @@ pub struct DesktopRemote {
 struct Servers {
     hub: RemoteHub,
     listings: RemoteListings,
+    jobs: RemoteJobs,
+    transfers: RemoteTransfers,
+    files: RemoteFiles,
 }
 
 impl DesktopRemote {
@@ -58,19 +64,37 @@ impl DesktopRemote {
     fn servers(&self, app: &AppHandle) -> Result<&Servers, Fault> {
         let servers = self.servers.get_or_init(|| {
             let hub = open(app, self.helper.clone())?;
-            let (changes, app) = (hub.clone(), app.clone());
+            let (changes, window) = (hub.clone(), app.clone());
             tauri::async_runtime::spawn(async move {
                 loop {
                     changes.changed().await;
-                    let _ = app.emit_to("main", REMOTE_EVENT, ());
+                    let _ = window.emit_to("main", REMOTE_EVENT, ());
+                }
+            });
+            // The window hears of these jobs together with those of this PC.
+            let jobs = RemoteJobs::default();
+            let changes = jobs.clone();
+            let signal = app.state::<DesktopOperations>().copy_jobs_changed.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    changes.changed().await;
+                    signal.notify_one();
                 }
             });
             Ok(Servers {
                 listings: RemoteListings::new(hub.clone()),
+                transfers: RemoteTransfers::new(hub.clone(), jobs.clone()),
+                files: RemoteFiles::new(hub.clone(), jobs.clone()),
+                jobs,
                 hub,
             })
         });
         servers.as_ref().map_err(Clone::clone)
+    }
+
+    /// `None` as long as no server is used.
+    fn current(&self) -> Option<&Servers> {
+        self.servers.get()?.as_ref().ok()
     }
 
     fn hub(&self, app: &AppHandle) -> Result<&RemoteHub, Fault> {
@@ -84,7 +108,20 @@ impl DesktopRemote {
 
     /// `None` as long as no server is used.
     pub fn current_listings(&self) -> Option<&RemoteListings> {
-        Some(&self.servers.get()?.as_ref().ok()?.listings)
+        Some(&self.current()?.listings)
+    }
+
+    pub fn transfers(&self, app: &AppHandle) -> Result<&RemoteTransfers, Fault> {
+        Ok(&self.servers(app)?.transfers)
+    }
+
+    pub fn files(&self, app: &AppHandle) -> Result<&RemoteFiles, Fault> {
+        Ok(&self.servers(app)?.files)
+    }
+
+    /// `None` as long as no server is used.
+    pub fn current_jobs(&self) -> Option<&RemoteJobs> {
+        Some(&self.current()?.jobs)
     }
 
     /// The hub if servers were used in this run. If not, none is made any more:
@@ -231,7 +268,7 @@ pub async fn open_server_terminal(
     main_window(&window)?;
     let hub = remote.hub(window.app_handle())?;
     let target = hub.target(path.server()).await?;
-    let folder = (!hub.has_windows(&path).await).then_some(path);
+    let folder = (!hub.has_windows(&path)).then_some(path);
     let owner = window.hwnd().ok().map(|handle| handle.0 as isize);
     broker
         .launch_unlisted(move || terminal::open(&target, folder.as_ref(), owner))

@@ -111,7 +111,7 @@ async fn stopping_the_helpers_ends_a_login_that_waits_for_its_password() {
     let root = tempfile::tempdir().unwrap();
     let helper = root.path().join("projectpane-read-worker.exe");
     std::fs::copy(ssh_client::HELPER, &helper).unwrap();
-    let (_folder, server) = ssh_client::server(ssh_server::Login::Password("right"));
+    let server = ssh_client::server(ssh_server::Login::Password("right"));
     let home = ssh_client::home(&ssh_client::host("web", &server));
     let ssh = ssh_client::client(home.path(), helper.clone());
     let hub = RemoteHub::new(

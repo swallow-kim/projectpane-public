@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-move"
+description = "Enables the remote_move command without any pre-configured scope."
+commands.allow = ["remote_move"]
+
+[[permission]]
+identifier = "deny-remote-move"
+description = "Denies the remote_move command without any pre-configured scope."
+commands.deny = ["remote_move"]

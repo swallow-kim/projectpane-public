@@ -55,6 +55,45 @@ pub enum FaultCode {
     RemoteDisconnected,
     /// The file on the server is not the one that was read before.
     RemoteChanged,
+    /// A file that was begun under another name is still on the server.
+    PartLeft,
+    /// The file on the server is not the old one any more, and not the new one.
+    PartlyWritten,
+    /// Links on this PC are not followed.
+    LinkSkipped,
+    /// Nothing can be called that where it should go.
+    NameNotAllowed,
+    /// Another name differs only in case, which is the same to Windows.
+    NameCaseConflict,
+    /// The name on the server is not UTF-8.
+    NameNotText,
+    /// The link leads to a folder that it is in.
+    LinkLoop,
+    /// A device, a pipe or a socket.
+    SpecialFile,
+    /// What should be copied and what should be replaced is one file.
+    SameFile,
+    /// A folder should go into itself.
+    IntoItself,
+    /// The top of a server, or the folder that a login begins in.
+    ProtectedFolder,
+    /// Something in the folder could not be removed.
+    FolderKept,
+    /// It has been copied up to where it ended at first.
+    SourceGrew,
+    /// It has been copied without its permissions or without its time.
+    NotAllKept,
+    /// The server has not said whether it was done.
+    OutcomeUnknown,
+    /// Nobody tells how large the file is, and it has no end soon.
+    SizeUnknown,
+    /// A file that could not be removed is not read-only any more.
+    ModeNotRestored,
+    /// There was nothing to change.
+    AlreadySo,
+    /// The name stands for another server, or for another user of it, since the
+    /// work was prepared.
+    ServerChanged,
     /// A newer version of the app wrote the file.
     NewerData,
 }
@@ -103,6 +142,25 @@ impl FaultCode {
             Self::RemoteNoise => "remote_noise",
             Self::RemoteDisconnected => "remote_disconnected",
             Self::RemoteChanged => "remote_changed",
+            Self::PartLeft => "part_left",
+            Self::PartlyWritten => "partly_written",
+            Self::LinkSkipped => "link_skipped",
+            Self::NameNotAllowed => "name_not_allowed",
+            Self::NameCaseConflict => "name_case_conflict",
+            Self::NameNotText => "name_not_text",
+            Self::LinkLoop => "link_loop",
+            Self::SpecialFile => "special_file",
+            Self::SameFile => "same_file",
+            Self::IntoItself => "into_itself",
+            Self::ProtectedFolder => "protected_folder",
+            Self::FolderKept => "folder_kept",
+            Self::SourceGrew => "source_grew",
+            Self::NotAllKept => "not_all_kept",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::SizeUnknown => "size_unknown",
+            Self::ModeNotRestored => "mode_not_restored",
+            Self::AlreadySo => "already_so",
+            Self::ServerChanged => "server_changed",
             Self::NewerData => "newer_data",
         }
     }
@@ -168,6 +226,25 @@ mod tests {
             (FaultCode::RemoteNoise, "remote_noise"),
             (FaultCode::RemoteDisconnected, "remote_disconnected"),
             (FaultCode::RemoteChanged, "remote_changed"),
+            (FaultCode::PartLeft, "part_left"),
+            (FaultCode::PartlyWritten, "partly_written"),
+            (FaultCode::LinkSkipped, "link_skipped"),
+            (FaultCode::NameNotAllowed, "name_not_allowed"),
+            (FaultCode::NameCaseConflict, "name_case_conflict"),
+            (FaultCode::NameNotText, "name_not_text"),
+            (FaultCode::LinkLoop, "link_loop"),
+            (FaultCode::SpecialFile, "special_file"),
+            (FaultCode::SameFile, "same_file"),
+            (FaultCode::IntoItself, "into_itself"),
+            (FaultCode::ProtectedFolder, "protected_folder"),
+            (FaultCode::FolderKept, "folder_kept"),
+            (FaultCode::SourceGrew, "source_grew"),
+            (FaultCode::NotAllKept, "not_all_kept"),
+            (FaultCode::OutcomeUnknown, "outcome_unknown"),
+            (FaultCode::SizeUnknown, "size_unknown"),
+            (FaultCode::ModeNotRestored, "mode_not_restored"),
+            (FaultCode::AlreadySo, "already_so"),
+            (FaultCode::ServerChanged, "server_changed"),
         ] {
             assert_eq!(code.as_str(), name);
             assert_eq!(serde_json::to_value(code).unwrap(), name);

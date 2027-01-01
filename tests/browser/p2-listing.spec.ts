@@ -114,7 +114,11 @@ test('the list ends with two blank rows', async ({ page }) => {
   await list.press('End');
   await expect(last).toHaveAttribute('aria-selected', 'true');
   await expect.poll(below).toBe(0);
-  await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  // The menu closes when the list scrolls, and its place changes before that is told.
+  await list.evaluate(element => new Promise<void>(resolve => {
+    element.addEventListener('scroll', () => resolve(), { once: true });
+    element.scrollTop = element.scrollHeight;
+  }));
   await expect.poll(below).toBe(52);
   const row = (await last.boundingBox())!;
   await page.mouse.click(row.x + 40, row.y + row.height + 26, { button: 'right' });

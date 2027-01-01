@@ -2,12 +2,13 @@
 //! webview asks for them only when told (and on a slow safety net) instead
 //! of polling. The events carry no payload: the webview reads the state with
 //! the existing commands.
-use super::operation_runtime::DesktopOperations;
+use super::{operation_runtime::DesktopOperations, remote::DesktopRemote};
 use projectpane_core::{
     domain::{Fault, FaultCode, operations::OperationStatus},
     services::{
-        copy_jobs::CopyJobs,
+        copy_jobs::{CopyJobs, Snapshot},
         operations::{OperationCloseState, OperationRuntimeState, OperationService},
+        remote::jobs::{RemoteJob, RemoteJobs},
         watch::{MIN_POLL_GAP, WatchHub, WatchUpdate},
     },
 };
@@ -61,11 +62,12 @@ pub fn spawn(app: &AppHandle) {
     let copies = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = copies.state::<DesktopOperations>();
-        let Ok(jobs) = super::copy_jobs::copies(&state).await else {
-            return;
+        let list = CopyJobList {
+            // There can be jobs with servers also without those of this PC.
+            copies: super::copy_jobs::copies(&state).await.ok(),
+            app: copies.clone(),
         };
-        let signal = Arc::clone(&state.copy_jobs_changed);
-        emit_changes(CopyJobList { jobs, signal }, COPY_JOB_INTERVAL, || {
+        emit_changes(list, COPY_JOB_INTERVAL, || {
             let _ = copies.emit_to("main", COPY_JOBS_EVENT, ());
         })
         .await;
@@ -164,28 +166,39 @@ fn operation_pace(state: &OperationRuntimeState) -> Pace {
     }
 }
 
+/// The jobs of this PC and those with servers.
 struct CopyJobList {
-    jobs: Arc<CopyJobs>,
-    signal: Arc<Notify>,
+    copies: Option<Arc<CopyJobs>>,
+    app: AppHandle,
 }
 
 impl ChangeSource for CopyJobList {
     async fn read(&self) -> Option<(Vec<u8>, Pace)> {
-        let jobs = Arc::clone(&self.jobs);
-        let list = tokio::task::spawn_blocking(move || jobs.list())
-            .await
-            .ok()?
-            .ok()?;
-        let pace = if list.iter().any(|job| job.status.active()) {
-            Pace::Running
-        } else {
-            Pace::Idle
+        let copies = match self.copies.clone() {
+            Some(copies) => tokio::task::spawn_blocking(move || copies.list())
+                .await
+                .ok()?
+                .ok()?,
+            None => Vec::new(),
         };
-        Some((serde_json::to_vec(&list).ok()?, pace))
+        let remote = self.app.state::<DesktopRemote>();
+        let servers = remote.current_jobs().map(RemoteJobs::list);
+        job_state(&copies, &servers.unwrap_or_default())
     }
     async fn signal(&self) {
-        self.signal.notified().await;
+        let state = self.app.state::<DesktopOperations>();
+        state.copy_jobs_changed.notified().await;
     }
+}
+
+fn job_state(copies: &[Snapshot], servers: &[RemoteJob]) -> Option<(Vec<u8>, Pace)> {
+    let mut all = copies.iter().chain(servers.iter().map(|job| &job.job));
+    let pace = if all.any(|job| job.status.active()) {
+        Pace::Running
+    } else {
+        Pace::Idle
+    };
+    Some((serde_json::to_vec(&(copies, servers)).ok()?, pace))
 }
 
 /// What the service has seen of the current watch target since the webview
@@ -469,6 +482,7 @@ pub(crate) async fn poll_watch_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use projectpane_core::domain::remote::ServerName;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
@@ -500,6 +514,47 @@ mod tests {
     #[test]
     fn running_operation_progress_is_compared_four_times_a_second() {
         assert_eq!(OPERATION_INTERVAL, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn a_job_with_a_server_is_followed_like_one_of_this_pc() {
+        let copy = |status: &str| -> Snapshot {
+            let counts = serde_json::json!({"changed":0,"skipped":0,"failed":0,"unknown":0});
+            let copy = serde_json::json!({
+                "id": "x", "projectId": null, "status": status, "counts": counts,
+                "rootsTotal": 1, "rootsCompleted": 0, "outcomeCount": 0, "journalSaved": true,
+            });
+            serde_json::from_value(copy).unwrap()
+        };
+        let upload = |status: &str| RemoteJob {
+            job: copy(status),
+            server: ServerName::parse("test-server").unwrap(),
+            unseen: false,
+            waits: false,
+        };
+        let (none, idle) = job_state(&[], &[]).unwrap();
+        assert_eq!(idle, Pace::Idle);
+        let (ended, idle) = job_state(&[copy("succeeded")], &[upload("failed")]).unwrap();
+        assert_eq!(idle, Pace::Idle);
+        let (running, pace) = job_state(&[copy("succeeded")], &[upload("running")]).unwrap();
+        assert_eq!(pace, Pace::Running);
+        let (_, pace) = job_state(&[copy("running")], &[]).unwrap();
+        assert_eq!(pace, Pace::Running);
+        // Each of them is another state.
+        assert!(none != ended && ended != running);
+        let (unseen, waits) = (upload("failed"), upload("running"));
+        let unseen = RemoteJob {
+            unseen: true,
+            ..unseen
+        };
+        let waits = RemoteJob {
+            waits: true,
+            ..waits
+        };
+        let (unseen, idle) = job_state(&[copy("succeeded")], &[unseen]).unwrap();
+        assert_eq!(idle, Pace::Idle);
+        let (waits, _) = job_state(&[copy("succeeded")], &[waits]).unwrap();
+        assert!(unseen != ended && waits != running);
     }
 
     #[test]

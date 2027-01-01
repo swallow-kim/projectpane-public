@@ -1,7 +1,8 @@
 import { t } from '../../shared/i18n';
 import { MAX_ITEMS_AT_ONCE, type ChosenExtensionItem, type Entry, type ExtensionItem, type FolderProgram, type ItemProgram, type LaunchVerb, type ProgramItems, type StaticVerb } from '../../shared/contracts';
+import { hasDrive, joinRemote } from '../../shared/remote-path';
 import type { FileMenuAction } from './FileContextMenu';
-import { shortcutLabel } from './list-keys';
+import { DOWNLOAD_BESIDE, shortcutLabel } from './list-keys';
 
 /** What the menu knows about the focused row. `locked`: no path can hold its name, so nothing on the server can be done with it. */
 export type PaneMenuEntry = { readonly name: string; readonly kind: Entry['kind']; readonly selected: boolean; readonly locked?: boolean };
@@ -20,8 +21,16 @@ export type PaneMenuContext = {
   readonly steady: boolean;
   readonly transfer: { readonly available: boolean; readonly busy: boolean };
   readonly path: string;
-  /** The folder is on a server. */
-  readonly server?: boolean;
+  /** The folder is on a server, where these can be done too. */
+  readonly server?: {
+    /** The folder of this PC that the pane beside shows. */
+    readonly beside: string | null;
+    /** Opens a terminal on the server, in the shown folder. */
+    readonly terminal: () => void;
+    /** Copies the selection to a folder of this PC; without one the person picks it. */
+    readonly download: (folder?: string) => void;
+    readonly permissions: () => void;
+  };
   readonly projectRoot?: string;
   readonly recycleEligible: boolean;
   /** The commands registered for every file, for folders and for the empty space. */
@@ -44,14 +53,12 @@ export type PaneMenuContext = {
     readonly staticVerb: (id: string) => void;
     /** Runs an extension's item in `more`. */
     readonly extensionItem: (item: ChosenExtensionItem) => void;
-    /** Opens a terminal on the server, in the shown folder. */
-    readonly terminal?: () => void;
     readonly refresh: () => void;
   };
 };
 
 // What the menu of the folder's empty space keeps, besides the registered commands.
-const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell7', 'folder-powershell', 'vscode', 'visual-studio', 'windows-menu', 'more-programs', 'paste', 'new-folder', 'new-file', 'refresh']);
+const EMPTY_SPACE = new Set(['folder-explorer', 'folder-powershell7', 'folder-powershell', 'vscode', 'visual-studio', 'windows-menu', 'more-programs', 'server-terminal', 'paste', 'new-folder', 'new-file', 'refresh']);
 // The id prefix of a command Windows registers.
 const COMMAND = 'command/';
 // The id prefix of an extension's item.
@@ -61,22 +68,40 @@ const ELEVATABLE = /\.(exe|bat|cmd|msi)$/i;
 const MAX_FILE_ACTION_ITEMS = 1024;
 
 /** The menu on a server. Windows, its programs and its shell cannot reach such a folder. */
-function buildServerMenu({ selected, focused, steady, run }: PaneMenuContext): readonly FileMenuAction[] {
+function buildServerMenu({ selected, focused, steady, transfer, path, run }: PaneMenuContext, server: NonNullable<PaneMenuContext['server']>): readonly FileMenuAction[] {
   const only = selected === 1 && focused?.selected ? focused : undefined;
-  return [
+  const { beside } = server;
+  const cannotCopy = !steady || !transfer.available || transfer.busy;
+  const cannotAct = !steady || only?.locked === true;
+  const items: FileMenuAction[] = [
     ...(only?.kind === 'folder' && !only.locked ? [{ id: 'open', group: 'open' as const, label: t("열기", "Open"), opens: true, disabled: !steady, run: () => run.open() }] : []),
-    { id: 'server-terminal', group: 'commands', label: t("여기서 SSH 터미널 열기", "Open an SSH terminal here"), onFolder: true, run: () => run.terminal?.() },
-    ...(selected ? [{ id: 'absolute-path', group: 'clipboard' as const, label: only?.locked ? t("이름 복사", "Copy name") : t("서버 경로 복사", "Copy server path"), shortcut: 'Ctrl+Shift+C' as const,
+    // One that has waited for the list only goes to the folder that it was chosen for.
+    { id: `${DOWNLOAD_BESIDE}${beside ?? ''}`, group: 'open', label: t("옆 패널로 내려받기", "Download to the other pane"),
+      description: beside ? t('{path} 폴더에 내려받습니다.', 'Downloads to the folder {path}.', { path: beside }) : t("옆 패널에 이 PC의 폴더를 열면 쓸 수 있습니다.", "Open a folder of this PC in the other pane to use this."),
+      disabled: cannotCopy || cannotAct || beside === null, run: () => { if (beside !== null) server.download(beside); } },
+    { id: 'download-to', group: 'open', label: t("다른 폴더로 내려받기…", "Download to another folder…"), disabled: cannotCopy || cannotAct, run: () => server.download() },
+    { id: 'server-terminal', group: 'commands', label: t("여기서 SSH 터미널 열기", "Open an SSH terminal here"), onFolder: true, run: () => server.terminal() },
+    { id: 'copy', group: 'clipboard', label: shortcutLabel('copy'), shortcut: 'Ctrl+C', disabled: cannotCopy || cannotAct, run: () => run.transfer('copy') },
+    { id: 'cut', group: 'clipboard', label: shortcutLabel('cut'), shortcut: 'Ctrl+X', disabled: cannotCopy || cannotAct, run: () => run.transfer('move') },
+    { id: 'paste', group: 'clipboard', label: shortcutLabel('paste'), shortcut: 'Ctrl+V', onFolder: true, disabled: cannotCopy, run: () => run.transfer('paste') },
+    { id: 'absolute-path', group: 'clipboard', label: only?.locked ? t("이름 복사", "Copy name") : t("서버 경로 복사", "Copy server path"), shortcut: 'Ctrl+Shift+C',
       description: only?.locked ? t("이름에 경로로 쓸 수 없는 글자가 있어 이름만 복사합니다.", "The name has characters no path can hold, so only the name is copied.")
         : t("선택 항목의 서버 안 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the paths of selected items on the server as text, one item per line."),
-      disabled: !steady || selected > MAX_ITEMS_AT_ONCE, run: () => run.native('absolute_path') }] : []),
+      disabled: !steady || selected > MAX_ITEMS_AT_ONCE, run: () => run.native('absolute_path') },
+    { id: 'rename', group: 'organize', label: shortcutLabel('rename'), shortcut: 'F2', disabled: cannotAct || selected !== 1, run: () => run.file('rename') },
+    // OpenSSH for Windows only knows whether a file can be written to. Its drives are at the top.
+    ...(hasDrive(only?.kind === 'folder' && !only.locked ? joinRemote(path, only.name) : path) ? [] : [{ id: 'permissions', group: 'organize' as const, label: t("권한 바꾸기…", "Change permissions…"), disabled: cannotAct, run: () => server.permissions() }]),
+    { id: 'delete', group: 'organize', label: t("서버에서 영구 삭제…", "Delete from the server…"), shortcut: 'Shift+Delete', disabled: cannotAct, run: () => run.file('delete') },
+    { id: 'new-folder', group: 'create', label: t("새 폴더", "New folder"), disabled: !steady, run: () => run.file('new_folder') },
+    { id: 'new-file', group: 'create', label: t("새 파일", "New file"), description: t("이름과 확장자를 정해 빈 파일을 만듭니다.", "Creates an empty file with the name and extension you choose."), disabled: !steady, run: () => run.file('new_file') },
     { id: 'refresh', group: 'info', label: t("새로 고침", "Refresh"), run: () => run.refresh() },
   ];
+  return selected ? items : items.filter(({ id }) => EMPTY_SPACE.has(id));
 }
 
 /** The pane's file menu, grouped and ordered as the menu draws it. */
 export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction[] {
-  if (context.server) return buildServerMenu(context);
+  if (context.server) return buildServerMenu(context, context.server);
   const { selected, focused, steady, transfer, run } = context;
   const empty = selected === 0;
   const one = selected === 1;

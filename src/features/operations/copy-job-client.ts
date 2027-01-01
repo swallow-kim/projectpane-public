@@ -70,9 +70,12 @@ export async function stageCopy(source: OperationSelection | readonly string[], 
     return sealed;
   } catch (error) { await discardCopyCapture(capture.id).catch(() => {}); throw error; }
 }
-/** Captures the files on the Windows clipboard; a cut is taken only when `acceptCut` says this app asked for it. */
-export async function captureCopyClipboard(acceptCut = false) {
-  const capture = checked(await invoke('capture_copy_clipboard', { acceptCut }), captureSchema);
+/**
+ * Captures the files on the Windows clipboard, with a `sequence` only as long as it has that number.
+ * A cut is taken only when `acceptCut` says this app asked for it.
+ */
+export async function captureCopyClipboard(sequence: number | null, acceptCut = false) {
+  const capture = checked(await invoke('capture_copy_clipboard', { acceptCut, sequence }), captureSchema);
   if (!capture.sealed || !capture.count) throw new IpcFault('protocol_error');
   return capture;
 }
@@ -124,13 +127,13 @@ export async function readCopyOutcomes(id: string, offset: number, filter: CopyO
     return page;
   }
 }
-export const copyJobActive = (job: CopyJob) => job.status === 'running' || job.status === 'cancel_requested';
+export const copyJobActive = (job: Pick<CopyJob, 'status'>) => job.status === 'running' || job.status === 'cancel_requested';
 /**
  * Follows the job lists as they are read and calls `finished` once, with those jobs, for a read in
  * which a copy, recycle or delete job reached a finished state. The first read is
  * the baseline: jobs already finished then, such as before the window loaded, are not reported.
  */
-export function jobFinishes(finished: (jobs: readonly CopyJob[]) => void): (jobs: readonly CopyJob[]) => void {
+export function jobFinishes<Job extends Pick<CopyJob, 'id' | 'status'> = CopyJob>(finished: (jobs: readonly Job[]) => void): (jobs: readonly Job[]) => void {
   let previous: ReadonlyMap<string, CopyJob['status']> | null = null;
   return jobs => {
     const last = previous;

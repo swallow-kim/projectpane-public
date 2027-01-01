@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { resolveNavigationPath } from './navigation-path';
 import { desktop } from '../../shared/ipc';
 import { REMOTE_SERVERS } from '../../shared/features';
-import { isRemotePath } from '../../shared/remote-path';
+import { isRemotePath, parseRemotePath, typedRemotePath } from '../../shared/remote-path';
 import { toFaultCode, type FaultCode } from '../../shared/fault';
 import { addTab, childPath, closeTab, createPane, currentLocation, emptyPosition, isPlainName, isVolumeRoot, navigateTab, upTarget, rememberPosition, travelTab, travelToTab, updateTab, type ExplorerTab, type PaneState, type TabView } from './navigation';
 import type { ScrollHandle } from './use-list-position';
@@ -14,6 +14,7 @@ import type { Entry, LaunchVerb } from '../../shared/contracts';
 import type { ListingPrefetch } from './listing-prefetch';
 import { ROW_HEIGHT } from './fixed-list';
 import { placeId } from '../places/places';
+import { onServerChange } from '../remote/server-changes';
 
 // Keep "Opening" readable even when the launch reply comes back at once.
 const OPENING_MIN_MS = 1500;
@@ -115,6 +116,19 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     return () => listing.stop();
   }, [listing, visible, source, path, id, refresh]);
 
+  // The entry of a server leads to another one: nothing that was seen or selected there is kept, and the
+  // folder on the screen is read as if it had just been opened.
+  useEffect(() => onServerChange(server => {
+    const isThere = (at: string) => parseRemotePath(at)?.server === server;
+    for (const key of seeds.current.keys()) if (isThere((JSON.parse(key) as [string, string])[1])) seeds.current.delete(key);
+    flushScroll();
+    setState(value => !value.tabs.some(tab => tab.history.some(({ path }) => isThere(path))) ? value : { ...value, tabs: value.tabs.map(tab => ({
+      ...tab, history: tab.history.map(location => isThere(location.path) ? { ...location, position: emptyPosition() } : location) })) });
+    if (!isThere(currentLocation(current.current.tab).path)) return;
+    generation.current += 1; listing.stop();
+    setActionError(null); setLaunchError(null); setKeptDropped(null); showOpening(null); setRefresh(value => value + 1);
+  }), [listing]);
+
   const update = (change: (value: ExplorerTab) => ExplorerTab) => setState(value => {
     const active = value.tabs.find(item => item.id === value.activeId);
     return active ? updateTab(value, change(active)) : value;
@@ -122,15 +136,17 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
   const navigate = (nextPath: string, focusId?: string) => {
     go(nextPath, focusId, performance.now());
   };
+  /** Goes where the address bar says. While nobody has edited it, that is the folder on the screen, whatever its name looks like. */
+  const openAddress = (text: string) => { go(text, undefined, performance.now(), text === path ? parseRemotePath : typedRemotePath); };
   // The shared body of navigate. The clock starts (at `startedAt`, which for an
   // open is the click) only when a new location load really begins, so a no-op
   // never leaves a pending start behind.
-  const go = (nextPath: string, focusId: string | undefined, startedAt: number): boolean => {
+  const go = (nextPath: string, focusId: string | undefined, startedAt: number, read = parseRemotePath): boolean => {
     if (!desktop || source !== 'real' || !nextPath) return false;
     // Every outcome replaces older launch alerts so two alerts never stack.
     setLaunchError(null);
     setKeptDropped(null);
-    try { nextPath = resolveNavigationPath(nextPath, projectRoot, homeRoot, path); }
+    try { nextPath = resolveNavigationPath(nextPath, projectRoot, homeRoot, path, read); }
     catch { setActionError('invalid_path'); return false; }
     if (isRemotePath(nextPath) && !REMOTE_SERVERS) { setActionError('invalid_path'); return false; }
     setActionError(null);
@@ -228,7 +244,7 @@ export function usePaneNavigation(pane: number, initialPath: string | undefined,
     return true;
   };
   return {
-    state, setState, tab, location, listing, actionError, launchError, keptDropped, opening, update, navigate, changeView, activate,
+    state, setState, tab, location, listing, actionError, launchError, keptDropped, opening, update, navigate, openAddress, changeView, activate,
     dropKept: setKeptDropped,
     dismissActionError: () => setActionError(null),
     dismissLaunchError: () => setLaunchError(null),

@@ -38,7 +38,7 @@ use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use ssh_client::{
     HELPER, SOON, careful_host, home, host, key_file, keygen, run, server, tester_at, until,
 };
-use ssh_server::{Login, TestServer, TestServerOptions, new_key};
+use ssh_server::{Login, Shared, TestServer, TestServerOptions, new_key};
 use tempfile::TempDir;
 use tokio::{sync::mpsc, time::timeout};
 
@@ -64,7 +64,7 @@ const TYPED_TO_SAVE: Option<Refused> = Some(Refused {
 #[tokio::test]
 async fn password_goes_through_the_prompt() {
     let password = r#"비밀 p"w'%PATH%^&"#;
-    let (_folder, server) = server(Login::Password(password));
+    let server = server(Login::Password(password));
     let mut client = Client::new(&host("web", &server));
 
     let (connection, asked) = client
@@ -81,7 +81,7 @@ async fn password_goes_through_the_prompt() {
 
 #[tokio::test]
 async fn wrong_password_asks_again() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
 
     let says = [Type("wrong"), Type("right")];
@@ -94,7 +94,7 @@ async fn wrong_password_asks_again() {
 
 #[tokio::test]
 async fn password_then_otp_asks_twice_with_the_servers_text() {
-    let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
+    let server = server(Login::PasswordThenOtp("right", "123456"));
     let mut client = Client::new(&host("web", &server));
 
     let says = [Type("right"), Type("123456")];
@@ -106,7 +106,7 @@ async fn password_then_otp_asks_twice_with_the_servers_text() {
 
 #[tokio::test]
 async fn silent_login_reports_login_needed() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     // Nothing is stored for the second one either.
     for mode in [SILENT, WITH_SAVED] {
@@ -118,7 +118,7 @@ async fn silent_login_reports_login_needed() {
 
 #[tokio::test]
 async fn cancel_ends_ssh_at_once() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
 
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Cancel]).await;
@@ -134,7 +134,7 @@ async fn cancel_ends_ssh_at_once() {
 
 #[tokio::test]
 async fn a_login_nobody_waits_for_ends_ssh() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     let web = web();
     let login = client
@@ -151,7 +151,7 @@ async fn a_login_nobody_waits_for_ends_ssh() {
 
 #[tokio::test]
 async fn the_prompt_works_from_a_korean_folder() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     let folder = client.own.path().join("한글 폴더 é");
     let helper = folder.join(Path::new(HELPER).file_name().unwrap());
@@ -192,7 +192,7 @@ fn the_helper_says_nothing_when_nothing_is_asked() {
 
 #[tokio::test]
 async fn first_host_shows_its_fingerprint() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let mut client = Client::new(&careful_host("web", &server));
 
     let (connection, asked) = client.log_in(&web(), LoginMode::Ask, [Type("")]).await;
@@ -215,7 +215,7 @@ async fn first_host_shows_its_fingerprint() {
 
 #[tokio::test]
 async fn an_unknown_host_key_is_never_accepted_silently() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&careful_host("web", &server));
     client.store(&server, "right");
     for mode in [SILENT, WITH_SAVED] {
@@ -229,7 +229,7 @@ async fn an_unknown_host_key_is_never_accepted_silently() {
 
 #[tokio::test]
 async fn changed_host_key_is_refused_without_a_prompt() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let mut client = Client::new(&host("web", &server));
     client.log_in(&web(), SILENT, []).await.0.unwrap();
 
@@ -243,7 +243,7 @@ async fn changed_host_key_is_refused_without_a_prompt() {
 
 #[tokio::test]
 async fn a_changed_host_key_gets_no_password() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     // Learns the key without giving the password.
     let (connection, _) = client.log_in(&web(), SILENT, []).await;
@@ -263,7 +263,7 @@ async fn a_changed_host_key_gets_no_password() {
 
 #[tokio::test]
 async fn a_saved_password_logs_in_without_a_prompt() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "right");
     for mode in [WITH_SAVED, LoginMode::Ask] {
@@ -275,7 +275,7 @@ async fn a_saved_password_logs_in_without_a_prompt() {
 
 #[tokio::test]
 async fn a_refused_saved_password_is_sent_once() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "old");
 
@@ -294,7 +294,7 @@ async fn a_refused_saved_password_is_sent_once() {
 
 #[tokio::test]
 async fn a_refused_saved_password_stays_until_another_one_works() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "old");
     let old = client.credentials.get(&password_of("web"));
@@ -317,7 +317,7 @@ async fn a_refused_saved_password_stays_until_another_one_works() {
 
 #[tokio::test]
 async fn a_wrong_code_is_not_held_against_the_saved_password() {
-    let (_folder, server) = server(Login::InteractiveWithOtp("right", "123456"));
+    let server = server(Login::InteractiveWithOtp("right", "123456"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "right");
 
@@ -350,7 +350,7 @@ async fn a_wrong_code_is_not_held_against_the_saved_password() {
 
 #[tokio::test]
 async fn a_refused_saved_password_is_replaced_by_the_one_that_works() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "old");
 
@@ -365,7 +365,7 @@ async fn a_refused_saved_password_is_replaced_by_the_one_that_works() {
 
 #[tokio::test]
 async fn a_server_that_hangs_up_on_a_saved_password_asks_the_next_time() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     for mode in [WITH_SAVED, LoginMode::Ask] {
         let mut client = Client::new(&host("web", &server));
         client.store(&server, "right");
@@ -385,9 +385,9 @@ async fn a_server_that_hangs_up_on_a_saved_password_asks_the_next_time() {
 
 #[tokio::test]
 async fn a_saved_password_outlasts_every_failed_login() {
-    let (_folder, server) = server(Login::InteractiveWithOtp("right", "123456"));
+    let server = server(Login::InteractiveWithOtp("right", "123456"));
     let away = {
-        let (_folder, closed) = self::server(Login::Open);
+        let closed = self::server(Login::Open);
         host("away", &closed)
     };
     let mut client = Client::new(&(host("web", &server) + &away));
@@ -413,7 +413,7 @@ async fn a_saved_password_outlasts_every_failed_login() {
 
 #[tokio::test]
 async fn a_saved_password_that_led_to_another_question_was_good() {
-    let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
+    let server = server(Login::PasswordThenOtp("right", "123456"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "right");
     {
@@ -448,10 +448,10 @@ async fn a_saved_password_that_led_to_another_question_was_good() {
 
 #[tokio::test]
 async fn a_silent_login_tells_when_only_the_person_can_help() {
-    let (_folder, password) = server(Login::Password("right"));
-    let (_other_folder, with_code) = server(Login::PasswordThenOtp("right", "123456"));
+    let password = server(Login::Password("right"));
+    let with_code = server(Login::PasswordThenOtp("right", "123456"));
     let away = {
-        let (_folder, closed) = server(Login::Open);
+        let closed = server(Login::Open);
         host("away", &closed)
     };
     let hosts = host("web", &password) + &host("code", &with_code) + &away;
@@ -475,13 +475,13 @@ async fn a_silent_login_tells_when_only_the_person_can_help() {
 
 #[tokio::test]
 async fn a_second_connection_says_nothing_about_the_saved_password() {
-    let (_folder, server) = server(Login::PasswordOrInteractive("right"));
+    let server = server(Login::PasswordOrInteractive("right"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "right");
     let first = client.log_in(&web(), WITH_SAVED, []).await.0.unwrap();
     for turn_down in [
-        TestServer::hang_up_on_the_next_password,
-        TestServer::refuse_the_next_password,
+        Shared::hang_up_on_the_next_password,
+        Shared::refuse_the_next_password,
     ] {
         turn_down(&server);
         let second = client.logins.connect_again(&client.ssh, &web(), true).await;
@@ -497,7 +497,7 @@ async fn a_second_connection_says_nothing_about_the_saved_password() {
 
 #[tokio::test]
 async fn a_saved_password_then_an_otp_asks_only_for_the_otp() {
-    let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
+    let server = server(Login::PasswordThenOtp("right", "123456"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "right");
     let (connection, _) = client.log_in(&web(), WITH_SAVED, []).await;
@@ -517,7 +517,7 @@ async fn a_saved_password_then_an_otp_asks_only_for_the_otp() {
 
 #[tokio::test]
 async fn a_server_with_two_password_methods_gets_a_wrong_password_once() {
-    let (_folder, server) = server(Login::PasswordOrInteractive("right"));
+    let server = server(Login::PasswordOrInteractive("right"));
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "old");
 
@@ -529,8 +529,8 @@ async fn a_server_with_two_password_methods_gets_a_wrong_password_once() {
 
 #[tokio::test]
 async fn a_jump_host_never_gets_the_saved_password() {
-    let (_folder, server) = server(Login::Password("right"));
-    let (_other_folder, jump) = self::server(Login::Password("jump"));
+    let server = server(Login::Password("right"));
+    let jump = self::server(Login::Password("jump"));
     // Only the port tells their questions apart, and ssh.exe does not show it.
     let hosts = format!(
         "{}  ProxyJump jump\n{}",
@@ -561,7 +561,7 @@ async fn a_jump_host_never_gets_the_saved_password() {
 
 #[tokio::test]
 async fn a_password_is_saved_only_after_the_login_succeeds() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     let says = [Save("wrong"), Cancel];
     let (connection, _) = client.log_in(&web(), LoginMode::Ask, says).await;
@@ -579,7 +579,7 @@ async fn a_password_is_saved_only_after_the_login_succeeds() {
 
 #[tokio::test]
 async fn a_password_that_cannot_be_saved_still_logs_in() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut client = Client::new(&host("web", &server));
     client.credentials.full.store(true, Ordering::SeqCst);
 
@@ -594,8 +594,8 @@ async fn a_password_that_cannot_be_saved_still_logs_in() {
 
 #[tokio::test]
 async fn a_changed_address_does_not_get_the_old_password() {
-    let (_folder, old) = server(Login::Password("right"));
-    let (_other_folder, new) = server(Login::Password("right"));
+    let old = server(Login::Password("right"));
+    let new = server(Login::Password("right"));
     let mut client = Client::new("");
     client.store(&old, "right");
     let (connection, _) = client
@@ -619,7 +619,7 @@ async fn a_changed_address_does_not_get_the_old_password() {
 
 #[tokio::test]
 async fn another_server_at_the_same_address_has_a_password_of_its_own() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     // Behind another jump host this can be another computer.
     let mut client = Client::new(&(host("web", &server) + &host("db", &server)));
     client.store(&server, "right");
@@ -637,7 +637,7 @@ async fn another_server_at_the_same_address_has_a_password_of_its_own() {
 
 #[tokio::test]
 async fn a_new_host_key_alias_does_not_get_the_old_password() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     // ssh.exe looks for another host key now, so it does not notice when this is
     // another computer.
     let mut client = Client::new(&(host("web", &server) + "  HostKeyAlias other\n"));
@@ -660,7 +660,7 @@ async fn a_new_host_key_alias_does_not_get_the_old_password() {
 async fn a_key_with_a_saved_passphrase_logs_in_without_a_prompt() {
     let keys = tempfile::tempdir().unwrap();
     let file = key_file(keys.path(), "오래된 말");
-    let (_folder, server) = server(Login::Key(file.with_extension("pub")));
+    let server = server(Login::Key(file.with_extension("pub")));
     let mut client = Client::new("");
     let web = with_key(&server, &file);
 
@@ -679,7 +679,7 @@ async fn a_key_with_a_saved_passphrase_logs_in_without_a_prompt() {
 async fn a_wrong_saved_passphrase_is_replaced_once_the_person_is_there() {
     let keys = tempfile::tempdir().unwrap();
     let file = key_file(keys.path(), "right");
-    let (_folder, server) = server(Login::Key(file.with_extension("pub")));
+    let server = server(Login::Key(file.with_extension("pub")));
     let mut client = Client::new("");
     let web = with_key(&server, &file);
     let key = client.store_passphrase(&file, "old");
@@ -700,7 +700,7 @@ async fn a_passphrase_is_not_to_blame_when_the_server_does_not_take_the_key() {
     let other_keys = tempfile::tempdir().unwrap();
     let file = old_key_file(keys.path(), "opens it");
     let taken = key_file(other_keys.path(), "");
-    let (_folder, server) = server(Login::Key(taken.with_extension("pub")));
+    let server = server(Login::Key(taken.with_extension("pub")));
     let mut client = Client::new("");
     let web = with_key(&server, &file);
     client.store_passphrase(&file, "opens it");
@@ -719,7 +719,7 @@ async fn a_passphrase_is_not_to_blame_when_the_server_does_not_take_the_key() {
 async fn a_key_file_that_others_can_read_is_reported() {
     let keys = tempfile::tempdir().unwrap();
     let file = key_file(keys.path(), "");
-    let (_folder, server) = server(Login::Key(file.with_extension("pub")));
+    let server = server(Login::Key(file.with_extension("pub")));
     let web = with_key(&server, &file);
     let mut client = Client::new("");
     assert!(client.log_in(&web, SILENT, []).await.0.is_ok());
@@ -735,7 +735,7 @@ async fn a_key_file_that_others_can_read_is_reported() {
 
 #[tokio::test]
 async fn a_missing_key_file_is_reported() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let mut client = Client::new("");
     let web = with_key(&server, &client.own.path().join("id"));
 
@@ -753,7 +753,7 @@ async fn a_silent_login_leaves_security_keys_alone() {
     let other_keys = tempfile::tempdir().unwrap();
     let file = security_key_file(keys.path());
     let taken = key_file(other_keys.path(), "");
-    let (_folder, server) = server(Login::Key(taken.with_extension("pub")));
+    let server = server(Login::Key(taken.with_extension("pub")));
     let mut client = Client::new("");
     let web = with_key(&server, &file);
     for mode in [SILENT, WITH_SAVED] {
@@ -772,7 +772,7 @@ async fn a_silent_login_leaves_security_keys_alone() {
 
 #[tokio::test]
 async fn a_login_with_a_touch_needs_the_person_again() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     // What ssh.exe does while a security key waits. It also asks for the
     // settings with this config, and then there is nobody to tell.
     let helper = Path::new(HELPER).file_name().unwrap().to_str().unwrap();
@@ -795,11 +795,10 @@ async fn a_login_with_a_touch_needs_the_person_again() {
 
 #[tokio::test]
 async fn no_sftp_is_reported() {
-    let folder = tempfile::tempdir().unwrap();
     let server = TestServer::start(TestServerOptions {
         login: Login::Password("right"),
         no_sftp: true,
-        ..TestServerOptions::new(folder.path())
+        ..Default::default()
     });
     let mut client = Client::new(&host("web", &server));
     client.store(&server, "right");
@@ -812,11 +811,10 @@ async fn no_sftp_is_reported() {
 
 #[tokio::test]
 async fn banner_noise_is_reported_within_two_seconds() {
-    let (_folder, quiet) = server(Login::Open);
-    let folder = tempfile::tempdir().unwrap();
+    let quiet = server(Login::Open);
     let noisy = TestServer::start(TestServerOptions {
         banner_noise: true,
-        ..TestServerOptions::new(folder.path())
+        ..Default::default()
     });
     let hosts = host("web", &noisy) + &host("quiet", &quiet);
     let mut client = Client::new(&hosts);
@@ -860,7 +858,7 @@ async fn a_config_that_ssh_does_not_understand_is_reported() {
 
 #[tokio::test]
 async fn a_connection_knows_what_the_server_can_do() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let mut client = Client::new(&host("web", &server));
 
     let connection = client.log_in(&web(), SILENT, []).await.0.unwrap();
@@ -872,7 +870,7 @@ async fn a_connection_knows_what_the_server_can_do() {
 
 #[tokio::test]
 async fn a_cut_line_ends_ssh() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let mut client = Client::new(&host("web", &server));
     let mut connection = client.log_in(&web(), SILENT, []).await.0.unwrap();
 
@@ -884,7 +882,7 @@ async fn a_cut_line_ends_ssh() {
 
 #[tokio::test]
 async fn a_dropped_connection_ends_ssh() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let mut client = Client::new(&host("web", &server));
     let connection = client.log_in(&web(), SILENT, []).await.0.unwrap();
     assert_eq!(server.connections(), 1);
@@ -898,7 +896,7 @@ async fn a_dropped_connection_ends_ssh() {
 /// eleven times slower than those of sftp.exe.
 #[tokio::test]
 async fn uploads_leave_in_large_pieces() {
-    let (folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let mut client = Client::new(&host("web", &server));
     let connection = client.log_in(&web(), SILENT, []).await.0.unwrap();
     let sftp = &connection.session.sftp;
@@ -915,7 +913,7 @@ async fn uploads_leave_in_large_pieces() {
     }
 
     sftp.close(file).await.unwrap();
-    assert!(fs::read(folder.path().join("big")).unwrap() == part.repeat(32));
+    assert!(server.read("/big") == part.repeat(32));
     assert!(
         server.largest_piece() >= 16_384,
         "{}",

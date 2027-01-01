@@ -149,6 +149,36 @@ fn capture_lifecycle_releases_more_than_32_tokens() {
         jobs.discard_capture(&capture.id).unwrap();
     }
 }
+/// Each of them is looked at on its disk, and that can take long.
+#[test]
+fn nothing_more_is_exported_once_nobody_wants_it() {
+    let (_temp, jobs, source, _) = fixture();
+    let make = |name: &str| {
+        let path = source.join(name);
+        fs::write(&path, b"test").unwrap();
+        path.to_str().unwrap().into()
+    };
+    let capture = jobs.begin_capture().unwrap();
+    let paths = ["one", "two", "three"].map(make);
+    jobs.append(&capture.id, paths.into()).unwrap();
+    jobs.seal(&capture.id).unwrap();
+
+    let asked = std::cell::Cell::new(0);
+    let export = |most| {
+        asked.set(0);
+        jobs.export_paths(&capture.id, || {
+            asked.set(asked.get() + 1);
+            match asked.get() > most {
+                true => Err(Fault::new(FaultCode::Cancelled)),
+                false => Ok(()),
+            }
+        })
+    };
+
+    assert_eq!(export(3).unwrap().len(), 3);
+    assert_eq!(export(1), Err(Fault::new(FaultCode::Cancelled)));
+    assert_eq!(asked.get(), 2);
+}
 #[test]
 fn recovery_reports_unmatched_intent_without_replaying() {
     let (temp, jobs, source, target) = fixture();

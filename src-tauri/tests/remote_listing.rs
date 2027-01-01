@@ -9,7 +9,7 @@ mod ssh_client;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashSet, fs, path::Path, sync::Arc, time::Duration};
 
 use credentials::MemoryCredentials;
 use projectpane_core::{
@@ -36,7 +36,7 @@ const FOLDER: u32 = 0o040_755;
 
 #[tokio::test]
 async fn ten_thousand_entries_sort_like_local_ones() {
-    let (folder, server) = server(Login::Open);
+    let (folder, server) = (tempfile::tempdir().unwrap(), server(Login::Open));
     for n in 0..10_000_usize {
         let name = match n % 5 {
             0 => format!("file {n}.txt"),
@@ -45,12 +45,15 @@ async fn ten_thousand_entries_sort_like_local_ones() {
             3 => format!("{n:06}"),
             _ => format!("사진 {n}.jpg"),
         };
-        let path = folder.path().join(name);
-        let made = match n % 50 {
-            0 => fs::create_dir(path),
-            _ => fs::write(path, &[b'x'; 40][..n % 40]),
-        };
-        made.unwrap();
+        let (here, there) = (folder.path().join(&name), format!("/{name}"));
+        if n % 50 == 0 {
+            fs::create_dir(here).unwrap();
+            server.make_folder(&there);
+        } else {
+            let data = &[b'x'; 40][..n % 40];
+            fs::write(here, data).unwrap();
+            server.write(&there, data);
+        }
     }
     let app = App::new(&server);
 
@@ -76,8 +79,9 @@ async fn ten_thousand_entries_sort_like_local_ones() {
 
 #[tokio::test]
 async fn an_entry_has_its_permissions_time_and_size() {
-    let (folder, server) = server(Login::Open);
-    fs::write(folder.path().join("notes.txt"), "hello").unwrap();
+    let server = server(Login::Open);
+    server.write("/notes.txt", "hello");
+    server.change("/notes.txt", |file| file.time = 1_700_000_001);
     server.show("/", vec![Shown::new("run.sh", 0o104_750)]);
     let app = App::new(&server);
 
@@ -87,10 +91,7 @@ async fn an_entry_has_its_permissions_time_and_size() {
         panic!("{rows:?}")
     };
     assert_eq!((&*notes.name, notes.size_bytes), ("notes.txt", Some(5)));
-    // A server tells the time in seconds.
-    let here = list_on_this_pc(folder.path(), ListingView::default());
-    let seconds = |row: &Entry| row.modified_at_ms.unwrap().div_euclid(1000);
-    assert_eq!(seconds(notes), seconds(&here[0]));
+    assert_eq!(notes.modified_at_ms, Some(1_700_000_001_000));
     let remote = run.remote.unwrap();
     assert_eq!(
         (remote.mode, remote.link, remote.locked),
@@ -100,7 +101,7 @@ async fn an_entry_has_its_permissions_time_and_size() {
 
 #[tokio::test]
 async fn the_type_column_sorts_by_permissions() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show(
         "/",
         vec![
@@ -120,7 +121,7 @@ async fn the_type_column_sorts_by_permissions() {
 
 #[tokio::test]
 async fn an_entry_is_found_by_its_first_letters_and_by_its_id() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show("/", files(200));
     let app = App::new(&server);
     let id = identity(0, 1);
@@ -155,7 +156,7 @@ fn a_local_listing_has_no_remote_field() {
 
 #[tokio::test]
 async fn a_small_folder_takes_one_question_for_its_names() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     server.show("/", files(50));
     let app = App::new(&server);
     let id = identity(0, 1);
@@ -171,7 +172,7 @@ async fn a_small_folder_takes_one_question_for_its_names() {
 
 #[tokio::test]
 async fn first_rows_arrive_before_the_end() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     server.show("/", files(3_000));
     let app = App::new(&server);
     let id = identity(0, 1);
@@ -187,7 +188,7 @@ async fn first_rows_arrive_before_the_end() {
 
 #[tokio::test]
 async fn the_view_can_change_while_rows_arrive() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     server.show("/", files(3_000));
     let app = App::new(&server);
     let id = identity(0, 1);
@@ -205,7 +206,7 @@ async fn the_view_can_change_while_rows_arrive() {
 
 #[tokio::test]
 async fn more_than_100000_entries_are_capped() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show("/", files(MAX_ENTRIES + 5_000));
     let app = App::new(&server);
     let id = identity(0, 1);
@@ -222,7 +223,7 @@ async fn more_than_100000_entries_are_capped() {
 
 #[tokio::test]
 async fn closing_the_tab_stops_the_requests() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     server.show("/", files(50_000));
     let app = App::new(&server);
     let id = identity(0, 1);
@@ -240,7 +241,7 @@ async fn closing_the_tab_stops_the_requests() {
 
 #[tokio::test]
 async fn closing_the_tab_ends_a_start_that_waits_for_the_server() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&server);
     let id = identity(0, 1);
     app.start(&id, "sftp://web/").await.unwrap();
@@ -258,7 +259,7 @@ async fn closing_the_tab_ends_a_start_that_waits_for_the_server() {
 
 #[tokio::test]
 async fn a_folder_that_hangs_and_is_given_up_holds_up_nothing() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show("/docs", files(3));
     server.hang_at("/nas");
     let app = App::new(&server);
@@ -274,7 +275,7 @@ async fn a_folder_that_hangs_and_is_given_up_holds_up_nothing() {
 
 #[tokio::test]
 async fn a_folder_that_gets_stuck_and_is_given_up_holds_up_nothing() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     server.show("/", files(50_000));
     server.show("/docs", files(3));
     let app = App::new(&server);
@@ -289,7 +290,7 @@ async fn a_folder_that_gets_stuck_and_is_given_up_holds_up_nothing() {
 
 #[tokio::test]
 async fn a_folder_that_was_given_up_before_it_began_is_not_read() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&server);
     let (old, given_up, new) = (identity(0, 2), identity(0, 3), identity(0, 4));
 
@@ -310,8 +311,8 @@ async fn a_folder_that_was_given_up_before_it_began_is_not_read() {
 
 #[tokio::test]
 async fn a_newer_listing_replaces_the_one_before_it() {
-    let (folder, server) = distant_server();
-    fs::create_dir(folder.path().join("sub")).unwrap();
+    let server = distant_server();
+    server.make_folder("/sub");
     server.show("/", files(50_000));
     let app = App::new(&server);
     let (old, new) = (identity(0, 5), identity(0, 6));
@@ -334,7 +335,7 @@ async fn a_newer_listing_replaces_the_one_before_it() {
 
 #[tokio::test]
 async fn switching_a_pane_between_local_and_server_ends_the_other_listing() {
-    let (folder, server) = distant_server();
+    let (folder, server) = (tempfile::tempdir().unwrap(), distant_server());
     server.show("/", files(50_000));
     let app = App::new(&server);
     let broker = Broker::new(HELPER.into(), SOON);
@@ -371,7 +372,7 @@ async fn switching_a_pane_between_local_and_server_ends_the_other_listing() {
 
 #[tokio::test]
 async fn a_folder_that_cannot_be_read_again_stays_as_it_was() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show("/", files(200));
     let app = App::new(&server);
     let (old, new) = (identity(0, 1), identity(0, 2));
@@ -397,7 +398,7 @@ async fn a_folder_that_cannot_be_read_again_stays_as_it_was() {
 
 #[tokio::test]
 async fn the_list_before_stays_until_the_new_one_is_complete() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     let app = App::new(&server);
     server.show("/", files(500));
     app.list(1, "sftp://web/", ListingView::default()).await;
@@ -415,7 +416,7 @@ async fn the_list_before_stays_until_the_new_one_is_complete() {
 
 #[tokio::test]
 async fn a_reading_that_breaks_off_leaves_the_list_before() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     let app = App::new(&server);
     server.show("/", files(500));
     app.list(1, "sftp://web/", ListingView::default()).await;
@@ -432,7 +433,7 @@ async fn a_reading_that_breaks_off_leaves_the_list_before() {
 
 #[tokio::test]
 async fn a_reading_that_is_given_up_leaves_the_list_before() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     let app = App::new(&server);
     server.show("/", files(500));
     app.list(1, "sftp://web/", ListingView::default()).await;
@@ -456,7 +457,7 @@ async fn a_reading_that_is_given_up_leaves_the_list_before() {
 
 #[tokio::test]
 async fn a_connection_that_failed_is_tried_again_only_for_the_person() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&server);
     let folder = path("sftp://web/");
     // The first time somebody has to find out.
@@ -472,7 +473,7 @@ async fn a_connection_that_failed_is_tried_again_only_for_the_person() {
 
 #[tokio::test]
 async fn a_link_to_a_folder_is_enterable() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show(
         "/",
         vec![
@@ -515,7 +516,7 @@ async fn a_link_to_a_folder_is_enterable() {
 
 #[tokio::test]
 async fn every_link_of_very_many_shows_what_it_leads_to() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let links = (0..1_000).map(|n| Shown::link(&format!("link {n}"), Some(FOLDER)));
     server.show("/", links.collect());
     let app = App::new(&server);
@@ -528,18 +529,18 @@ async fn every_link_of_very_many_shows_what_it_leads_to() {
 
 /// A folder with a link to a place that gives no answer, as a mount whose own
 /// server is gone.
-fn server_with_a_dead_link() -> (TempDir, TestServer) {
-    let (folder, server) = server(Login::Open);
+fn server_with_a_dead_link() -> TestServer {
+    let server = server(Login::Open);
     let links = ["docs", "nas", "tmp"].map(|name| Shown::link(name, Some(FOLDER)));
     server.show("/", [&links[..], &files(200)].concat());
     server.show("/docs", vec![Shown::new("inside.txt", FILE)]);
     server.hang_at("/nas");
-    (folder, server)
+    server
 }
 
 #[tokio::test]
 async fn a_link_that_gives_no_answer_does_not_hold_up_its_folder() {
-    let (_folder, server) = server_with_a_dead_link();
+    let server = server_with_a_dead_link();
     let app = App::new(&server);
     let id = identity(0, 1);
 
@@ -560,7 +561,7 @@ async fn a_link_that_gives_no_answer_does_not_hold_up_its_folder() {
 
 #[tokio::test]
 async fn what_is_asked_after_a_dead_link_gets_a_connection_of_its_own() {
-    let (_folder, server) = server_with_a_dead_link();
+    let server = server_with_a_dead_link();
     let app = App::new(&server);
     app.start(&identity(0, 1), "sftp://web/").await.unwrap();
     until(|| count(&server, "stat /nas") == 1).await;
@@ -578,7 +579,7 @@ async fn what_is_asked_after_a_dead_link_gets_a_connection_of_its_own() {
 
 #[tokio::test]
 async fn a_link_is_followed_again_when_it_is_opened() {
-    let (_folder, server) = server_with_a_dead_link();
+    let server = server_with_a_dead_link();
     let app = App::new(&server);
     let id = identity(0, 1);
     app.start(&id, "sftp://web/").await.unwrap();
@@ -586,7 +587,8 @@ async fn a_link_is_followed_again_when_it_is_opened() {
     let nas = &rows.iter().find(|row| row.name == "nas").unwrap().id;
     let open = async || app.listings.activate(id.clone(), nas.clone()).await;
 
-    let (dead, ()) = tokio::join!(open(), time_goes_by(Duration::from_secs(20)));
+    // Not so long that ssh.exe would be late with the connection that follows.
+    let (dead, ()) = tokio::join!(open(), time_goes_by(Duration::from_secs(10)));
     assert_eq!(dead.unwrap_err().code, FaultCode::Timeout);
 
     // Its server is back.
@@ -601,7 +603,7 @@ async fn a_link_is_followed_again_when_it_is_opened() {
 
 #[tokio::test]
 async fn a_name_that_comes_twice_is_shown_once() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     // A file can be replaced while the folder is read. The one whose bytes look
     // like the locked one is another file.
     let mut shown = files(150);
@@ -620,7 +622,7 @@ async fn a_name_that_comes_twice_is_shown_once() {
 
 #[tokio::test]
 async fn a_name_that_is_not_utf8_is_shown_and_locked() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     // The second one really has a backslash in its name.
     let odd = [&b"a\xFFb"[..], br"a\xFFb", b"back\\slash\xFF"];
     server.show("/", odd.map(|name| Shown::new(name, FILE)).into());
@@ -650,7 +652,7 @@ async fn a_name_that_is_not_utf8_is_shown_and_locked() {
 
 #[tokio::test]
 async fn control_characters_are_locked() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let odd = ["line\nbreak", "\u{1b}[31mred", "next\u{85}line"];
     server.show("/", odd.map(|name| Shown::new(name, FILE)).into());
     let app = App::new(&server);
@@ -668,7 +670,7 @@ async fn control_characters_are_locked() {
 
 #[tokio::test]
 async fn a_server_cannot_name_a_place_outside_the_folder() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let bad = ["", ".", "..", "../up", "a/b", "nul\0"];
     server.show("/", bad.map(|name| Shown::new(name, FOLDER)).into());
     let app = App::new(&server);
@@ -690,8 +692,8 @@ async fn a_server_cannot_name_a_place_outside_the_folder() {
 
 #[tokio::test]
 async fn a_folder_that_cannot_be_read_says_why() {
-    let (folder, server) = server(Login::Open);
-    fs::write(folder.path().join("file.txt"), "").unwrap();
+    let server = server(Login::Open);
+    server.write("/file.txt", "");
     let app = App::new(&server);
 
     let missing = app.start(&identity(0, 1), "sftp://web/missing").await;
@@ -703,9 +705,27 @@ async fn a_folder_that_cannot_be_read_says_why() {
     assert_eq!(nowhere.unwrap_err().code, FaultCode::NotFound);
 }
 
+/// Such a server only leaves out what nobody may know. An empty folder has at
+/// least itself in it.
+#[tokio::test]
+async fn a_folder_that_cannot_be_entered_is_not_shown_as_empty() {
+    let server = server(Login::Open);
+    server.write("/closed/a.txt", "x");
+    server.change("/closed", |folder| folder.mode = 0o040_600);
+    server.make_folder("/empty");
+    let app = App::new(&server);
+
+    let closed = app.start(&identity(0, 1), "sftp://web/closed").await;
+    assert_eq!(closed.unwrap_err().code, FaultCode::AccessDenied);
+    let rows = app
+        .list(2, "sftp://web/empty", ListingView::default())
+        .await;
+    assert_eq!(rows.len(), 0);
+}
+
 #[tokio::test]
 async fn a_server_that_fails_after_the_last_name_has_said_it_all() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show("/", files(250));
     server.fail_after_the_end();
     let app = App::new(&server);
@@ -715,9 +735,34 @@ async fn a_server_that_fails_after_the_last_name_has_said_it_all() {
     assert_eq!(rows.len(), 250);
 }
 
+/// The rows that are there already stay, and there is none twice.
+#[tokio::test]
+async fn names_that_a_server_has_failed_to_tell_are_asked_for_again() {
+    for always in [false, true] {
+        let server = server(Login::Open);
+        server.show("/", files(5_000));
+        server.leave_out_names(2, always);
+        let app = App::new(&server);
+
+        if always {
+            let id = identity(0, 1);
+            let end = match app.start(&id, "sftp://web/").await {
+                Ok(_) => app.end(&id).await,
+                Err(fault) => Err(fault),
+            };
+            assert_eq!(end.unwrap_err().code, FaultCode::IoError);
+            continue;
+        }
+        let rows = app.list(1, "sftp://web/", ListingView::default()).await;
+        let names: HashSet<_> = rows.iter().map(|row| &row.name).collect();
+        assert_eq!((rows.len(), names.len()), (5_000, 5_000));
+        assert_eq!(count(&server, "opendir /"), 2);
+    }
+}
+
 #[tokio::test]
 async fn a_server_that_has_nothing_new_to_say_is_given_up() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show("/", vec![Shown::new(".", FOLDER); 10_000]);
     let app = App::new(&server);
 
@@ -728,7 +773,7 @@ async fn a_server_that_has_nothing_new_to_say_is_given_up() {
 
 #[tokio::test]
 async fn a_connection_that_gives_no_answer_is_not_used_again() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&server);
     app.list(1, "sftp://web/", ListingView::default()).await;
     server.stall();
@@ -749,7 +794,7 @@ async fn a_connection_that_gives_no_answer_is_not_used_again() {
 
 #[tokio::test]
 async fn a_folder_never_asks_for_a_password() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&server);
 
     let refused = app.start(&identity(0, 1), "sftp://web/").await;
@@ -760,7 +805,7 @@ async fn a_folder_never_asks_for_a_password() {
 
 #[tokio::test]
 async fn a_lost_connection_is_made_again_for_the_next_folder() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     server.show("/", files(200));
     let app = App::new(&server);
     let old = identity(0, 1);
@@ -778,7 +823,7 @@ async fn a_lost_connection_is_made_again_for_the_next_folder() {
 
 #[tokio::test]
 async fn a_connection_lost_on_the_way_ends_the_reading() {
-    let (_folder, server) = distant_server();
+    let server = distant_server();
     server.show("/", files(50_000));
     let app = App::new(&server);
     let id = identity(0, 1);
@@ -909,13 +954,11 @@ fn list_on_this_pc(folder: &Path, view: ListingView) -> Vec<Entry> {
 }
 
 /// Far enough away that a folder of a few thousand entries takes a while.
-fn distant_server() -> (TempDir, TestServer) {
-    let folder = tempfile::tempdir().unwrap();
-    let options = TestServerOptions {
+fn distant_server() -> TestServer {
+    TestServer::start(TestServerOptions {
         latency: Duration::from_millis(100),
-        ..TestServerOptions::new(folder.path())
-    };
-    (folder, TestServer::start(options))
+        ..Default::default()
+    })
 }
 
 fn identity(pane: usize, generation: u64) -> Identity {

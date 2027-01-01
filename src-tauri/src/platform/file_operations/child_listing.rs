@@ -8,17 +8,18 @@ use super::{
 };
 use crate::domain::{EntryKind, Fault, FaultCode, operations::*};
 use std::{
+    ffi::OsString,
     fs::{self, DirEntry, File, ReadDir},
     mem::offset_of,
-    os::windows::{fs::MetadataExt, io::AsRawHandle},
+    os::windows::{ffi::OsStringExt, fs::MetadataExt, io::AsRawHandle},
     path::Path,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES},
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_GENERIC_READ,
-        FILE_ID_BOTH_DIR_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_READ, FileIdBothDirectoryInfo,
-        FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_GENERIC_READ, FILE_ID_BOTH_DIR_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_READ,
+        FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
     },
 };
 
@@ -35,6 +36,33 @@ pub(super) struct ListedChild {
     pub attributes: u32,
     /// `EndOfFile` of the unnamed stream.
     pub size: u64,
+}
+
+/// The same with a name that need not be valid UTF-16.
+#[derive(Debug)]
+pub(super) struct RawChild {
+    pub name: OsString,
+    pub file_id: u64,
+    pub attributes: u32,
+    /// Whether it stands for something else: a symbolic link, a junction or a
+    /// mounted volume, as `FileType::is_symlink` of the standard library says.
+    pub is_link: bool,
+    pub size: u64,
+}
+
+impl RawChild {
+    pub fn is_folder(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    fn named(self) -> Result<ListedChild, Fault> {
+        Ok(ListedChild {
+            name: self.name.into_string().map_err(|_| invalid_name())?,
+            file_id: self.file_id,
+            attributes: self.attributes,
+            size: self.size,
+        })
+    }
 }
 
 /// Win32 errors of the first query that mean the provider cannot list by
@@ -105,6 +133,15 @@ impl Listing {
     /// called. `.` and `..` are skipped. A name must be valid UTF-16; the
     /// leaf-name rules are checked when the child is opened.
     pub fn next(&mut self, folder: &File) -> Option<Result<ListedChild, Fault>> {
+        let child = self.next_raw(folder)?.and_then(RawChild::named);
+        if child.is_err() {
+            self.state = State::Done;
+        }
+        Some(child)
+    }
+
+    /// `next` for a caller that can do with any name.
+    pub fn next_raw(&mut self, folder: &File) -> Option<Result<RawChild, Fault>> {
         if let Err(error) = self.start(folder) {
             return Some(Err(error));
         }
@@ -115,7 +152,7 @@ impl Listing {
         item
     }
 
-    fn advance(&mut self, folder: &File) -> Option<Result<ListedChild, Fault>> {
+    fn advance(&mut self, folder: &File) -> Option<Result<RawChild, Fault>> {
         loop {
             match &mut self.state {
                 // `start` has already run, so `Start` cannot occur here.
@@ -139,7 +176,7 @@ impl Listing {
                         // An offset past the batch fails as malformed on the next call.
                         *next = (record.next != 0).then(|| at.saturating_add(record.next as usize));
                         if let Some(child) = record.child {
-                            return Some(child);
+                            return Some(Ok(child));
                         }
                     }
                 },
@@ -199,7 +236,7 @@ fn bytes(buffer: &[u64]) -> &[u8] {
 /// names (`None` for `.` and `..`).
 struct Record {
     next: u32,
-    child: Option<Result<ListedChild, Fault>>,
+    child: Option<RawChild>,
 }
 
 /// Reads the record at `at`. Every field read is bounds-checked against the
@@ -232,19 +269,24 @@ fn parse(batch: &[u8], at: usize) -> Result<Record, Fault> {
     )?);
     let size = i64::from_ne_bytes(field(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, EndOfFile))?);
     let file_id = u64::from_ne_bytes(field(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, FileId))?);
-    let child = String::from_utf16(&name)
-        .map_err(|_| invalid_name())
-        .map(|name| ListedChild {
-            name,
-            file_id,
-            attributes,
-            size: size.max(0) as u64,
-        });
+    // The tag of a reparse point stands where the size of the extended
+    // attributes of others does.
+    let tag = u32::from_ne_bytes(field(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize))?);
+    let is_link = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag & NAME_SURROGATE != 0;
     Ok(Record {
         next,
-        child: Some(child),
+        child: Some(RawChild {
+            name: OsString::from_wide(&name),
+            file_id,
+            attributes,
+            is_link,
+            size: size.max(0) as u64,
+        }),
     })
 }
+
+/// The bit in the tag of a reparse point that stands for another name.
+const NAME_SURROGATE: u32 = 0x2000_0000;
 
 fn field<const N: usize>(entry: &[u8], at: usize) -> Result<[u8; N], Fault> {
     entry
@@ -263,17 +305,14 @@ fn invalid_name() -> Fault {
 }
 
 /// A `read_dir` child, opened by path later (`file_id` 0).
-fn by_path(entry: std::io::Result<DirEntry>) -> Result<ListedChild, Fault> {
+fn by_path(entry: std::io::Result<DirEntry>) -> Result<RawChild, Fault> {
     let entry = entry?;
-    let name = entry
-        .file_name()
-        .into_string()
-        .map_err(|_| invalid_name())?;
     let metadata = entry.metadata()?;
-    Ok(ListedChild {
-        name,
+    Ok(RawChild {
+        name: entry.file_name(),
         file_id: 0,
         attributes: metadata.file_attributes(),
+        is_link: metadata.is_symlink(),
         size: metadata.file_size(),
     })
 }
@@ -420,9 +459,8 @@ mod tests {
     fn child_at(batch: &[u8], at: usize) -> ListedChild {
         match parse(batch, at) {
             Ok(Record {
-                child: Some(Ok(child)),
-                ..
-            }) => child,
+                child: Some(child), ..
+            }) => child.named().unwrap(),
             Ok(_) => panic!("no child at {at}"),
             Err(error) => panic!("{error:?} at {at}"),
         }

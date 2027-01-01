@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { OperationSelection } from '../../shared/operations';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 afterEach(() => vi.resetAllMocks());
-import { beginCopyJob, beginDeleteJob, copyChunks, copyJobSchema, describeCapture, jobFinishes, stageCopy, readCopyOutcomes, type CopyJob } from './copy-job-client';
+import { beginCopyJob, beginDeleteJob, captureCopyClipboard, copyChunks, copyJobSchema, describeCapture, jobFinishes, stageCopy, readCopyOutcomes, type CopyJob } from './copy-job-client';
 import { nativeDrop } from './native-drop';
 describe('bounded large copy packets', () => {
   it.each([129, 1025, 10001])('retains all %i roots without imposing an operation cap', count => {
@@ -21,6 +21,16 @@ describe('bounded large copy packets', () => {
   it('accepts native drop lists above 1024 without falling back to the clipboard', () => {
     const paths = Array.from({ length: 1025 }, (_, i) => `C:\\source\\${i}`);
     expect(nativeDrop({ position: { x: 1, y: 2 }, paths }, 1, true)?.paths).toEqual(paths);
+  });
+});
+
+describe('the files on the Windows clipboard', () => {
+  it('are taken as they are then, unless only those with a certain number are meant', async () => {
+    vi.mocked(invoke).mockResolvedValue({ id: 'capture', count: 2, sealed: true });
+    await expect(captureCopyClipboard(null)).resolves.toMatchObject({ id: 'capture', count: 2 });
+    await captureCopyClipboard(null, true);
+    await captureCopyClipboard(7);
+    expect(vi.mocked(invoke).mock.calls.map(([, args]) => args)).toEqual([{ acceptCut: false, sequence: null }, { acceptCut: true, sequence: null }, { acceptCut: false, sequence: 7 }]);
   });
 });
 

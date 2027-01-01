@@ -1,7 +1,8 @@
 import { t, useLanguage, locale } from '../../shared/i18n';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type MouseEvent, type Ref } from 'react';
 import { desktop, listExtensionItems, listStaticVerbs, openFolderIn, openItemsIn, runStaticVerb } from '../../shared/ipc';
-import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, remoteLaunchFaultMessage, terminalFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
+import { flushSync } from 'react-dom';
+import { faultMessage, folderLaunchFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, remoteLaunchFaultMessage, serverNameFaultMessage, terminalFaultMessage, toFaultCode, type FaultCode } from '../../shared/fault';
 import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { HOME, homeLabel } from '../places/places';
@@ -34,9 +35,13 @@ import type { CompareSource } from '../compare/compare-runner';
 import { MAX_COMPARE_ENTRIES } from '../compare/compare-diff';
 import type { TreeTarget } from '../tree/tree-targets';
 import { openServerTerminal } from '../../shared/remote-ipc';
+import type { ServerItems } from '../../shared/remote-files-ipc';
 import { RemoteBanner } from '../remote/RemoteBanner';
 import { serverStatus, useServerTab } from '../remote/use-server-tab';
 import { serverPaths } from '../remote/server-paths';
+import { kindShown, serverItems } from '../remote/transfer-plan';
+import type { PaneItems, ServerAction } from '../remote/use-server-transfers';
+import { isRemotePath } from '../../shared/remote-path';
 
 // How long a pane's status notice stays before it goes away by itself.
 const STATUS_NOTICE_MS = 6000;
@@ -83,7 +88,7 @@ export type PaneHandle = {
   readonly shortcut: (shortcut: PaneShortcut) => boolean;
 };
 
-export function ExplorerPane({ pane, initialPath, projectRoot, projectName, homeRoot = false, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, onFileAction, onRename, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare, onTreeTarget }: {
+export function ExplorerPane({ pane, initialPath, projectRoot, projectName, homeRoot = false, active = false, visible, ref, activate, restored, onWorkspaceChange, fileActionsAvailable = false, serverActionsAvailable = false, beside, onFileAction, onRename, transfer, onShellMenuPending, onListingComplete, onReload, onWatchRead, compare, onTreeTarget }: {
   /** Set while a folder tree is shown: takes the folder this pane shows, and each new listing of it. */
   readonly onTreeTarget?: (pane: number, target: TreeTarget) => void;
   /** Set while this pane is one of the two being compared. */
@@ -96,7 +101,10 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   readonly onListingComplete?: () => void;
   readonly transfer?: FileTransfer;
   readonly fileActionsAvailable?: boolean;
-  readonly onFileAction?: (draft: FileActionDraft) => void;
+  readonly serverActionsAvailable?: boolean;
+  /** The folder of this PC that the pane beside shows. */
+  readonly beside?: () => string | null;
+  readonly onFileAction?: (question: FileActionDraft | ServerAction) => void;
   /** Renames the entry of `draft` at once; false when its acceptance could not be confirmed. */
   readonly onRename?: (draft: FileActionDraft, name: string) => Promise<boolean>;
   readonly restored?: PaneState;
@@ -173,9 +181,23 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   };
   // A watch change: item by item when the setting is on, else a full read. The answer goes to the watch
   // binding (`refreshFiles` returns it, `onWatchRead` takes it), which tries again later when the listing was busy.
+  // Nothing tells later that a folder on a server has changed, and what has changed while it was read may be
+  // missing: it is read once more then.
+  const readOnceMore = useRef<string | null>(null);
   const watchRead = (): ReturnType<NonNullable<WatchPane['refreshFiles']>> => {
-    if (!incrementalWatch || server) { nav.reload(); return; }
+    if (server) { if (!nav.reload() && !listing.hasJustBegun) readOnceMore.current = watchKey; return; }
+    if (!incrementalWatch) { nav.reload(); return; }
     return nav.sync() || undefined;
+  };
+  useEffect(() => {
+    if (readOnceMore.current === null || listing.state.refreshing) return;
+    const key = readOnceMore.current;
+    readOnceMore.current = null;
+    if (key === watchKey && visible) refreshFiles();
+  });
+  const refreshFiles = () => {
+    if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
+    return watchRead();
   };
   useEffect(() => {
     if (pendingRefresh.current !== watchKey || !visible) { pendingRefresh.current = null; return; }
@@ -284,13 +306,24 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const [renaming, setRenaming] = useState<{ readonly entry: RenameEntry; readonly tabId: string; readonly path: string } | null>(null);
   const [renameRefusal, setRenameRefusal] = useState<RenameRefusal | null>(null);
   const renamedEntry = renaming && renaming.tabId === tab.id && renaming.path === location.path ? renaming.entry : null;
-  // The name was sent: its entry leaves the list because it was renamed.
-  const applyingRename = useRef(false);
+  // Those whose name was sent: such an entry leaves the list because it was renamed.
+  const applyingRenames = useRef(new Set<NonNullable<typeof renaming>>());
   const applyRename = async (target: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
-    applyingRename.current = true;
-    try { return await sendRename(target, name); } finally { applyingRename.current = false; }
+    applyingRenames.current.add(target);
+    try { return await sendRename(target, name); } finally { applyingRenames.current.delete(target); }
   };
-  const sendRename = async ({ entry, tabId, path }: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
+  const sendRename = async (target: NonNullable<typeof renaming>, name: string): Promise<RenameRefusal | null> => {
+    const { entry, tabId, path } = target;
+    if (isRemotePath(path)) {
+      try {
+        const tell = await transfer?.servers.rename({ folder: path, old: entry.name, pane }, name);
+        // The field is closed first, so that one read of the folder is enough to select the entry too.
+        // By now it can belong to another entry.
+        flushSync(() => setRenaming(now => now === target ? null : now));
+        tell?.();
+        return null;
+      } catch (error) { const code = toFaultCode(error); return () => serverNameFaultMessage(code); }
+    }
     if (!validRenameName(name)) return () => t("Windows에서 사용할 수 있는 파일명을 입력하세요. 금지 문자·예약 이름·끝의 점이나 공백은 사용할 수 없습니다.", "Enter a valid Windows filename. Forbidden characters, reserved names, and trailing dots or spaces are not allowed.");
     try {
       if (!await listing.settled(SETTLE_WAIT_MS)) return () => t("새로 고침이 끝나지 않아 이름을 바꾸지 않았습니다. 잠시 후 다시 시도하세요.", "The refresh did not finish, so the name was not changed. Try again shortly.");
@@ -308,7 +341,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   useEffect(() => {
     if (!renaming || (renamedEntry && location.position.focusedId === renaming.entry.id)) return;
     setRenaming(null);
-    if (renamedEntry && !applyingRename.current) setTabNotice(["이름을 바꾸던 항목이 목록에서 사라져 이름 변경을 취소했습니다.", "The item being renamed is no longer in the list, so the rename was cancelled."]);
+    if (renamedEntry && !applyingRenames.current.has(renaming)) setTabNotice(["이름을 바꾸던 항목이 목록에서 사라져 이름 변경을 취소했습니다.", "The item being renamed is no longer in the list, so the rename was cancelled."]);
   }, [renaming, renamedEntry, location.position.focusedId]);
   // The entry the next listing scrolls into view.
   const revealEntry = useRef<string | null>(null);
@@ -359,7 +392,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     compareSource: () => !desktop || !visible || tab.source !== 'real' || !location.path || compareError ? null
       : { folder: compareFolder, key: compareKey, total: listingShown ? listing.state.total : 0, ready: compareReady, server: server !== null, cut: compareCut, readAll: signal => listing.readAll(signal) },
     protectTab: nav.protect,
-    transferTarget: () => visible && filesReady && !composition.current ? location.path : null,
+    transferTarget: () => visible && itemsReady && !composition.current ? location.path : null,
     folder: () => tab.source === 'real' ? location.path : '',
     watchTarget: () => visible && tab.source === 'real' && watchablePath(location.path)
       ? { key: watchKey, path: location.path,
@@ -369,10 +402,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       && watchReport.current?.key === watchKey && !watchReport.current.unavailable,
     watchStatus: reportWatch,
     focusAddress, cancelLoading, snapshot: nav.snapshot, restore: nav.restore, prepare: nav.prepare, abandon: nav.abandon,
-    refreshFiles: () => {
-      if (selectionPendingRef.current) { pendingRefresh.current = watchKey; return; }
-      return watchRead();
-    },
+    refreshFiles,
     shortcut(shortcut) {
       if (!visible || composition.current) return false;
       switch (shortcut) {
@@ -403,6 +433,8 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     && (['complete', 'capped'].includes(listing.state.status) || listing.state.refreshing === true);
   // What works with files, and all that Windows and its programs do, is for folders of this PC.
   const filesReady = rowsReady && !server && fileActionsAvailable;
+  // Copying, moving, making, renaming and deleting work on servers too, in their own way.
+  const itemsReady = server ? rowsReady && serverActionsAvailable : filesReady;
   const filesSteady = rowsSteady && !server && fileActionsAvailable;
   // Right after a refresh the focused index can still point at a neighbour;
   // only the row that carries the focused id describes the focused entry.
@@ -415,13 +447,28 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     try { return { identity: listing.operationIdentity(tab.id, location.path), entryIds: selected }; }
     catch { setTabNotice(["선택 항목을 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "Could not verify the selection. Refresh the list and select the items again."]); return null; }
   };
+  /** What is chosen here, for copying and moving: on a server it goes by name, and not every name can be part of a path. */
+  const chosenItems = (draggedId?: string): PaneItems | 'unnamable' | null => {
+    if (!server) return captureSelection(draggedId);
+    const { selected } = location.position;
+    if (!itemsReady || composition.current || !(selected.size || draggedId)) return null;
+    return serverItems(location.path, draggedId && !selected.has(draggedId) ? [draggedId] : [...selected]) ?? 'unnamable';
+  };
+  const tellUnnamable = () => setTabNotice(["경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다. 그 항목을 빼고 다시 시도하세요.", "Nothing was done, because one of the names cannot be part of a path. Leave that item out and try again."]);
+  const chosenOnServer = (): ServerItems | null => {
+    const items = chosenItems();
+    if (items === 'unnamable') tellUnnamable();
+    return items !== null && items !== 'unnamable' && 'folder' in items ? items : null;
+  };
   const transferAction = (action: 'copy' | 'move' | 'paste' | 'paste_legacy') => {
     if (action === 'paste' || action === 'paste_legacy') {
-      if (filesReady && !composition.current) transfer?.paste(location.path, action === 'paste_legacy', pane);
+      if (itemsReady && !composition.current) transfer?.paste(location.path, action === 'paste_legacy', pane);
       return;
     }
-    const selection = captureSelection();
-    if (selection) { if (action === 'copy') transfer?.copy(selection); else transfer?.cut(selection); }
+    const items = chosenItems();
+    // The next paste is about this, and must not paste what was copied before.
+    if (items === 'unnamable') { tellUnnamable(); transfer?.notTaken(); return; }
+    if (items) { if (action === 'copy') transfer?.copy(items); else transfer?.cut(items); }
   };
   const nativeAction = (action: 'reveal' | 'properties' | 'absolute_path' | 'relative_path') => {
     if (!filesReady || composition.current) return;
@@ -647,7 +694,35 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     const bounds = (list?.querySelector('[data-focused="true"]') ?? list)?.getBoundingClientRect();
     return bounds ? { x: bounds.left + 16, y: bounds.top + 16 } : { x: 16, y: 16 };
   };
+  /** Asks what is needed for the selection, or the shown folder, on a server. */
+  const requestOnServer = (kind: 'new_folder' | 'new_file' | 'rename' | 'delete' | 'permissions') => {
+    if (!itemsReady || composition.current) return;
+    const folder = location.path;
+    if (kind === 'new_folder' || kind === 'new_file') { onFileAction?.({ ask: 'create', folder, kind: kind === 'new_file' ? 'file' : 'folder' }); return; }
+    const items = chosenOnServer();
+    if (!items) return;
+    if (kind === 'delete' || kind === 'permissions') {
+      const chosen = [...location.position.selected], kinds = listing.entriesOf(chosen).then(entries => entries.map(kindShown));
+      // Only who confirms is told that this has not worked.
+      kinds.catch(() => undefined);
+      if (kind === 'delete') { onFileAction?.({ ask: 'delete', items, kinds }); return; }
+      const kept = listing.cache.byId(), entries = chosen.map(id => kept.get(id));
+      onFileAction?.({ ask: 'mode', items, kinds, modes: entries.map(entry => entry?.remote && !entry.remote.link ? entry.remote.mode : null),
+        // A row that is not kept can be a folder or a link.
+        folders: entries.some(entry => !entry || entry.kind === 'folder'), links: entries.some(entry => !entry || entry.remote?.link) });
+      return;
+    }
+    if (items.names.length !== 1 || !focusedEntry || !location.position.selected.has(focusedEntry.id)) return;
+    const { id, name } = focusedEntry, entryKind = focusedEntry.kind === 'folder' ? 'folder' : 'file';
+    if (renameSetting === 'list') { setRenameRefusal(null); setRenaming({ entry: { id, name, kind: entryKind }, tabId: tab.id, path: folder }); }
+    else onFileAction?.({ ask: 'rename', folder, name, kind: entryKind });
+  };
+  const download = (target?: string) => {
+    const items = chosenOnServer();
+    if (items) transfer?.download(items, target, beside?.() ?? '');
+  };
   const requestFileAction = (kind: FileActionKind) => {
+    if (server) { if (kind === 'new_folder' || kind === 'new_file' || kind === 'rename' || kind === 'delete') requestOnServer(kind); return; }
     if (!filesReady || composition.current || ((kind === 'recycle' || kind === 'delete') && !recycleEligible)) return;
     try {
       if (!['copy', 'move', 'recycle', 'delete', 'new_folder', 'new_file'].includes(kind) && location.position.selected.size > 1024) { setTabNotice(["이 작업은 한 번에 최대 1,024개를 지원합니다. 선택을 줄여 다시 시도하세요.", "This action supports up to 1,024 items at a time. Select fewer items and try again."]); return; }
@@ -683,7 +758,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
       move={direction => nav.setState(value => moveTab(value, value.activeId, direction))} />
       <div className="pane-bar"><form className="navigation-toolbar" onSubmit={event => {
         event.preventDefault();
-        if (!composition.current) nav.navigate(tab.draft);
+        if (!composition.current) nav.openAddress(tab.draft);
       }}>
         <button type="button" aria-label={t("뒤로", "Back")} title={t("뒤로 (Alt+← · Backspace) · 우클릭: 탐색 기록", "Back (Alt+← · Backspace) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === 0} onClick={() => nav.travel(-1)} onContextMenu={openHistory}><BackIcon /></button>
         <button type="button" aria-label={t("앞으로", "Forward")} title={t("앞으로 (Alt+→) · 우클릭: 탐색 기록", "Forward (Alt+→) · Right-click: history")} aria-haspopup="menu" disabled={!canNavigate || tab.cursor === tab.history.length - 1} onClick={() => nav.travel(1)} onContextMenu={openHistory}><ForwardIcon /></button>
@@ -705,12 +780,15 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         open={path => nav.navigate(path)} notStored={notStored} onBack={() => nav.travel(-1)} onLeaveFocused={() => { listLeftFocused.current = true; }} onCount={setPlacesCount}
         refresh={placesRefresh} composing={() => composition.current} /> : <FileList key={`${nav.generation}/${tab.id}/${location.path}`} pane={pane} path={location.path} tabId={tab.id} visible={visible} synthetic={synthetic} listing={listing} composing={() => composition.current}
         scrollHandle={nav.scroll} revealEntry={revealEntry} folderMenuHandle={folderMenu}
-        rename={renaming && renamedEntry ? { entry: renamedEntry, apply: name => applyRename(renaming, name), close: () => setRenaming(null), refused: refusal => setRenameRefusal(() => refusal) } : undefined}
+        rename={renaming && renamedEntry ? { entry: renamedEntry, apply: name => applyRename(renaming, name), close: () => setRenaming(null),
+          // An answer from a server can come when something else is selected.
+          refused: refusal => setRenameRefusal(() => server ? () => `${renamedEntry.name}: ${refusal()}` : refusal) } : undefined}
         view={tab.view} sort={canNavigate ? key => nav.changeView(sortByColumn(tab.view, key)) : undefined}
         toggleFoldersFirst={canNavigate ? () => nav.changeView({ ...tab.view, foldersFirst: !tab.view.foldersFirst }) : undefined}
         typeFilter={key => nameFilter.current?.typeFilter(key) ?? false} eraseFilter={() => nameFilter.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({
-          selected: location.position.selected.size, focused: menuEntry, steady: server ? rowsSteady : filesSteady, server: server !== null, path: location.path, projectRoot, recycleEligible,
+          selected: location.position.selected.size, focused: menuEntry, steady: server ? rowsSteady && serverActionsAvailable : filesSteady,
+          server: server ? { beside: beside?.() ?? null, terminal: openTerminal, download, permissions: () => requestOnServer('permissions') } : undefined, path: location.path, projectRoot, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           commands,
           more: !moreShown ? undefined : more !== null && more.target === menuTarget ? more.found : 'waiting',
@@ -719,7 +797,6 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, locked: focusedEntry?.remote?.locked, ...(verb ? { verb } : {}) }); },
             native: (action: NativeMenuAction) => { if (server) copyServerPaths(); else nativeAction(action); },
             windowsMenu: at => { if (location.position.selected.size) openNativeMenu(at ?? focusedRowPoint()); else openFolderMenu(at ?? focusedRowPoint()); },
-            terminal: openTerminal,
             openFolderIn: openFolder,
             openItemsIn: openItems,
             transfer: transferAction,
@@ -731,10 +808,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         }) : undefined}
         onSelectionPending={changeSelectionPending} onMenuWait={wait => { setMenuWait(wait); if (wait) nav.dropKept(null); }} onMenuDropped={nav.dropKept} onMenuOpenChange={setMenuOpen}
         cancelTransfer={transfer?.clear}
-        transfer={filesReady ? transferAction : undefined}
+        transfer={itemsReady ? transferAction : undefined}
         transferBusy={Boolean(transfer?.busy)} waits={transfer} pasteWaits={transfer?.awaiting.some(other => other !== pane)}
         nativeTransfer={server ? copyServerPaths : filesReady ? nativeAction : undefined}
-        beginPointerDrag={(event, id, started) => { const selection = captureSelection(id); if (selection) transfer?.beginPointerDrag(selection, event, started); }}
+        beginPointerDrag={(event, id, started) => {
+          const items = chosenItems(id);
+          if (items === 'unnamable') transfer?.beginPointerDrag(null, event, () => { started(); tellUnnamable(); });
+          else if (items) transfer?.beginPointerDrag(items, event, started);
+        }}
         beginDrag={() => { const selection = captureSelection(); return selection ? transfer?.beginDrag(selection) ?? null : null; }}
         canDrop={() => filesReady && !composition.current && (transfer?.canDrop() ?? false)} endDrag={() => transfer?.endDrag()}
         drop={(token, mode) => { if (filesReady && !composition.current) transfer?.drop(token, mode, location.path); }}
@@ -756,7 +837,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     }}><div className="pane-status">{server ? <span role="status" className="server-status"><span title={serverStatus(server, listing.state)}>{serverStatus(server, listing.state)}</span><span title={t('서버 폴더는 자동으로 갱신되지 않습니다. F5를 누르거나 앱으로 돌아오면 다시 읽습니다.', 'Folders on servers do not refresh automatically. They are read again when you press F5 or return to the app.')}> · {t('자동 갱신 없음(F5)', 'No automatic refresh (F5)')}</span><span> · {itemCount}</span></span>
         : <span role="status">{synthetic ? t("합성 데이터", "Synthetic data") : atHome ? homeLabel() : listingStatus(listing.state)} · {itemCount}</span>}{nav.opening ? <span role="status">{t('여는 중: {name}', 'Opening: {name}', { name: nav.opening })}</span>
         : menuWait && <span role="status">{menuWait.name ? t('여는 중: {name}', 'Opening: {name}', { name: menuWait.name }) : t('실행 대기 중: {label}', 'Waiting to run: {label}', { label: menuWait.label })}</span>}<span className="selection-status" aria-live="polite" data-some={location.position.selected.size > 0 || undefined} title={selectionText}>{selectionText}</span>{changedWatch === watchKey && <span className="watch-changed" role="status">{t('변경 감지됨', 'Changes detected')}</span>}{unwatched && <span className="listing-feedback" aria-live="polite" title={unwatched}>{unwatched}</span>}<span className={diagnostics ? 'listing-first-batch shown' : 'listing-first-batch'}>{synthetic ? t("가상 목록", "Virtual list") : diagnostics ? diagnosticsText : t("읽기 전용", "Read only")}</span></div>
-      {desktop && <PaneFileActions pane={pane} enabled={filesReady} selected={location.position.selected.size} recycleEligible={recycleEligible} request={requestFileAction}
+      {desktop && <PaneFileActions pane={pane} enabled={itemsReady} selected={menuEntry?.selected && menuEntry.locked && location.position.selected.size === 1 ? 0 : location.position.selected.size} recycleEligible={recycleEligible} onServer={server !== null} request={requestFileAction}
         transferEnabled={Boolean(transfer) && !transfer?.busy} transfer={transferAction} />}
     </footer>
   </section>;

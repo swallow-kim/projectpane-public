@@ -19,10 +19,13 @@ mod search;
 mod tracker;
 mod view;
 mod wire;
+#[cfg(windows)]
+pub(crate) use changes::verbatim;
 use changes::{ChangeSource, recheck_name};
 use entry::StoredEntry;
 use remote::RemoteFolder;
 pub use remote::{Pushed, RemoteRow, RemoteStat, RemoteTarget};
+pub(crate) use remote_name::show as show_name;
 pub(crate) use view::compare_names;
 
 #[cfg(test)]

@@ -15,9 +15,10 @@ async function seedTrays(page: Page) {
     Reflect.get(window, 'p4Operations').set('operation-old', { id: 'operation-old', projectId: null, status: 'succeeded', counts: { ...counts, changed: 1 }, journalSaved: true });
     Reflect.get(window, 'p4CopyJobs').set('delete-old', { id: 'delete-old', projectId: null, status: 'succeeded', counts, rootsTotal: 2, rootsCompleted: 2, outcomeCount: 2, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: true, kind: 'delete', entriesRemoved: 7 });
     Reflect.set(window, 'p4CopyOutcomes', [
-      { source: 'C:\\Native\\removed.txt', destination: null, status: 'changed', hresult: 0 },
-      { source: 'C:\\Native\\changed.txt', destination: null, status: 'skipped', hresult: 0x800703ee | 0 },
-      { source: 'C:\\Native\\root-link.lnk', destination: null, status: 'failed', hresult: 0x80070032 | 0 },
+      // So the core tells it: a deleted item has its own path as the destination.
+      { source: 'C:\\Native\\removed.txt', destination: 'C:\\Native\\removed.txt', status: 'changed', hresult: 0 },
+      { source: 'C:\\Native\\changed.txt', destination: 'C:\\Native\\changed.txt', status: 'skipped', hresult: 0x800703ee | 0 },
+      { source: 'C:\\Native\\root-link.lnk', destination: 'C:\\Native\\root-link.lnk', status: 'failed', hresult: 0x80070032 | 0 },
     ]);
   });
 }

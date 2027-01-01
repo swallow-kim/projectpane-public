@@ -42,13 +42,23 @@ pub fn client(home: &Path, helper: PathBuf) -> SshClient {
         .with_options(vec!["-F".into(), config])
 }
 
-pub fn server(login: Login) -> (TempDir, TestServer) {
-    let folder = tempfile::tempdir().unwrap();
-    let options = TestServerOptions {
+pub fn server(login: Login) -> TestServer {
+    TestServer::start(TestServerOptions {
         login,
-        ..TestServerOptions::new(folder.path())
-    };
-    (folder, TestServer::start(options))
+        ..Default::default()
+    })
+}
+
+/// One that renames as OpenSSH does, and one that replaces what has the name.
+pub fn both_that_rename() -> [TestServer; 2] {
+    [false, true].map(|rename_replaces| {
+        let server = TestServer::start(TestServerOptions {
+            rename_replaces,
+            ..Default::default()
+        });
+        server.disk().real_is_text = rename_replaces;
+        server
+    })
 }
 
 pub fn host(name: &str, server: &TestServer) -> String {

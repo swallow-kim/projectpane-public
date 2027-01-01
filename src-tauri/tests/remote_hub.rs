@@ -41,7 +41,7 @@ use projectpane_core::{
 use ssh_client::{
     HELPER, SOON, careful_host, home, host, key_file, server, tester_at, time_goes_by, until,
 };
-use ssh_server::{Login, TestServer, TestServerOptions};
+use ssh_server::{Login, Shared, TestServer, TestServerOptions};
 use tempfile::TempDir;
 use tokio::{
     task::JoinHandle,
@@ -54,7 +54,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 #[tokio::test]
 async fn two_connects_share_one_login() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.store(&web(), &server, "right");
 
@@ -73,7 +73,7 @@ async fn two_connects_share_one_login() {
 
 #[tokio::test]
 async fn a_person_who_connects_is_asked_after_a_silent_try() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
 
     let silent = app.connect(&web(), Silent);
@@ -88,7 +88,7 @@ async fn a_person_who_connects_is_asked_after_a_silent_try() {
 
 #[tokio::test]
 async fn transfer_uses_a_second_silent_connection() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
 
     let web = web();
@@ -105,7 +105,7 @@ async fn transfer_uses_a_second_silent_connection() {
 
 #[tokio::test]
 async fn transfer_shares_the_connection_when_a_password_is_not_saved() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", false).await;
 
@@ -119,7 +119,7 @@ async fn transfer_shares_the_connection_when_a_password_is_not_saved() {
 
 #[tokio::test]
 async fn transfer_gets_its_own_connection_with_a_saved_password() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", true).await;
 
@@ -132,10 +132,10 @@ async fn transfer_gets_its_own_connection_with_a_saved_password() {
 #[tokio::test]
 async fn transfer_shares_the_connection_of_a_server_that_allows_only_one() {
     for turn_down in [
-        TestServer::hang_up_on_the_next_password,
-        TestServer::refuse_the_next_password,
+        Shared::hang_up_on_the_next_password,
+        Shared::refuse_the_next_password,
     ] {
-        let (_folder, server) = server(Login::Password("right"));
+        let server = server(Login::Password("right"));
         let app = App::new(&host("web", &server));
         app.log_in(&web(), "right", true).await;
         turn_down(&server);
@@ -160,7 +160,7 @@ async fn transfer_shares_the_connection_of_a_server_that_allows_only_one() {
 
 #[tokio::test]
 async fn a_refused_saved_password_is_not_sent_again_until_it_changes() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let mut app = App::new(&host("web", &server));
     app.store(&web(), &server, "old");
     app.save_logins(vec![opens_with(&web(), password_of("web"))]);
@@ -195,7 +195,7 @@ async fn a_refused_saved_password_is_not_sent_again_until_it_changes() {
 #[tokio::test]
 async fn a_password_refused_in_front_of_the_person_is_remembered() {
     for closes_the_app in [false, true] {
-        let (_folder, server) = server(Login::Password("right"));
+        let server = server(Login::Password("right"));
         let app = App::new(&host("web", &server));
         app.store(&web(), &server, "old");
         app.save_logins(vec![opens_with(&web(), password_of("web"))]);
@@ -219,7 +219,7 @@ async fn a_password_refused_in_front_of_the_person_is_remembered() {
 
 #[tokio::test]
 async fn a_server_that_stops_answering_ends_the_login_after_two_minutes() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.store(&web(), &server, "right");
     app.save_logins(vec![opens_with(&web(), password_of("web"))]);
@@ -243,7 +243,7 @@ async fn a_server_that_stops_answering_ends_the_login_after_two_minutes() {
 
 #[tokio::test]
 async fn a_login_without_the_refused_password_does_not_clear_it() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.store(&web(), &server, "old");
     let refused = SavedLogin {
@@ -270,7 +270,7 @@ async fn a_login_without_the_refused_password_does_not_clear_it() {
 
 #[tokio::test]
 async fn a_server_that_hangs_up_is_not_tried_silently_after_a_restart() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", true).await;
     app.hub.disconnect(&web());
@@ -292,7 +292,7 @@ async fn a_server_that_hangs_up_is_not_tried_silently_after_a_restart() {
 
 #[tokio::test]
 async fn a_login_that_did_not_need_a_stored_password_does_not_lose_it() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     let passphrase = CredentialKey::key_file(r"C:\keys\id").unwrap();
     app.credentials.set(&passphrase, r"c:\keys\id", "opens it");
@@ -312,7 +312,7 @@ async fn a_login_that_did_not_need_a_stored_password_does_not_lose_it() {
 
 #[tokio::test]
 async fn a_password_that_windows_lost_is_not_in_the_list() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.save_logins(vec![opens_with(&web(), password_of("web"))]);
     assert!(app.row(&web()).await.saved_login);
@@ -324,7 +324,7 @@ async fn a_password_that_windows_lost_is_not_in_the_list() {
 
 #[tokio::test]
 async fn a_password_that_windows_loses_during_a_login_was_as_good_as_typed() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.hub.set_tabs(vec![], vec![web()]);
     app.store(&web(), &server, "right");
@@ -344,7 +344,7 @@ async fn a_password_that_windows_loses_during_a_login_was_as_good_as_typed() {
 
 #[tokio::test]
 async fn a_server_that_needed_the_person_is_not_tried_silently() {
-    let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
+    let server = server(Login::PasswordThenOtp("right", "123456"));
     let app = App::new(&host("web", &server));
     let person = app.connect(&web(), Ask);
     app.answer(password(None), Some(("right", true))).await;
@@ -363,7 +363,7 @@ async fn a_server_that_needed_the_person_is_not_tried_silently() {
 
 #[tokio::test]
 async fn a_server_that_opens_without_a_question_leaves_no_file() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.hub.connect(&web(), Ask).await.unwrap();
     app.hub.transfer(&web()).await.unwrap();
@@ -373,7 +373,7 @@ async fn a_server_that_opens_without_a_question_leaves_no_file() {
 #[tokio::test]
 async fn saved_file_never_holds_a_secret() {
     let secret = "비밀 p4ssw0rd";
-    let (_folder, server) = server(Login::Password(secret));
+    let server = server(Login::Password(secret));
     let app = App::new("");
     app.hub
         .save_server(saved("web", &server), false)
@@ -404,7 +404,7 @@ async fn saved_file_never_holds_a_secret() {
 
 #[tokio::test]
 async fn removing_a_server_removes_its_saved_password() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     app.hub
         .save_server(saved("web", &server), false)
@@ -430,7 +430,7 @@ async fn removing_a_server_removes_its_saved_password() {
 async fn a_passphrase_two_servers_share_stays_until_the_last_is_removed() {
     let keys = tempfile::tempdir().unwrap();
     let file = key_file(keys.path(), "opens it");
-    let (_folder, server) = server(Login::Key(file.with_extension("pub")));
+    let server = server(Login::Key(file.with_extension("pub")));
     let app = App::new("");
     for name in ["web", "same"] {
         let server = with_key(&file, saved(name, &server));
@@ -455,7 +455,7 @@ async fn a_passphrase_two_servers_share_stays_until_the_last_is_removed() {
 
 #[tokio::test]
 async fn a_forgotten_password_is_asked_for_again() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", true).await;
 
@@ -477,7 +477,7 @@ async fn a_forgotten_password_is_asked_for_again() {
 
 #[tokio::test]
 async fn forgetting_a_password_ends_a_login_that_would_store_it_again() {
-    let (_folder, server) = server(Login::PasswordThenOtp("right", "123456"));
+    let server = server(Login::PasswordThenOtp("right", "123456"));
     let app = App::new(&host("web", &server));
     app.store(&web(), &server, "right");
     app.save_logins(vec![SavedLogin {
@@ -496,7 +496,7 @@ async fn forgetting_a_password_ends_a_login_that_would_store_it_again() {
 
 #[tokio::test]
 async fn a_forgotten_passphrase_is_forgotten_for_every_server_that_uses_it() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&(host("web", &server) + &host("same", &server)));
     let same = name("same");
     let passphrase = CredentialKey::key_file(r"C:\keys\id").unwrap();
@@ -539,7 +539,7 @@ async fn a_forgotten_passphrase_is_forgotten_for_every_server_that_uses_it() {
 
 #[tokio::test]
 async fn forgetting_a_passphrase_ends_the_login_of_another_server_that_uses_it() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&(careful_host("web", &server) + &careful_host("same", &server)));
     let same = name("same");
     let passphrase = CredentialKey::key_file(r"C:\keys\id").unwrap();
@@ -564,7 +564,7 @@ async fn forgetting_a_passphrase_ends_the_login_of_another_server_that_uses_it()
 async fn a_passphrase_that_is_forgotten_during_a_login_is_not_written_down_again() {
     let keys = tempfile::tempdir().unwrap();
     let file = key_file(keys.path(), "opens it");
-    let (_folder, server) = server(Login::Key(file.with_extension("pub")));
+    let server = server(Login::Key(file.with_extension("pub")));
     let app = App::new("");
     let same = name("same");
     app.save_servers(vec![
@@ -593,7 +593,7 @@ async fn a_passphrase_that_is_forgotten_during_a_login_is_not_written_down_again
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_that_begins_while_its_server_is_removed_ends_with_it() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     app.save_servers(vec![saved("web", &server)]);
     app.store(&web(), &server, "right");
@@ -618,7 +618,7 @@ async fn a_login_that_begins_while_its_server_is_removed_ends_with_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_server_waits_for_a_login_that_is_just_ending() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     app.save_servers(vec![saved("web", &server)]);
     let pause = app.credentials.pause_at_the_next(Step::Write);
@@ -641,7 +641,7 @@ async fn removing_a_server_waits_for_a_login_that_is_just_ending() {
 
 #[tokio::test]
 async fn a_password_that_windows_does_not_take_is_reported() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.credentials.full.store(true, Ordering::SeqCst);
 
@@ -658,7 +658,7 @@ async fn a_password_that_windows_does_not_take_is_reported() {
 
 #[tokio::test]
 async fn a_password_is_not_stored_when_nothing_can_say_that_it_is() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     // So the list cannot be written, and nobody could find the password again.
     fs::write(app.data().join("servers-v1"), "").unwrap();
@@ -676,7 +676,7 @@ async fn a_password_is_not_stored_when_nothing_can_say_that_it_is() {
 
 #[tokio::test]
 async fn a_question_says_who_logs_in_where() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&careful_host("web", &server));
     let person = app.connect(&web(), Ask);
 
@@ -712,7 +712,7 @@ async fn a_question_says_who_logs_in_where() {
 async fn an_answer_that_ssh_would_cut_is_not_sent() {
     // It reads 1,023 bytes.
     let longest = "가".repeat(341).leak();
-    let (_folder, server) = server(Login::Password(longest));
+    let server = server(Login::Password(longest));
     let app = App::new(&host("web", &server));
     let person = app.connect(&web(), Ask);
     let prompt = app.prompt().await;
@@ -729,8 +729,8 @@ async fn an_answer_that_ssh_would_cut_is_not_sent() {
 
 #[tokio::test]
 async fn questions_of_two_servers_wait_in_the_order_they_came() {
-    let (_folder, one) = server(Login::Password("one"));
-    let (_other_folder, two) = server(Login::Password("two"));
+    let one = server(Login::Password("one"));
+    let two = server(Login::Password("two"));
     let app = App::new(&(host("web", &one) + &host("db", &two)));
     let db = name("db");
 
@@ -749,7 +749,7 @@ async fn questions_of_two_servers_wait_in_the_order_they_came() {
 
 #[tokio::test]
 async fn closing_the_dialog_ends_the_login() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     let person = app.connect(&web(), Ask);
     let id = app.prompt().await.id;
@@ -766,7 +766,7 @@ async fn closing_the_dialog_ends_the_login() {
 
 #[tokio::test]
 async fn a_question_that_nobody_answers_ends_the_login_after_ten_minutes() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     let person = app.connect(&web(), Ask);
     app.prompt().await;
@@ -788,7 +788,7 @@ async fn a_question_that_nobody_answers_ends_the_login_after_ten_minutes() {
 
 #[tokio::test]
 async fn disconnecting_ends_a_login_and_takes_its_question_away() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     let person = app.connect(&web(), Ask);
     app.prompt().await;
@@ -806,7 +806,7 @@ async fn disconnecting_ends_a_login_and_takes_its_question_away() {
 
 #[tokio::test]
 async fn every_change_is_told() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     let told = async || {
         let told = timeout(SOON, app.hub.changed()).await;
@@ -830,23 +830,23 @@ async fn every_change_is_told() {
     }
 }
 
+fn server_at(home: &'static [u8]) -> TestServer {
+    TestServer::start(TestServerOptions {
+        home,
+        ..Default::default()
+    })
+}
+
 #[tokio::test]
 async fn a_server_opens_at_its_first_folder() {
     let homes: [&'static [u8]; 3] = [b"/home/tester", b"/home/\xFF", b"nowhere"];
-    let servers = homes.map(|home| {
-        let root = tempfile::tempdir().unwrap();
-        let options = TestServerOptions {
-            home,
-            ..TestServerOptions::new(root.path())
-        };
-        (TestServer::start(options), root)
-    });
+    let servers = homes.map(server_at);
     let hosts = ["web", "odd", "broken"].iter().zip(&servers);
-    let hosts: String = hosts.map(|(name, server)| host(name, &server.0)).collect();
+    let hosts: String = hosts.map(|(name, server)| host(name, server)).collect();
     let app = App::new(&hosts);
     let wanted = SavedServer {
         start_path: "/srv/www".into(),
-        ..saved("own", &servers[0].0)
+        ..saved("own", &servers[0])
     };
     app.hub.save_server(wanted, false).await.unwrap();
     let start = async |server| {
@@ -866,7 +866,7 @@ async fn a_server_opens_at_its_first_folder() {
 
 #[tokio::test]
 async fn a_server_is_connected_again_to_find_its_first_folder() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.hub.browse(&web()).await.unwrap();
 
@@ -879,40 +879,37 @@ async fn a_server_is_connected_again_to_find_its_first_folder() {
 }
 
 #[tokio::test]
-async fn a_server_with_windows_is_known_by_its_drives() {
-    let homes: [&'static [u8]; 3] = [b"/C:/Users/tester", b"/home/tester", b"/home/\xFF"];
-    let servers = homes.map(|home| {
-        let root = tempfile::tempdir().unwrap();
-        let options = TestServerOptions {
-            home,
-            ..TestServerOptions::new(root.path())
-        };
-        (TestServer::start(options), root)
-    });
-    let names = ["windows", "linux", "odd"].map(name);
+async fn a_server_with_windows_is_known_by_its_drives_or_when_it_is_connected() {
+    let homes: [&'static [u8]; 4] = [b"/C:/Users/tester", b"/", b"/home/tester", b"/home/\xFF"];
+    let servers = homes.map(server_at);
+    let names = ["windows", "driveless", "linux", "odd"].map(name);
+    for server in &servers[..2] {
+        server.disk().has_windows = true;
+    }
     let hosts = names.iter().zip(&servers);
-    let hosts = hosts.map(|(name, server)| host(&name.to_string(), &server.0));
+    let hosts = hosts.map(|(name, server)| host(&name.to_string(), server));
     let app = App::new(&hosts.collect::<String>());
-    let has_windows = async |server: &ServerName, path| {
+    let has_windows = |server: &ServerName, path| {
         let folder = RemotePath::new(server.clone(), path).unwrap();
-        app.hub.has_windows(&folder).await
+        app.hub.has_windows(&folder)
     };
 
-    for (server, wanted) in names.iter().zip([true, false, false]) {
-        assert!(has_windows(server, "/c:/Users").await);
-        assert!(!has_windows(server, "/c:x").await);
-        // At the top it takes a connection, but it is not worth one.
-        assert!(!has_windows(server, "/").await);
+    for (server, wanted) in names.iter().zip([true, true, false, false]) {
+        assert!(has_windows(server, "/c:/Users"));
+        assert!(!has_windows(server, "/c:x"));
+        // It is not worth a connection.
+        assert!(!has_windows(server, "/"));
         assert_eq!(app.state(server).await, ServerState::Idle);
         app.hub.browse(server).await.unwrap();
-        assert_eq!(has_windows(server, "/").await, wanted, "{server}");
+        for path in ["/", "/c:/Users", "/srv"] {
+            assert_eq!(has_windows(server, path), wanted, "{server} {path}");
+        }
     }
 }
 
 #[tokio::test]
 async fn a_terminal_can_ask_where_a_server_is_without_a_connection() {
-    let root = tempfile::tempdir().unwrap();
-    let server = TestServer::start(TestServerOptions::new(root.path()));
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     let own = saved("own", &server);
     app.hub.save_server(own.clone(), false).await.unwrap();
@@ -998,7 +995,7 @@ fn close_after_knows_who_still_needs_a_server() {
 
 #[tokio::test]
 async fn a_server_without_tabs_closes_after_thirty_minutes() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", false).await;
     app.hub.set_tabs(vec![web()], vec![]);
@@ -1013,7 +1010,7 @@ async fn a_server_without_tabs_closes_after_thirty_minutes() {
 
 #[tokio::test]
 async fn a_server_only_in_another_project_closes_after_thirty_minutes() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.hub.set_tabs(vec![web()], vec![]);
     app.hub.connect(&web(), Silent).await.unwrap();
@@ -1028,7 +1025,7 @@ async fn a_server_only_in_another_project_closes_after_thirty_minutes() {
 
 #[tokio::test]
 async fn switching_back_within_thirty_minutes_keeps_the_connection() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     let session = app.hub.browse(&web()).await.unwrap();
     app.hub.set_tabs(vec![], vec![web()]);
@@ -1047,7 +1044,7 @@ async fn switching_back_within_thirty_minutes_keeps_the_connection() {
 
 #[tokio::test]
 async fn a_server_that_is_used_without_a_tab_stays_open() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.hub.connect(&web(), Silent).await.unwrap();
     for _ in 0..3 {
@@ -1059,7 +1056,7 @@ async fn a_server_that_is_used_without_a_tab_stays_open() {
 
 #[tokio::test]
 async fn coming_back_later_reconnects_without_a_prompt() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", true).await;
     app.hub.set_tabs(vec![], vec![web()]);
@@ -1076,7 +1073,7 @@ async fn coming_back_later_reconnects_without_a_prompt() {
 
 #[tokio::test]
 async fn a_typed_password_keeps_a_parked_server_open() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.hub.set_tabs(vec![], vec![web()]);
     app.log_in(&web(), "right", false).await;
@@ -1091,7 +1088,7 @@ async fn a_typed_password_keeps_a_parked_server_open() {
 
 #[tokio::test]
 async fn a_parked_server_stays_open_when_its_password_is_forgotten() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.hub.set_tabs(vec![], vec![web()]);
     app.log_in(&web(), "right", true).await;
@@ -1104,7 +1101,7 @@ async fn a_parked_server_stays_open_when_its_password_is_forgotten() {
 
 #[tokio::test]
 async fn an_edit_or_a_transfer_keeps_a_parked_server_open() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.hub.set_tabs(vec![], vec![web()]);
     app.hub.connect(&web(), Silent).await.unwrap();
@@ -1127,7 +1124,7 @@ async fn an_edit_or_a_transfer_keeps_a_parked_server_open() {
 
 #[tokio::test]
 async fn the_connection_for_transfers_does_not_wait_for_the_tabs() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.hub.set_tabs(vec![web()], vec![]);
     drop(app.hub.transfer(&web()).await.unwrap());
@@ -1140,7 +1137,7 @@ async fn the_connection_for_transfers_does_not_wait_for_the_tabs() {
 
 #[tokio::test]
 async fn dropped_connection_becomes_lost_and_reconnects() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     let session = app.hub.browse(&web()).await.unwrap();
 
@@ -1155,7 +1152,7 @@ async fn dropped_connection_becomes_lost_and_reconnects() {
 
 #[tokio::test]
 async fn a_failed_reconnect_waits_for_the_person() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", false).await;
     server.drop_connections();
@@ -1176,7 +1173,7 @@ async fn a_failed_reconnect_waits_for_the_person() {
 
 #[tokio::test]
 async fn a_lost_connection_is_not_tried_silently_when_that_cannot_work() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", false).await;
     let session = app.hub.browse(&web()).await.unwrap();
@@ -1211,39 +1208,55 @@ async fn a_lost_connection_is_not_tried_silently_when_that_cannot_work() {
 #[tokio::test]
 async fn a_server_that_is_stuck_is_connected_again_if_that_costs_nothing() {
     let (free, by_password) = (server(Login::Open), server(Login::Password("right")));
-    let app = App::new(&(host("free", &free.1) + &host("typed", &by_password.1)));
+    let app = App::new(&(host("free", &free) + &host("typed", &by_password)));
     let (web, typed) = (name("free"), name("typed"));
     app.log_in(&typed, "right", false).await;
-    let revive = async |server: &ServerName| {
-        let session = app.hub.browse(server).await.unwrap();
-        let time = time_goes_by(Duration::from_secs(5));
-        tokio::join!(app.hub.revive(server, &session), time);
-        assert_eq!(app.state(server).await, ServerState::Connected);
-    };
 
     // There was something else about the one question.
     let session = app.hub.browse(&web).await.unwrap();
     app.hub.revive(&web, &session).await;
-    assert_eq!(free.1.visits(), 1);
+    assert_eq!(free.visits(), 1);
 
-    free.1.stall();
-    by_password.1.stall();
-    let hold = app.hub.hold(&web);
-    revive(&web).await;
-    assert_eq!(free.1.visits(), 1);
-    drop(hold);
-    revive(&web).await;
-    assert_eq!(free.1.visits(), 2);
+    // What goes on over the other connection is not in the way.
+    let link = app.hub.transfer(&web).await.unwrap();
+    assert_eq!(free.visits(), 2);
+    free.stall();
+    by_password.stall();
+    app.revive_silent(&web).await;
+    assert_eq!(free.visits(), 3);
+    free.go_on();
+    link.session.sftp.stat("/").await.unwrap();
     // Another login would ask the person.
-    revive(&typed).await;
-    assert_eq!(by_password.1.visits(), 1);
+    app.revive_silent(&typed).await;
+    assert_eq!(by_password.visits(), 1);
+}
+
+#[tokio::test]
+async fn a_stuck_connection_stays_while_something_goes_on_over_it() {
+    let server = server(Login::Password("right"));
+    let app = App::new(&host("web", &server));
+    app.log_in(&web(), "right", true).await;
+    server.refuse_the_next_password();
+    let link = app.hub.transfer(&web()).await.unwrap();
+    assert!(link.shared);
+    let visits = server.visits();
+    server.stall();
+
+    app.revive_silent(&web()).await;
+    assert_eq!(server.visits(), visits);
+
+    drop(link);
+    app.revive_silent(&web()).await;
+    assert_eq!(server.visits(), visits + 1);
 }
 
 #[tokio::test]
 async fn a_question_without_an_answer_ends_the_connection() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("web", &server));
     app.log_in(&web(), "right", false).await;
+    let link = app.hub.transfer(&web()).await.unwrap();
+    assert!(link.shared);
     server.stall();
     let ask = async || {
         let (web, time) = (web(), time_goes_by(Duration::from_secs(60)));
@@ -1252,10 +1265,9 @@ async fn a_question_without_an_answer_ends_the_connection() {
     };
 
     // Not while something else goes on there.
-    let hold = app.hub.hold(&web());
     ask().await;
     assert_eq!(app.state(&web()).await, ServerState::Connected);
-    drop(hold);
+    drop(link);
     ask().await;
 
     let row = app.row(&web()).await;
@@ -1265,7 +1277,7 @@ async fn a_question_without_an_answer_ends_the_connection() {
 
 #[tokio::test]
 async fn a_server_that_cannot_be_reached_is_not_tried_by_itself() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     drop(server);
     let first = app.hub.browse(&web()).await;
@@ -1282,8 +1294,8 @@ async fn a_server_that_cannot_be_reached_is_not_tried_by_itself() {
 
 #[tokio::test]
 async fn after_the_shutdown_nothing_runs_or_starts() {
-    let (_folder, open) = server(Login::Open);
-    let (_other_folder, asking) = server(Login::Password("right"));
+    let open = server(Login::Open);
+    let asking = server(Login::Password("right"));
     let app = App::new(&(host("web", &open) + &host("db", &asking)));
     let link = app.hub.transfer(&web()).await.unwrap();
     let person = app.connect(&name("db"), Ask);
@@ -1303,7 +1315,7 @@ async fn after_the_shutdown_nothing_runs_or_starts() {
 
 #[tokio::test]
 async fn the_list_has_saved_servers_and_those_of_the_config() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&(host("db", &server) + &host("web", &server)));
     // Kept over the one of the config, if both have come to exist.
     app.save_servers(vec![saved("extra", &server), saved("web", &server)]);
@@ -1334,7 +1346,7 @@ async fn the_list_has_saved_servers_and_those_of_the_config() {
 
 #[tokio::test]
 async fn a_damaged_list_leaves_the_servers_of_the_config() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.save_servers(vec![saved("extra", &server)]);
     let file = app.data().join(r"servers-v1\servers.json");
@@ -1355,7 +1367,7 @@ async fn a_damaged_list_leaves_the_servers_of_the_config() {
 
 #[tokio::test]
 async fn a_name_is_added_once() {
-    let (_folder, server) = server(Login::Open);
+    let server = server(Login::Open);
     let app = App::new(&host("web", &server));
     app.hub
         .save_server(saved("db", &server), false)
@@ -1378,8 +1390,8 @@ async fn a_name_is_added_once() {
 
 #[tokio::test]
 async fn a_changed_address_begins_anew() {
-    let (_folder, old) = server(Login::Password("right"));
-    let (_other_folder, new) = server(Login::Password("right"));
+    let old = server(Login::Password("right"));
+    let new = server(Login::Password("right"));
     let app = App::new("");
     app.hub
         .save_server(saved("web", &old), false)
@@ -1413,7 +1425,7 @@ async fn a_changed_address_begins_anew() {
 
 #[tokio::test]
 async fn a_tried_server_is_kept_when_it_is_added() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
     app.answer(password(None), Some(("right", true))).await;
@@ -1436,7 +1448,7 @@ async fn a_tried_server_is_kept_when_it_is_added() {
 
 #[tokio::test]
 async fn a_tried_server_keeps_its_password_when_it_is_added_with_another_name() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
     app.answer(password(None), Some(("right", true))).await;
@@ -1463,7 +1475,7 @@ async fn a_tried_server_keeps_its_password_when_it_is_added_with_another_name() 
 
 #[tokio::test]
 async fn a_new_server_is_not_blamed_for_the_one_that_had_its_name() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     let shop = name("shop");
     app.save_servers(vec![saved("shop", &server)]);
@@ -1486,7 +1498,7 @@ async fn a_new_server_is_not_blamed_for_the_one_that_had_its_name() {
 
 #[tokio::test]
 async fn a_tried_password_that_cannot_get_the_new_name_is_not_left_behind() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
     app.answer(password(None), Some(("right", true))).await;
@@ -1504,7 +1516,7 @@ async fn a_tried_password_that_cannot_get_the_new_name_is_not_left_behind() {
 
 #[tokio::test]
 async fn a_tried_server_that_is_not_added_leaves_nothing() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
     app.answer(password(None), Some(("right", true))).await;
@@ -1520,7 +1532,7 @@ async fn a_tried_server_that_is_not_added_leaves_nothing() {
 
 #[tokio::test]
 async fn closing_the_app_leaves_nothing_of_a_tried_server() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("db", &server));
     let db = name("db");
     app.log_in(&db, "right", true).await;
@@ -1537,8 +1549,8 @@ async fn closing_the_app_leaves_nothing_of_a_tried_server() {
 
 #[tokio::test]
 async fn another_server_than_the_tried_one_begins_anew() {
-    let (_folder, tried) = server(Login::Password("right"));
-    let (_other_folder, added) = server(Login::Password("right"));
+    let tried = server(Login::Password("right"));
+    let added = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &tried));
     app.answer(password(None), Some(("right", true))).await;
@@ -1557,7 +1569,7 @@ async fn another_server_than_the_tried_one_begins_anew() {
 
 #[tokio::test]
 async fn a_new_server_does_not_get_what_was_known_under_its_name() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     // Such as when the app ended while a server was tried.
     for is_known in [true, false] {
         let app = App::new("");
@@ -1578,7 +1590,7 @@ async fn a_new_server_does_not_get_what_was_known_under_its_name() {
 
 #[tokio::test]
 async fn closing_the_dialog_for_a_new_server_ends_the_trial() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new(&host("db", &server));
     let trial = app.try_server(saved("web", &server));
     app.prompt().await;
@@ -1594,7 +1606,7 @@ async fn closing_the_dialog_for_a_new_server_ends_the_trial() {
 
 #[tokio::test]
 async fn a_trial_that_is_ended_at_once_never_logs_in() {
-    let (_folder, server) = server(Login::Password("right"));
+    let server = server(Login::Password("right"));
     let app = App::new("");
     let trial = app.try_server(saved("web", &server));
     // It looks for the name in the list now.
@@ -1811,6 +1823,15 @@ impl App {
             }
         };
         timeout(SOON, wait).await.expect("it happens soon");
+    }
+
+    /// Nobody waits any more for what was asked over the connection for
+    /// folders, and the server says nothing.
+    async fn revive_silent(&self, server: &ServerName) {
+        let session = self.hub.browse(server).await.unwrap();
+        let time = time_goes_by(Duration::from_secs(5));
+        tokio::join!(self.hub.revive(server, &session), time);
+        assert_eq!(self.state(server).await, ServerState::Connected);
     }
 
     /// Lets the time go by. Everything outside the app does not notice.
