@@ -94,6 +94,10 @@ pub enum FaultCode {
     /// The name stands for another server, or for another user of it, since the
     /// work was prepared.
     ServerChanged,
+    /// Too much to open in an editor by a double click.
+    TooLargeToEdit,
+    /// A program, or something that Windows would run.
+    ProgramNotOpened,
     /// A newer version of the app wrote the file.
     NewerData,
 }
@@ -161,6 +165,8 @@ impl FaultCode {
             Self::ModeNotRestored => "mode_not_restored",
             Self::AlreadySo => "already_so",
             Self::ServerChanged => "server_changed",
+            Self::TooLargeToEdit => "too_large_to_edit",
+            Self::ProgramNotOpened => "program_not_opened",
             Self::NewerData => "newer_data",
         }
     }
@@ -245,6 +251,8 @@ mod tests {
             (FaultCode::ModeNotRestored, "mode_not_restored"),
             (FaultCode::AlreadySo, "already_so"),
             (FaultCode::ServerChanged, "server_changed"),
+            (FaultCode::TooLargeToEdit, "too_large_to_edit"),
+            (FaultCode::ProgramNotOpened, "program_not_opened"),
         ] {
             assert_eq!(code.as_str(), name);
             assert_eq!(serde_json::to_value(code).unwrap(), name);

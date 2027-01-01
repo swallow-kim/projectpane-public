@@ -9,7 +9,7 @@ use super::{
 use crate::domain::{AbsolutePath, ActivationKind, ActivationTarget, Fault, FaultCode};
 use std::{
     ffi::OsStr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
@@ -104,15 +104,18 @@ pub fn open_items_in(
         ItemProgram::Vscode => (arguments(&[], &paths(items))?, vscode()),
         ItemProgram::VisualStudio => (visual_studio_arguments(items)?, visual_studio()),
     };
-    let program = program.ok_or_else(missing)?;
+    start(&program.ok_or_else(missing)?, &arguments, owner)
+}
+
+/// Starts `program` in its own folder, so that it does not keep the user's
+/// folder in use after the files are closed.
+pub(super) fn start(program: &Path, arguments: &[u16], owner: Option<isize>) -> Result<(), Fault> {
     let _apartment = StaApartment::initialize()?;
-    // Started in its own folder, so the program does not keep the user's
-    // folder in use after the files are closed.
     let directory = program.parent().map(|folder| wide(folder.as_os_str()));
     shell_execute(
         None,
         &wide(program.as_os_str()),
-        Some(&arguments),
+        Some(arguments),
         directory.as_deref(),
         None,
         owner,
@@ -150,7 +153,7 @@ fn visual_studio_arguments(items: &[ActivationTarget]) -> Result<Vec<u16>, Fault
 }
 
 /// `options` and then `paths`, each in quotes, as a NUL-terminated command line.
-fn arguments(options: &[&str], paths: &[&str]) -> Result<Vec<u16>, Fault> {
+pub(super) fn arguments(options: &[&str], paths: &[&str]) -> Result<Vec<u16>, Fault> {
     let mut parts: Vec<String> = options.iter().map(|&option| option.to_owned()).collect();
     for path in paths {
         // Windows allows neither in a name; a quote would end the argument.
