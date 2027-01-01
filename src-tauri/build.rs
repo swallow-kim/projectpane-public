@@ -136,6 +136,15 @@ fn main() {
             "remote_move",
             "remote_delete",
             "remote_set_mode",
+            "begin_edit",
+            "cancel_edit_opening",
+            "list_edits",
+            "reopen_edit",
+            "resolve_edit",
+            "compare_edit",
+            "upload_edit",
+            "finish_edit",
+            "discard_edit",
         ]),
     ))
     .is_err()

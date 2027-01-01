@@ -104,7 +104,28 @@ fn copy_name(
         0 | 1 => format!(" - {word}"),
         _ => format!(" - {word} ({number})"),
     };
-    let room = NAME_LIMIT - units.count(&suffix);
+    with_suffix(name, folder, units, &suffix)
+}
+/// The `number`th name, from 1, for a version of the file `name` that somebody
+/// has changed: `report (my changes).txt`, then `report (my changes 2).txt`.
+pub(crate) fn changed_name(
+    name: &str,
+    language: NameLanguage,
+    units: Units,
+    number: u32,
+) -> String {
+    let words = match language {
+        NameLanguage::Ko => "내 수정본",
+        NameLanguage::En => "my changes",
+    };
+    let suffix = match number {
+        0 | 1 => format!(" ({words})"),
+        _ => format!(" ({words} {number})"),
+    };
+    with_suffix(name, false, units, &suffix)
+}
+fn with_suffix(name: &str, folder: bool, units: Units, suffix: &str) -> String {
+    let room = NAME_LIMIT - units.count(suffix);
     let (stem, extension) = match split(name, folder) {
         (_, extension) if units.count(extension) >= room => (name, ""),
         parts => parts,
@@ -293,6 +314,16 @@ mod tests {
             copy_name(&"x".repeat(255), true, En, Units::Bytes, 1),
             format!("{} - Copy", "x".repeat(248))
         );
+    }
+    #[test]
+    fn a_changed_version_says_so_in_its_name() {
+        let name = |name: &str, number| changed_name(name, Ko, Units::Bytes, number);
+        assert_eq!(name("nginx.conf", 1), "nginx (내 수정본).conf");
+        assert_eq!(name("nginx.conf", 2), "nginx (내 수정본 2).conf");
+        assert_eq!(name(".env", 1), ".env (내 수정본)");
+        assert_eq!(name(&format!("{}.md", "x".repeat(252)), 9).len(), 255);
+        let english = changed_name("Makefile", En, Units::Windows, 3);
+        assert_eq!(english, "Makefile (my changes 3)");
     }
     #[test]
     fn the_request_names_a_scope_and_a_language() {

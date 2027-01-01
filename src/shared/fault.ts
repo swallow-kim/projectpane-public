@@ -2,7 +2,7 @@ import { t } from './i18n';
 import { z } from 'zod';
 import type { ItemProgram } from './contracts';
 
-export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'server_changed', 'source_grew', 'not_all_kept', 'part_left', 'partly_written', 'outcome_unknown', 'size_unknown', 'mode_not_restored', 'already_so', 'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data'] as const;
+export const nativeFaultCodes = ['destination_streams_unsupported', 'unsupported_provider', 'unsafe_reparse_point', 'invalid_request', 'invalid_path', 'invalid_state', 'not_found', 'access_denied', 'io_error', 'resource_limit', 'payload_limit', 'protocol_error', 'worker_unavailable', 'busy', 'destination_exists', 'cancelled', 'timeout', 'stale_request', 'no_association', 'launch_cancelled', 'launch_failed', 'shell_host_exited', 'shell_host_unresponsive', 'shell_host_exits_repeatedly', 'shell_command_interrupted', 'ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'server_changed', 'source_grew', 'not_all_kept', 'part_left', 'partly_written', 'outcome_unknown', 'size_unknown', 'mode_not_restored', 'already_so', 'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data', 'too_large_to_edit', 'program_not_opened'] as const;
 export const nativeFaultSchema = z.strictObject({ code: z.enum(nativeFaultCodes) });
 export type FaultCode = typeof nativeFaultCodes[number] | 'ipc_error';
 
@@ -71,6 +71,8 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   protected_folder: t('서버의 맨 위 폴더, 로그인하면 열리는 폴더, 그 위의 폴더는 옮기거나 지울 수 없습니다.', 'The top folder of a server, the folder a login begins in and the folders above it cannot be moved or deleted.'),
   folder_kept: t('안에 지우지 못한 항목이 있어 폴더가 남았습니다.', 'Something in the folder could not be deleted, so the folder is still there.'),
   newer_data: t('저장한 서버 목록은 더 새로운 ProjectPane이 만든 것이라 이 버전에서는 읽을 수 없습니다. ProjectPane을 업데이트하세요.', 'A newer ProjectPane wrote the list of saved servers, so this version cannot read it. Update ProjectPane.'),
+  too_large_to_edit: t('100MB가 넘는 파일은 서버에서 바로 열지 않습니다. 이 PC로 내려받은 뒤 여세요.', 'Files of more than 100 MB are not opened from a server. Download it to this PC first.'),
+  program_not_opened: t('프로그램은 서버에서 바로 열지 않습니다. 실행하려면 이 PC로 내려받으세요.', 'Programs are not opened from a server. Download it to this PC to run it.'),
   ipc_error: t("앱과 연결하지 못했습니다. 다시 시도하세요.", "Could not connect to the app. Try again."),
 });
 
@@ -128,6 +130,23 @@ export function serverNameFaultMessage(code: FaultCode): string {
   }
 }
 
+/** Why what was saved in a file from a server did not get there. */
+export function editFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'remote_disconnected': return t('연결이 끊겼습니다.', 'The connection was lost.');
+    case 'login_needed': return t('서버에 로그인해야 합니다.', 'You need to log in to the server.');
+    case 'not_found': return t('서버에서 이 파일이 있던 폴더를 찾을 수 없습니다.', 'The folder of this file was not found on the server.');
+    case 'invalid_request':
+    case 'special_file': return t('서버의 그 자리에 파일이 아닌 것이 있습니다.', 'Something that is not a file is in its place on the server.');
+    case 'server_changed': return t('파일을 연 뒤에 이 서버의 주소나 사용자가 바뀌었습니다.', 'The address or the user of this server has changed since the file was opened.');
+    case 'partly_written': return t('원래 파일에 직접 쓰다가 멈춰 서버의 파일이 덜 써진 상태입니다. 다시 올리면 온전해집니다.', 'Writing into the original file stopped halfway, so the file on the server is incomplete. Uploading it again makes it whole.');
+    case 'outcome_unknown': return t('서버의 답을 받지 못해 올라갔는지 알 수 없습니다.', 'No answer came from the server, so it is not known whether it was uploaded.');
+    case 'busy': return t('다른 프로그램이 아직 이 파일에 쓰고 있습니다.', 'Another program is still writing to this file.');
+    case 'cancelled': return t('올리기를 멈췄습니다.', 'The upload was stopped.');
+    default: return serverFileFaultMessage(code);
+  }
+}
+
 /** Messages for a failed file launch; codes without a launch-specific message fall back to `faultMessage`. */
 export function launchFaultMessage(code: FaultCode): string {
   switch (code) {
@@ -143,11 +162,25 @@ export function launchFaultMessage(code: FaultCode): string {
     default: return faultMessage(code);
   }
 }
+/** Why nobody knows which files from servers are edited. What was saved in them stays where it is. */
+export function editListFaultMessage(code: FaultCode): string {
+  switch (code) {
+    case 'invalid_state':
+    case 'newer_data': return t('편집하던 파일의 목록을 읽을 수 없습니다. 더 새로운 ProjectPane이 만든 것이면 ProjectPane을 업데이트하세요. 저장한 파일은 이 PC에 그대로 있습니다.', 'The list of edited files cannot be read. If a newer ProjectPane wrote it, update ProjectPane. What you saved is still on this PC.');
+    default: return t('편집하던 파일의 목록을 읽지 못했습니다. 잠시 후 다시 여세요. 저장한 파일은 이 PC에 그대로 있습니다.', 'The list of edited files could not be read. Open it again in a moment. What you saved is still on this PC.');
+  }
+}
 /** Why something in a folder on a server did not open. */
 export function remoteLaunchFaultMessage(code: FaultCode): string {
   switch (code) {
-    case 'unsupported_provider': return t('서버에 있는 파일은 아직 열 수 없습니다. 폴더만 열 수 있습니다.', 'Files on a server cannot be opened yet, only folders.');
     case 'invalid_path': return t('경로로 쓸 수 없는 이름이라 열 수 없습니다.', 'This cannot be opened, because its name cannot be part of a path.');
+    case 'name_not_allowed': return t('Windows에서 쓸 수 없는 이름이라 이 PC에서 열 수 없습니다.', 'This cannot be opened on this PC, because Windows cannot use its name.');
+    case 'special_file': return t('장치나 소켓 같은 특수 파일이라 열 수 없습니다.', 'This is a special file, such as a device or a socket, so it cannot be opened.');
+    case 'size_unknown': return t('파일의 크기를 알 수 없어 열지 않았습니다.', 'The size of the file is not known, so it was not opened.');
+    case 'remote_changed': return t('여는 동안 서버에 있는 파일이 바뀌었습니다. 다시 여세요.', 'The file on the server changed while it was opened. Open it again.');
+    case 'resource_limit': return t('서버 파일은 한 번에 100개까지 편집할 수 있습니다. 편집 목록에서 다 쓴 파일을 끝낸 뒤 다시 여세요.', 'Up to 100 files on servers can be edited at once. End some that you do not need any more in the list of edits, then open it again.');
+    case 'invalid_state':
+    case 'newer_data': return editListFaultMessage(code);
     case 'timeout':
     case 'worker_unavailable': return serverFaultMessage(code);
     default: return launchFaultMessage(code);

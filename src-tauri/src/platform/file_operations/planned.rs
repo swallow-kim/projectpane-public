@@ -30,7 +30,7 @@ use windows_sys::Win32::{
         STATUS_SHARING_VIOLATION,
     },
     Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
         FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GETFINALPATHNAMEBYHANDLE_FLAGS,
         GetFinalPathNameByHandleW, VOLUME_NAME_DOS, VOLUME_NAME_NT,
@@ -286,38 +286,71 @@ impl NewFile {
 
     /// Removes it. Whoever only drops this does not hear that it is still there.
     pub(crate) fn remove(mut self) -> Result<(), Fault> {
-        let go_on = || Ok(());
-        insist(go_on, || {
-            let removed = delete_tree::remove(&self.file, 0);
-            removed.map_err(|hresult| {
-                let code = hresult.cast_unsigned() & 0xffff;
-                let may_pass = matches!(
-                    code,
-                    ERROR_ACCESS_DENIED
-                        | ERROR_LOCK_VIOLATION
-                        | ERROR_SHARING_VIOLATION
-                        | ERROR_USER_MAPPED_FILE
-                );
-                let error = io::Error::from_raw_os_error(code.cast_signed());
-                (error.into(), may_pass)
-            })
-        })?;
+        insist(|| Ok(()), || remove_open(&self.file).map_err(may_pass))?;
         self.is_over = true;
         Ok(())
     }
 }
 
+/// Removes the file at `path` when `may_go` says so, which gets it to read what
+/// is in it. Nobody can write into it from then on. Tells whether it is gone, or
+/// was before, and fails as long as a program has it open for more than reading.
+pub(crate) fn remove_if(
+    path: &Path,
+    mut may_go: impl FnMut(&mut File) -> io::Result<bool>,
+) -> Result<bool, Fault> {
+    let mut open = OpenOptions::new();
+    open.access_mode(FILE_GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_READ)
+        // A link would go itself, and not what it leads to.
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let mut remove = || {
+        let mut file = match open.open(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            file => file?,
+        };
+        let goes = !file.metadata()?.file_type().is_symlink() && may_go(&mut file)?;
+        if goes {
+            remove_open(&file)?;
+        }
+        Ok(goes)
+    };
+    insist(|| Ok(()), || remove().map_err(may_pass))
+}
+
+fn remove_open(file: &File) -> io::Result<()> {
+    delete_tree::remove(file, 0).map_err(|hresult| {
+        let code = hresult.cast_unsigned() & 0xffff;
+        io::Error::from_raw_os_error(code.cast_signed())
+    })
+}
+
+/// Whether a file can perhaps be removed in a moment.
+fn may_pass(error: io::Error) -> (Fault, bool) {
+    let code = error.raw_os_error().map(i32::cast_unsigned);
+    let may_pass = matches!(
+        code,
+        Some(
+            ERROR_ACCESS_DENIED
+                | ERROR_LOCK_VIOLATION
+                | ERROR_SHARING_VIOLATION
+                | ERROR_USER_MAPPED_FILE
+        )
+    );
+    (error.into(), may_pass)
+}
+
 /// Tries something again that has failed, when that may be over in a moment. A
 /// virus scanner can be in the way. `go_on` is asked before each time.
-fn insist(
+fn insist<T>(
     go_on: impl Fn() -> Result<(), Fault>,
-    mut attempt: impl FnMut() -> Result<(), (Fault, bool)>,
-) -> Result<(), Fault> {
+    mut attempt: impl FnMut() -> Result<T, (Fault, bool)>,
+) -> Result<T, Fault> {
     let mut number = 1;
     loop {
         go_on()?;
         match attempt() {
-            Ok(()) => return Ok(()),
+            Ok(done) => return Ok(done),
             Err((_, true)) if number < 4 => {
                 thread::sleep(Duration::from_millis(15 * number));
                 number += 1;
@@ -405,7 +438,7 @@ fn final_path(file: &File, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, os::windows::ffi::OsStrExt, process::Command};
+    use std::{cell::Cell, io::Read, os::windows::ffi::OsStrExt, process::Command};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
     /// A new folder, and its path without links.
@@ -642,9 +675,63 @@ mod tests {
     }
 
     #[test]
+    fn a_file_only_goes_when_what_is_in_it_may() {
+        let (_folder, top) = folder();
+        let path = top.join("a.txt");
+        let has = |content: &'static str| {
+            move |file: &mut File| {
+                let mut is = String::new();
+                file.read_to_string(&mut is)?;
+                Ok(is == content)
+            }
+        };
+        fs::write(&path, "new").unwrap();
+        assert_eq!(remove_if(&path, has("old")), Ok(false));
+        assert!(path.exists());
+
+        // Nobody can write into it between the look and its end.
+        let write = |file: &mut File| {
+            OpenOptions::new().write(true).open(&path).unwrap_err();
+            has("new")(file)
+        };
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        assert_eq!(remove_if(&path, write), Ok(true));
+        assert!(!path.exists());
+        assert_eq!(remove_if(&path, has("new")), Ok(true));
+        assert_eq!(remove_if(&top.join("b/a.txt"), has("new")), Ok(true));
+    }
+
+    #[test]
+    fn a_file_does_not_go_while_somebody_writes_it() {
+        let (_folder, top) = folder();
+        let path = top.join("a.txt");
+        fs::write(&path, "a").unwrap();
+        let writer = OpenOptions::new().append(true).open(&path).unwrap();
+        remove_if(&path, |_| Ok(true)).unwrap_err();
+        drop(writer);
+        assert_eq!(remove_if(&path, |_| Ok(true)), Ok(true));
+    }
+
+    /// Nobody knows who has put it there.
+    #[test]
+    fn a_link_in_the_place_of_a_file_stays_with_what_it_leads_to() {
+        let (_folder, top) = folder();
+        fs::create_dir(top.join("folder")).unwrap();
+        fs::write(top.join("folder/a.txt"), "a").unwrap();
+        junction(&top.join("link"), &top.join("folder"));
+        assert!(!matches!(
+            remove_if(&top.join("link"), |_| Ok(true)),
+            Ok(true)
+        ));
+        assert!(top.join("link/a.txt").exists());
+    }
+
+    #[test]
     fn nothing_is_tried_again_after_a_cancel() {
         let tried = Cell::new(0);
-        let busy = || {
+        let busy = || -> Result<(), _> {
             tried.set(tried.get() + 1);
             Err((Fault::new(FaultCode::Busy), true))
         };

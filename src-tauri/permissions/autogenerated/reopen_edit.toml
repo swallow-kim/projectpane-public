@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reopen-edit"
+description = "Enables the reopen_edit command without any pre-configured scope."
+commands.allow = ["reopen_edit"]
+
+[[permission]]
+identifier = "deny-reopen-edit"
+description = "Denies the reopen_edit command without any pre-configured scope."
+commands.deny = ["reopen_edit"]

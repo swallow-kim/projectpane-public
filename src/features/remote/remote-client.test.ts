@@ -8,7 +8,7 @@ const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 /** The desktop side: `open` are the questions that are not answered yet. */
 function desk(...open: LoginPrompt[]) {
   let changed = () => { /* Nobody listens yet. */ };
-  const state = { open, answers: [] as unknown[][] };
+  const state = { open, answers: [] as unknown[][], inUse: false };
   const service = {
     listen: vi.fn(async (handler: () => void) => { changed = handler; }),
     prompts: vi.fn(async (): Promise<readonly LoginPrompt[]> => [...state.open]),
@@ -17,7 +17,7 @@ function desk(...open: LoginPrompt[]) {
       state.open = state.open.filter(prompt => prompt.id !== id);
     }),
   } satisfies LoginService;
-  const questions = new LoginQuestions(service);
+  const questions = new LoginQuestions(service, () => state.inUse);
   return { state, service, questions, shown: () => questions.current()?.id ?? null, change: (...now: LoginPrompt[]) => { state.open = now; changed(); } };
 }
 
@@ -127,5 +127,44 @@ describe('the questions of logins', () => {
     change();
     await settle();
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a question that comes while somebody does something else', () => {
+  it('waits until that is over', async () => {
+    const { questions, state, shown } = desk(question('a'));
+    state.inUse = true;
+    await questions.start();
+    expect(shown()).toBeNull();
+    state.inUse = false;
+    await vi.waitFor(() => expect(shown()).toBe('a'));
+  });
+
+  it('keeps its place once it is on the screen, and the next one waits', async () => {
+    const { questions, state, shown, change } = desk(question('a'));
+    await questions.start();
+    state.inUse = true;
+    change(question('a'), question('b'));
+    await settle();
+    expect(shown()).toBe('a');
+    change(question('b'));
+    await settle();
+    expect(shown()).toBeNull();
+    state.inUse = false;
+    await vi.waitFor(() => expect(shown()).toBe('b'));
+  });
+
+  it('does not come any more when its login has ended meanwhile', async () => {
+    const { questions, state, shown, change } = desk(question('a'));
+    const listener = vi.fn();
+    questions.subscribe(listener);
+    state.inUse = true;
+    await questions.start();
+    change();
+    await settle();
+    state.inUse = false;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(shown()).toBeNull();
+    expect(listener).not.toHaveBeenCalled();
   });
 });

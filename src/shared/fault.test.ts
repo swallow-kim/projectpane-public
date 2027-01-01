@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from './i18n';
-import { faultMessage, folderLaunchFaultMessage, serverFileFaultMessage, serverNameFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
+import { editFaultMessage, editListFaultMessage, faultMessage, folderLaunchFaultMessage, serverFileFaultMessage, serverNameFaultMessage, itemsLaunchFaultMessage, launchFaultMessage, nativeFaultSchema, remoteLaunchFaultMessage, serverFaultMessage, terminalFaultMessage, type FaultCode } from './fault';
 
 const launchMessages: readonly (readonly [FaultCode, string, string])[] = [
   ['no_association', '이 파일 형식에 연결된 프로그램이 없습니다.', 'No app is associated with this file type.'],
@@ -19,7 +19,7 @@ afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
 
 describe('server fault messages', () => {
   const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'server_changed', 'source_grew', 'not_all_kept', 'part_left', 'partly_written',
-    'outcome_unknown', 'size_unknown', 'mode_not_restored', 'already_so', 'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data'] as const;
+    'outcome_unknown', 'size_unknown', 'mode_not_restored', 'already_so', 'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data', 'too_large_to_edit', 'program_not_opened'] as const;
 
   it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
     expect(nativeFaultSchema.parse({ code })).toEqual({ code });
@@ -141,6 +141,33 @@ describe('messages for files on servers', () => {
   });
 });
 
+describe('messages for a file that is edited and was not uploaded', () => {
+  it('speak of the upload', () => {
+    expect(editFaultMessage('remote_disconnected')).toBe('연결이 끊겼습니다.');
+    expect(editFaultMessage('server_changed')).toBe('파일을 연 뒤에 이 서버의 주소나 사용자가 바뀌었습니다.');
+    expect(editFaultMessage('partly_written')).toContain('덜 써진');
+    expect(editFaultMessage('partly_written')).toContain('다시 올리');
+    // Nothing there is called Connect.
+    expect(editFaultMessage('login_needed')).toBe('서버에 로그인해야 합니다.');
+    for (const code of ['access_denied', 'host_unreachable', 'timeout'] as const) expect(editFaultMessage(code), code).toBe(serverFileFaultMessage(code));
+    expect(editFaultMessage('not_found')).toContain('이 파일이 있던 폴더');
+    for (const code of ['invalid_request', 'special_file'] as const) expect(editFaultMessage(code), code).toContain('파일이 아닌 것');
+    expect(editFaultMessage('outcome_unknown')).toContain('올라갔는지 알 수 없습니다');
+    expect(editFaultMessage('busy')).toContain('아직 이 파일에 쓰고 있습니다');
+    expect(editFaultMessage('cancelled')).toBe('올리기를 멈췄습니다.');
+    setLanguage('en');
+    for (const code of ['remote_disconnected', 'server_changed', 'partly_written', 'outcome_unknown', 'not_found', 'invalid_request', 'cancelled'] as const) expect(editFaultMessage(code), code).not.toMatch(/listing|[가-힣]/);
+  });
+
+  it('say that nothing is lost when the list of these files cannot be read', () => {
+    for (const code of ['newer_data', 'invalid_state', 'io_error'] as const) expect(editListFaultMessage(code), code).toContain('저장한 파일은 이 PC에 그대로 있습니다');
+    expect(editListFaultMessage('newer_data')).toContain('업데이트');
+    expect(editListFaultMessage('io_error')).not.toContain('업데이트');
+    setLanguage('en');
+    for (const code of ['newer_data', 'io_error'] as const) expect(editListFaultMessage(code), code).not.toMatch(/[가-힣]/);
+  });
+});
+
 describe('launch fault messages', () => {
   it.each(launchMessages)('explains %s in Korean and English', (code, ko, en) => {
     expect(launchFaultMessage(code)).toBe(ko);
@@ -162,12 +189,25 @@ describe('launch fault messages', () => {
   });
 
   it('says why something on a server did not open', () => {
-    const texts = (['unsupported_provider', 'invalid_path', 'timeout', 'worker_unavailable', 'not_found', 'access_denied', 'login_needed'] as const).map(remoteLaunchFaultMessage);
-    expect(texts).toEqual(['서버에 있는 파일은 아직 열 수 없습니다. 폴더만 열 수 있습니다.', '경로로 쓸 수 없는 이름이라 열 수 없습니다.', serverFaultMessage('timeout'), serverFaultMessage('worker_unavailable'),
-      launchFaultMessage('not_found'), launchFaultMessage('access_denied'), faultMessage('login_needed')]);
+    const texts = (['invalid_path', 'timeout', 'worker_unavailable', 'not_found', 'access_denied', 'login_needed', 'launch_failed'] as const).map(remoteLaunchFaultMessage);
+    expect(texts).toEqual(['경로로 쓸 수 없는 이름이라 열 수 없습니다.', serverFaultMessage('timeout'), serverFaultMessage('worker_unavailable'),
+      launchFaultMessage('not_found'), launchFaultMessage('access_denied'), faultMessage('login_needed'), launchFaultMessage('launch_failed')]);
     setLanguage('en');
-    expect(remoteLaunchFaultMessage('unsupported_provider')).toBe('Files on a server cannot be opened yet, only folders.');
     expect(remoteLaunchFaultMessage('invalid_path')).toBe('This cannot be opened, because its name cannot be part of a path.');
+  });
+
+  it('says what to do with a file on a server that is not opened here', () => {
+    for (const code of ['too_large_to_edit', 'program_not_opened'] as const) expect(remoteLaunchFaultMessage(code), code).toContain('내려받');
+    // What the same codes mean for a copy or for the list of servers would be wrong here.
+    const own = ['name_not_allowed', 'special_file', 'resource_limit', 'remote_changed', 'size_unknown', 'newer_data', 'invalid_state', 'io_error'] as const;
+    for (const code of own) {
+      expect(remoteLaunchFaultMessage(code), code).not.toBe(faultMessage(code));
+      expect(remoteLaunchFaultMessage(code), code).not.toMatch(/복사|서버 목록|조회/);
+    }
+    expect(remoteLaunchFaultMessage('resource_limit')).toContain('100개');
+    setLanguage('en');
+    for (const code of ['too_large_to_edit', 'program_not_opened'] as const) expect(remoteLaunchFaultMessage(code), code).toMatch(/download/i);
+    for (const code of own) expect(remoteLaunchFaultMessage(code), code).not.toMatch(/copied|saved servers|listing|[가-힣]/);
   });
 
   it('says why a terminal for a server did not open', () => {

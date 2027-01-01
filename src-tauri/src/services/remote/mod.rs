@@ -7,6 +7,9 @@
 mod budget;
 mod changes;
 mod directory;
+mod edit_copies;
+mod edit_upload;
+pub mod edits;
 mod fetch;
 mod files;
 #[cfg(test)]
@@ -584,6 +587,30 @@ impl RemoteHub {
         Ok(entered.session)
     }
 
+    /// The same, if there is one. Nobody tries to connect for it.
+    fn connected(&self, server: &ServerName) -> Option<Arc<Session>> {
+        match self.0.lock().links.get(&browse(server)) {
+            Some(Link::Up(live)) => Some(live.entered.session.clone()),
+            _ => None,
+        }
+    }
+
+    /// Lets whoever needs a server next try it again, although it was not there
+    /// the last time. One that somebody has disconnected goes on waiting for
+    /// them, and so does one that only a person can log in to.
+    fn forget_failure(&self, server: &ServerName) {
+        let mut state = self.0.lock();
+        let Some(Link::Down { lost, fault }) = state.links.get_mut(&browse(server)) else {
+            return;
+        };
+        let may_be_back = fault.as_ref().is_some_and(|fault| {
+            is_about_the_way(fault) && (*lost || fault.code != FaultCode::RemoteDisconnected)
+        });
+        if may_be_back {
+            *fault = None;
+        }
+    }
+
     /// Where a server is, for a program that logs in there by itself.
     pub async fn target(&self, server: &ServerName) -> Result<SshTarget, Fault> {
         let name = server.clone();
@@ -1041,6 +1068,16 @@ impl RemoteHub {
 fn home_folder(server: &ServerName, answer: &Name) -> Option<RemotePath> {
     let home = answer.files.first()?.filename.as_bytes();
     RemotePath::new(server.clone(), str::from_utf8(home).ok()?).ok()
+}
+
+/// Whether only the way to a server was cut. It can be there again at any time
+/// without anybody doing something for it.
+fn is_about_the_way(fault: &Fault) -> bool {
+    use FaultCode::*;
+    matches!(
+        fault.code,
+        RemoteDisconnected | Timeout | HostUnreachable | HostNotFound
+    )
 }
 
 fn is<T>(done: &Result<T, Fault>, code: FaultCode) -> bool {

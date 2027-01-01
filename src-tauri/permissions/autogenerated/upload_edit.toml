@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-edit"
+description = "Enables the upload_edit command without any pre-configured scope."
+commands.allow = ["upload_edit"]
+
+[[permission]]
+identifier = "deny-upload-edit"
+description = "Denies the upload_edit command without any pre-configured scope."
+commands.deny = ["upload_edit"]

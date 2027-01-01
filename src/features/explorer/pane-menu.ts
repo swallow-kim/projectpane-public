@@ -75,6 +75,10 @@ function buildServerMenu({ selected, focused, steady, transfer, path, run }: Pan
   const cannotAct = !steady || only?.locked === true;
   const items: FileMenuAction[] = [
     ...(only?.kind === 'folder' && !only.locked ? [{ id: 'open', group: 'open' as const, label: t("열기", "Open"), opens: true, disabled: !steady, run: () => run.open() }] : []),
+    ...(only?.kind === 'file' && !only.locked ? [
+      { id: 'open', group: 'open' as const, label: t("편집 (저장하면 올림)", "Edit (uploads when saved)"), opens: true, disabled: !steady, run: () => run.open() },
+      { id: 'open-with', group: 'open' as const, label: t("연결 프로그램…", "Open with…"), opens: true, disabled: !steady, run: () => run.open('open_with') },
+    ] : []),
     // One that has waited for the list only goes to the folder that it was chosen for.
     { id: `${DOWNLOAD_BESIDE}${beside ?? ''}`, group: 'open', label: t("옆 패널로 내려받기", "Download to the other pane"),
       description: beside ? t('{path} 폴더에 내려받습니다.', 'Downloads to the folder {path}.', { path: beside }) : t("옆 패널에 이 PC의 폴더를 열면 쓸 수 있습니다.", "Open a folder of this PC in the other pane to use this."),

@@ -10,6 +10,7 @@ import type { ServerJob } from '../operations/server-job-client';
 import type { ModeChange } from './mode-bits';
 import { onServerChange } from './server-changes';
 import { transferKind } from './transfer-plan';
+import { watchUse } from './watch-use';
 
 /** What was chosen in a pane: entries in a folder of this PC, or items on a server. */
 export type PaneItems = OperationSelection | ServerItems;
@@ -40,23 +41,9 @@ export interface Naming { readonly folder: string; readonly old?: string; readon
 
 /** Shown while the core looks at what is to be copied, which can be cancelled. */
 export const PLANNING = '보낼 항목 확인';
-/** Whoever has pressed a key so short a time ago may press the next one. */
-const PAUSE_MS = 1500;
 const WAIT_MS = 100;
 export const cannotMoveAcross = () => t('PC와 서버 사이, 서로 다른 서버 사이에서는 옮길 수 없습니다. 대신 복사하세요.', 'Items cannot be moved between this PC and a server or between two servers. Copy them instead.');
 export const alreadyHere = () => t('이미 이 폴더에 있는 항목입니다.', 'The items are in this folder already.');
-/** Watches until `stop` whether somebody does something else. A question that came up then would get the keys that are meant for that. */
-function watchUse() {
-  let pressedAt = Number.NEGATIVE_INFINITY;
-  const watching = new AbortController(), options = { capture: true, signal: watching.signal };
-  const pressed = (event: Event) => { if (!(event instanceof KeyboardEvent && event.repeat)) pressedAt = performance.now(); };
-  window.addEventListener('keydown', pressed, options);
-  window.addEventListener('input', pressed, options);
-  return {
-    isInUse: () => document.querySelector('dialog[open], .rename-field, [role="menu"]') !== null || performance.now() - pressedAt < PAUSE_MS,
-    stop: () => watching.abort(),
-  };
-}
 /** Whether `items` cannot go to the folder `target` that way. */
 export const refusesDrop = (items: PaneItems, target: string, move: boolean) => typeof transferKind(folderOf(items), target, move ? 'cut' : 'copy') !== 'string';
 
@@ -103,7 +90,7 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
   /** Begins at once, or asks once about the names that are taken. Nothing is sent when `isAnother` says that one of the servers is not the one that was meant. */
   const copy = async (items: TransferItems, target: string, count: number, isAnother: () => boolean) => {
     const kind = 'capture' in items ? 'upload' : isRemotePath(target) ? 'server_copy' : 'download';
-    const id = crypto.randomUUID(), epoch = generation.current, use = watchUse();
+    const id = crypto.randomUUID(), epoch = generation.current, use = watchUse({ also: 'dialog[open]' });
     const names = ['folder' in items ? items.folder : '', target].map(path => parseRemotePath(path)?.server);
     let isStale = false;
     const stopListening = onServerChange(server => { isStale ||= names.includes(server); });

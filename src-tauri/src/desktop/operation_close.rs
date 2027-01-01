@@ -5,10 +5,17 @@ use super::{
 };
 use projectpane_core::{
     domain::{Fault, FaultCode},
-    services::{copy_jobs::CopyJobs, operations::OperationCloseState, remote::jobs::RemoteJobs},
+    services::{
+        copy_jobs::CopyJobs,
+        operations::OperationCloseState,
+        remote::{edits::RemoteEdits, jobs::RemoteJobs},
+    },
 };
 use serde::{Deserialize, Serialize};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -18,6 +25,11 @@ pub enum CloseChoice {
     Cancel,
     Continue,
     ExitWithoutResults,
+    /// Uploads what was saved in files from servers. Closing goes on when
+    /// everything is there.
+    UploadEdits,
+    /// It stays on this PC, and is shown at the next start.
+    LeaveEdits,
 }
 
 #[derive(Clone, Serialize)]
@@ -118,6 +130,11 @@ fn jobs(app: &AppHandle) -> Jobs<'_> {
     Jobs(all)
 }
 
+fn edits(app: &AppHandle) -> Option<&RemoteEdits> {
+    let remote = app.try_state::<DesktopRemote>()?;
+    remote.inner().current_edits()
+}
+
 pub fn exit_allowed(app: &AppHandle) -> bool {
     app.try_state::<DesktopOperations>()
         .is_some_and(|state| state.exit_allowed.load(Ordering::Acquire))
@@ -198,15 +215,69 @@ async fn settle<'a>(
     true
 }
 
+fn tell(app: &AppHandle, close_state: OperationCloseState) {
+    let notice = CloseNotice { close_state };
+    let _ = app.emit_to("main", "projectpane-operation-close", notice);
+}
+
+/// Waits until nobody can lose what they have saved in files from servers.
+/// `false` when the app stays open after all.
+async fn settle_edits(app: &AppHandle, is_closing: impl Fn() -> bool) -> bool {
+    match edits(app) {
+        Some(edits) => edits.settle(is_closing, |state| tell(app, state)).await,
+        None => true,
+    }
+}
+
+/// Whether somebody has saved a file from a server that is not there yet, and has
+/// not said that it can stay here.
+pub async fn is_held_by_edits(app: &AppHandle) -> bool {
+    match edits(app) {
+        Some(edits) => edits.obstacle().await.is_some(),
+        None => false,
+    }
+}
+
+/// The app does not end after all. So files from servers are edited as before.
+pub fn stays(app: &AppHandle) {
+    if let Some(edits) = edits(app) {
+        edits.go_on();
+    }
+}
+
+/// The same as `request_close` when everything else has ended already, and the
+/// app is still there.
+fn close_again(app: &AppHandle) {
+    if edits(app).is_none() {
+        projects::request_close(app);
+        return;
+    }
+    let state = app.state::<DesktopOperations>();
+    if state.asks_again.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<DesktopOperations>();
+        let is_closing = || state.asks_again.load(Ordering::Acquire);
+        if settle_edits(&app, is_closing).await {
+            state.asks_again.store(false, Ordering::Release);
+            tell(&app, OperationCloseState::Stopped);
+            projects::request_close(&app);
+        }
+    });
+}
+
 pub fn request_close(app: &AppHandle) {
     if exit_allowed(app) {
-        projects::request_close(app);
+        close_again(app);
         return;
     }
     let state = app.state::<DesktopOperations>();
     if state.closing.swap(true, Ordering::AcqRel) {
         return;
     }
+    state.ends_service.store(false, Ordering::Release);
     state.shell_menu.cancel();
     // Closes a Windows menu showing in the host; the host process itself ends
     // with the app.
@@ -260,11 +331,10 @@ pub fn request_close(app: &AppHandle) {
         // jobs have settled. The close dialog can cancel or continue meanwhile.
         let _ = jobs(&app).close(false);
         let is_closing = || state.closing.load(Ordering::Acquire);
-        let tell = |close_state| {
-            let notice = CloseNotice { close_state };
-            let _ = app.emit_to("main", "projectpane-operation-close", notice);
-        };
-        if !settle(|| jobs(&app), is_closing, tell).await {
+        if !settle(|| jobs(&app), is_closing, |state| tell(&app, state)).await {
+            return;
+        }
+        if !settle_edits(&app, is_closing).await {
             return;
         }
         let service = match state.service().await {
@@ -273,12 +343,14 @@ pub fn request_close(app: &AppHandle) {
                 if stays_open(&jobs(&app), super::updates::pending(&app)) {
                     super::updates::fail_pending(&app, "operations_unconfirmed");
                     state.closing.store(false, Ordering::Release);
+                    stays(&app);
                     return;
                 }
                 finish(&app);
                 return;
             }
         };
+        state.ends_service.store(true, Ordering::Release);
         if service.ask_close().await.is_err() {
             let _ = app.emit_to(
                 "main",
@@ -323,6 +395,27 @@ pub async fn operation_close_choice(
         return Err(Fault::new(FaultCode::InvalidState));
     }
     let app = window.app_handle();
+    match choice {
+        CloseChoice::UploadEdits => {
+            if let Some(edits) = edits(app) {
+                edits.upload_all();
+            }
+            return Ok(());
+        }
+        CloseChoice::LeaveEdits => {
+            if let Some(edits) = edits(app) {
+                edits.leave_unsent();
+            }
+            return Ok(());
+        }
+        CloseChoice::Continue if state.asks_again.swap(false, Ordering::AcqRel) => {
+            super::updates::cancel(app);
+            stays(app);
+            projects::tell_kept(app);
+            return Ok(());
+        }
+        _ => {}
+    }
     let service = match state.service().await {
         Ok(service) => service,
         Err(error) => {
@@ -333,6 +426,7 @@ pub async fn operation_close_choice(
             if copy_close_fallback(&jobs, choice)? {
                 super::updates::cancel(app);
                 state.closing.store(false, Ordering::Release);
+                stays(app);
             }
             return Ok(());
         }
@@ -341,11 +435,9 @@ pub async fn operation_close_choice(
         CloseChoice::Wait | CloseChoice::Cancel => {
             let cancel = matches!(choice, CloseChoice::Cancel);
             jobs(app).close(cancel)?;
-            // The last one can have ended just before.
-            if jobs(app).active() || jobs(app).has_unclear() {
-                return Ok(());
+            if ends_service(&jobs(app), &state.ends_service) {
+                service.request_close(cancel).await?;
             }
-            service.request_close(cancel).await?;
         }
         CloseChoice::Continue => {
             jobs(app).keep_open()?;
@@ -357,6 +449,7 @@ pub async fn operation_close_choice(
                 service.keep_open().await?;
             }
             state.closing.store(false, Ordering::Release);
+            stays(app);
         }
         CloseChoice::ExitWithoutResults => {
             if jobs(app).active() {
@@ -370,8 +463,17 @@ pub async fn operation_close_choice(
                 service.acknowledge_unsaved_results().await?;
             }
         }
+        // Answered above.
+        CloseChoice::UploadEdits | CloseChoice::LeaveEdits => {}
     }
     Ok(())
+}
+
+/// Whether an answer about what still goes on is for the service that cannot go
+/// on after its end. The last of the `jobs` can have ended just before, when
+/// there is still something else to ask.
+fn ends_service(jobs: &Jobs, is_asked: &AtomicBool) -> bool {
+    is_asked.load(Ordering::Acquire) && !jobs.active() && !jobs.has_unclear()
 }
 
 /// What happens when nobody knows how earlier operations have ended. An update
@@ -404,6 +506,8 @@ fn copy_close_fallback(jobs: &Jobs, choice: CloseChoice) -> Result<bool, Fault> 
             jobs.acknowledge();
             Ok(false)
         }
+        // These are about no job.
+        CloseChoice::UploadEdits | CloseChoice::LeaveEdits => Ok(false),
     }
 }
 #[cfg(test)]
@@ -533,6 +637,20 @@ mod copy_close_tests {
         servers.are_active.store(false, Ordering::Relaxed);
         assert!(!jobs.active());
         assert!(!copy_close_fallback(&jobs, CloseChoice::ExitWithoutResults).unwrap());
+    }
+
+    /// What comes after that is a question about files from servers, and somebody
+    /// can answer it with a wish to go on.
+    #[test]
+    fn an_answer_about_jobs_does_not_end_what_cannot_begin_again() {
+        let (others, is_asked) = (Others::default(), AtomicBool::new(false));
+        let jobs = Jobs(vec![&others]);
+        // The last one has ended just before the answer.
+        assert!(!ends_service(&jobs, &is_asked));
+        is_asked.store(true, Ordering::Relaxed);
+        assert!(ends_service(&jobs, &is_asked));
+        others.are_unclear.store(true, Ordering::Relaxed);
+        assert!(!ends_service(&jobs, &is_asked));
     }
 
     #[test]

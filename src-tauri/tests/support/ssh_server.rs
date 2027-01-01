@@ -82,7 +82,7 @@ pub struct TestServerOptions {
     /// the draft of the protocol has it.
     pub links_the_other_way: bool,
     /// What it does not tell about files: `size`, `owner`, `mode` or `time`, or
-    /// `size when open`.
+    /// `size when open` or `size by path`.
     pub hides: &'static [&'static str],
     /// The way there and back together.
     pub latency: Duration,
@@ -233,6 +233,7 @@ impl TestServer {
             host_key: Mutex::new(host_key),
             lines: Mutex::default(),
             visits: AtomicUsize::new(0),
+            is_away: AtomicBool::default(),
             up: Throttle::new(options.rate),
             down: Throttle::new(options.rate),
             disk,
@@ -312,6 +313,16 @@ impl Shared {
     /// more. New ones work.
     pub fn stall(&self) {
         self.set_lines(Line::Silent);
+    }
+
+    /// Cuts the connections there are, and every new one before it says a word.
+    pub fn go_away(&self) {
+        self.is_away.store(true, Ordering::SeqCst);
+        self.drop_connections();
+    }
+
+    pub fn come_back(&self) {
+        self.is_away.store(false, Ordering::SeqCst);
     }
 
     /// What was held back since then comes through.
@@ -403,7 +414,18 @@ impl Shared {
         self.waits.lock().unwrap().push(Wait {
             request: request.to_owned(),
             left: number,
-            act: Box::new(act),
+            act: Act::Call(Box::new(act)),
+        });
+    }
+
+    /// Falls silent when the request that begins like this comes for the
+    /// `number`th time, as `stall` does. Whoever finds the request in the list
+    /// can be sure that no answer comes any more.
+    pub fn stall_at(&self, request: &str, number: usize) {
+        self.waits.lock().unwrap().push(Wait {
+            request: request.to_owned(),
+            left: number,
+            act: Act::Stall,
         });
     }
 
@@ -523,6 +545,7 @@ pub struct Shared {
     host_key: Mutex<PrivateKey>,
     lines: Mutex<Vec<watch::Sender<Line>>>,
     visits: AtomicUsize,
+    is_away: AtomicBool,
     up: Throttle,
     down: Throttle,
     disk: Arc<Mutex<Disk>>,
@@ -553,7 +576,12 @@ struct Wait {
     request: String,
     /// How many more like this come.
     left: usize,
-    act: Box<dyn FnOnce(&Shared) + Send>,
+    act: Act,
+}
+
+enum Act {
+    Call(Box<dyn FnOnce(&Shared) + Send>),
+    Stall,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -580,10 +608,15 @@ impl Shared {
         }
         let due: Vec<_> = waits.extract_if(.., |wait| wait.left == 0).collect();
         drop(waits);
+        if due.iter().any(|wait| matches!(wait.act, Act::Stall)) {
+            self.stall();
+        }
         self.requests.lock().unwrap().push(request);
         for wait in due {
-            // What was answered before is on its way, however long this takes.
-            block_in_place(|| (wait.act)(self));
+            if let Act::Call(act) = wait.act {
+                // What was answered before is on its way, however long this takes.
+                block_in_place(|| act(self));
+            }
         }
     }
 
@@ -612,6 +645,10 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             lines.retain(|line| !line.is_closed());
             lines.push(line);
             shared.visits.fetch_add(1, Ordering::SeqCst);
+        }
+        if shared.is_away.load(Ordering::SeqCst) {
+            let _ = client.set_zero_linger();
+            continue;
         }
         let (near, far) = tokio::io::duplex(1 << 20);
         tokio::spawn(relay(client, near, state, shared.clone()));
@@ -1049,8 +1086,9 @@ impl Sftp {
         let options = &self.shared.options;
         let tells = |what: &str| !options.hides.contains(&what);
         let owner = options.owner;
+        let tells_size = tells("size") && !(by_path && !tells("size by path"));
         FileAttributes {
-            size: told.size.filter(|_| tells("size")),
+            size: told.size.filter(|_| tells_size),
             uid: owner.or(told.uid).filter(|_| tells("owner")),
             gid: owner.or(told.gid).filter(|_| tells("owner")),
             permissions: told.permissions.filter(|_| tells("mode")),

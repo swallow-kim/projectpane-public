@@ -9,6 +9,7 @@
 .status-main > .notice-toggle { color: var(--text); }
 .transfer-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status-running { display: flex; flex: none; align-items: center; gap: var(--space-3); }
+.edits-button[data-waiting] { color: var(--warn); }
 .status-running progress { width: 110px; height: 6px; }
 .project-save-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .app-version { flex: none; font-family: var(--font-mono); }

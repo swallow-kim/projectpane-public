@@ -4,6 +4,7 @@ import { REMOTE_EVENT } from '../../shared/push-events';
 import { IpcFault } from '../../shared/fault';
 import { answerLoginPrompt, connectServer, loginPrompts, tryServer, type ConnectHow, type LoginPrompt, type SavedServer } from '../../shared/remote-ipc';
 import { Followed } from './followed';
+import { watchUse } from './watch-use';
 
 export interface LoginService {
   listen(changed: () => void): Promise<unknown>;
@@ -11,9 +12,13 @@ export interface LoginService {
   answer(id: string, answer: string | null, save: boolean): Promise<void>;
 }
 
+const WAIT_MS = 100;
+
 /**
  * What logins ask the person, one question at a time and the oldest first. It
- * does nothing before the first server is used.
+ * does nothing before the first server is used. A question waits as long as the
+ * window `isInUse` for something else: what is typed there would become a part
+ * of the password, and Enter would send it.
  */
 export class LoginQuestions {
   private open: readonly LoginPrompt[] = [];
@@ -23,7 +28,9 @@ export class LoginQuestions {
   private readonly listeners = new Set<() => void>();
   private readonly followed: Followed<readonly LoginPrompt[]>;
 
-  constructor(private readonly service: LoginService) {
+  private waiting: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly service: LoginService, private readonly isInUse: () => boolean = () => false) {
     this.followed = new Followed({ listen: changed => service.listen(changed), read: () => service.prompts() }, open => { this.open = open; this.show(); });
   }
 
@@ -54,12 +61,31 @@ export class LoginQuestions {
   private show(): void {
     const next = this.open.find(prompt => !this.answered.has(prompt.id)) ?? null;
     if (next?.id === this.shown?.id) return;
-    this.shown = next;
+    if (next && this.isInUse()) {
+      this.waiting ??= setTimeout(() => { this.waiting = null; this.show(); }, WAIT_MS);
+      this.put(null);
+    } else this.put(next);
+  }
+
+  private put(question: LoginPrompt | null): void {
+    if (question === this.shown) return;
+    this.shown = question;
     for (const listener of [...this.listeners]) listener();
   }
 }
 
-export const loginQuestions = new LoginQuestions({ listen: changed => listen(REMOTE_EVENT, changed), prompts: loginPrompts, answer: answerLoginPrompt });
+/** The logins that may ask something, and what the person does meanwhile. */
+let logins = 0, use: ReturnType<typeof watchUse> | null = null;
+async function asking<T>(login: () => Promise<T>): Promise<T> {
+  use ??= watchUse({ own: '.login-dialog' });
+  logins += 1;
+  try { return await login(); } finally {
+    logins -= 1;
+    if (!logins) { use?.stop(); use = null; }
+  }
+}
+
+export const loginQuestions = new LoginQuestions({ listen: changed => listen(REMOTE_EVENT, changed), prompts: loginPrompts, answer: answerLoginPrompt }, () => use?.isInUse() ?? false);
 
 export function useLoginQuestion(): LoginPrompt | null {
   return useSyncExternalStore(loginQuestions.subscribe, loginQuestions.current, loginQuestions.current);
@@ -67,14 +93,14 @@ export function useLoginQuestion(): LoginPrompt | null {
 
 /** Connects to a server. What the login asks comes up in `LoginDialog`. */
 export async function connect(name: string, how: ConnectHow) {
-  await loginQuestions.start();
-  return connectServer(name, how);
+  const login = async () => { await loginQuestions.start(); return connectServer(name, how); };
+  return how === 'ask' ? asking(login) : login();
 }
 
 /** Logs in to a server that is not in the list yet, to see whether that works. */
-export async function tryLogin(server: SavedServer, isWanted: () => boolean) {
+export const tryLogin = (server: SavedServer, isWanted: () => boolean) => asking(async () => {
   await loginQuestions.start();
   // Nobody would end one that begins after it was stopped.
   if (!isWanted()) throw new IpcFault('cancelled');
   return tryServer(server);
-}
+});

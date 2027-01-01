@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-edit"
+description = "Enables the resolve_edit command without any pre-configured scope."
+commands.allow = ["resolve_edit"]
+
+[[permission]]
+identifier = "deny-resolve-edit"
+description = "Denies the resolve_edit command without any pre-configured scope."
+commands.deny = ["resolve_edit"]

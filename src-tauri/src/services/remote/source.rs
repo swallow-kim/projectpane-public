@@ -23,6 +23,9 @@ use tokio::{join, task::spawn_blocking};
 
 pub(super) enum Source {
     Pc(PlannedPath),
+    /// What somebody has made of a file from a server. It gets the time that
+    /// the server gives it, as if it had been edited there.
+    Edited(PlannedPath),
     Server {
         session: Arc<Session>,
         path: ServerPath,
@@ -43,6 +46,10 @@ pub(super) struct Content {
     /// it that does not say how much.
     size: Option<u64>,
     mode: Option<u32>,
+    /// The time that a copy of it gets.
+    modified: Option<SystemTime>,
+    /// Whether it can be in the very file that it goes to.
+    pub(super) can_be_there: bool,
     /// All that was there at the first look, when that is not much.
     pub(super) data: Option<Vec<u8>>,
     /// The look after all of that was read.
@@ -86,7 +93,7 @@ impl Source {
     ) -> Result<Content, Fault> {
         let piece = to.map_or(u64::MAX, |to| to.piece());
         let (session, path, size, place) = match self {
-            Self::Pc(path) => {
+            Self::Pc(path) | Self::Edited(path) => {
                 let path = path.clone();
                 let open = move || -> Result<_, Fault> {
                     let file = path.read()?;
@@ -95,6 +102,9 @@ impl Source {
                 let opened = spawn_blocking(open).await;
                 let (first, file) = opened.map_err(|_| Fault::new(FaultCode::IoError))??;
                 let mut content = Content::new(End::pc(file), first, None);
+                if matches!(self, Self::Edited(_)) {
+                    (content.modified, content.can_be_there) = (None, false);
+                }
                 content.begin(flow, piece).await?;
                 return Ok(content);
             }
@@ -167,7 +177,7 @@ impl Source {
     /// The permissions, when the list of its folder has told them.
     pub(super) fn mode(&self) -> Option<u32> {
         match self {
-            Self::Pc(_) => None,
+            Self::Pc(_) | Self::Edited(_) => None,
             Self::Server { mode, .. } => *mode,
         }
     }
@@ -177,7 +187,7 @@ impl Source {
     /// ours it would only take a file for one that nobody may change.
     pub(super) fn gives_mode(&self, to: &Session) -> bool {
         match self {
-            Self::Pc(_) => false,
+            Self::Pc(_) | Self::Edited(_) => false,
             Self::Server { session, .. } => !session.has_windows && !to.has_windows,
         }
     }
@@ -200,6 +210,8 @@ impl Content {
             first,
             size: first.size,
             mode,
+            modified: first.modified,
+            can_be_there: true,
             data: None,
             later: None,
         }
@@ -215,7 +227,7 @@ impl Content {
     }
 
     pub(super) fn modified(&self) -> Option<SystemTime> {
-        self.first.modified
+        self.modified
     }
 
     /// Finds out whether there is something in a file that says that there is

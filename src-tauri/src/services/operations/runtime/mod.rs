@@ -33,6 +33,9 @@ pub enum OperationCloseState {
     /// Not of these operations: jobs with servers have left files there that are
     /// not whole, or nobody knows what has become of them.
     ServersUnclear,
+    /// Not of these operations either: files from servers were saved here and are
+    /// not there yet.
+    EditsUnsent,
 }
 
 #[derive(Clone, Debug, Serialize)]

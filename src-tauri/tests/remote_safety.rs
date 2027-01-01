@@ -2797,7 +2797,7 @@ async fn nothing_is_cleaned_up_on_another_server_that_has_got_the_name() {
         .unwrap();
     let request = app.up([app.file("a.bin", vec![1; LARGE])], "/srv");
     let plan = app.plan(request).await.unwrap();
-    old.when("write /srv/.projectpane-", 3, |server| server.stall());
+    old.stall_at("write /srv/.projectpane-", 3);
 
     app.begin(&plan, Overwrite).unwrap();
     until(|| count(&old, "write /srv/.projectpane-") >= 3).await;
@@ -2886,7 +2886,7 @@ async fn a_new_folder_that_becomes_a_junction_before_its_file_comes_gets_nothing
     app.file("elsewhere/mine.txt", "mine");
     let plan = app.plan(app.down(["/srv/site"], "down")).await.unwrap();
     // Not all of them go at once, so the last ones wait for the others then.
-    server.when("open /srv/site/", 1, |server| server.stall());
+    server.stall_at("open /srv/site/", 1);
 
     app.begin(&plan, Skip).unwrap();
     until(|| count(&server, "open /srv/site/") > 1).await;
@@ -2911,7 +2911,7 @@ async fn nobody_can_put_something_else_in_the_place_of_a_file_that_is_still_comi
     let app = App::new([("web", &server)]);
     let plan = app.plan(app.down(["/srv/large.bin"], "down"));
     let plan = plan.await.unwrap();
-    server.when("read /srv/large.bin", 1, |server| server.stall());
+    server.stall_at("read /srv/large.bin", 1);
 
     app.begin(&plan, Skip).unwrap();
     until(|| count(&server, "read /srv/large.bin") > 0).await;
@@ -3349,7 +3349,7 @@ async fn folders_that_wait_for_others_are_not_made_after_a_cancel() {
         std::fs::create_dir_all(app.pc("site").join(n.to_string())).unwrap();
     }
     let plan = app.plan(app.up([app.pc("site")], "/srv")).await.unwrap();
-    server.when("mkdir /srv/site/", 1, |server| server.stall());
+    server.stall_at("mkdir /srv/site/", 1);
 
     app.begin(&plan, Overwrite).unwrap();
     until(|| count(&server, "mkdir /srv/site/") > 1).await;
@@ -3833,9 +3833,7 @@ async fn a_file_that_was_replaced_is_told_also_after_a_cancel() {
     let app = App::new([("web", &server)]);
     let request = app.up([app.file("a.txt", "new")], "/srv");
     let plan = app.plan(request).await.unwrap();
-    server.when("posix-rename /srv/.projectpane-", 1, |server| {
-        server.stall()
-    });
+    server.stall_at("posix-rename /srv/.projectpane-", 1);
 
     app.begin(&plan, Overwrite).unwrap();
     until(|| count(&server, "posix-rename ") == 1).await;

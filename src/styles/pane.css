@@ -76,6 +76,12 @@
 .compare-status { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .compare-status[data-level=warn] { color: var(--warn); }
 
+/* The files of the server that are edited on this PC. The rule at its start tells whether one waits for the person. */
+.edit-strip { display: flex; flex: none; align-items: center; gap: var(--space-3); min-width: 0; height: 26px; padding: 0 var(--space-2) 0 var(--space-4); border-top: 1px solid var(--line-2); background: var(--chrome); box-shadow: inset 3px 0 var(--accent); font-size: var(--fs-2); color: var(--text); }
+.edit-strip[data-waiting] { box-shadow: inset 3px 0 var(--warn); }
+.edit-strip p { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.edit-strip button { flex: none; min-height: 0; height: 20px; padding: 0 var(--space-3); font-size: var(--fs-2); white-space: nowrap; }
+
 /* What is wrong with the connection of a folder on a server, and what to do about it. */
 .remote-banner { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border-block: 1px solid var(--line-2); background: var(--chrome); box-shadow: inset 3px 0 var(--warn); font-size: var(--fs-2); color: var(--text); }
 .remote-banner p { margin: 0; }

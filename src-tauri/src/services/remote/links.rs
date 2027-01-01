@@ -42,6 +42,14 @@ impl Host {
             address: None,
         }
     }
+
+    /// The one that was there when something was begun.
+    pub(super) fn known(name: &ServerName, address: &str) -> Self {
+        Self {
+            name: name.clone(),
+            address: Some(address.to_owned()),
+        }
+    }
 }
 
 impl Route {

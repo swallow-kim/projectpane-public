@@ -3,13 +3,24 @@ use crate::domain::{AbsolutePath, Fault, FaultCode, LaunchVerb};
 /// Opens a file with its default program, the "Open with" dialog or its
 /// default program elevated, running in the file's own folder.
 pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> Result<(), Fault> {
+    let directory = working_directory(std::path::Path::new(path));
+    open_file_from(path, verb, directory, owner)
+}
+
+/// The same with a program that runs in the folder `directory`.
+pub(crate) fn open_file_from(
+    path: &str,
+    verb: LaunchVerb,
+    directory: Option<&std::path::Path>,
+    owner: Option<isize>,
+) -> Result<(), Fault> {
     let path = AbsolutePath::new(path.to_owned())?;
     #[cfg(windows)]
     {
         let _apartment = StaApartment::initialize()?;
         use windows_sys::Win32::Foundation::ERROR_NO_ASSOCIATION;
         let file = wide(path.as_path().as_os_str());
-        let directory = working_directory(path.as_path()).map(|parent| wide(parent.as_os_str()));
+        let directory = directory.map(|folder| wide(folder.as_os_str()));
         if verb == LaunchVerb::OpenWith {
             return show_open_with(&file, directory.as_deref(), owner)
                 .map_err(|error| Fault::new(launch_fault(error)));
@@ -36,7 +47,7 @@ pub(crate) fn open_file(path: &str, verb: LaunchVerb, owner: Option<isize>) -> R
     }
     #[cfg(not(windows))]
     {
-        let _ = (path, verb, owner);
+        let _ = (path, verb, directory, owner);
         Err(Fault::new(FaultCode::InvalidState))
     }
 }
@@ -76,7 +87,6 @@ pub(crate) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()
 }
 
-#[cfg(windows)]
 fn working_directory(path: &std::path::Path) -> Option<&std::path::Path> {
     path.parent()
 }

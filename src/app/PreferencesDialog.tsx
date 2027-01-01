@@ -5,6 +5,7 @@ import { usePreference, writePreference, type Preferences } from '../shared/pref
 import { LanguageControl } from '../shared/LanguageControl';
 import { logLocation, openLogFolder } from '../shared/client-log';
 import { desktop } from '../shared/ipc';
+import { REMOTE_SERVERS } from '../shared/features';
 import { MenuProgramSettings } from './MenuProgramSettings';
 
 /** App settings that take effect at once, without a reload. */
@@ -16,6 +17,7 @@ export function PreferencesDialog({ close, version }: { readonly close: () => vo
   const contextMenu = usePreference('contextMenu');
   const typing = usePreference('typing');
   const rename = usePreference('rename');
+  const remoteEditor = usePreference('remoteEditor');
   const shellMenuPrebuild = usePreference('shellMenuPrebuild');
   const incrementalWatch = usePreference('incrementalWatch');
   const diagnostics = usePreference('diagnostics');
@@ -65,6 +67,12 @@ export function PreferencesDialog({ close, version }: { readonly close: () => vo
       <label><input type="radio" name={`${id}-rename`} checked={rename === 'dialog'} onChange={() => save('rename', 'dialog')} />{t("창에서", "In a dialog")}</label>
       <p>{t("목록에서는 Enter를 누르거나 다른 곳을 클릭하면 적용되고 Esc를 누르면 취소됩니다. 확장자를 바꾸면 확인 창이 열립니다.", "In the list, Enter or a click elsewhere applies the name and Esc cancels. A changed extension opens a confirmation.")}</p>
     </fieldset>
+    {REMOTE_SERVERS && <fieldset className="preferences-group">
+      <legend>{t('서버 파일을 여는 편집기', 'Editor for files on servers')}</legend>
+      {([['auto', t('자동', 'Automatic')], ['vscode', 'VS Code'], ['notepad', t('메모장', 'Notepad')], ['windows', t('Windows 기본 앱', 'The default app of Windows')]] as const)
+        .map(([editor, label]) => <label key={editor}><input type="radio" name={`${id}-remote-editor`} checked={remoteEditor === editor} onChange={() => save('remoteEditor', editor)} />{label}</label>)}
+      <p>{t('자동은 VS Code로 열고, VS Code가 없으면 메모장으로 엽니다. 그림이나 문서처럼 텍스트가 아닌 파일은 항상 Windows 기본 앱으로 엽니다.', 'Automatic opens VS Code, or Notepad without it. What is not text, such as a picture or a document, always opens in the default app of Windows.')}</p>
+    </fieldset>}
     <label className="preferences-check"><input type="checkbox" checked={shellMenuPrebuild} onChange={event => save('shellMenuPrebuild', event.target.checked)} />{t('앱 메뉴를 열 때 Windows 메뉴를 미리 준비(우클릭마다 Windows 확장이 실행됩니다)', 'Prepare the Windows menu when the app menu opens (Windows extensions run on every right-click)')}</label>
     <label className="preferences-check"><input type="checkbox" checked={incrementalWatch} onChange={event => save('incrementalWatch', event.target.checked)} />{t('폴더 변경을 바뀐 항목만 반영 (실험 기능, 로컬 드라이브만)', 'Apply folder changes item by item (experimental, local drives only)')}</label>
     <p>{t('켜면 감시 중인 폴더가 바뀔 때 전체를 다시 읽지 않고 바뀐 항목만 목록에 넣거나 뺍니다. 변경이 많거나 네트워크 경로이면 지금처럼 전체를 다시 읽습니다.', 'When on, a watched folder that changes is not read again in full; only the changed items are added to or removed from the list. Many changes at once and network paths are still read in full.')}</p>

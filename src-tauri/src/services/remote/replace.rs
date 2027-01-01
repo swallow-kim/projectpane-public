@@ -24,6 +24,7 @@ use crate::{
     services::id::new_id,
 };
 use russh_sftp::protocol::{FileAttributes, SftpString};
+use serde::Serialize;
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -32,7 +33,7 @@ use tokio::join;
 
 /// What a file on a server is changed by nearly always when it is written. The
 /// server need not tell it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq, Hash)]
 pub struct RemoteStamp {
     pub size: Option<u64>,
     pub mtime: Option<u32>,
@@ -92,8 +93,12 @@ fn besides(modified: Option<SystemTime>, mode: Option<u32>) -> FileAttributes {
 
 /// What has come of a file.
 pub(super) enum Put {
-    /// It is there, and this is amiss with it.
-    Done(Option<FaultCode>),
+    /// It is there, and this is amiss with it. It looked like this when it was
+    /// whole.
+    Done {
+        note: Option<FaultCode>,
+        stamp: RemoteStamp,
+    },
     /// Nothing can take the place of the one that is there, so the content has to
     /// go into that.
     Later,
@@ -128,8 +133,7 @@ pub(super) async fn put(
         leads: leads.as_deref(),
     };
     if in_place {
-        let written = old.write_over(flow, open.await?, server).await;
-        return written.map(Put::Done);
+        return old.write_over(flow, open.await?, server).await;
     }
     if !old.can_be_swapped(server) {
         return Ok(Put::Later);
@@ -270,7 +274,7 @@ impl Old<'_> {
         flow: &Arc<Flow>,
         mut content: Content,
         server: &Arc<Session>,
-    ) -> Result<Option<FaultCode>, WriteError> {
+    ) -> Result<Put, WriteError> {
         let stop = flow.stop();
         let path = match self.leads {
             Some(Leads::To(real)) => real,
@@ -299,6 +303,10 @@ impl Old<'_> {
         };
         let modified = content.modified().and_then(seconds);
         let times = now.about.mtime.zip(modified);
+        let as_it_was = |is_kept| Put::Done {
+            note: note(false, is_kept),
+            stamp: self.stamp,
+        };
         let looks_same = size == new_size && times.is_none_or(|(there, new)| there == new);
         let mut is_seen = true;
         if looks_same || stays_empty {
@@ -308,7 +316,7 @@ impl Old<'_> {
             // That can have taken long.
             then_look(content.stays(), look).await?;
             if is_same && looks_same {
-                return Ok(note(false, times.is_some()));
+                return Ok(as_it_was(times.is_some()));
             }
             if stays_empty && !is_same {
                 // There is more in it than anybody was told.
@@ -316,7 +324,9 @@ impl Old<'_> {
             }
         }
         let mut full = None;
-        if size == new_size {
+        // Whoever mends it after a break has to know what in it is ours. So
+        // nothing of the old content stays, unless that can be the new one.
+        if size == new_size && content.can_be_there {
             match self.open_itself(server, path, stop).await {
                 Ok(file) => full = Some(file),
                 Err(fault) if is_about_all(&fault) || fault.code == FaultCode::Cancelled => {
@@ -324,7 +334,7 @@ impl Old<'_> {
                 }
                 Err(_) if stays_empty => {
                     self.find(server).await?;
-                    return Ok(note(false, false));
+                    return Ok(as_it_was(false));
                 }
                 // Some servers only write a file anew.
                 Err(_) => is_seen = false,
@@ -353,9 +363,10 @@ impl Old<'_> {
             let besides = besides(content.modified(), None);
             let is_link = self.is_behind_a_link();
             let finish = finish(&file, path, is_link, written, besides, stop);
-            let (is_kept, _) = finish.await?;
+            let (is_kept, seen) = finish.await?;
             content.stays().await?;
-            Ok(note(false, is_kept))
+            let (note, stamp) = (note(false, is_kept), (&seen).into());
+            Ok(Put::Done { note, stamp })
         };
         let written = write.await;
         if written.is_err() {
@@ -571,7 +582,7 @@ impl Part {
     ) -> Result<Put, WriteError> {
         let done = self.try_fill(content, path, &goal).await;
         let is_left = match &done {
-            Ok(Put::Done(_)) => false,
+            Ok(Put::Done { .. }) => false,
             Ok(Put::Later) => true,
             // If nobody knows, whoever cleans up finds out whether it is there.
             Err(error) => !error.is_unclear(),
@@ -626,13 +637,14 @@ impl Part {
         let free = Free::after(finish, server, &self.place, path, stop).await?;
         let ((is_kept, seen, has_grown), free) = free;
         let note = note(has_grown, is_kept && gets_mode == mode.is_some());
+        let stamp = (&seen).into();
         let named = rename_new(server, &self.path, &free, What::Part, stop).await;
         let is_alone =
             named.map_err(|error| error.about(|| self.unheard(path, true, seen, note)))?;
         if is_alone {
             self.flow.parts().remove(&self.path);
         }
-        Ok(Put::Done(note))
+        Ok(Put::Done { note, stamp })
     }
 
     /// In the place of `old`, which has these rights.
@@ -672,12 +684,12 @@ impl Part {
         if Rights::of(&seen).as_ref() != Some(rights) {
             return Ok(Put::Later);
         }
-        let note = note(false, is_kept);
+        let (note, stamp) = (note(false, is_kept), (&seen).into());
         old.place.look(server).await?;
         let swapped = changes::swap(server, &self.path, path, stop).await;
         swapped.map_err(|error| error.about(|| self.unheard(path, false, seen, note)))?;
         self.flow.parts().remove(&self.path);
-        Ok(Put::Done(note))
+        Ok(Put::Done { note, stamp })
     }
 
     /// It belongs to this one, if that is known, and never has more than so much

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discard-edit"
+description = "Enables the discard_edit command without any pre-configured scope."
+commands.allow = ["discard_edit"]
+
+[[permission]]
+identifier = "deny-discard-edit"
+description = "Denies the discard_edit command without any pre-configured scope."
+commands.deny = ["discard_edit"]

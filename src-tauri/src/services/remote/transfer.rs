@@ -49,7 +49,7 @@ const SMALL: u64 = 255 << 10;
 /// A job that waits longer than this for another one says so.
 const WAITS: Duration = Duration::from_millis(300);
 /// How long it may take to connect again only to clean up.
-const CLEAN_UP: Duration = Duration::from_secs(20);
+pub(super) const CLEAN_UP: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug)]
 pub enum TransferRequest {
@@ -704,7 +704,10 @@ impl<'a> Copying<'a> {
         if let Some(server) = server
             && !flow.parts().is_empty()
         {
-            let look = look_after(&self.copy.hub, server.clone(), flow, &mut unclear);
+            let files = unclear.iter_mut();
+            let files =
+                files.filter_map(|item| Some((item.file.as_deref()?, &mut item.has_worked)));
+            let look = look_after(&self.copy.hub, server.clone(), flow, files);
             let _ = timeout(CLEAN_UP, look).await;
         }
         for Unclear {
@@ -963,6 +966,7 @@ impl<'a> Copying<'a> {
         let from = self.crew.links.from().ok().cloned();
         let to = self.crew.links.to().ok().cloned();
         let (source, place) = (self.source_of(number), self.place_of(number));
+        let is_new = action == Action::Make;
         async move {
             let copy = async {
                 let item = &named.scan.items[number as usize];
@@ -983,8 +987,8 @@ impl<'a> Copying<'a> {
                 let Some(to) = to else {
                     let target = named.target_on_pc(number)?;
                     let shown = PathBuf::from(named.destination(number).unwrap_or_default());
-                    let fetched = fetch(&flow, &source, target, &shown).await;
-                    return fetched.map(Put::Done).map_err(WriteError::from);
+                    let note = fetch(&flow, &source, target, &shown).await?;
+                    return Ok(Made::There { is_new, note });
                 };
                 let (place, target) = (place?, named.target_on_server(number)?);
                 if item.kind == Kind::Link {
@@ -997,16 +1001,16 @@ impl<'a> Copying<'a> {
                     else {
                         return Err(Fault::new(FaultCode::InvalidRequest).into());
                     };
-                    let link = put_link(&flow, &to, (path, from), &target, &place, there).await;
-                    return link.map(|()| Put::Done(None));
+                    put_link(&flow, &to, (path, from), &target, &place, there).await?;
+                    return Ok(Made::There { is_new, note: None });
                 }
-                put(&flow, &source, &to, &target, &place, there, in_place).await
+                let put = put(&flow, &source, &to, &target, &place, there, in_place);
+                Ok(match put.await? {
+                    Put::Done { note, .. } => Made::There { is_new, note },
+                    Put::Later => Made::Later,
+                })
             };
-            let is_new = action == Action::Make;
-            Ok(match copy.await? {
-                Put::Done(note) => Made::There { is_new, note },
-                Put::Later => Made::Later,
-            })
+            copy.await
         }
     }
 
@@ -1117,20 +1121,18 @@ async fn set_mode(
 /// Removes the files that did not become whole and are still there, and finds
 /// out whether those that nobody has heard of have got their names. It takes a
 /// new connection if that needs nobody.
-async fn look_after(
+pub(super) async fn look_after(
     hub: &RemoteHub,
     server: Host,
     flow: &Flow,
-    unclear: &mut [Unclear],
+    unheard: impl Iterator<Item = (&Unheard, &mut Option<bool>)>,
 ) -> Result<(), Fault> {
     let links = Links::to_work(hub, &Route::only(server)).await?;
     let session = links.to()?;
     let mut parts = flow.parts().clone();
-    for item in unclear {
-        if let Some(file) = &item.file {
-            parts.remove(&file.part);
-            item.has_worked = file.settle(session, flow).await.unwrap_or_default();
-        }
+    for (file, has_worked) in unheard {
+        parts.remove(&file.part);
+        *has_worked = file.settle(session, flow).await.unwrap_or_default();
     }
     for (part, ours) in parts {
         let removed = remove_ours(session, &part, &ours).await;

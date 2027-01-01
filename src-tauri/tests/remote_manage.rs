@@ -1074,7 +1074,7 @@ async fn nothing_begins_that_is_cancelled_while_the_server_is_silent() {
             Change::Delete => "realpath /srv",
             Change::Mode => "realpath",
         };
-        server.when(first, 1, |server| server.stall());
+        server.stall_at(first, 1);
 
         let asked = timeout(Duration::from_secs(10), ask_for(&app, change, "job"));
         let (asked, ()) = join!(asked, async {
@@ -1359,7 +1359,7 @@ async fn permissions_that_were_right_some_time_ago_are_asked_for_again() {
     server.write("/srv/site/a.txt", "x");
     server.change("/srv/site/a.txt", |file| file.mode = 0o100_664);
     let app = App::new([("web", &server)]);
-    server.when("readdir /srv/site", 1, |server| server.stall());
+    server.stall_at("readdir /srv/site", 1);
 
     let id = app.new_id();
     let (site, change) = (vec![on("web/srv/site")], (0o020, 0));

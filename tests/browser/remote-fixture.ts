@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test';
 import type { Entry } from '../../src/shared/contracts';
 import type { ServerJob, ServerOutcomePage } from '../../src/features/operations/server-job-client';
 import type { TransferItems, TransferPlan } from '../../src/shared/remote-files-ipc';
+import type { EditView, LostEdit } from '../../src/shared/remote-edit-ipc';
 import type { ServerRow } from '../../src/shared/remote-ipc';
 import { entryIdForName } from '../../src/features/explorer/navigation';
 
@@ -19,6 +20,8 @@ type RefusedAnswer = { readonly stored: boolean; readonly save: boolean };
 export type RemoteLogin = { readonly asks?: readonly RemoteQuestion[]; readonly fault?: string; readonly notStored?: boolean; readonly late?: boolean };
 export type RemoteCall = readonly [command: string, args?: Record<string, unknown>];
 export type RemoteOutcome = ServerOutcomePage['items'][number];
+/** A file on a server that is edited. What is left out is as for one that was just opened. */
+export type RemoteEdit = Pick<EditView, 'path'> & Partial<EditView>;
 export type RemoteWorld = {
   /** The list. What is left out is as for a host of the ssh config that is not connected. */
   readonly list?: readonly (Pick<ServerRow, 'name'> & Partial<ServerRow>)[];
@@ -34,6 +37,14 @@ export type RemoteWorld = {
   readonly silent?: Readonly<Record<string, string>>;
   /** Jobs that go on already. What is left out is as for one that has just begun. */
   readonly jobs?: readonly (Pick<ServerJob, 'id' | 'kind'> & Partial<ServerJob>)[];
+  /** Files that are edited already, or that the run before has left. */
+  readonly edits?: readonly RemoteEdit[];
+  /** Files that the run before has left without anything written down about them. */
+  readonly lost?: readonly LostEdit[];
+  /** A file was edited before on this PC, and nothing of it is left. */
+  readonly edited?: boolean;
+  /** Commands that fail from the beginning. */
+  readonly faults?: Readonly<Record<string, string>>;
 };
 
 const remoteEntry = (name: string, kind: Entry['kind'], mode: number, more: Partial<NonNullable<Entry['remote']>>): Entry => ({ id: entryIdForName(name, 'sftp://test-server/'), name, kind,
@@ -43,10 +54,11 @@ export const remoteFolder = (name: string, mode = 0o755, more: Partial<NonNullab
 
 export async function installRemote(page: Page, { servers = true, ...world }: { readonly servers?: boolean } & RemoteWorld = {}) {
   if (servers) await page.route('**/src/shared/features.ts', route => route.fulfill({ contentType: 'text/javascript', body: 'export const REMOTE_SERVERS = true;' }));
-  await page.addInitScript(({ list = [], folders = {}, favorites = [], slowList = false, starts = {}, silent = {}, jobs = [] }: RemoteWorld) => {
+  await page.addInitScript(({ list = [], folders = {}, favorites = [], slowList = false, starts = {}, silent = {}, jobs = [], edits = [], lost = [], edited = edits.length + lost.length > 0, faults = {} }: RemoteWorld) => {
     type Open = { prompt: Record<string, unknown>; answer: (answer: string | null) => void };
     type Row = { -readonly [K in keyof ServerRow]: ServerRow[K] };
     type Job = { -readonly [K in keyof ServerJob]: ServerJob[K] };
+    type Edit = { -readonly [K in keyof EditView]: EditView[K] };
     type Identity = { pane: number; requestId: string };
     type Listing = { identity: Identity; path: string; entries: readonly Entry[]; revision: number };
     const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
@@ -57,10 +69,13 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const open: Open[] = [];
     const rows: Row[] = list.map(row => ({ saved: null, state: 'idle', fault: null, savedLogin: false, ...row }));
     const newJob = (job: Pick<ServerJob, 'id' | 'kind'> & Partial<ServerJob>): Job => ({ projectId: null, status: 'running', counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: true, entriesRemoved: 0, server: 'test-server', unseen: false, waits: false, ...job });
-    const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
+    let editIds = 0;
+    const newEdit = (edit: RemoteEdit): Edit => ({ id: `edit-${++editIds}`, to: null, state: { kind: 'watching' }, uploadedAtMs: null, opened: { size: 12, mtime: 1_798_700_000 }, mine: { size: 12, modifiedMs: 1_798_700_000_000 }, unsent: false, held: false, broken: false, leftover: edit.state?.kind === 'leftover', version: '12 1', ...edit });
+    const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: { ...faults } as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
       rows, folders: { ...folders }, favorites: [...favorites], starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed(), showList: () => { /* Not held. */ },
       reading: undefined as Promise<void> | undefined,
-      jobs: jobs.map(newJob), outcomes: {} as Record<string, RemoteOutcome[] | undefined>, plan: {} as Partial<TransferPlan>, planning: undefined as Promise<void> | undefined, picked: null as string | null, endJobs: (more: Partial<Job>) => endJobs(more) };
+      jobs: jobs.map(newJob), outcomes: {} as Record<string, RemoteOutcome[] | undefined>, plan: {} as Partial<TransferPlan>, planning: undefined as Promise<void> | undefined, picked: null as string | null, endJobs: (more: Partial<Job>) => endJobs(more),
+      edits: edits.map(newEdit), lost: [...lost], edited, addEdit: (edit: RemoteEdit) => { state.edits.push(newEdit(edit)); tellEdits(); } };
     const held = slowList ? new Promise<void>(resolve => { state.showList = resolve; }) : undefined;
     Object.assign(window, { remote: state });
     // The real clipboard is neither read nor written.
@@ -206,9 +221,44 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
         }
       }
     };
+    const tellEdits = () => (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-edits', null);
+    // As the core: one copy for each file, and one that the run before has left ends with its upload.
+    const onEdits = (command: string, args: Record<string, unknown>) => {
+      if (command === 'list_edits') return state.edited ? structuredClone({ edits: state.edits, lost: state.lost }) : null;
+      if (command === 'begin_edit') {
+        const known = state.edits.find(({ path }) => path === args.path), edit = known ?? newEdit({ path: args.path as string });
+        state.edited = true;
+        if (!known) { state.edits.push(edit); tellEdits(); }
+        return structuredClone(edit);
+      }
+      const isIt = ({ id }: { readonly id: string }) => id === args.id, one = [...state.edits, ...state.lost].find(isIt);
+      if (!one || (command === 'discard_edit' && one.version !== args.version)) throw { code: 'stale_request' };
+      const end = () => { state.edits = state.edits.filter(edit => !isIt(edit)); state.lost = state.lost.filter(file => !isIt(file)); };
+      switch (command) {
+        case 'upload_edit':
+        case 'resolve_edit': {
+          const edit = one as Edit;
+          if (args.answer === 'new_name') edit.path = edit.path.replace(/(\.[^./]*)?$/, `${args.language === 'ko' ? ' (내 수정본)' : ' (my changes)'}$1`);
+          if (edit.leftover) end();
+          else Object.assign(edit, { state: { kind: 'watching' }, unsent: false, broken: false, uploadedAtMs: (edit.uploadedAtMs ?? 1_798_700_000_000) + 60_000 });
+          break;
+        }
+        case 'cancel_edit_opening':
+          if ((one as Edit).state.kind !== 'opening') throw { code: 'stale_request' };
+          end();
+          break;
+        case 'finish_edit':
+        case 'discard_edit': end(); break;
+        // An editor is opened, and nothing is another than before.
+        default: return null;
+      }
+      tellEdits();
+      return null;
+    };
     const idOf = (name: string) => `r-${[...new TextEncoder().encode(name)].map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
     const entry = (name: string, kind: Entry['kind']): Entry => ({ id: idOf(name), name, kind, sizeBytes: kind === 'file' ? 0 : null, modifiedAtMs: 0, remote: { mode: kind === 'file' ? 0o644 : 0o755, link: false, locked: false } });
     const fileCommands = ['plan_transfer', 'start_transfer', 'cancel_transfer', 'list_transfers', 'read_transfer_outcomes', 'remote_create', 'remote_rename', 'remote_move', 'remote_delete', 'remote_set_mode'];
+    const editCommands = ['begin_edit', 'cancel_edit_opening', 'list_edits', 'reopen_edit', 'resolve_edit', 'compare_edit', 'upload_edit', 'finish_edit', 'discard_edit'];
     bridge.invoke = async (command, args = {}) => {
       if (command === 'start_listing' && String(args.path).startsWith('sftp://')) { calls.push([command, structuredClone(args)]); return startListing(args as Parameters<typeof startListing>[0]); }
       const place = listings.findIndex(({ identity }) => identity.requestId === (args.identity as Identity | undefined)?.requestId), shown = listings[place];
@@ -222,14 +272,14 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
           return page(shown, 0);
         }
         case 'activate_entry': {
-          const entry = shown.entries.find(({ id }) => id === args.entryId), fault = state.faults[command] ?? (entry?.remote?.locked ? 'invalid_path' : entry?.kind !== 'folder' ? 'unsupported_provider' : undefined);
+          const entry = shown.entries.find(({ id }) => id === args.entryId), fault = state.faults[command] ?? (entry?.remote?.locked ? 'invalid_path' : entry?.kind === 'link' ? 'not_found' : entry?.kind === 'unknown' ? 'special_file' : undefined);
           if (fault) throw { code: fault };
-          return { identity: shown.identity, kind: 'folder', path: `${shown.path.replace(/\/$/, '')}/${entry!.name}` };
+          return { identity: shown.identity, kind: entry!.kind, path: `${shown.path.replace(/\/$/, '')}/${entry!.name}` };
         }
         case 'locate_entry': { if (state.faults[command]) throw { code: state.faults[command] }; const index = shown.entries.findIndex(({ id }) => id === args.entryId); return { identity: shown.identity, revision: shown.revision, index: index < 0 ? null : index }; }
         default: refused.push(command); throw { code: 'unsupported_provider' };
       }
-      const own = [...fileCommands, 'list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_folder', 'pick_key_file'];
+      const own = [...fileCommands, ...editCommands, 'list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_folder', 'pick_key_file'];
       if (!own.includes(command)) {
         // Neither Windows nor a document of a project knows such an address.
         if (JSON.stringify(args).includes('sftp://')) { refused.push(command); throw { code: 'unsupported_provider' }; }
@@ -238,6 +288,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
       calls.push([command, structuredClone(args)]);
       if (state.faults[command]) throw { code: state.faults[command] };
       if (fileCommands.includes(command)) return onFiles(command, args);
+      if (editCommands.includes(command)) return onEdits(command, args);
       switch (command) {
         case 'login_prompts': return open.map(({ prompt }) => prompt);
         case 'answer_login_prompt': {
@@ -310,14 +361,24 @@ export const remoteReads = async (page: Page) => (await remoteCalls(page)).filte
 export const nothingRefused = async ({ page }: { readonly page: Page }) => { expect(await page.evaluate(() => Reflect.get(window, 'remote').refused as string[])).toEqual([]); };
 /** The texts put on the clipboard by the window itself. */
 export const copiedTexts = (page: Page): Promise<string[]> => page.evaluate(() => Reflect.get(window, 'remote').copied as string[]);
-/** The calls of the commands for servers so far, without those that only read the questions or the jobs. */
-export const remoteCalls = (page: Page): Promise<RemoteCall[]> => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => !['login_prompts', 'set_server_tabs', 'list_transfers'].includes(command)));
+/** The calls of the commands for servers so far, without those that only read the questions, the jobs or the edits. */
+export const remoteCalls = (page: Page): Promise<RemoteCall[]> => page.evaluate(() => (Reflect.get(window, 'remote').calls as RemoteCall[]).filter(([command]) => !['login_prompts', 'set_server_tabs', 'list_transfers', 'list_edits'].includes(command)));
 /** What was asked with one command. */
 export const callsOf = async (page: Page, command: string) => (await remoteCalls(page)).filter(([name]) => name === command).map(([, args]) => args);
 /** Changes what the jobs that go on say of themselves. */
 export const changeJobs = (page: Page, more: Partial<ServerJob>) => page.evaluate(more => { for (const job of Reflect.get(window, 'remote').jobs) if (job.status === 'running') Object.assign(job, more); (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-copy-jobs', null); }, more);
 /** The jobs that go on have done everything, or have ended as `more` says. */
 export const endJobs = (page: Page, more: Partial<ServerJob> = {}) => page.evaluate(more => Reflect.get(window, 'remote').endJobs(more), more);
+const setEdits = (page: Page, more: Partial<EditView>, path: string | undefined, isTold: boolean) => page.evaluate(([more, path, isTold]) => {
+  for (const edit of Reflect.get(window, 'remote').edits) if (path === undefined || edit.path === path) Object.assign(edit, more);
+  if (isTold) (Reflect.get(window, 'p3Emit') as (event: string, payload: unknown) => void)('projectpane-edits', null);
+}, [more, path, isTold] as const);
+/** Changes what the core says of the edited files, or of the one at `path`. */
+export const changeEdits = (page: Page, more: Partial<EditView>, path?: string) => setEdits(page, more, path, true);
+/** The same, and nobody has told the window yet. */
+export const changeEditsUntold = (page: Page, more: Partial<EditView>, path?: string) => setEdits(page, more, path, false);
+/** The core has found one more, such as a copy that an editor has made again. */
+export const addEdit = (page: Page, edit: RemoteEdit) => page.evaluate(edit => Reflect.get(window, 'remote').addEdit(edit), edit);
 /** Holds back the answers to `command` from now on, in turn. `answerNext` lets the oldest one go. */
 export const holdAnswers = (page: Page, command: string) => page.evaluate(held => {
   const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> }, { invoke } = bridge;

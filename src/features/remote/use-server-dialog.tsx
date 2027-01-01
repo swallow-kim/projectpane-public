@@ -26,21 +26,21 @@ export function useServerDialog(close: () => void, { folder, message = serverFil
   };
   const ime = useImeDialog(leave);
   useModal(dialog);
-  const send = (action: () => Promise<unknown>, giveUp: AbortController | null) => {
+  const send = (action: () => Promise<unknown>, giveUp: AbortController | null, then = close) => {
     if (sending.current || ime.busy()) return;
     if (isAnother()) { setFault('server_changed'); return; }
     sending.current = true; left.current = giveUp; setBusy(true); setFault(null);
     // Somebody has left the dialog, or another project has taken it away meanwhile and shows another one.
     const done = (next: () => void) => { if (!isGone.current) { sending.current = false; setBusy(false); next(); } };
-    action().then(() => done(close), (error: unknown) => done(() => setFault(toFaultCode(error))));
+    action().then(() => done(then), (error: unknown) => done(() => setFault(toFaultCode(error))));
   };
   return {
     props: { ref: dialog, className: 'operation-dialog', ...ime.props }, leave, isBusy,
     alert: fault && <p role="alert">{message(fault)}</p>,
     /** What was wrong before is being corrected. */
     forget: () => setFault(null),
-    /** Closes the dialog when `action` has worked. */
-    run: (action: () => Promise<unknown>) => send(action, null),
+    /** Closes the dialog when `action` has worked, or does something else `then`. */
+    run: (action: () => Promise<unknown>, then?: () => void) => send(action, null, then),
     /** The same for a job, which can have to wait for the server before it begins. Until then it is given up when somebody leaves the dialog. */
     runJob: (action: (left: AbortSignal) => Promise<unknown>) => { const giveUp = new AbortController(); send(() => action(giveUp.signal), giveUp); },
   };

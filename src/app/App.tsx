@@ -52,6 +52,9 @@ import type { FileMenuAction } from '../features/explorer/FileContextMenu';
 import { knownMenuPrograms } from '../features/explorer/menu-programs';
 import { REMOTE_SERVERS } from '../shared/features';
 import { LoginDialog } from '../features/remote/LoginDialog';
+import { EditDialogs } from '../features/remote/EditsDialog';
+import { EditsButton } from '../features/remote/EditStrip';
+import { remoteEdits } from '../features/remote/remote-edits';
 import { loadRemoteTabs } from '../features/remote/remote-tabs';
 import { ServerUse } from '../features/remote/server-use';
 import { ServerDialog } from '../features/remote/ServerDialog';
@@ -177,6 +180,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     if (scope === 'all') panes.current.forEach((_, index) => read(index));
     else unwatchedPanes(panes.current, !watchFailedRef.current).forEach(read);
   }, []);
+  /** A file that is edited on this PC has gone into this folder on a server. */
+  const folderUploaded = useCallback((folder: string) => {
+    if (fileActionOpen.current) { pendingRefresh.current ??= 'unwatched'; return; }
+    panes.current.forEach((pane, index) => { if (pane?.folder?.() === folder) watchBinding.current?.track(index, pane.refreshFiles?.()); });
+  }, []);
+  useEffect(() => remoteEdits.onUploaded(folderUploaded), [folderUploaded]);
   // The latest copy or rename whose new entries a pane shows: they are selected when it is done, but not
   // while a dialog or a transfer uses the list as it is, because selecting them reads the folder again.
   const [created] = useState(() => followCreatedEntries<{ readonly pane: number; readonly mark: SelectionMark; readonly names: readonly string[]; readonly renamed: boolean }>(
@@ -425,6 +434,10 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   useEffect(() => {
     if (desktop && projectsReady) void knownMenuPrograms().catch(() => { /* The first menu asks again. */ });
   }, [projectsReady]);
+  // What was saved in files from servers and is not there yet, since the run before.
+  useEffect(() => {
+    if (desktop && REMOTE_SERVERS && projectsReady) void remoteEdits.look().catch(() => { /* It is still there at the next start. */ });
+  }, [projectsReady]);
   useEffect(() => {
     if (!desktop) return;
     let current = true;
@@ -543,8 +556,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   return <FavoritesContext.Provider value={favorites}><main data-switching={projects.switching || undefined} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => event.preventDefault()}>
     {shellMenuPending && <div className="shell-menu-pending" role="status" style={{ left: shellMenuPending.x, top: shellMenuPending.y }}>{t("Windows 메뉴 준비 중…", "Preparing the Windows menu…")}</div>}
-    {desktop && <OperationCloseDialog updating={updatePreparing} showResults={() => setUnclear(count => count + 1)} />}
+    {desktop && <OperationCloseDialog updating={updatePreparing} showResults={() => setUnclear(count => count + 1)} showEdits={() => remoteEdits.show({ list: true })} />}
     {addingServer && <ServerDialog close={() => setAddingServer(false)} />}
+    {desktop && REMOTE_SERVERS && <EditDialogs />}
     {desktop && REMOTE_SERVERS && <LoginDialog />}
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
     {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} version={versionText} />}
@@ -607,6 +621,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
         text: (projects.toolbar.saving ? t("저장 중…", "Saving…") : projects.toolbar.error ? t("저장 실패", "Save failed") : projects.toolbar.saveStatusText ?? t("저장 상태 없음", "No save status")) + (projects.toolbar.readOnly ? t(" · 읽기 전용", " · Read-only") : '') } : null}>
       {desktop && <div className="transfer-status" role="status">{transfer.busy ? (transfer.stage ?? t("파일 요청 처리 중…", "Processing file request…")) : [transfer.notice, recordStatus(transfer.clipboard)].filter(Boolean).join(' · ')}</div>}
       {desktop && transfer.canCancelPreparing && <button type="button" className="text-button" onClick={transfer.cancelPreparing}>{t("항목 수집 취소", "Cancel collection")}</button>}
+      {desktop && REMOTE_SERVERS && <EditsButton />}
     </StatusBar>
   </main></FavoritesContext.Provider>;
 }

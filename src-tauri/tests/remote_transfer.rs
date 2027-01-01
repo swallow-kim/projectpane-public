@@ -67,7 +67,7 @@ async fn jobs_over_one_connection_have_little_under_way_together() {
             let request = app.down([&*format!("/srv/{job}")], "here");
             plans.push(app.plan(request).await.unwrap());
         }
-        server.when("read /srv/", place, |server| server.stall());
+        server.stall_at("read /srv/", place);
 
         for plan in &plans {
             app.begin(plan, Skip).unwrap();
@@ -1333,7 +1333,7 @@ async fn a_copy_between_servers_leaves_no_file_on_the_pc() {
     let before = all_files(&temp);
     assert!(before.len() > 3);
     // Nor is there one in the middle of it.
-    db.when("write /data/site/.projectpane-", 3, |db| db.stall());
+    db.stall_at("write /data/site/.projectpane-", 3);
 
     app.begin(&plan, Overwrite).unwrap();
     until(|| count(&db, "write /data/site/.projectpane-") >= 3).await;
@@ -1792,7 +1792,7 @@ async fn two_silent_uploads(server: &TestServer, app: &App) -> [String; 2] {
         app.plan(request).await.unwrap()
     };
     let plans = [plan("one").await, plan("two").await];
-    server.when("open /srv/", 2, |server| server.stall());
+    server.stall_at("open /srv/", 2);
     for plan in &plans {
         app.begin(plan, Overwrite).unwrap();
     }
@@ -1845,11 +1845,11 @@ async fn a_job_without_an_answer_does_not_end_the_others() {
     let two = app.over(["db/data/two"], "web/srv");
     let two = app.plan(two).await.unwrap();
     // This one waits for the other server first.
-    other.when("read /data/two", 1, |other| other.stall());
+    other.stall_at("read /data/two", 1);
     app.begin(&two, Overwrite).unwrap();
     until(|| count(&other, "read /data/two") > 0).await;
     let opened = count(&server, "open /srv/");
-    server.when("open /srv/", 1, |server| server.stall());
+    server.stall_at("open /srv/", 1);
     app.begin(&one, Overwrite).unwrap();
     until(|| count(&server, "open /srv/") > opened).await;
     time_goes_by(Duration::from_secs(40)).await;
@@ -1897,7 +1897,7 @@ async fn a_search_for_free_names_can_be_cancelled() {
     let app = App::new([("web", &server)]);
     let plan = app.up([app.file("a.txt", "new")], "/srv");
     let plan = app.plan(plan).await.unwrap();
-    server.when("opendir /srv", 1, |server| server.stall());
+    server.stall_at("opendir /srv", 1);
     app.begin(&plan, NewName).unwrap();
     until(|| count(&server, "opendir /srv") == 1).await;
 
