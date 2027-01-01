@@ -32,5 +32,5 @@ export function EditsButton() {
   if (!edits.length) return null;
   return <button type="button" className="text-button edits-button" aria-haspopup="dialog" data-waiting={waiting > 0 || undefined} onClick={() => remoteEdits.show({ list: true })}>
     {t('서버 파일 {count}개 편집 중', '{count} files on servers being edited', { count: edits.length })}
-    {waiting > 0 && ` · ${t('{count}개 확인 필요', '{count} need a look', { count: waiting })}`}</button>;
+    {waiting > 0 && ` · ${t('{count}개 확인 필요', '{count} to review', { count: waiting })}`}</button>;
 }
