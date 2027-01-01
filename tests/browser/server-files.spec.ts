@@ -59,7 +59,7 @@ test('the menu has what can be done on a server', async ({ page }) => {
   for (const item of await items(page).all()) await expect(item).toBeEnabled();
   await page.keyboard.press('Escape');
   await openMenu(page, 'notes.txt');
-  await expect(items(page)).toHaveText(shown);
+  await expect(items(page)).toHaveText(['편집 (저장하면 올림)', '연결 프로그램…', ...shown]);
   await page.keyboard.press('Escape');
   await list(page).click({ button: 'right', position: { x: 200, y: 220 } });
   await expect(items(page)).toHaveText(['여기서 SSH 터미널 열기', /^붙여넣기/, '새 폴더', '새 파일', '새로 고침']);
