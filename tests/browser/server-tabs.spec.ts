@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
 import { installFeatures } from './v2-feature-fixture';
-import { changeFolder, copiedTexts, endLogin, goOn, holdReadings, installRemote, loseServer, nextLogin, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, silentLogin, type RemoteWorld } from './remote-fixture';
+import { answerNext, changeFolder, copiedTexts, endLogin, goOn, holdAnswers, holdReadings, installRemote, loseServer, nextLogin, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, remoteReads, silentLogin, type RemoteWorld } from './remote-fixture';
 
 // Folders on servers in the tabs. The core is a mock: nothing here connects to anything.
 const WORLD: RemoteWorld = {
@@ -456,4 +456,78 @@ test('a server that is no longer in the list says so', async ({ page }) => {
   // A missing folder is something else.
   await go(page, 'sftp://test-server/missing');
   await expect(pane(page).getByRole('alert')).not.toContainText('서버가 목록에');
+});
+
+/** Time only passes when the test says so, from here on. */
+async function stopTime(page: Page) { await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000); }
+/** A login is under way, and what it asks has not reached the window yet. */
+async function logsIn(page: Page, world: Parameters<typeof installRemote>[1] = {}) {
+  await page.clock.install();
+  await start(page, { silent: { 'test-server': 'login_needed' }, ...world });
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  await go(page, 'sftp://test-server/srv');
+  await expect(connect(page)).toBeVisible();
+  await nextLogin(page, { asks: [{ kind: 'password' }, { kind: 'other', text: 'Code: ' }] });
+  await holdAnswers(page, 'login_prompts');
+}
+const login = (page: Page) => page.getByRole('dialog', { name: 'test-server에 로그인', exact: true });
+const beside = (page: Page) => page.getByRole('textbox', { name: '패널 2 주소', exact: true });
+
+test('the question of a login waits for somebody who types elsewhere', async ({ page }) => {
+  await logsIn(page);
+  await connect(page).click();
+  await answerNext(page);
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'heldBack')())).toBe(1);
+  await stopTime(page);
+  await beside(page).selectText();
+  await page.keyboard.type('C:');
+  await answerNext(page);
+  await page.clock.runFor(1400);
+  await page.keyboard.type('\\Tools');
+  await page.clock.runFor(1400);
+  await expect(beside(page)).toHaveValue('C:\\Tools');
+  await expect(beside(page)).toBeFocused();
+  await expect(login(page)).toHaveCount(0);
+  await page.clock.runFor(200);
+  await expect(login(page).getByLabel('비밀번호', { exact: true })).toBeFocused();
+  await expect(beside(page)).toHaveValue('C:\\Tools');
+});
+
+for (const [what, key, locator] of [['a name is typed in a list', 'F2', '.rename-field'], ['a menu is open', 'Shift+F10', '[role="menu"]']] as const)
+  test(`the question of a login waits while ${what}`, async ({ page }) => {
+    await logsIn(page, { list: [{ name: 'test-server' }, { name: 'second' }], folders: { ...WORLD.folders, 'sftp://second/srv': [remoteFile('draft.txt')] } });
+    await beside(page).fill('sftp://second/srv');
+    await beside(page).press('Enter');
+    await page.getByRole('listbox', { name: '패널 2 파일 목록', exact: true }).getByTitle('draft.txt', { exact: true }).click();
+    await connect(page).click();
+    await answerNext(page);
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, 'heldBack')())).toBe(1);
+    await page.getByRole('listbox', { name: '패널 2 파일 목록', exact: true }).focus();
+    await page.keyboard.press(key);
+    await expect(page.locator(locator)).toBeVisible();
+    await stopTime(page);
+    await answerNext(page);
+    await page.clock.runFor(10_000);
+    await expect(page.locator(locator)).toBeVisible();
+    await expect(login(page)).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.clock.runFor(1700);
+    await expect(login(page).getByLabel('비밀번호', { exact: true })).toBeFocused();
+    await expect(page.locator(locator)).toHaveCount(0);
+  });
+
+test('neither the key that begins a login nor its answers hold back the next question', async ({ page }) => {
+  await logsIn(page);
+  await connect(page).focus();
+  await stopTime(page);
+  await page.keyboard.press('Enter');
+  await answerNext(page);
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'heldBack')())).toBe(1);
+  await answerNext(page);
+  await expect(login(page).getByLabel('비밀번호', { exact: true })).toBeFocused();
+  await page.keyboard.type('right');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'heldBack')())).toBeGreaterThan(0);
+  while (await page.evaluate(() => Reflect.get(window, 'heldBack')()) > 0) { await answerNext(page); await page.evaluate(() => Promise.resolve()); }
+  await expect(login(page).getByLabel('답', { exact: true })).toBeFocused();
 });
