@@ -17,6 +17,8 @@ export function projectErrorText(error: string | null | undefined): string | nul
       return t(error, 'Could not save the current workspace. Check the paths and number of tabs.');
     case '종료 전 저장을 완료하지 못했습니다. 창을 유지합니다. 저장 재시도 후 다시 닫으세요. 파일 작업은 앱을 다시 실행한 뒤 사용할 수 있습니다.':
       return t(error, 'Could not finish saving before closing. The window will stay open. Retry saving, then close again. File operations will be available after restarting the app.');
+    case '프로젝트의 루트를 저장하지 못했습니다. 앱을 다시 시작하면 이 프로젝트가 다른 폴더에서 열릴 수 있습니다. 다시 시도하세요.':
+      return t(error, 'Could not save the root of the project. After a restart of the app the project may open at another folder. Try again.');
     case '종료 전 저장 연결을 준비하지 못했습니다.':
       return t(error, 'Could not prepare saving on exit.');
     default: return error;

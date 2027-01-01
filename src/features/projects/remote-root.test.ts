@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { projectDraft } from './project-actions';
 import { projectFixture } from './project-test-fixture';
-import { copyHomeRoot, homeWorkspace, readHomeRoot, writeHomeRoot } from './home-root';
-import { copyRemoteRoot, forgetRemoteRoot, readRemoteRoot, tabsAtRoot, writeRemoteRoot } from './remote-root';
+import { homeWorkspace } from './home-root';
+import { readRemoteRoot, tabsAtRoot, writeRemoteRoot } from './remote-root';
 
 const features = vi.hoisted(() => ({ REMOTE_SERVERS: true }));
 vi.mock('../../shared/features', () => features);
@@ -30,28 +30,6 @@ it('follows a root that an older version has changed since', () => {
   expect(readRemoteRoot('moved', 'D:\\Work')).toBeNull();
   // The same drive, written in another way.
   expect(readRemoteRoot('moved', 'c:\\')).toBe(ROOT);
-  // That version knows This PC as a root, and not the server.
-  writeHomeRoot('moved', true);
-  expect(readRemoteRoot('moved', DRIVE)).toBeNull();
-});
-
-it('leaves This PC when a server becomes the root, and the server when This PC does', () => {
-  writeHomeRoot('both', true);
-  writeRemoteRoot('both', { root: ROOT, fileRoot: DRIVE });
-  expect([readHomeRoot('both'), readRemoteRoot('both', DRIVE)]).toEqual([false, ROOT]);
-  writeRemoteRoot('both', null);
-  writeHomeRoot('both', true);
-  expect([readHomeRoot('both'), readRemoteRoot('both', DRIVE)]).toEqual([true, null]);
-});
-
-it('goes along with a copy of the project, and away with the project', () => {
-  writeRemoteRoot('from', { root: ROOT, fileRoot: DRIVE });
-  copyHomeRoot('from', 'to'); copyRemoteRoot('from', 'to');
-  copyHomeRoot('plain', 'plain-copy'); copyRemoteRoot('plain', 'plain-copy');
-  expect([readRemoteRoot('to', DRIVE), readRemoteRoot('plain-copy', DRIVE)]).toEqual([ROOT, null]);
-  forgetRemoteRoot('from');
-  expect([readRemoteRoot('from', DRIVE), readRemoteRoot('to', DRIVE)]).toEqual([null, ROOT]);
-  expect([...stored.keys()]).toEqual(['projectpane.remoteRoot.v1.to']);
 });
 
 it('is not taken from what cannot be read, and not touched while servers are hidden', () => {
@@ -62,7 +40,7 @@ it('is not taken from what cannot be read, and not touched while servers are hid
   writeRemoteRoot('hidden', { root: ROOT, fileRoot: DRIVE });
   features.REMOTE_SERVERS = false;
   expect(readRemoteRoot('hidden', DRIVE)).toBeNull();
-  writeRemoteRoot('hidden', null); forgetRemoteRoot('hidden');
+  writeRemoteRoot('hidden', null);
   features.REMOTE_SERVERS = true;
   expect(readRemoteRoot('hidden', DRIVE)).toBe(ROOT);
 });

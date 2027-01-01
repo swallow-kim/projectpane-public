@@ -11,7 +11,7 @@ import { ProjectTabs } from '../features/projects/ProjectTabs';
 import { ProjectActionDialog } from '../features/projects/ProjectActionDialog';
 import { projectActionAllowed, projectPresetMissing, selectedProject, type ProjectAction } from '../features/projects/project-actions';
 import { useProjectWorkspace } from '../features/projects/use-project-workspace';
-import { captureWorkspace, restoreWorkspace } from '../features/projects/workspace-adapter';
+import { captureWorkspace, restoreProject } from '../features/projects/workspace-adapter';
 import { PROJECT_SWITCH_WAIT_MS, waitAtMost } from '../features/projects/switch-hold';
 import { currentLocation, entryIdForName, type PaneState } from '../features/explorer/navigation';
 import type { TallSide } from '../shared/projects';
@@ -56,7 +56,6 @@ import { LoginDialog } from '../features/remote/LoginDialog';
 import { EditDialogs } from '../features/remote/EditsDialog';
 import { EditsButton } from '../features/remote/EditStrip';
 import { remoteEdits } from '../features/remote/remote-edits';
-import { loadRemoteTabs } from '../features/remote/remote-tabs';
 import { ServerUse } from '../features/remote/server-use';
 import { ServerDialog } from '../features/remote/ServerDialog';
 import { version as packageVersion } from '../../package.json';
@@ -212,7 +211,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
     { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
     if (!loaded) return;
-    const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
+    const next = restoreProject(loaded);
     // A change of the open project gives its panes back as they were.
     panesShown.current = Math.max(loaded.source === 'session' && loaded.project.id === projectId.current ? panesShown.current : 0, next.layout);
     setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide); folderTrees.restore(loaded.project.id, loaded.workspace.trees);
@@ -221,7 +220,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   }, favorites.flush, {
     // The panes the next project shows read their saved rows while this one stays on screen.
     prepare: async loaded => {
-      const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
+      const next = restoreProject(loaded);
       const waits = next.panes.slice(0, next.layout).map((state, index) => panes.current[index]?.prepare?.(state) ?? Promise.resolve());
       await waitAtMost(waits, PROJECT_SWITCH_WAIT_MS);
     },
@@ -232,18 +231,19 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const uiRoot = projects.homeRoot ? undefined : projects.remoteRoot ?? projects.rootPath;
   // A pane's folder or tab changed, so its watch target may have too.
   const projectId = useRef(projects.toolbar.selectedId); projectId.current = projects.toolbar.selectedId;
-  const summaries = useRef(projects.toolbar.projects); summaries.current = projects.toolbar.projects;
+  const roots = useRef(projects); roots.current = projects;
   const serverUse = useRef<ServerUse>(null); serverUse.current ??= new ServerUse();
   const [serversShown, setServersShown] = useState(false);
   const shownFolders = useCallback(() => panes.current.flatMap(pane => pane?.snapshot().tabs.map(tab => currentLocation(tab).path) ?? []), []);
   const followServers = useCallback(() => {
     if (!desktop || !REMOTE_SERVERS) return;
-    const folders = shownFolders();
-    serverUse.current?.show(projectId.current, folders, id => summaries.current.find(project => project.id === id)?.remoteRoot);
+    const folders = shownFolders(), { remoteRoot, toolbar } = roots.current;
+    // The list of projects can still tell what the root of this one was before.
+    serverUse.current?.show(projectId.current, remoteRoot ? [...folders, remoteRoot] : folders, id => toolbar.projects.find(project => project.id === id)?.remoteRoot);
     if (folders.some(isRemotePath)) setServersShown(true);
   }, [shownFolders]);
   const workspaceChanged = useCallback(() => { capture(); watchBinding.current?.check(); followServers(); }, [capture, followServers]);
-  // The root can change without a tab.
+  // When a project is taken off the list its root goes, and nothing changes in a pane.
   useEffect(followServers, [followServers, projects.toolbar.selectedId, projects.remoteRoot]);
   const transferTarget = useCallback((x: number, y: number) => {
     if (document.querySelector('dialog[open]') || composing.current || !Number.isFinite(x) || !Number.isFinite(y)) return null;

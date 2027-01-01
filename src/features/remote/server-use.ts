@@ -21,13 +21,13 @@ export class ServerUse {
     private readonly tabsOf: (projectId: string) => RemoteTabs = loadRemoteTabs) {}
 
   /**
-   * `paths` are the folders of all tabs on the screen, also of panes that the
-   * layout hides, and `rootOf` tells the folder on a server that is the root of a
-   * project. No `projectId` for a workspace that is no project.
+   * `active` are the folders of all tabs on the screen, also of panes that the
+   * layout hides, and the root of the project when that is on a server. `rootOf`
+   * tells it for the other projects. No `projectId` for a workspace that is no
+   * project.
    */
-  show(projectId: string | null, paths: readonly string[], rootOf: (projectId: string) => string | undefined = () => undefined): void {
+  show(projectId: string | null, active: readonly string[], rootOf: (projectId: string) => string | undefined = () => undefined): void {
     if (projectId !== null) this.opened.add(projectId);
-    const active = [...paths, projectId === null ? '' : rootOf(projectId) ?? ''];
     const parked = [...this.opened].filter(id => id !== projectId).flatMap(id => [...Object.values(this.tabsOf(id)), rootOf(id) ?? '']);
     this.now = JSON.stringify([active, parked].map(paths => [...new Set(serversOf(paths))].sort()));
     if (!this.telling) void this.send();

@@ -60,9 +60,12 @@ export function ProjectActionDialog({ action, close, serverFolders, notStored, .
   const named = action === 'create' || action === 'edit' || action === 'duplicate';
   // The folder on a server; `null` when that is no address, and `undefined` for a folder of this PC.
   const remote = !REMOTE_SERVERS || !isRemotePath(rootPath.trim()) ? undefined : rootPath === given ? parseRemotePath(rootPath) : typedRemotePath(rootPath.trim());
-  const servers = useServers(REMOTE_SERVERS && rooted);
+  // Nobody else asks about servers from here.
+  const servers = useServers(remote != null);
   const isUnknown = remote != null && servers.list !== null && servers.list.fault === null && !rowOf(servers, remote.server);
-  const valid = !named || (name.trim().length > 0 && (!rooted || homeRoot || (rootPath.trim().length > 0 && remote !== null)));
+  // The server of the folder that was chosen: until it is connected the field holds what was there before.
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const valid = !named || (connecting === null && name.trim().length > 0 && (!rooted || homeRoot || (rootPath.trim().length > 0 && remote !== null)));
   useEffect(() => { (input.current ?? cancel.current)?.focus(); }, []);
   const keyDown = (event: KeyboardEvent<HTMLElement>) => {
     event.stopPropagation();
@@ -110,7 +113,7 @@ export function ProjectActionDialog({ action, close, serverFolders, notStored, .
             <input id={`${id}-root`} value={homeRoot ? '' : rootPath} required={!homeRoot} disabled={!enabled || homeRoot} autoComplete="off" spellCheck={false}
               placeholder={homeRoot ? t("내 PC (모든 드라이브)", "This PC (all drives)") : REMOTE_SERVERS ? t("D:\\작업 폴더 또는 sftp://서버/경로", "D:\\Work folder or sftp://server/path") : t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
             <BrowseFolderButton start={remote === undefined ? rootPath : ''} choose={give} disabled={!enabled || homeRoot} />
-            {REMOTE_SERVERS && desktop && <ServerFolderButton current={rootPath} folders={openFolders} choose={give} notStored={notStored} disabled={!enabled || homeRoot} />}
+            {REMOTE_SERVERS && desktop && <ServerFolderButton current={rootPath} folders={openFolders} choose={give} connecting={connecting} setConnecting={setConnecting} notStored={notStored} disabled={!enabled || homeRoot} />}
             {!homeRoot && (remote === null || isUnknown) && <span className="browse-folder__failed" role="status">{remote === null
               ? t("서버의 폴더는 sftp://서버/경로 로 적으세요.", "Write a folder on a server as sftp://server/path.") : serverFaultMessage('not_found')}</span>}
           </div>

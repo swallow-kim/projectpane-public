@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { callsOf, copiedTexts, endLogin, installRemote, nextLogin, nothingComes, nothingRefused, remoteFile, remoteFolder, searches, serversInUse, treeReads, type RemoteWorld } from './remote-fixture';
-import { installFeatures } from './v2-feature-fixture';
+import { answerNext, callsOf, changeFolder, copiedTexts, endLogin, goOn, holdAnswers, holdReadings, installRemote, nextLogin, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, searches, serversInUse, treeReads, type RemoteWorld } from './remote-fixture';
+import { installFeatures, setFeatureFolder } from './v2-feature-fixture';
 import { projectAction } from './v2-ui-fixture';
 
 // A project whose root is a folder on a server. Its document names a drive of
@@ -14,10 +14,14 @@ const WORLD: RemoteWorld = {
 };
 type Kept = { readonly root: string; readonly fileRoot: string };
 
-/** With a `root` the project Alpha has it already. */
-async function start(page: Page, { root, ...world }: { readonly root?: Kept } & Parameters<typeof installRemote>[1] = {}) {
-  await page.addInitScript(root => { if (root && !sessionStorage.getItem('begun')) localStorage.setItem('projectpane.remoteRoot.v1.alpha', JSON.stringify(root)); sessionStorage.setItem('begun', 'yes'); }, root);
-  await installProjects(page);
+/** With a `root` the project Alpha has it already. What is saved is there after a reload, as after a restart of the app. */
+async function start(page: Page, { root, readOnly = false, ...world }: { readonly root?: Kept; readonly readOnly?: boolean } & Parameters<typeof installRemote>[1] = {}) {
+  await page.addInitScript(root => {
+    for (const name of ['p3PersistSessions', 'p3PersistProjects']) Reflect.set(window, name, true);
+    if (root && !sessionStorage.getItem('begun')) localStorage.setItem('projectpane.remoteRoot.v1.alpha', JSON.stringify(root));
+    sessionStorage.setItem('begun', 'yes');
+  }, root);
+  await installProjects(page, false, readOnly);
   await installFeatures(page, { folders: { 'C:\\': [{ name: 'Alpha', kind: 'folder' }], 'C:\\Alpha': [{ name: 'docs', kind: 'folder' }, { name: 'readme.txt' }], 'C:\\Alpha\\docs': [] } });
   await installRemote(page, { ...WORLD, ...world });
   await page.goto('/');
@@ -35,13 +39,40 @@ const button = (page: Page, name: string) => dialog(page).getByRole('button', { 
 const newTab = (page: Page) => pane(page).getByRole('button', { name: '새 탭', exact: true });
 const kept = (page: Page) => page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith('projectpane.remoteRoot')).map(([key, value]) => [key.replace('projectpane.remoteRoot.v1.', ''), JSON.parse(value)])));
 const requests = (page: Page, command: string) => page.evaluate(command => (Reflect.get(window, 'p3Calls') as { command: string; args: { request: Record<string, unknown> } }[]).filter(call => call.command === command).map(call => call.args.request), command);
-async function go(page: Page, path: string) {
-  await address(page).fill(path);
-  await address(page).press('Enter');
+async function go(page: Page, path: string, number = 1) {
+  await address(page, number).fill(path);
+  await address(page, number).press('Enter');
 }
 async function pick(page: Page, item: string) {
   await choose(page).click();
   await page.getByRole('menuitem', { name: item, exact: true }).click();
+}
+async function create(page: Page, name: string, root = SITE) {
+  await projectAction(page, '새 프로젝트');
+  await dialog(page).getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill(name);
+  await field(page).fill(root);
+  await button(page, '만들기').click();
+  await expect(project(page, name)).toHaveAttribute('aria-selected', 'true');
+}
+async function copy(page: Page, name: string) {
+  await projectAction(page, '복제');
+  await page.getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill(name);
+  await page.getByRole('button', { name: '복제하기', exact: true }).click();
+  await expect(project(page, name)).toHaveAttribute('aria-selected', 'true');
+}
+/** The ids of the projects with a saved session. */
+const saved = (page: Page) => page.evaluate(() => [...(Reflect.get(window, 'p3Sessions') as Map<string, unknown>).keys()]);
+/** What an older version does to a project, which knows nothing of servers. */
+const byOlderVersion = (page: Page, id: string, { rootPath, homeRoot }: { readonly rootPath?: string; readonly homeRoot?: boolean }) => page.evaluate(({ id, rootPath, homeRoot }) => {
+  const stored = JSON.parse(sessionStorage.getItem('projectpane.test.sessions')!) as { projects: [string, { rootPath: string }][] };
+  if (rootPath) stored.projects.find(([other]) => other === id)![1].rootPath = rootPath;
+  sessionStorage.setItem('projectpane.test.sessions', JSON.stringify(stored));
+  if (homeRoot) localStorage.setItem(`projectpane.homeRoot.v1.${id}`, '1');
+}, { id, rootPath, homeRoot });
+/** The app ends without saving anything more, and starts again. */
+async function crash(page: Page) {
+  await page.evaluate(() => Reflect.set(window, 'p3FailSave', true));
+  await page.reload();
 }
 
 test.afterEach(nothingRefused);
@@ -138,6 +169,28 @@ test('a project moves from this PC to the folder of a server tab and on to This 
   await expect(address(page)).toHaveValue('D:\\Work');
 });
 
+test('a folder that was chosen is the root exactly as it is called', async ({ page }) => {
+  // A typed address would name the other one.
+  const [strange, plain] = [`${SITE}/ docs `, `${SITE}/docs`];
+  await start(page, { folders: { [SITE]: [remoteFolder(' docs '), remoteFolder('docs')], [strange]: [remoteFile('strange.txt')], [plain]: [remoteFile('plain.txt')] } });
+  await go(page, SITE);
+  await pane(page).getByRole('option').first().dblclick();
+  await expect(row(page, 'strange.txt')).toBeVisible();
+  await projectAction(page, '새 프로젝트');
+  await dialog(page).getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill('Strange');
+  await pick(page, strange);
+  await button(page, '만들기').click();
+  await expect(badge(page, 'Strange')).toHaveText('SSH');
+  await expect(row(page, 'strange.txt')).toBeVisible();
+  expect(await kept(page)).toEqual({ 'created-2': { root: strange, fileRoot: 'C:\\' } });
+  // Also when only the name is changed after that.
+  await projectAction(page, '프로젝트 편집');
+  await dialog(page).getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill('Renamed');
+  await button(page, '변경하기').click();
+  await expect(badge(page, 'Renamed')).toHaveText('SSH');
+  expect(await kept(page)).toEqual({ 'created-2': { root: strange, fileRoot: 'C:\\' } });
+});
+
 test('a login for the chosen server is asked over the dialog, and why it did not work is told there', async ({ page }) => {
   await start(page);
   await projectAction(page, '프로젝트 편집');
@@ -173,11 +226,34 @@ test('the list of servers closes alone', async ({ page }) => {
   await expect(choose(page)).toBeFocused();
 });
 
-test('without a server the button says where to add one', async ({ page }) => {
+test('nobody asks about servers before the button is pressed, and without one it says where to add one', async ({ page }) => {
   await start(page, { list: [] });
+  for (const [action, submit] of [['새 프로젝트', '취소'], ['프로젝트 편집', '변경하기']] as const) {
+    await projectAction(page, action);
+    await dialog(page).getByRole('textbox', { name: '프로젝트 이름', exact: true }).fill('Alpha');
+    await button(page, submit).click();
+    await expect(dialog(page)).toHaveCount(0);
+  }
   await projectAction(page, '프로젝트 편집');
-  await expect(choose(page)).toBeDisabled();
-  await expect(choose(page)).toHaveAttribute('title', /서버 추가…/);
+  await nothingComes(page);
+  expect(await callsOf(page, 'list_servers')).toEqual([]);
+  await choose(page).click();
+  await expect(dialog(page).getByRole('status')).toContainText('서버 추가…');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(choose(page)).toBeFocused();
+});
+
+test('a list of servers that cannot be read is told at the button, and can be tried again', async ({ page }) => {
+  await start(page);
+  await projectAction(page, '프로젝트 편집');
+  await remoteFault(page, 'list_servers', 'io_error');
+  await choose(page).click();
+  await expect(dialog(page).getByRole('status')).toContainText('서버 목록을 읽지 못했습니다');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await remoteFault(page, 'list_servers');
+  await choose(page).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['other-server', 'test-server']);
+  await expect(dialog(page).getByRole('status')).toHaveCount(0);
 });
 
 test('what is typed while the chosen server connects is kept', async ({ page }) => {
@@ -187,9 +263,63 @@ test('what is typed while the chosen server connects is kept', async ({ page }) 
   await pick(page, 'other-server');
   await expect(dialog(page).getByRole('status')).toContainText('other-server');
   await field(page).fill('D:\\Typed');
+  // That is chosen now, and nobody waits for the server.
+  await expect(dialog(page).getByRole('status')).toHaveCount(0);
+  await expect(button(page, '변경하기')).toBeEnabled();
   await endLogin(page);
   await nothingComes(page);
   await expect(field(page)).toHaveValue('D:\\Typed');
+});
+
+test('nothing is saved while the chosen server connects', async ({ page }) => {
+  await start(page);
+  await projectAction(page, '프로젝트 편집');
+  await nextLogin(page, { late: true });
+  await pick(page, 'other-server');
+  await expect(dialog(page).getByRole('status')).toContainText('other-server');
+  // What was there before is not what the person has chosen.
+  await expect(field(page)).toHaveValue('C:\\Alpha');
+  await expect(button(page, '변경하기')).toBeDisabled();
+  await field(page).press('Enter');
+  await nothingComes(page);
+  await expect(dialog(page)).toBeVisible();
+  await endLogin(page);
+  await expect(field(page)).toHaveValue(HOME);
+  await button(page, '변경하기').click();
+  await expect(project(page, 'Alpha')).toHaveAttribute('title', `Alpha\nSSH · ${HOME}`);
+});
+
+test('This PC can be chosen while the chosen server connects', async ({ page }) => {
+  await start(page);
+  await projectAction(page, '프로젝트 편집');
+  await nextLogin(page, { late: true });
+  await pick(page, 'other-server');
+  await expect(button(page, '변경하기')).toBeDisabled();
+  await dialog(page).getByRole('checkbox', { name: /내 PC를 루트로 사용/ }).check();
+  await expect(dialog(page).getByRole('status')).toHaveCount(0);
+  await button(page, '변경하기').click();
+  await endLogin(page);
+  await expect(project(page, 'Alpha')).toHaveAttribute('title', /내 PC$/);
+  expect(await kept(page)).toEqual({});
+});
+
+test('a login asks nothing any more once the dialog that wanted it is closed', async ({ page }) => {
+  await start(page);
+  await projectAction(page, '프로젝트 편집');
+  await nextLogin(page, { asks: [{ kind: 'password' }] });
+  await holdAnswers(page, 'login_prompts');
+  const held = () => page.evaluate(() => Reflect.get(window, 'heldBack')() as number);
+  await pick(page, 'other-server');
+  await expect.poll(held).toBe(1);
+  await answerNext(page);
+  // The question is there, and the window does not know of it yet.
+  await expect.poll(held).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(dialog(page)).toHaveCount(0);
+  await answerNext(page);
+  await expect.poll(() => callsOf(page, 'answer_login_prompt')).toEqual([{ id: 'question-1', answer: null, save: false }]);
+  await nothingComes(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
 test('after a restart the project is at the server again, and only while its file has the same root', async ({ page }) => {
@@ -204,6 +334,97 @@ test('after a restart the project is at the server again, and only while its fil
   await expect(badge(page, 'Alpha')).toBeHidden();
   await newTab(page).click();
   await expect(address(page)).toHaveValue('C:\\Alpha');
+});
+
+test('a new project opens at the server also when the app ended before its tabs were saved', async ({ page }) => {
+  await start(page);
+  // Not even the first save works.
+  await page.evaluate(() => Reflect.set(window, 'p3FailSave', true));
+  await create(page, 'Shop');
+  await expect(address(page)).toHaveValue(SITE);
+  expect(await saved(page)).toEqual([]);
+  await page.reload();
+  await expect(badge(page, 'Shop')).toHaveText('SSH');
+  for (const number of [1, 2]) await expect(address(page, number)).toHaveValue(SITE);
+  // The panes that come later open there, too.
+  await page.getByRole('button', { name: '4패널', exact: true }).click();
+  for (const number of [3, 4]) await expect(address(page, number)).toHaveValue(SITE);
+  // From its first save on it opens as it was left.
+  await go(page, `${SITE}/css`);
+  await expect.poll(() => saved(page)).toEqual(['created-2']);
+  await expect.poll(async () => JSON.stringify(await page.evaluate(() => localStorage.getItem('projectpane.remoteTabs.v1.created-2')))).toContain('/css');
+  await crash(page);
+  await expect(address(page)).toHaveValue(`${SITE}/css`);
+  await expect(address(page, 4)).toHaveValue(SITE);
+  await newTab(page).click();
+  await expect(address(page)).toHaveValue(SITE);
+});
+
+test('a project that an older version has changed is where that one has put it, and so are its copies', async ({ page }) => {
+  await start(page);
+  await create(page, 'Shop');
+  await expect.poll(() => saved(page)).toEqual(['created-2']);
+  // It knows This PC as a root. The folder on the server is still kept, and does not count any more.
+  await byOlderVersion(page, 'created-2', { homeRoot: true });
+  await crash(page);
+  await expect(project(page, 'Shop')).toHaveAttribute('title', /내 PC$/);
+  await copy(page, 'Copy');
+  await expect(project(page, 'Copy')).toHaveAttribute('title', /내 PC$/);
+  await expect(badge(page, 'Copy')).toBeHidden();
+  await newTab(page).click();
+  await expect(address(page)).toHaveValue('');
+
+  await create(page, 'Other');
+  await expect.poll(() => saved(page)).toContain('created-4');
+  await byOlderVersion(page, 'created-4', { rootPath: 'D:\\Before' });
+  await crash(page);
+  await expect(project(page, 'Other')).toHaveAttribute('title', 'Other\nWindows · D:\\Before');
+  await copy(page, 'Second');
+  await expect(project(page, 'Second')).toHaveAttribute('title', 'Second\nWindows · D:\\Before');
+  await newTab(page).click();
+  await expect(address(page)).toHaveValue('D:\\Before');
+});
+
+test('what is recovered as a new project has the root that counted', async ({ page }) => {
+  await start(page, { root: { root: SITE, fileRoot: 'C:\\Alpha' }, readOnly: true });
+  await go(page, `${SITE}/css`);
+  await page.getByRole('button', { name: '현재 상태를 새 프로젝트로 저장', exact: true }).click();
+  await expect(badge(page, '복구한 프로젝트')).toHaveText('SSH');
+  await expect(address(page)).toHaveValue(`${SITE}/css`);
+  // The older version has chosen This PC for the other one since.
+  await project(page, 'Alpha').click();
+  await byOlderVersion(page, 'alpha', { homeRoot: true });
+  await crash(page);
+  await expect(project(page, 'Alpha')).toHaveAttribute('title', /내 PC$/);
+  await page.getByRole('button', { name: '현재 상태를 새 프로젝트로 저장', exact: true }).click();
+  await expect(project(page, '복구한 프로젝트')).toHaveCount(2);
+  await expect(project(page, '복구한 프로젝트').last()).toHaveAttribute('title', /내 PC$/);
+  await expect(project(page, '복구한 프로젝트').last().locator('.project-tab-kind')).toBeHidden();
+});
+
+test('a root that could not be stored is told and stored with the next try', async ({ page }) => {
+  await start(page, { root: { root: SITE, fileRoot: 'C:\\' } });
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Reflect.set(window, 'storeAgain', () => { Storage.prototype.setItem = set; });
+    Storage.prototype.setItem = function (key: string, value: string) { if (key.startsWith('projectpane.remoteRoot')) throw new Error('full'); set.call(this, key, value); };
+  });
+  await projectAction(page, '프로젝트 편집');
+  await field(page).fill(HOME);
+  await button(page, '변경하기').click();
+  // It counts as long as the app runs.
+  await expect(project(page, 'Alpha')).toHaveAttribute('title', `Alpha\nSSH · ${HOME}`);
+  const told = page.getByRole('alert').filter({ hasText: '루트' });
+  await expect(told).toContainText('저장하지 못했습니다');
+  const again = told.getByRole('button', { name: '다시 시도', exact: true });
+  await again.click();
+  await expect(told).toBeVisible();
+  expect(await kept(page)).toEqual({ alpha: { root: SITE, fileRoot: 'C:\\' } });
+
+  await page.evaluate(() => (Reflect.get(window, 'storeAgain') as () => void)());
+  await again.click();
+  await expect(told).toHaveCount(0);
+  expect(await kept(page)).toEqual({ alpha: { root: HOME, fileRoot: 'C:\\' } });
 });
 
 test('a copy of the project has the same root, and it goes with the project', async ({ page }) => {
@@ -235,14 +456,59 @@ test('the server of the root stays in use with the project, whatever the tabs sh
   await expect.poll(async () => (await serversInUse(page)).at(-1)).toEqual([[], []]);
 });
 
+test('a server is in use as soon as it is the root, without a tab there and before the list of projects says so', async ({ page }) => {
+  await start(page);
+  await projectAction(page, '프로젝트 편집');
+  await field(page).fill(SITE);
+  await holdAnswers(page, 'list_projects');
+  await button(page, '변경하기').click();
+  await expect.poll(async () => (await serversInUse(page)).at(-1)).toEqual([['test-server'], []]);
+  await answerNext(page);
+  await expect(badge(page, 'Alpha')).toHaveText('SSH');
+  await nothingComes(page);
+  expect((await serversInUse(page)).at(-1)).toEqual([['test-server'], []]);
+});
+
+test('the server of a root that was just chosen is kept for the project while another one is open', async ({ page }) => {
+  await start(page);
+  await projectAction(page, '프로젝트 편집');
+  await field(page).fill(SITE);
+  await button(page, '변경하기').click();
+  await expect(badge(page, 'Alpha')).toHaveText('SSH');
+  await project(page, 'Beta').click();
+  await expect(project(page, 'Beta')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(async () => (await serversInUse(page)).at(-1)).toEqual([[], ['test-server']]);
+});
+
+test('a pane that was taken to This PC is still there when it comes back', async ({ page }) => {
+  await start(page, { root: { root: SITE, fileRoot: 'C:\\Alpha' } });
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  await go(page, 'sftp://test-server/', 2);
+  await expect(pane(page, 2).getByTitle('srv', { exact: true })).toBeVisible();
+  await address(page, 2).press('Alt+ArrowUp');
+  await expect(address(page, 2)).toHaveValue('');
+  const tabs = pane(page, 2).getByRole('tab');
+  const before = await tabs.count();
+  await page.getByRole('button', { name: '1패널', exact: true }).click();
+  await expect(pane(page, 2)).toBeHidden();
+  await page.getByRole('button', { name: '2패널', exact: true }).click();
+  await expect(address(page, 2)).toHaveValue('');
+  await expect(tabs).toHaveCount(before);
+  // Back leads to where it was before.
+  await pane(page, 2).getByRole('button', { name: '뒤로', exact: true }).click();
+  await expect(address(page, 2)).toHaveValue('sftp://test-server/');
+});
+
 test('the server of the root is not in use any more when the project is gone', async ({ page }) => {
   await start(page, { root: { root: SITE, fileRoot: 'C:\\Alpha' } });
-  await go(page, 'C:\\Alpha\\docs');
-  await expect.poll(async () => (await serversInUse(page)).at(-1)).toEqual([['test-server'], []]);
+  await go(page, HOME);
+  await expect(row(page, 'notes.txt')).toBeVisible();
+  await expect.poll(async () => (await serversInUse(page)).at(-1)).toEqual([['other-server', 'test-server'], []]);
   await projectAction(page, '목록에서 제거');
   await page.getByRole('button', { name: '제거하기', exact: true }).click();
   await expect(project(page, 'Alpha')).toHaveCount(0);
-  await expect.poll(async () => (await serversInUse(page)).at(-1)).toEqual([[], []]);
+  // The folders on the screen stay.
+  await expect.poll(async () => (await serversInUse(page)).at(-1)).toEqual([['other-server'], []]);
 });
 
 test('the tree begins at the folder on the server under the name of the project, and can be connected there', async ({ page }) => {
@@ -260,6 +526,82 @@ test('the tree begins at the folder on the server under the name of the project,
   await go(page, SITE);
   await expect.poll(names).toEqual(['Alpha', 'css']);
   expect(new Set(await treeReads(page))).toEqual(new Set([SITE]));
+});
+
+/** Opens the tree of a project that is on the server. Its tab shows a folder of this PC. */
+async function startTree(page: Page, world: RemoteWorld = {}) {
+  await start(page, { root: { root: SITE, fileRoot: 'C:\\Alpha' }, ...world });
+  await go(page, 'C:\\Alpha\\docs');
+  await page.keyboard.press('Control+Shift+E');
+}
+const branches = (page: Page) => page.getByRole('tree', { name: '폴더 트리' }).locator('.tree-name').allTextContents();
+const branch = (page: Page, name: string) => page.getByRole('tree', { name: '폴더 트리' }).getByRole('treeitem').filter({ has: page.getByText(name, { exact: true }) });
+
+test('each folder on the way to the one that is shown is read once', async ({ page }) => {
+  await start(page, { root: { root: 'sftp://test-server/srv', fileRoot: 'C:\\Alpha' } });
+  await go(page, `${SITE}/css`);
+  await expect(row(page, 'main.css')).toBeVisible();
+  await page.keyboard.press('Control+Shift+E');
+  await expect.poll(() => branches(page)).toEqual(['Alpha', 'site', 'css']);
+  await nothingComes(page);
+  expect(await treeReads(page)).toEqual(['sftp://test-server/srv', SITE]);
+});
+
+test('a server that says nothing does not keep the tree from following this PC', async ({ page }) => {
+  await startTree(page);
+  await expect.poll(() => branches(page)).toEqual(['Alpha', 'css', 'C:\\', 'Alpha', 'docs']);
+  await setFeatureFolder(page, 'C:\\Alpha\\docs', [{ name: 'new', kind: 'folder' }]);
+  await setFeatureFolder(page, 'C:\\Alpha\\docs\\new', []);
+  await holdReadings(page);
+  await branch(page, 'css').locator('.tree-arrow').click();
+  await expect.poll(async () => (await treeReads(page)).at(-1)).toBe(`${SITE}/css`);
+  await go(page, 'C:\\Alpha\\docs\\new');
+  await expect.poll(() => branches(page)).toEqual(['Alpha', 'css', 'C:\\', 'Alpha', 'docs', 'new']);
+  // What had to wait for that is read afterwards.
+  await goOn(page);
+  await expect(branch(page, 'css')).not.toHaveAttribute('aria-expanded');
+});
+
+test('the tree goes on reading when the project comes back before its server has answered', async ({ page }) => {
+  await start(page, { root: { root: SITE, fileRoot: 'C:\\Alpha' } });
+  await go(page, 'C:\\Alpha\\docs');
+  await holdReadings(page);
+  await page.keyboard.press('Control+Shift+E');
+  await expect.poll(() => treeReads(page)).toEqual([SITE]);
+  await project(page, 'Beta').click();
+  await expect(project(page, 'Beta')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Control+Shift+E');
+  await expect.poll(() => branches(page)).toContain('Beta');
+  // One tree shows both from now on.
+  await project(page, 'Alpha').click();
+  await expect.poll(async () => (await treeReads(page)).length).toBe(2);
+  await project(page, 'Beta').click();
+  await expect.poll(() => branches(page)).toContain('Beta');
+  await project(page, 'Alpha').click();
+  await expect.poll(async () => (await treeReads(page)).length).toBe(3);
+  await goOn(page);
+  await expect.poll(() => branches(page)).toEqual(['Alpha', 'css', 'C:\\', 'Alpha', 'docs']);
+});
+
+test('the tree begins anew when another server has the name of the one that it shows', async ({ page }) => {
+  await page.addInitScript(() => {
+    const api = Reflect.get(window, '__TAURI_INTERNALS__'), invoke = api?.invoke;
+    if (invoke) api.invoke = async (command: string, args: unknown) => command === 'list_places' ? [] : invoke(command, args);
+  });
+  await startTree(page, { list: [{ name: 'test-server', state: 'connected', saved: { name: 'test-server', host: 'old.example.com', port: 22, user: 'deploy', startPath: '', auth: { kind: 'auto' } } }] });
+  await expect.poll(() => branches(page)).toEqual(['Alpha', 'css', 'C:\\', 'Alpha', 'docs']);
+  await branch(page, 'css').locator('.tree-arrow').click();
+  await changeFolder(page, SITE, [remoteFolder('css'), remoteFolder('new')]);
+  await changeFolder(page, `${SITE}/css`, [remoteFolder('print')]);
+  await go(page, 'C:\\');
+  await address(page).press('Alt+ArrowUp');
+  await pane(page).getByRole('listbox', { name: '패널 1 내 PC' }).getByRole('option', { name: /^test-server/ }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '서버 정보…', exact: true }).click();
+  await page.getByRole('dialog').getByLabel('주소', { exact: true }).fill('new.example.com');
+  await page.getByRole('dialog').getByRole('button', { name: '저장', exact: true }).click();
+  await expect.poll(() => branches(page)).toEqual(['Alpha', 'css', 'new']);
+  await branch(page, 'css').locator('.tree-arrow').click();
+  await expect.poll(() => branches(page)).toEqual(['Alpha', 'css', 'print', 'new']);
 });
 
 test('files are found below the root on the server whatever the tab shows, and open there', async ({ page }) => {

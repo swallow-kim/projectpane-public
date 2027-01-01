@@ -49,9 +49,10 @@ describe('the servers in use', () => {
     expect(told).toEqual([[['web'], []], [[], ['web']], [['web'], []], [[], ['web']], [[], []]]);
   });
 
-  it('are in use with a project that has its root there, whatever its tabs show', async () => {
+  it('are parked with a project that has its root there, whatever its tabs show', async () => {
     const root = (id: string) => ({ alpha: 'sftp://web/srv', gamma: 'sftp://nas/' })[id];
-    use.show('alpha', ['C:\\Work'], root);
+    // Of the one on the screen the root is among the folders.
+    use.show('alpha', ['C:\\Work', 'sftp://web/srv'], root);
     await settle();
     use.show('beta', ['sftp://db/'], root);
     await settle();

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { callsOf, endLogin, endSearch, goOn, holdReadings, installRemote, loseServer, nextLogin, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, searches, serverIsBack, type RemoteWorld } from './remote-fixture';
+import { answerNext, callsOf, endLogin, endSearch, goOn, holdAnswers, holdReadings, installRemote, loseServer, nextLogin, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, searches, serverIsBack, type RemoteWorld } from './remote-fixture';
 import { installFeatures } from './v2-feature-fixture';
 
 // "Find files" while a tab shows a folder on a server.
@@ -127,6 +127,24 @@ test('a server that waits for the person can be connected from the search, which
   await page.keyboard.press('Enter');
   await expect(address(page)).toHaveValue(SITE);
   expect(await callsOf(page, 'connect_server')).toHaveLength(1);
+});
+
+test('a login asks nothing any more once the palette that wanted it is closed', async ({ page }) => {
+  await start(page, { silent: { 'test-server': 'login_needed' } });
+  await find(page, 'index');
+  await nextLogin(page, { asks: [{ kind: 'password' }] });
+  await holdAnswers(page, 'login_prompts');
+  const held = () => page.evaluate(() => Reflect.get(window, 'heldBack')() as number);
+  await connect(page).click();
+  await expect.poll(held).toBe(1);
+  await answerNext(page);
+  await expect.poll(held).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(palette(page)).toHaveCount(0);
+  await answerNext(page);
+  await expect.poll(() => callsOf(page, 'answer_login_prompt')).toEqual([{ id: 'question-1', answer: null, save: false }]);
+  await nothingComes(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
 test('a login that did not work is told, and a search in a folder that is gone says so without the button', async ({ page }) => {
