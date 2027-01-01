@@ -2932,8 +2932,8 @@ async fn nobody_can_put_something_else_in_the_place_of_a_file_that_is_still_comi
     assert!(app.read("down/large.bin") == large());
 }
 
-/// Something looks into a file, and as long as it does Windows removes that from
-/// nowhere.
+/// Something looks into a file. Windows 10 does not remove that from anywhere as
+/// long as it does, but newer versions can.
 struct Look(MEMORY_MAPPED_VIEW_ADDRESS);
 
 // SAFETY: the address is only given back.
@@ -2963,9 +2963,10 @@ impl Drop for Look {
     }
 }
 
-/// Nobody else would ever tell where it is.
+/// Nobody else would ever tell where it is. And nobody looks for one that is
+/// gone.
 #[tokio::test]
-async fn a_part_file_that_cannot_be_removed_from_this_pc_is_told() {
+async fn a_part_file_on_this_pc_is_told_if_it_cannot_be_removed() {
     for (is_lost, status) in [(false, CopyStatus::Cancelled), (true, CopyStatus::Failed)] {
         let server = server(Login::Open);
         server.write("/srv/large.bin", large());
@@ -2989,15 +2990,21 @@ async fn a_part_file_that_cannot_be_removed_from_this_pc_is_told() {
         let done = app.start(&plan, Skip).await;
 
         assert_eq!(done.job.status, status);
-        let part = app.names("down").remove(0);
-        assert!(part.starts_with(".projectpane-"));
-        let part = app.pc("down").join(part);
-        let told = done.outcomes.iter().find(|it| it.3 == Some(PartLeft));
-        let told = told.expect("where it is");
-        assert_eq!((Path::new(&told.0), told.2), (&*part, ItemStatus::Failed));
-        // The person can do it after that.
-        look.lock().unwrap().take();
-        fs::remove_file(part).unwrap();
+        let look = look.lock().unwrap().take();
+        assert!(look.is_some());
+        let left = app.names("down").into_iter();
+        let left: Vec<_> = left.map(|part| app.pc("down").join(part)).collect();
+        let told = done.outcomes.iter().filter(|it| it.3 == Some(PartLeft));
+        let told: Vec<_> = told.map(|it| (PathBuf::from(&it.0), it.2)).collect();
+        let failed = left.iter().map(|part| (part.clone(), ItemStatus::Failed));
+        assert_eq!(told, failed.collect::<Vec<_>>());
+        // The person can do it when nothing looks into it any more.
+        drop(look);
+        for part in left {
+            let name = part.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(".projectpane-"));
+            fs::remove_file(part).unwrap();
+        }
     }
 }
 

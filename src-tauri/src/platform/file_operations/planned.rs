@@ -626,6 +626,21 @@ mod tests {
         assert_eq!(names(&folder), ["a.txt", "folder", "taken.txt"]);
     }
 
+    /// Whoever has made it has to tell where it is then.
+    #[test]
+    fn a_new_file_that_cannot_be_removed_is_not_taken_for_removed() {
+        let (_folder, top) = folder();
+        let target = PlannedPath::folder(&top).unwrap().inside("a.txt");
+        let mut new = target.unwrap().begin("part").unwrap();
+        // No version of Windows lets somebody remove it who may only read it.
+        new.file = File::open(top.join("part")).unwrap();
+
+        let removed = new.remove();
+
+        assert_eq!(removed, Err(Fault::new(FaultCode::AccessDenied)));
+        assert!(top.join("part").exists());
+    }
+
     #[test]
     fn nothing_is_tried_again_after_a_cancel() {
         let tried = Cell::new(0);
