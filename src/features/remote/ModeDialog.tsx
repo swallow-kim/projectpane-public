@@ -10,7 +10,7 @@ const what = () => [t('읽기', 'Read'), t('쓰기', 'Write'), t('실행', 'Exec
 const UNKNOWN = modeState([null]);
 
 /** Changes who may read, write and execute items on a server. What the items do not have in common stays as it is until somebody chooses. */
-export function ModeDialog({ action: { items, modes, folders, links }, servers, close }: { readonly action: Extract<ServerAction, { ask: 'mode' }>; readonly servers: ServerTransfers; readonly close: () => void }) {
+export function ModeDialog({ action: { items, kinds, modes, folders, links }, servers, close }: { readonly action: Extract<ServerAction, { ask: 'mode' }>; readonly servers: ServerTransfers; readonly close: () => void }) {
   useLanguage();
   const [first] = useState(() => modeState(modes));
   const [boxes, setBoxes] = useState<readonly Box[]>(first);
@@ -35,7 +35,7 @@ export function ModeDialog({ action: { items, modes, folders, links }, servers, 
   const [name = ''] = items.names, rest = items.names.length - 1;
   return <dialog {...dialog.props} className="operation-dialog mode-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-items`}>
     <h2 id={`${id}-title`}>{t('권한 바꾸기', 'Change permissions')}</h2>
-    <form onSubmit={event => { event.preventDefault(); if (canChange) dialog.runJob(left => servers.setMode(items, change, inside, left)); else setTold(true); }}>
+    <form onSubmit={event => { event.preventDefault(); if (canChange) dialog.runJob(left => servers.setMode(items, kinds, change, inside, left)); else setTold(true); }}>
       <p id={`${id}-items`} className="operation-path">{rest ? t('{name} 외 {rest}개', '{name} and {rest} more', { name, rest: rest.toLocaleString(locale()) }) : name}</p>
       <table className="mode-dialog__table">
         <thead><tr><td />{what().map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>

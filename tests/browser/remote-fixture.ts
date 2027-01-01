@@ -226,7 +226,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
           if (fault) throw { code: fault };
           return { identity: shown.identity, kind: 'folder', path: `${shown.path.replace(/\/$/, '')}/${entry!.name}` };
         }
-        case 'locate_entry': { const index = shown.entries.findIndex(({ id }) => id === args.entryId); return { identity: shown.identity, revision: shown.revision, index: index < 0 ? null : index }; }
+        case 'locate_entry': { if (state.faults[command]) throw { code: state.faults[command] }; const index = shown.entries.findIndex(({ id }) => id === args.entryId); return { identity: shown.identity, revision: shown.revision, index: index < 0 ? null : index }; }
         default: refused.push(command); throw { code: 'unsupported_provider' };
       }
       const own = [...fileCommands, 'list_servers', 'save_server', 'remove_server', 'connect_server', 'disconnect_server', 'server_start_folder', 'open_server_terminal', 'save_server_favorite', 'remove_server_favorite', 'set_server_tabs', 'forget_server_login', 'try_server', 'end_server_trial', 'login_prompts', 'answer_login_prompt', 'outdated_ssh_version', 'open_optional_features', 'pick_folder', 'pick_key_file'];

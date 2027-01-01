@@ -965,6 +965,34 @@ async fn what_is_something_else_than_it_was_shown_as_stays_as_it_is() {
     }
 }
 
+/// The folder that it is in is looked at after it, and that can take long.
+#[tokio::test]
+async fn what_has_become_something_else_before_it_is_removed_stays() {
+    for kind in [EntryKind::File, EntryKind::Link] {
+        let server = server(Login::Open);
+        server.write("/data/keep.txt", "keep");
+        match kind {
+            EntryKind::File => server.write("/srv/it", "mine"),
+            _ => server.link("/srv/it", "/data/keep.txt"),
+        }
+        let app = App::new([("web", &server)]);
+        server.when("lstat /srv", 2, move |server| {
+            match kind {
+                EntryKind::File => server.link("/srv/it", "/data/keep.txt"),
+                _ => server.write("/srv/it", "theirs"),
+            }
+            thread::sleep(Duration::from_millis(600));
+        });
+
+        let done = change_what_was(&app, kind, "it", Change::Delete).await;
+
+        assert_eq!(done.problems(), [("it", RemoteChanged)], "{kind:?}");
+        assert_eq!(server.names("/srv"), ["it"], "{kind:?}");
+        let has_come = server.inode("/srv/it").unwrap().target().is_some();
+        assert_eq!(has_come, kind == EntryKind::File);
+    }
+}
+
 /// Somebody puts a link in the place of a folder that was chosen. What it leads
 /// to looks the same. Tells whether there was this moment at all.
 async fn what_was_chosen_becomes_a_link_at(number: usize, change: Change) -> bool {

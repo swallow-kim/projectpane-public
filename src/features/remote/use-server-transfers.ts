@@ -2,7 +2,7 @@ import { useRef, type RefObject } from 'react';
 import { IpcFault, serverFileFaultMessage, toFaultCode } from '../../shared/fault';
 import { locale, t } from '../../shared/i18n';
 import type { OperationSelection } from '../../shared/operations';
-import { cancelTransfer, createOnServer, deleteOnServer, moveOnServer, planTransfer, renameOnServer, setServerMode, startTransfer, type ServerItems, type TransferChoice, type TransferItems, type TransferPlan } from '../../shared/remote-files-ipc';
+import { cancelTransfer, createOnServer, deleteOnServer, moveOnServer, planTransfer, renameOnServer, setServerMode, startTransfer, type KnownItems, type ServerItems, type TransferChoice, type TransferItems, type TransferPlan } from '../../shared/remote-files-ipc';
 import { isRemotePath, parseRemotePath } from '../../shared/remote-path';
 import { jobTexts } from '../operations/job-text';
 import { ownChanges } from '../operations/own-changes';
@@ -24,13 +24,15 @@ export interface PlannedTransfer {
   /** How many items were chosen. */
   readonly count: number;
 }
+/** What the row of each item shows. The rows of a long list are not all kept, so some can have to be read first. */
+type Kinds = Promise<KnownItems['kinds']>;
 /** What a dialog asks about files on a server. */
 export type ServerAction =
   | { readonly ask: 'conflicts'; readonly planned: PlannedTransfer }
   | { readonly ask: 'move'; readonly items: ServerItems; readonly target: string; readonly isAnother: () => boolean }
-  | { readonly ask: 'delete'; readonly items: ServerItems }
+  | { readonly ask: 'delete'; readonly items: ServerItems; readonly kinds: Kinds }
   /** The permissions of each item, null where they are not known. */
-  | { readonly ask: 'mode'; readonly items: ServerItems; readonly modes: readonly (number | null)[]; readonly folders: boolean; readonly links: boolean }
+  | { readonly ask: 'mode'; readonly items: ServerItems; readonly kinds: Kinds; readonly modes: readonly (number | null)[]; readonly folders: boolean; readonly links: boolean }
   | { readonly ask: 'create'; readonly folder: string; readonly kind: 'file' | 'folder' }
   | { readonly ask: 'rename'; readonly folder: string; readonly name: string; readonly kind: 'file' | 'folder' };
 /** An item of `folder` that gets a name: a new one, or the one that is called `old`. `pane` shows it, if not the active one. */
@@ -93,6 +95,11 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
     }
     return id;
   };
+  /** The same for what is only done when each item still is what its row shows. It does not begin before that is known. */
+  const knownJob = async (kind: ServerJob['kind'], items: ServerItems, kinds: Kinds, begin: (id: string, items: KnownItems) => Promise<unknown>, left: AbortSignal) => {
+    const known = { ...items, kinds: await kinds };
+    if (!left.aborted) await job(kind, items, id => begin(id, known), left);
+  };
   /** Begins at once, or asks once about the names that are taken. Nothing is sent when `isAnother` says that one of the servers is not the one that was meant. */
   const copy = async (items: TransferItems, target: string, count: number, isAnother: () => boolean) => {
     const kind = 'capture' in items ? 'upload' : isRemotePath(target) ? 'server_copy' : 'download';
@@ -121,8 +128,8 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
       if (isAnother()) throw new IpcFault('server_changed');
       await moveOnServer(id, items, target);
     }, left),
-    remove: (items: ServerItems, left: AbortSignal) => job('server_delete', items, id => deleteOnServer(id, items), left),
-    setMode: (items: ServerItems, change: ModeChange, inside: boolean, left: AbortSignal) => job('server_mode', items, id => setServerMode(id, items, change, inside), left),
+    remove: (items: ServerItems, kinds: Kinds, left: AbortSignal) => knownJob('server_delete', items, kinds, deleteOnServer, left),
+    setMode: (items: ServerItems, kinds: Kinds, change: ModeChange, inside: boolean, left: AbortSignal) => knownJob('server_mode', items, kinds, (id, known) => setServerMode(id, known, change, inside), left),
     create: async (folder: string, name: string, kind: 'file' | 'folder') => {
       const named = naming({ folder });
       await createOnServer(folder, name, kind);

@@ -5,12 +5,12 @@ use super::{
     paths::ServerPath,
     sftp::{fault, is_about_all, stat},
     turns::Stop,
-    watched::{Watched, changed},
+    watched::{A_MOMENT, Watched, changed},
     windows::HiddenHome,
 };
 use crate::domain::{EntryKind, Fault, FaultCode, operations::ItemStatus};
 use std::sync::Arc;
-use tokio::join;
+use tokio::{join, time::Instant};
 
 /// Without it Windows has marked something as read-only.
 const WRITE: u32 = 0o200;
@@ -24,6 +24,9 @@ pub(super) struct Removal<'a> {
     pub(super) itself: Option<&'a Watched>,
     pub(super) path: &'a ServerPath,
     pub(super) kind: EntryKind,
+    /// When somebody has looked whether it still is what was chosen. This is only
+    /// for something that does not go with its whole folder.
+    pub(super) asked: Option<Instant>,
     /// The folder that it must not be.
     pub(super) home: Option<&'a HiddenHome>,
     pub(super) stop: &'a Stop,
@@ -54,6 +57,10 @@ impl Removal<'_> {
         look?;
         if is_home? {
             return Err(Fault::new(FaultCode::ProtectedFolder).into());
+        }
+        // It may have had to wait for its turn.
+        if self.asked.is_some_and(|asked| asked.elapsed() >= A_MOMENT) {
+            self.now().await?;
         }
         let refusal = match self.request(is_folder).await {
             Err(error) if self.session.has_windows && says(&error, FaultCode::AccessDenied) => {

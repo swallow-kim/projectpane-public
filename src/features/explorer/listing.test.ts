@@ -3,7 +3,7 @@ import { ListingController, type ListingSeed } from './listing';
 import { PageCache } from './page-cache';
 import { syntheticRow } from './synthetic';
 import { CACHE_PAGES, PAGE_SIZE, parseIdentity, sameRequest, type Identity, type Reply, type SyncReply, type Transport } from '../../shared/contracts';
-import { IpcFault } from '../../shared/fault';
+import { IpcFault, toFaultCode } from '../../shared/fault';
 import { DEFAULT_VIEW } from '../../shared/listing-view';
 
 const reply = (identity: Identity, name = 'file'): Reply => ({ identity, batch: { offset: 0, entries: [{ id: 'entry', name, kind: 'file', modifiedAtMs: null, sizeBytes: null }], total: 1, complete: true, capped: false, snapshotBytes: 256, capReason: null, revision: 0 } });
@@ -30,13 +30,17 @@ describe('bounded listing state', () => {
     expect(() => listing.operationIdentity('tab-1', '/one')).toThrow();
     listing.dispose();
   });
-  it('tells whether every entry is still listed, asking less for many than one by one', async () => {
-    const entries = Array.from({ length: PAGE_SIZE * 3 }, (_, index) => ({ id: `entry-${index}`, name: `file-${index}`, kind: 'file' as const, modifiedAtMs: null, sizeBytes: null }));
+  /** A folder of so many pages, and the requests for its rows. */
+  const folderOf = (pages: number) => {
+    const entries = Array.from({ length: PAGE_SIZE * pages }, (_, index) => ({ id: `entry-${index}`, name: `file-${index}`, kind: 'file' as const, modifiedAtMs: null, sizeBytes: null }));
     const page = (identity: Identity, offset: number): Reply => ({ identity, batch: { ...reply(identity).batch, offset, entries: entries.slice(offset, offset + PAGE_SIZE), total: entries.length } });
     const locate = vi.fn(async (identity: Identity, entryId: string) => { const index = entries.findIndex(entry => entry.id === entryId); return { identity, revision: 0, index: index < 0 ? null : index }; });
     const read = vi.fn(async (identity: Identity, offset: number | null) => page(identity, offset ?? 0));
     const api: Transport = { setView: vi.fn(), sync: vi.fn(), locate, find: vi.fn(), activate: vi.fn(), start: vi.fn(async identity => page(identity, 0)), read, cancel: vi.fn(async () => {}) };
-    const listing = new ListingController(0, api, () => {});
+    return { entries, locate, read, listing: new ListingController(0, api, () => {}) };
+  };
+  it('tells whether every entry is still listed, asking less for many than one by one', async () => {
+    const { entries, locate, read, listing } = folderOf(3);
     listing.navigate('/one', 'tab-1'); await settle();
     expect(await listing.listsAll(new Set())).toBe(true);
     expect(await listing.listsAll(new Set(['entry-1', 'entry-190']))).toBe(true);
@@ -48,6 +52,38 @@ describe('bounded listing state', () => {
     expect(await listing.listsAll(new Set([...all.slice(1), 'gone']))).toBe(false);
     expect(locate).toHaveBeenCalledTimes(4);
     expect(read).toHaveBeenCalledTimes(6);
+    listing.dispose();
+  });
+  it('finds entries that are not kept, asking less for many than one by one', async () => {
+    const { entries, locate, read, listing } = folderOf(12);
+    listing.navigate('/one', 'tab-1'); await settle();
+    const kept = listing.cache.entries();
+    expect(await listing.entriesOf(['entry-3', 'entry-1'])).toEqual([entries[3], entries[1]]);
+    expect([locate.mock.calls.length, read.mock.calls.length]).toEqual([0, 0]);
+    // Two of them are on one page.
+    expect(await listing.entriesOf(['entry-700', 'entry-1', 'entry-701'])).toEqual([entries[700], entries[1], entries[701]]);
+    expect([locate.mock.calls.length, read.mock.calls.length]).toEqual([2, 1]);
+    const most = entries.slice(5).reverse();
+    expect(await listing.entriesOf(most.map(entry => entry.id))).toEqual(most);
+    expect([locate.mock.calls.length, read.mock.calls.length]).toEqual([2, 13]);
+    // What is on the screen stays where it is.
+    expect(listing.cache.entries()).toEqual(kept);
+    listing.dispose();
+  });
+  it('does not take an entry for known that is not listed any more', async () => {
+    const { entries, listing } = folderOf(12);
+    const fault = (ids: readonly string[]) => listing.entriesOf(ids).then(() => null, toFaultCode);
+    listing.navigate('/one', 'tab-1'); await settle();
+    expect(await fault(['entry-1', 'gone'])).toBe('stale_request');
+    expect(await fault([...entries.map(entry => entry.id), 'gone'])).toBe('stale_request');
+    // The folder is read again meanwhile.
+    for (const ids of [['entry-700'], entries.map(entry => entry.id)]) {
+      const found = fault(ids);
+      listing.refresh('/one', 'tab-1');
+      expect(await found).toBe('stale_request');
+      await settle();
+      expect(listing.state.status).toBe('complete');
+    }
     listing.dispose();
   });
   it('coalesces cancellation floods while retaining only the newest navigation', async () => {

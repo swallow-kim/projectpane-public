@@ -19,7 +19,7 @@ use tokio::{join, sync::Mutex, time::Instant};
 /// this many of them take.
 const HOLDS: u32 = 4;
 /// But it never holds for longer.
-const A_MOMENT: Duration = Duration::from_millis(200);
+pub(super) const A_MOMENT: Duration = Duration::from_millis(200);
 
 #[derive(Debug)]
 pub(super) struct Watched {

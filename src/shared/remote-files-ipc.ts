@@ -6,11 +6,13 @@ import { call, run } from './remote-ipc';
 // The commands for files on servers over SSH. What takes long goes on as a job
 // under the id it was started with, see `features/operations/server-job-client.ts`.
 
+/** Some of the items in a folder on a server. */
+export interface ServerItems { readonly folder: string; readonly names: readonly string[] }
 /**
- * Some of the items in a folder on a server. `kinds` is what the row of each one showed: `link` for any link, also
- * for one that leads to a folder. Nothing is deleted, and no permissions change, when it is something else by then.
+ * `kinds` is what the row of each one showed: `link` for any link, also for one that leads to a folder. Nothing is
+ * deleted, and no permissions change, when it is something else by then.
  */
-export interface ServerItems { readonly folder: string; readonly names: readonly string[]; readonly kinds?: readonly Entry['kind'][] }
+export interface KnownItems extends ServerItems { readonly kinds: readonly Entry['kind'][] }
 /** What is copied: items on a server, or those of this PC in a sealed capture. */
 export type TransferItems = ServerItems | { readonly capture: string };
 /** What to do with names that are taken. `skip` leaves out what they are of, a folder with everything in it. Folders only become one with `overwrite`, which there is not on this PC. */
@@ -36,9 +38,9 @@ export const cancelTransfer = (id: string) => run('cancel_transfer', { id });
 /** Moves items into another folder of their server. Those whose name is taken there stay where they are. */
 export const moveOnServer = (id: string, items: ServerItems, target: string) => run('remote_move', { id, items, target });
 /** Deletes items for good, with everything in them. */
-export const deleteOnServer = (id: string, items: ServerItems) => run('remote_delete', { id, items });
+export const deleteOnServer = (id: string, items: KnownItems) => run('remote_delete', { id, items });
 /** Changes the permissions of items, with `recursive` also of everything in the folders. */
-export const setServerMode = (id: string, items: ServerItems, change: { readonly set: number; readonly clear: number }, recursive: boolean) => run('remote_set_mode', { id, items, change, recursive });
+export const setServerMode = (id: string, items: KnownItems, change: { readonly set: number; readonly clear: number }, recursive: boolean) => run('remote_set_mode', { id, items, change, recursive });
 /** Makes an empty file or folder; its path is the answer. */
 export const createOnServer = (folder: string, name: string, kind: 'file' | 'folder') => call(z.string(), 'remote_create', { folder, name, kind });
 /** Gives the item `name` of a folder another name; the new path is the answer. */

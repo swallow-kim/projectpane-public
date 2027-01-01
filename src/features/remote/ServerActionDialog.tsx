@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
 import { locale, t, useLanguage } from '../../shared/i18n';
-import type { ServerItems } from '../../shared/remote-files-ipc';
 import { ModeDialog } from './ModeDialog';
 import { ServerNameDialog } from './ServerNameDialog';
 import { TransferConflictDialog } from './TransferConflictDialog';
@@ -12,7 +11,7 @@ export function ServerActionDialog({ action, servers, close }: { readonly action
   switch (action.ask) {
     case 'conflicts': return <TransferConflictDialog planned={action.planned} servers={servers} close={close} />;
     case 'move': return <MoveDialog action={action} servers={servers} close={close} />;
-    case 'delete': return <DeleteDialog items={action.items} servers={servers} close={close} />;
+    case 'delete': return <DeleteDialog action={action} servers={servers} close={close} />;
     case 'mode': return <ModeDialog action={action} servers={servers} close={close} />;
     case 'create': case 'rename': return <ServerNameDialog action={action} servers={servers} close={close} />;
   }
@@ -46,7 +45,7 @@ function MoveDialog({ action: { items, target, isAnother }, servers, close }: { 
 }
 
 /** Always asks, as a server has no Recycle Bin. */
-function DeleteDialog({ items, servers, close }: { readonly items: ServerItems; readonly servers: ServerTransfers; readonly close: () => void }) {
+function DeleteDialog({ action: { items, kinds }, servers, close }: { readonly action: ServerAction & { readonly ask: 'delete' }; readonly servers: ServerTransfers; readonly close: () => void }) {
   useLanguage();
   const id = useId(), dialog = useServerDialog(close, items);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -58,7 +57,7 @@ function DeleteDialog({ items, servers, close }: { readonly items: ServerItems; 
     <dl className="operation-paths" tabIndex={0}><ItemNames names={items.names} /></dl>
     {dialog.alert}
     <div className="operation-dialog__actions">
-      <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.runJob(left => servers.remove(items, left))}>{t('영구 삭제', 'Delete permanently')}</button>
+      <button type="button" aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.runJob(left => servers.remove(items, kinds, left))}>{t('영구 삭제', 'Delete permanently')}</button>
       <button type="button" ref={cancel} onClick={dialog.leave}>{t('취소', 'Cancel')}</button>
     </div>
   </dialog>;

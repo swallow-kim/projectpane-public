@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Entry } from '../../shared/contracts';
 import { entryIdForName } from '../explorer/navigation';
-import { choicesFor, serverItems, transferKind } from './transfer-plan';
+import { choicesFor, kindShown, serverItems, transferKind } from './transfer-plan';
 
 const PC = 'C:\\work', WSL = '\\\\wsl.localhost\\Ubuntu\\home', A = 'sftp://web/srv', B = 'sftp://db/srv';
 const id = (name: string) => entryIdForName(name, A);
@@ -34,23 +34,18 @@ describe('what can be done with names that are taken', () => {
 });
 
 describe('the items of a folder on a server', () => {
-  const entry = (name: string, kind: Entry['kind'], link = false): Entry => ({ id: id(name), name, kind, sizeBytes: null, modifiedAtMs: null, remote: { mode: 0o755, link, locked: false } });
-  const rows = [entry('notes.txt', 'file'), entry('사진 1', 'folder'), entry('current', 'folder', true), entry('latest', 'file', true), entry('nowhere', 'link', true), entry('socket', 'unknown')];
-  const shown = (entryId: string) => rows.find(row => row.id === entryId);
-
   it('are told by their names', () => {
-    expect(serverItems(A, [id('사진 1'), id('notes.txt')], shown)).toMatchObject({ folder: A, names: ['사진 1', 'notes.txt'] });
+    expect(serverItems(A, [id('사진 1'), id('notes.txt')])).toEqual({ folder: A, names: ['사진 1', 'notes.txt'] });
   });
-  it('are told with what their rows show, so that something else in their place is noticed', () => {
+  it('are what their rows show, so that something else in their place is noticed', () => {
+    const shown = (kind: Entry['kind'], link = false) => kindShown({ id: id('a'), name: 'a', kind, sizeBytes: null, modifiedAtMs: null, remote: { mode: 0o755, link, locked: false } });
+    expect([shown('file'), shown('folder'), shown('unknown')]).toEqual(['file', 'folder', 'unknown']);
     // A link that leads to a folder opens like one, but it is the link that is deleted.
-    expect(serverItems(A, rows.map(row => row.id), shown)?.kinds).toEqual(['file', 'folder', 'link', 'link', 'link', 'unknown']);
-  });
-  it('are not taken for anything when their rows are not kept any more', () => {
-    expect(serverItems(A, [id('far.txt'), id('notes.txt')], shown)).toEqual({ folder: A, names: ['far.txt', 'notes.txt'], kinds: ['unknown', 'file'] });
+    expect([shown('folder', true), shown('file', true), shown('link', true)]).toEqual(['link', 'link', 'link']);
   });
   it('are none when a path cannot hold one of the names, or without any', () => {
     // `a`, a byte that is not UTF-8, `b`.
-    expect(serverItems(A, [id('notes.txt'), 'r-61ff62'], shown)).toBeNull();
-    expect(serverItems(A, [], shown)).toBeNull();
+    expect(serverItems(A, [id('notes.txt'), 'r-61ff62'])).toBeNull();
+    expect(serverItems(A, [])).toBeNull();
   });
 });

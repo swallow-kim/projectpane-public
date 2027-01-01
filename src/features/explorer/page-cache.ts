@@ -19,5 +19,7 @@ export class PageCache {
   }
   /** The cached pages, oldest first. */
   entries(): [number, readonly Entry[]][] { return [...this.pages]; }
+  /** The entries of these pages by their ids. */
+  byId() { return new Map([...this.pages.values()].flatMap(page => page.map(entry => [entry.id, entry] as const))); }
   row(index: number) { return this.pages.get(Math.floor(index / PAGE_SIZE) * PAGE_SIZE)?.[index % PAGE_SIZE]; }
 }

@@ -134,7 +134,7 @@ test('items are downloaded to the pane beside or to a folder that is picked', as
   await pickedFolder(page, 'D:\\받은 파일');
   await fromMenu(page, 'site', '다른 폴더로 내려받기…');
   await expect.poll(async () => (await callsOf(page, 'plan_transfer')).map(args => args!.target)).toEqual([FILES, 'D:\\받은 파일']);
-  expect(await callsOf(page, 'plan_transfer')).toMatchObject([{ items: { folder: SRV, names: ['site'], kinds: ['folder'] } }, { items: { folder: SRV, names: ['site'], kinds: ['folder'] } }]);
+  expect(await callsOf(page, 'plan_transfer')).toMatchObject([{ items: { folder: SRV, names: ['site'] } }, { items: { folder: SRV, names: ['site'] } }]);
   await remoteFault(page, 'pick_folder', 'io_error');
   await fromMenu(page, 'site', '다른 폴더로 내려받기…');
   await expect(page.getByRole('alert')).toContainText('폴더 선택 창을 열지 못했습니다.');
@@ -488,23 +488,70 @@ for (const { what, command, title, confirm, open } of [
   });
 }
 
-test('a link is warned about also when it is far away from what is on the screen', async ({ page }) => {
+/** Chooses the first and the last one of very many, a link and a file. Only some of the rows that were read are kept. */
+async function chooseFarApart(page: Page) {
   const names = Array.from({ length: 900 }, (_, index) => `${String(index).padStart(3, '0')}.txt`);
   await start(page, SRV, FILES, { [SRV]: [remoteFile('000', 0o777, { link: true }), ...names.map(name => remoteFile(name))] });
   await row(page, '000').click();
-  // Only some of the rows that were read are kept.
   for (let at = 64; at < names.length; at += 64) {
     await list(page).evaluate((element, top) => { element.scrollTop = top; }, at * 26);
     await expect(row(page, names[at]!)).toBeVisible();
   }
   await row(page, '896.txt').click({ modifiers: ['Control'] });
+}
+
+test('a link is warned about also when it is far away from what is on the screen', async ({ page }) => {
+  await chooseFarApart(page);
   await fromMenu(page, '896.txt', '권한 바꾸기…');
   await expect(dialog(page, '권한 바꾸기')).toContainText('000 외 1개');
   await expect(dialog(page, '권한 바꾸기')).toContainText('링크를 고르면 링크가 가리키는 항목의 권한을 바꿉니다.');
-  // The core is not told that a row is something that nobody knows here any more.
+  // The core is told what its row has shown all the same.
   await box(page, '그 외', '쓰기').click();
   await change(page).click();
-  await expect.poll(() => callsOf(page, 'remote_set_mode')).toMatchObject([{ items: { names: ['000', '896.txt'], kinds: ['unknown', 'file'] } }]);
+  await expect.poll(() => callsOf(page, 'remote_set_mode')).toMatchObject([{ items: { names: ['000', '896.txt'], kinds: ['link', 'file'] } }]);
+});
+
+test('nothing is deleted before it is known what all of it is', async ({ page }) => {
+  await chooseFarApart(page);
+  await holdAnswers(page, 'locate_entry');
+  await list(page).press('Delete');
+  const question = dialog(page, '서버에서 영구 삭제'), confirm = question.getByRole('button', { name: '영구 삭제', exact: true });
+  await expect(question).toContainText('선택한 2개 항목');
+  await confirm.click();
+  await expect(confirm).toHaveAttribute('aria-disabled', 'true');
+  await nothingComes(page);
+  expect(await callsOf(page, 'remote_delete')).toEqual([]);
+  await answerNext(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await callsOf(page, 'remote_delete')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['000', '896.txt'], kinds: ['link', 'file'] } }]);
+});
+
+test('nothing is deleted when somebody leaves before it is known what all of it is', async ({ page }) => {
+  await chooseFarApart(page);
+  await holdAnswers(page, 'locate_entry');
+  await list(page).press('Delete');
+  await dialog(page, '서버에서 영구 삭제').getByRole('button', { name: '영구 삭제', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await answerNext(page);
+  await nothingComes(page);
+  expect(await asked(page)).toEqual([]);
+  await expect(told(page)).not.toContainText('시작');
+});
+
+test('nothing is deleted when nobody can say what all of it is', async ({ page }) => {
+  await chooseFarApart(page);
+  await remoteFault(page, 'locate_entry', 'stale_request');
+  await list(page).press('Delete');
+  const question = dialog(page, '서버에서 영구 삭제'), confirm = question.getByRole('button', { name: '영구 삭제', exact: true });
+  await confirm.click();
+  await expect(question.getByRole('alert')).toHaveText('준비한 내용이 바뀌었습니다. 목록을 새로 고친 뒤 다시 시도하세요.');
+  expect(await asked(page)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await remoteFault(page, 'locate_entry');
+  await list(page).press('Delete');
+  await confirm.click();
+  await expect.poll(() => callsOf(page, 'remote_delete')).toMatchObject([{ items: { kinds: ['link', 'file'] } }]);
 });
 
 test('permissions can be changed for everything in the folders', async ({ page }) => {

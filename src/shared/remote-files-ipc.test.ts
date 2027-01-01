@@ -10,7 +10,7 @@ import { IpcFault } from './fault';
 import { setLanguage } from './i18n';
 import { cancelTransfer, createOnServer, deleteOnServer, moveOnServer, planTransfer, renameOnServer, setServerMode, startTransfer } from './remote-files-ipc';
 
-const items = { folder: 'sftp://test-server/srv', names: ['a.txt', '사진'] };
+const items = { folder: 'sftp://test-server/srv', names: ['a.txt', '사진'] }, known = { ...items, kinds: ['file', 'link'] as const };
 
 beforeEach(() => { tauri.invoke.mockReset(); resetClientLogForTest(); });
 afterEach(() => { setLanguage('ko'); vi.clearAllMocks(); });
@@ -23,15 +23,15 @@ describe('the commands for files on servers', () => {
     await startTransfer('plan-2', 'skip');
     await cancelTransfer('plan-3');
     await moveOnServer('job-1', items, 'sftp://test-server/etc');
-    await deleteOnServer('job-2', items);
-    await setServerMode('job-3', items, { set: 0o110, clear: 0o002 }, true);
+    await deleteOnServer('job-2', known);
+    await setServerMode('job-3', known, { set: 0o110, clear: 0o002 }, true);
     expect(tauri.invoke.mock.calls).toEqual([
       ['start_transfer', { id: 'plan-1', choice: 'new_name', language: 'ko' }],
       ['start_transfer', { id: 'plan-2', choice: 'skip', language: 'en' }],
       ['cancel_transfer', { id: 'plan-3' }],
       ['remote_move', { id: 'job-1', items, target: 'sftp://test-server/etc' }],
-      ['remote_delete', { id: 'job-2', items }],
-      ['remote_set_mode', { id: 'job-3', items, change: { set: 0o110, clear: 0o002 }, recursive: true }],
+      ['remote_delete', { id: 'job-2', items: known }],
+      ['remote_set_mode', { id: 'job-3', items: known, change: { set: 0o110, clear: 0o002 }, recursive: true }],
     ]);
   });
 

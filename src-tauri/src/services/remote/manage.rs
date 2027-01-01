@@ -585,6 +585,8 @@ enum Request {
         itself: Option<Arc<Watched>>,
         path: ServerPath,
         kind: EntryKind,
+        /// See `Removal`.
+        asked: Option<Instant>,
         home: Option<Arc<HiddenHome>>,
     },
     SetMode {
@@ -709,6 +711,8 @@ impl Walk<'_> {
                 itself: itself.cloned(),
                 path,
                 kind,
+                // The server removes no full folder in its place.
+                asked: (entry.is_chosen() && itself.is_none()).then_some(*asked),
                 home: windows.as_ref().and_then(|windows| windows.home.clone()),
             },
             Task::SetMode { change, .. } => {
@@ -1183,6 +1187,7 @@ async fn ask(
             itself,
             path,
             kind,
+            asked,
             home,
         } => {
             let removal = Removal {
@@ -1191,6 +1196,7 @@ async fn ask(
                 itself: itself.as_deref(),
                 path: &path,
                 kind,
+                asked,
                 home: home.as_deref(),
                 stop: &stop,
             };

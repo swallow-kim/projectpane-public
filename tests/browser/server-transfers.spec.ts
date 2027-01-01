@@ -169,7 +169,7 @@ test('a paste that has to wait takes what was copied or cut in the app when it w
   await expect(waits(page)).toBeVisible();
   expect(await callsOf(page, 'remote_move')).toEqual([]);
   await goOn(page);
-  await expect.poll(() => callsOf(page, 'remote_move')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['notes.txt'], kinds: ['file'] }, target: WWW }]);
+  await expect.poll(() => callsOf(page, 'remote_move')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['notes.txt'] }, target: WWW }]);
   expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([]);
 });
 
@@ -259,7 +259,7 @@ for (const { to, name, where } of [
   await paste(page);
   await expect(told(page)).toContainText(`${name} 작업 2개 시작.`);
   const [plan] = await callsOf(page, 'plan_transfer');
-  expect(plan).toEqual({ id: expect.any(String), items: { folder: SRV, names: ['site', 'notes.txt'], kinds: ['folder', 'file'] }, target: to });
+  expect(plan).toEqual({ id: expect.any(String), items: { folder: SRV, names: ['site', 'notes.txt'] }, target: to });
   expect(await callsOf(page, 'start_transfer')).toEqual([{ id: plan!.id, choice: 'skip', language: 'ko' }]);
   await expect(told(page)).toContainText('복사 2개');
 });
@@ -280,7 +280,7 @@ test('cut items move at once within their server, and only once', async ({ page 
   await expect(told(page)).toContainText('이동 작업 1개 시작.');
   await expect(told(page)).not.toContainText('잘라내기 1개');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await callsOf(page, 'remote_move')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['site'], kinds: ['folder'] }, target: WWW }]);
+  expect(await callsOf(page, 'remote_move')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['site'] }, target: WWW }]);
   await endJobs(page);
   await expect(row(page, 'site')).toHaveCount(0);
   await expect(row(page, 'site', 2)).toBeVisible();
@@ -621,7 +621,7 @@ test('dragging copies to and from a server', async ({ page }) => {
   await expect.poll(() => captured(page)).toBe(0);
   await drag(page, row(page, 'notes.txt', 2), list(page));
   await expect(told(page)).toContainText('내려받기 작업 1개 시작.');
-  expect(await callsOf(page, 'plan_transfer')).toMatchObject([{ target: SRV }, { items: { folder: SRV, names: ['notes.txt'], kinds: ['file'] }, target: FILES }]);
+  expect(await callsOf(page, 'plan_transfer')).toMatchObject([{ target: SRV }, { items: { folder: SRV, names: ['notes.txt'] }, target: FILES }]);
 });
 
 test('with Shift items move within their server once that is confirmed', async ({ page }) => {
@@ -642,7 +642,7 @@ test('with Shift items move within their server once that is confirmed', async (
   await dialog.getByRole('button', { name: '이동', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(told(page)).toContainText('이동 작업 1개 시작.');
-  expect((await callsOf(page, 'remote_move')).at(-1)).toMatchObject({ items: { folder: SRV, names: ['site'], kinds: ['folder'] }, target: WWW });
+  expect((await callsOf(page, 'remote_move')).at(-1)).toMatchObject({ items: { folder: SRV, names: ['site'] }, target: WWW });
 });
 
 for (const { from, name, to, where } of [
