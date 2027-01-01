@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use std::{
+    env,
     fs::{self, FileTimes},
     future::ready,
     path::{Path, PathBuf},
@@ -23,7 +24,7 @@ use projectpane_core::{
         remote::{RemotePath, SavedServer, ServerAuth, ServerName},
     },
     persistence::servers::ServerStore,
-    platform::credentials::Secret,
+    platform::{credentials::Secret, file_operations::capture_source},
     services::{
         copy_jobs::{NameLanguage, OutcomeFilter, Snapshot},
         remote::{
@@ -46,6 +47,11 @@ use crate::{
 
 /// More than one request can hold.
 pub const LARGE: usize = 1_000_000;
+
+/// Says in which folder the files of this PC are. So the same tests can run in a
+/// shared folder, on a drive that stands for one, and in a folder of WSL. Those
+/// with links fail in the last one, because Windows follows none there.
+const ELSEWHERE: &str = "PROJECTPANE_TRANSFER_FIXTURE_PARENT";
 
 pub struct App {
     pub hub: RemoteHub,
@@ -131,7 +137,9 @@ impl App {
             jobs,
             hub,
             ids: AtomicUsize::default(),
-            pc: tempfile::tempdir().unwrap(),
+            pc: env::var_os(ELSEWHERE)
+                .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+                .unwrap(),
             home,
             data,
         }
@@ -156,9 +164,13 @@ impl App {
 
     /// As Windows tells it. The folder for temporary files can have a short name.
     pub fn pc(&self, path: &str) -> PathBuf {
+        let path = path.replace('/', "\\");
+        if env::var_os(ELSEWHERE).is_some() {
+            return self.pc.path().join(path);
+        }
         let real = fs::canonicalize(self.pc.path()).unwrap();
         let real = real.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
-        Path::new(real).join(path.replace('/', "\\"))
+        Path::new(real).join(path)
     }
 
     /// Writes a file on this PC, with the folders above it.
@@ -188,8 +200,18 @@ impl App {
         sources: [P; N],
         target: &str,
     ) -> TransferRequest {
+        // The app takes them as they were captured. On a drive that stands for a
+        // shared folder that is another path.
+        let captured = |path: &Path| {
+            let is_elsewhere = env::var_os(ELSEWHERE).is_some();
+            let source = is_elsewhere.then(|| capture_source(path.to_str().unwrap()));
+            match source {
+                Some(Ok(source)) => source.path.into(),
+                _ => path.to_owned(),
+            }
+        };
         TransferRequest::Upload {
-            sources: sources.map(|path| path.as_ref().to_owned()).into(),
+            sources: sources.map(|path| captured(path.as_ref())).into(),
             target: on(&format!("web{target}")),
         }
     }
@@ -340,10 +362,27 @@ pub async fn set_mode<const N: usize>(
     Ok(app.end(&id).await)
 }
 
-/// Makes a junction on this PC.
+/// Makes a junction on this PC. There are none in the folders of WSL.
 pub fn junction(path: &Path, target: &Path) {
+    let (path, target) = (on_its_drive(path), on_its_drive(target));
     let mut make = Command::new("cmd");
     run(make.args(["/c", "mklink", "/J"]).arg(path).arg(target));
+}
+
+/// Nobody can make a junction through a shared folder. This PC can, where it has
+/// the folder.
+fn on_its_drive(path: &Path) -> PathBuf {
+    let folder = path.parent().and_then(Path::to_str).unwrap();
+    let real = capture_source(folder).map(|folder| folder.path);
+    let real = real.as_deref().unwrap_or(folder);
+    let shared = real.strip_prefix(r"\\localhost\");
+    match shared.and_then(|path| path.split_once(r"$\")) {
+        Some((drive, folder)) => {
+            let folder = PathBuf::from(format!(r"{drive}:\{folder}"));
+            folder.join(path.file_name().unwrap())
+        }
+        None => path.to_owned(),
+    }
 }
 
 /// Somebody moves the folder away and puts a junction in its place.

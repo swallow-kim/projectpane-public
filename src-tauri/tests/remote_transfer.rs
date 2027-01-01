@@ -894,6 +894,84 @@ async fn a_folder_is_fetched_with_everything_in_it() {
 }
 
 #[tokio::test]
+async fn what_goes_to_this_pc_and_back_is_the_same() {
+    let server = server(Login::Open);
+    let movie = large().repeat(3);
+    let files: [(&str, &[u8]); 4] = [
+        ("읽어 보기.txt", "안녕하세요".as_bytes()),
+        ("사진/바다/해 질 녘.txt", b"x"),
+        ("사진/비어 있음.txt", b""),
+        ("영상.mp4", &movie),
+    ];
+    for (name, content) in files {
+        server.write(&format!("/srv/여행/{name}"), content);
+    }
+    server.make_folder("/srv/여행/빈 폴더");
+    server.make_folder("/back");
+    let app = App::new([("web", &server)]);
+    let has_come = |folder: &str| {
+        for (name, content) in files {
+            assert!(app.read(&format!("{folder}/{name}")) == content, "{name}");
+        }
+        assert_eq!(app.names(&format!("{folder}/빈 폴더")), [""; 0]);
+    };
+
+    let done = app.download(["/srv/여행"], "down", Skip).await;
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(done.problems(), []);
+    has_come("down/여행");
+
+    // It is there now, and one of the files is another one.
+    app.file("down/여행/읽어 보기.txt", "mine");
+    let done = app.download(["/srv/여행"], "down", Skip).await;
+    assert_eq!(done.problems(), [("여행", DestinationExists)]);
+    assert_eq!(app.names("down"), ["여행"]);
+    let done = app.download(["/srv/여행"], "down", NewName).await;
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    has_come("down/여행 - 복사본");
+    assert_eq!(app.names("down"), ["여행", "여행 - 복사본"]);
+    assert_eq!(app.read("down/여행/읽어 보기.txt"), b"mine");
+
+    let has_gone = |folder: &str| {
+        for (name, content) in files {
+            assert!(
+                server.read(&format!("{folder}/{name}")) == content,
+                "{name}"
+            );
+        }
+        assert_eq!(server.names(&format!("{folder}/빈 폴더")), [""; 0]);
+    };
+    let folder = app.pc("down/여행 - 복사본");
+    for choice in [Overwrite, Skip, NewName] {
+        let done = app.upload([&folder], "/back", choice).await;
+        assert_eq!(done.job.status, CopyStatus::Succeeded);
+        let why = [("여행 - 복사본", DestinationExists)];
+        assert_eq!(done.problems(), why[..usize::from(choice == Skip)]);
+        has_gone("/back/여행 - 복사본");
+    }
+    let names = server.names("/back");
+    let [_, new] = &names[..] else {
+        panic!("{names:?}");
+    };
+    has_gone(&format!("/back/{new}"));
+
+    // Something of it has come or gone when it is cancelled.
+    for (request, is_up) in [("read /srv/여행/영상.mp4", false), ("write /to/", true)] {
+        server.make_folder("/to");
+        let request_to = match is_up {
+            true => app.up([folder.join("영상.mp4")], "/to"),
+            false => app.down(["/srv/여행/영상.mp4"], "to"),
+        };
+        let plan = app.plan(request_to).await.unwrap();
+        let (jobs, id) = (app.jobs.clone(), plan.id.clone());
+        server.when(request, 3, move |_| jobs.cancel(&id));
+        let done = app.start(&plan, Skip).await;
+        assert_eq!(done.job.status, CopyStatus::Cancelled);
+        assert_eq!((app.names("to"), server.names("/to")), (vec![], vec![]));
+    }
+}
+
+#[tokio::test]
 async fn download_never_overwrites() {
     let server = server(Login::Open);
     for name in ["there.txt", "small.txt"] {
