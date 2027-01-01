@@ -549,7 +549,7 @@ async fn no_folder_goes_where_nobody_can_say_which_one_is_the_home_folder() {
 }
 
 /// The question about the home folder can take longer than anybody goes by what
-/// was there before.
+/// was there before: it is asked again when something goes on there.
 #[tokio::test]
 async fn a_junction_that_comes_up_during_the_question_about_the_home_folder_is_noticed() {
     // The chosen one, or something in it.
@@ -564,7 +564,11 @@ async fn a_junction_that_comes_up_during_the_question_about_the_home_folder_is_n
         server.junction("/D:/www", "/D:/srv");
         let app = App::new([("web", &server)]);
         server.when("stat /D:/www/app/logs", 1, |server| {
-            becomes_a_junction(server, "/D:/srv/app");
+            server.change("/C:/Users/tester", |home| home.time += 1);
+            // All looks at the same time have ended by then.
+            server.when("stat /D:/www/app/logs", 1, |server| {
+                becomes_a_junction(server, "/D:/srv/app");
+            });
         });
 
         let done = delete(&app, [&*format!("web/D:/www/{chosen}")]).await;
