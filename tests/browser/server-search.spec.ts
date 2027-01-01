@@ -59,6 +59,29 @@ test('the folder that the tab shows is searched, and what is found opens there',
   await expect(address(page)).toHaveValue(`${SITE}/reports`);
 });
 
+test('of two files that are shown with the same name the one that was found is selected', async ({ page }) => {
+  // No path can hold a line break: `\x0A` is shown for it, and the other file has those letters in its name.
+  const broken = { ...remoteFile('a\\x0Ab.txt', 0o644, { locked: true }), id: 'r-610a622e747874' }, literal = remoteFile('a\\x0Ab.txt');
+  const first = (page: Page) => pane(page).getByRole('option').first(), second = (page: Page) => pane(page).getByRole('option').nth(1);
+  await start(page, { folders: { [SRV]: [remoteFolder('in')], [`${SRV}/in`]: [broken, literal] } });
+  await expect(row(page, 'in')).toBeVisible();
+  await find(page, 'x0a');
+  await expect(status(page)).toHaveText('2개 찾음');
+  await found(page).first().click();
+  await expect(address(page)).toHaveValue(`${SRV}/in`);
+  await expect(first(page)).toHaveAttribute('aria-selected', 'true');
+  await expect(second(page)).toHaveAttribute('aria-selected', 'false');
+  // The same where the folder is on the screen already.
+  await find(page, 'x0a');
+  await found(page).nth(1).click();
+  await expect(second(page)).toHaveAttribute('aria-selected', 'true');
+  await expect(first(page)).toHaveAttribute('aria-selected', 'false');
+  await find(page, 'x0a');
+  await found(page).first().click();
+  await expect(first(page)).toHaveAttribute('aria-selected', 'true');
+  await expect(second(page)).toHaveAttribute('aria-selected', 'false');
+});
+
 test('with a tab on this PC the folder of the project is searched as before', async ({ page }) => {
   await start(page, {}, 'C:\\Alpha');
   await expect(row(page, 'report.md')).toBeVisible();

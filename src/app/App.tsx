@@ -393,7 +393,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       setActive(action.pane); panes.current[action.pane]?.selectTab?.(action.id); return;
     }
     if (action.kind === 'folder') { pane?.openFolder?.(action.path); return; }
-    if (action.kind === 'reveal') { pane?.reveal?.(action.path, action.name); return; }
+    if (action.kind === 'reveal') { pane?.reveal?.(action.path, action.entryId); return; }
     if (action.command === 'compare') { toggleCompare(); return; }
     if (action.command === 'tree') { toggleTree(); return; }
     if (action.command === 'add-server') { setAddingServer(true); return; }

@@ -192,11 +192,11 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
       if (!state.folders[root]) throw { code: 'not_found' };
       const items: unknown[] = [], folders = [{ folder: root, below: '' }];
       let visited = 0;
-      for (const { folder, below } of folders) for (const { name, kind, sizeBytes, modifiedAtMs, remote } of state.folders[folder] ?? []) {
+      for (const { folder, below } of folders) for (const { id: entryId, name, kind, sizeBytes, modifiedAtMs, remote } of state.folders[folder] ?? []) {
         if (kind === 'folder' && exclude.includes(name.toLowerCase())) continue;
         visited += 1;
-        if (kind === 'folder' && !remote?.link) folders.push({ folder: pathIn(folder, name), below: `${below}${name}/` });
-        if (name.toLowerCase().includes(query.toLowerCase())) items.push({ id: `r-${items.length}`, name, path: below + name, kind, sizeBytes, modifiedAtMs });
+        if (kind === 'folder' && !remote?.link && !remote?.locked) folders.push({ folder: pathIn(folder, name), below: `${below}${name}/` });
+        if (name.toLowerCase().includes(query.toLowerCase())) items.push({ id: `r-${items.length}`, name, path: below + name, kind: remote?.locked ? 'unknown' : kind, sizeBytes: remote?.locked ? null : sizeBytes, modifiedAtMs, entryId });
       }
       return { identity, batch: { offset: 0, items, total: items.length, visited, skippedDirectories: 0, status: 'complete', capReason: null, fault: null } };
     };

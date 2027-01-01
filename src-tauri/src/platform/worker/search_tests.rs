@@ -476,6 +476,7 @@ fn found(index: usize) -> Found {
         kind: EntryKind::File,
         modified_at_ms: None,
         size_bytes: Some(index as u64),
+        entry_id: None,
     }
 }
 
@@ -543,6 +544,7 @@ fn a_page_stays_inside_one_reply_frame() {
             kind: EntryKind::File,
             modified_at_ms: None,
             size_bytes: None,
+            entry_id: None,
         }));
     search.shared.results.gathered().end = Some(End::Complete);
     let mut offset = 0;

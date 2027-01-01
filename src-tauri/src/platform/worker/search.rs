@@ -8,7 +8,7 @@ use crate::domain::*;
 use std::{
     collections::VecDeque,
     fs::{self, DirEntry, ReadDir},
-    io,
+    io, mem,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -157,18 +157,24 @@ pub(crate) struct Found {
     kind: EntryKind,
     modified_at_ms: Option<i64>,
     size_bytes: Option<u64>,
+    entry_id: Option<String>,
 }
 
 impl Found {
     /// An entry of the folder that `prefix` names with a separator at its end.
     /// `None` when it would not fit a reply.
     fn new(prefix: &str, entry: Entry) -> Option<Self> {
+        Self::with_id(prefix, entry, None)
+    }
+
+    fn with_id(prefix: &str, entry: Entry, entry_id: Option<String>) -> Option<Self> {
         let found = Self {
             path: format!("{prefix}{}", entry.name).into_boxed_str(),
             name_start: prefix.len(),
             kind: entry.kind,
             modified_at_ms: entry.modified_at_ms,
             size_bytes: entry.size_bytes,
+            entry_id,
         };
         // Sized with the longest id a match can get.
         let is_too_large = found.path.len() > MAX_ITEM_WIRE_BYTES / 8
@@ -184,7 +190,9 @@ impl Found {
         if entry.remote.is_some_and(|told| told.locked) {
             (entry.kind, entry.size_bytes) = (EntryKind::Unknown, None);
         }
-        Self::new(prefix, entry)
+        let id = mem::take(&mut entry.id);
+        let id = (id.len() <= MAX_ENTRY_ID).then_some(id);
+        Self::with_id(prefix, entry, id)
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -199,6 +207,7 @@ impl Found {
             kind: self.kind,
             modified_at_ms: self.modified_at_ms,
             size_bytes: self.size_bytes,
+            entry_id: self.entry_id.clone(),
         }
     }
 }

@@ -7,7 +7,7 @@ import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { HOME, homeLabel } from '../places/places';
 import { PlacesList } from '../places/PlacesList';
-import { currentLocation, entryIdForName, folderName, moveTab, rememberPosition, updateTab, type ListPosition, type PaneState, type PositionUpdate } from './navigation';
+import { currentLocation, emptyPosition, entryIdForName, folderName, moveTab, rememberPosition, updateTab, type ListPosition, type PaneState, type PositionUpdate } from './navigation';
 import type { PaneShortcut } from './shortcuts';
 import { TabBar } from './TabBar';
 import { NameFilter, type NameFilterHandle } from './NameFilter';
@@ -59,8 +59,8 @@ export type PaneHandle = {
   /** Opens `path` and leaves the keyboard focus where it is. */
   readonly showFolder?: (path: string) => void;
   readonly focusList?: () => void;
-  /** Opens `path` and selects the entry `name` in it, with the keyboard focus in the list. */
-  readonly reveal?: (path: string, name: string) => void;
+  /** Opens `path` and selects this entry in it, or nothing when nobody knows which one it is, with the keyboard focus in the list. */
+  readonly reveal?: (path: string, entryId: string | null) => void;
   /** What is selected in the shown folder now, for `selectCreated`; null when the pane shows no folder. */
   readonly selectionMark?: () => SelectionMark | null;
   /**
@@ -369,21 +369,20 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     selectTab: id => { nav.select(id); setTabFocusRequest(value => value + 1); },
     openFolder: path => { if (showFolder(path)) requestAnimationFrame(focusAddress); },
     showFolder, focusList,
-    reveal: (path, name) => {
+    reveal: (path, entryId) => {
       if (tab.source === 'synthetic') {
         if (nav.state.tabs.length >= 32) { setTabNotice(["탭이 32개입니다. 실제 폴더 탭에서 열거나 탭을 닫으세요.", "There are 32 tabs. Open this folder in an existing folder tab or close a tab."]); return; }
         nav.add(path);
       } else {
         // The same place the pane goes to when it moves up: the entry is selected, focused and scrolled to.
-        const id = entryIdForName(name, path);
-        const shown: ListPosition = { ...location.position, selected: new Set([id]), focusedId: id, anchorId: id, scrollId: id };
+        const shown: ListPosition = entryId === null ? emptyPosition() : { ...location.position, selected: new Set([entryId]), focusedId: entryId, anchorId: entryId, scrollId: entryId };
         if (path === location.path) {
           // Already here: read the folder again without its name filter, which may hide the entry, and place the list on it.
           nav.scroll.current?.flush();
           const view = { ...tab.view, filter: '' };
           nav.update(value => ({ ...rememberPosition(value, shown), view }));
           listing.refresh(location.path, tab.id, view);
-        } else nav.navigate(path, id);
+        } else nav.navigate(path, entryId ?? undefined);
       }
       setListFocusRequest(value => value + 1);
     },

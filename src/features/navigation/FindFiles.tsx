@@ -2,11 +2,12 @@ import { locale, t, useLanguage } from '../../shared/i18n';
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { faultMessage } from '../../shared/fault';
 import { pathBelow } from '../../shared/folder-path';
-import { parseRemotePath } from '../../shared/remote-path';
+import { isRemotePath, parseRemotePath } from '../../shared/remote-path';
 import { MAX_SEARCH_QUERY_UNITS, MAX_SEARCH_RESULTS, MAX_SEARCH_VISITED, type SearchItem, type SearchTransport } from '../../shared/search-contracts';
 import { searchTransport } from '../../shared/search-ipc';
 import { EntryIcon } from '../explorer/EntryIcon';
 import { ROW_HEIGHT } from '../explorer/fixed-list';
+import { entryIdForName } from '../explorer/navigation';
 import { useFixedList } from '../explorer/use-fixed-list';
 import { rowOf, useKnownServers } from '../remote/server-list';
 import { useConnect } from '../remote/use-connect';
@@ -33,7 +34,9 @@ const folderOf = (item: SearchItem) => item.path.slice(0, Math.max(0, item.path.
 /** What choosing a match does: its folder opens with the match selected; `open` opens a matched folder itself. */
 export function findAction(root: string, item: SearchItem, open: boolean): PaletteAction {
   if (open && item.kind === 'folder') return { kind: 'folder', path: pathBelow(root, item.path) };
-  return { kind: 'reveal', path: pathBelow(root, folderOf(item)), name: item.name };
+  const path = pathBelow(root, folderOf(item));
+  // Two entries on a server can be shown with the same name.
+  return { kind: 'reveal', path, entryId: isRemotePath(root) ? item.entryId ?? null : entryIdForName(item.name, path) };
 }
 
 function statusText(state: NameSearchState, waiting: Waiting | null): string {

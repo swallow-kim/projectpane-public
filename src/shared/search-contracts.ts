@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { IpcFault, nativeFaultCodes } from './fault';
 import { parsePath } from './contracts';
+import { entryIdSchema } from './listing-view';
 
 // File name search under one folder. Mirrors src-tauri/src/domain/search.rs.
 export const MAX_SEARCH_VISITED = 50_000;
@@ -50,6 +51,8 @@ export const searchItemSchema = z.strictObject({
   kind: z.enum(['file', 'folder', 'link', 'unknown']),
   modifiedAtMs: integer(8_640_000_000_000_000, -8_640_000_000_000_000).nullable(),
   sizeBytes: integer(Number.MAX_SAFE_INTEGER).nullable(),
+  /** On a server: its id in a listing of its folder. Several can look the same there, so nobody takes one for another by its name. */
+  entryId: entryIdSchema.optional(),
 }).refine(item => item.path.endsWith(item.name)).readonly();
 export type SearchItem = z.infer<typeof searchItemSchema>;
 

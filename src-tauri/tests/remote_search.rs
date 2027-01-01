@@ -10,6 +10,7 @@ mod ssh_client;
 mod ssh_server;
 
 use std::{
+    collections::HashSet,
     fs,
     sync::Arc,
     time::{Duration, Instant},
@@ -17,11 +18,14 @@ use std::{
 
 use credentials::MemoryCredentials;
 use projectpane_core::{
-    domain::{remote::ServerName, *},
+    domain::{
+        remote::{RemotePath, ServerName},
+        *,
+    },
     persistence::servers::ServerStore,
     services::{
         NameSearch, Searches,
-        remote::{RemoteHub, search::RemoteSearch},
+        remote::{RemoteHub, listing::RemoteListings, search::RemoteSearch},
     },
 };
 use ssh_client::{HELPER, SOON, home, host, server, until};
@@ -286,6 +290,34 @@ async fn what_has_no_path_is_told_without_what_it_is() {
     assert_eq!((locked.kind, locked.size_bytes), (EntryKind::Unknown, None));
     // The folder that it is in can be told from that.
     assert_eq!(locked.path, format!("a/{}", locked.name));
+}
+
+/// What no path can hold is shown by other letters, and there can be a file that
+/// has those in its name.
+#[tokio::test]
+async fn what_is_found_has_the_id_that_a_list_of_its_folder_gives_it() {
+    let server = server(Login::Open);
+    let files = [
+        b"a\nb".as_slice(),
+        br"a\x0Ab",
+        b"\xB0\xA1 a",
+        "가a".as_bytes(),
+    ];
+    let mut inside: Vec<_> = files.map(|name| Shown::new(name, FILE)).into();
+    inside.push(Shown::new("a folder", FOLDER));
+    inside.push(Shown::link("a link", None));
+    fill(&server, "/srv/in", inside);
+    let app = App::new(&server);
+
+    let found = app.search(request(1, "sftp://web/srv", "a", &[])).await;
+
+    let found = found.items.into_iter();
+    let found: HashSet<_> = found.map(|item| (item.name, item.entry_id)).collect();
+    let listed = app.list("sftp://web/srv/in").await.into_iter();
+    let listed: HashSet<_> = listed.map(|entry| (entry.name, Some(entry.id))).collect();
+    assert_eq!(found, listed);
+    let look_alike = found.iter().filter(|(name, _)| name == r"a\x0Ab");
+    assert_eq!((found.len(), look_alike.count()), (6, 2));
 }
 
 /// What Linux makes up there has no end, and some of it waits for something.
@@ -585,6 +617,27 @@ impl App {
             offset,
         };
         self.remote.read(request).map(|reply| reply.batch)
+    }
+
+    /// A folder as a pane shows it.
+    async fn list(&self, folder: &str) -> Vec<Entry> {
+        let listings = RemoteListings::new(self.hub.clone());
+        let identity = Identity {
+            pane: 0,
+            tab_id: "tab".into(),
+            request_id: "request".into(),
+            generation: 1,
+        };
+        let folder = RemotePath::parse(folder).unwrap().unwrap();
+        let view = ListingView::default();
+        let start = listings.start(identity.clone(), folder, view, false);
+        let mut batch = start.await.unwrap().batch;
+        while !batch.complete {
+            batch = listings.read(identity.clone(), None).await.unwrap().batch;
+        }
+        let page = listings.read(identity, Some(0)).await.unwrap().batch;
+        assert_eq!(page.entries.len(), page.total);
+        page.entries
     }
 
     /// Reads what is found until nothing more comes.
