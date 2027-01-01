@@ -21,6 +21,7 @@ const HOLDS: u32 = 4;
 /// But it never holds for longer.
 const A_MOMENT: Duration = Duration::from_millis(200);
 
+#[derive(Debug)]
 pub(super) struct Watched {
     /// Without links, as far as the server tells that.
     path: ServerPath,
@@ -36,6 +37,7 @@ pub(super) struct Watched {
 }
 
 /// What a folder was at the last look.
+#[derive(Debug)]
 struct Seen {
     /// It is not known before the first one.
     itself: Option<Itself>,
@@ -43,7 +45,7 @@ struct Seen {
     end: Option<Instant>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Itself {
     Folder,
     /// Some servers do not tell what it is.
@@ -53,13 +55,20 @@ enum Itself {
 }
 
 impl Watched {
-    /// The folder of something that was chosen, whatever it is.
-    pub(super) fn chosen(path: ServerPath, way: Option<Way>) -> Self {
+    /// The folder of something that was chosen to be copied, whatever it is.
+    pub(super) fn only_read(path: ServerPath, way: Option<Way>) -> Self {
         let first = None;
         Self {
             may_be_link: true,
-            is_for_good: true,
             ..Self::new(path, way, first)
+        }
+    }
+
+    /// The same when something else is done with what was chosen.
+    pub(super) fn chosen(path: ServerPath, way: Option<Way>) -> Self {
+        Self {
+            is_for_good: true,
+            ..Self::only_read(path, way)
         }
     }
 

@@ -839,6 +839,37 @@ async fn nothing_goes_into_a_folder_that_becomes_a_junction_while_a_job_goes_on(
     }
 }
 
+/// A junction looks like the folder that was there.
+#[tokio::test]
+async fn nothing_is_copied_there_from_a_folder_that_has_become_a_junction_meanwhile() {
+    for (source, folder) in [
+        ("web/D:/srv/site", "/D:/srv/site/config"),
+        ("web/D:/srv/site", "/D:/srv/site"),
+        ("web/D:/srv/site/config/a.txt", "/D:/srv/site/config"),
+        ("web/D:/srv/site/config/a.txt", "/D:/srv/site"),
+    ] {
+        let server = windows();
+        server.write("/D:/srv/site/config/a.txt", "mine");
+        for file in ["/D:/data/a.txt", "/D:/data/config/a.txt"] {
+            server.write(file, "theirs");
+        }
+        server.make_folder("/D:/backup");
+        let app = App::new([("web", &server)]);
+        let plan = app.plan(app.over([source], "web/D:/backup"));
+        let plan = plan.await.unwrap();
+        becomes_a_junction(&server, folder);
+
+        let done = app.start(&plan, Overwrite).await;
+
+        let what = format!("{source}, {folder}");
+        assert_eq!(done.problems(), [("a.txt", RemoteChanged)], "{what}");
+        for (path, _, file) in server.disk().all() {
+            let is_mine = !path.starts_with("/D:/backup/") || file.data != b"theirs";
+            assert!(is_mine, "{what}: {path}");
+        }
+    }
+}
+
 /// Whoever looks at the folder sees what is in the other one, and wants it there.
 #[tokio::test]
 async fn nothing_goes_through_a_junction_that_leads_elsewhere_since_the_question() {

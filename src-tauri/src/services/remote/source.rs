@@ -6,8 +6,8 @@ use super::{
     files::{End, Flow, on_disk},
     logins::Session,
     paths::ServerPath,
-    sftp::{COPY_DATA, Opened, fault, stat},
-    watched::changed,
+    sftp::{COPY_DATA, Opened, fault, is_about_all, stat},
+    watched::{Watched, changed},
 };
 use crate::{
     domain::{EntryKind, Fault, FaultCode},
@@ -29,9 +29,9 @@ pub(super) enum Source {
         /// As they were in the list of its folder, when that has told them.
         size: Option<u64>,
         mode: Option<u32>,
-        /// Its copy is on the same server. Then links are copied themselves, so
-        /// it was none.
-        stays: bool,
+        /// The folder that it is in, when its copy is on the same server. Then
+        /// links are copied themselves, so it was none and is not behind one.
+        place: Option<Arc<Watched>>,
     },
 }
 
@@ -85,7 +85,7 @@ impl Source {
         to: Option<&Arc<Session>>,
     ) -> Result<Content, Fault> {
         let piece = to.map_or(u64::MAX, |to| to.piece());
-        let (session, path, size, stays) = match self {
+        let (session, path, size, place) = match self {
             Self::Pc(path) => {
                 let path = path.clone();
                 let open = move || -> Result<_, Fault> {
@@ -102,9 +102,9 @@ impl Source {
                 session,
                 path,
                 size,
-                stays,
+                place,
                 ..
-            } => (session, path, *size, *stays),
+            } => (session, path, *size, place),
         };
         let seen = |told: &FileAttributes| {
             let mut seen = Seen::on_server(told);
@@ -119,24 +119,37 @@ impl Source {
         let piece = piece.min(session.piece());
         let copies_itself = to.is_some_and(|to| copies_itself(session, to));
         let most = if copies_itself { 0 } else { piece };
-        let itself = async {
-            if stays && is_link(session, path).await? {
-                return Err(changed());
+        // Nothing else can be opened any more when this is asked.
+        let is_there = async {
+            let Some(place) = place else {
+                return Ok(());
+            };
+            let (is_there, is_link) = join!(biased; place.look(session), is_link(session, path));
+            is_there?;
+            match is_link? {
+                true => Err(changed()),
+                false => Ok(()),
             }
-            Ok(())
         };
-        let (is_same, file) = join!(biased; itself, Opened::file(session.clone(), path));
-        is_same?;
-        let file = Arc::new(file?);
+        let file = match Opened::file(session.clone(), path).await {
+            Ok(file) => Arc::new(file),
+            Err(fault) if is_about_all(&fault) => return Err(fault),
+            // That it is not there any more says less than where it has gone.
+            Err(fault) => return Err(is_there.await.err().unwrap_or(fault)),
+        };
         if size.is_some_and(|size| size > most) || !session.answers_in_order() {
-            let told = file.stat().await?;
+            let (is_there, told) = join!(biased; is_there, file.stat());
+            is_there?;
+            let told = told?;
             let mut content = Content::new(End::Server(file), seen(&told), mode(&told));
             content.begin(flow, most).await?;
             return Ok(content);
         }
         // One comes after the other there, so all can be asked at once.
-        let ask = async { Ok(join!(biased; file.stat(), file.read(0, piece), file.stat())) };
-        let (told, data, later) = flow.in_turn(ask).await?;
+        let read = async { join!(biased; file.stat(), file.read(0, piece), file.stat()) };
+        let ask = async { Ok(join!(biased; is_there, read)) };
+        let (is_there, (told, data, later)) = flow.in_turn(ask).await?;
+        is_there?;
         let (told, data) = (told?, data?);
         let mut content = Content::new(End::Server(file), seen(&told), mode(&told));
         match (told.size, data) {

@@ -494,7 +494,7 @@ mod tests {
                 path: path.clone(),
                 size: Some(says),
                 mode: None,
-                stays: false,
+                place: None,
             };
             let mut content = source.open(&flow, Some(session)).await.unwrap();
             let file = changes::make_file(session, &path, None, flow.stop()).await;

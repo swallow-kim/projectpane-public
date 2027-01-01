@@ -1117,6 +1117,162 @@ async fn a_link_that_would_lead_to_itself_at_its_new_place_does_not_go_there() {
     assert_eq!(server.names("/b/c"), ["x"]);
 }
 
+/// What a copy on its server takes along: files and links in a folder, and the
+/// same ones of somebody else.
+fn mine_and_theirs(server: &TestServer) {
+    for (folder, whose) in [("/srv/site", "mine"), ("/data", "theirs")] {
+        for name in ["a.txt", "config/a.txt"] {
+            write(server, &format!("{folder}/{name}"), whose);
+        }
+        for name in ["latest", "config/latest"] {
+            server.link(&format!("{folder}/{name}"), whose);
+        }
+    }
+    server.make_folder("/backup");
+}
+
+/// The files and links in the backup, and what is in them. Fails when one of
+/// them is not ours.
+fn only_mine(server: &TestServer, what: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for (path, file) in all_in(server, "/backup/") {
+        if file.is_folder() {
+            continue;
+        }
+        // It was a link already when somebody has looked at it.
+        let is_folder = file.target().is_some() && path.ends_with("/config");
+        assert!(is_folder || file.data == b"mine", "{what}: {path}");
+        files.push(path);
+    }
+    files
+}
+
+/// Somebody switches to another configuration while the question about the taken
+/// names is there. Not everybody who may see the backup may see that one.
+#[tokio::test]
+async fn nothing_is_copied_from_where_a_folder_leads_that_has_become_a_link_meanwhile() {
+    // Where nobody tells where a path leads, only the folder itself shows it.
+    let (always, if_told) = (&[false, true][..], &[false][..]);
+    for (source, folder, servers) in [
+        ("web/srv/site", "/srv/site/config", always),
+        ("web/srv/site", "/srv/site", if_told),
+        ("web/srv/site/config", "/srv/site/config", always),
+        ("web/srv/site/config/a.txt", "/srv/site/config", always),
+        ("web/srv/site/config/latest", "/srv/site/config", always),
+        ("web/srv/site/config/a.txt", "/srv/site", if_told),
+    ] {
+        for &real_is_text in servers {
+            let server = server(Login::Open);
+            server.disk().real_is_text = real_is_text;
+            mine_and_theirs(&server);
+            let app = App::new([("web", &server)]);
+            let plan = app.plan(app.over([source], "web/backup")).await.unwrap();
+            becomes_a_link(&server, folder);
+
+            let done = app.start(&plan, Overwrite).await;
+
+            let what = format!("{source}, {folder}, {real_is_text}");
+            let files = only_mine(&server, &what);
+            let problems = done.problems();
+            assert!(!problems.is_empty(), "{what}: {files:?}");
+            let is_other = |(_, reason): &(&str, FaultCode)| *reason != RemoteChanged;
+            assert!(!problems.iter().any(is_other), "{what}: {problems:?}");
+        }
+    }
+}
+
+/// At each moment once, also while everything is still being looked at.
+#[tokio::test]
+async fn nothing_is_copied_from_behind_a_link_that_takes_the_place_of_a_folder() {
+    let at = async |number: usize, no_copy_data| {
+        let server = TestServer::start(TestServerOptions {
+            no_copy_data,
+            ..Default::default()
+        });
+        mine_and_theirs(&server);
+        let app = App::new([("web", &server)]);
+        let theirs = all_in(&server, "/data");
+        let has_changed = Arc::<AtomicBool>::default();
+        let changed = has_changed.clone();
+        server.when("", number, move |server| {
+            becomes_a_link(server, "/srv/site/config");
+            changed.store(true, SeqCst);
+        });
+
+        let done = app.copy(["web/srv/site"], "web/backup", Overwrite).await;
+
+        let what = format!("{number}, {no_copy_data}: {:?}", done.outcomes);
+        let files = only_mine(&server, &what);
+        assert_eq!(all_in(&server, "/data"), theirs, "{what}");
+        assert!(files.contains(&"/backup/site/a.txt".into()), "{what}");
+        has_changed.load(SeqCst)
+    };
+    for number in (1..).step_by(2) {
+        let (one, two) = join!(at(number, false), at(number, true));
+        let (three, four) = join!(at(number + 1, false), at(number + 1, true));
+        if !(one || two || three || four) {
+            assert!(number > 30);
+            break;
+        }
+    }
+}
+
+/// It was chosen behind a link, and that leads to another release by now. What
+/// the person was asked about is still where it was.
+#[tokio::test]
+async fn a_copy_on_a_server_takes_what_was_there_at_the_question() {
+    for (source, real_is_text) in [
+        ("web/current/site", false),
+        ("web/current/site/a.txt", false),
+        ("web/current/a.txt", false),
+        ("web/current/a.txt", true),
+    ] {
+        let server = server(Login::Open);
+        server.disk().real_is_text = real_is_text;
+        for (release, whose) in [("1", "mine"), ("2", "theirs")] {
+            for file in ["a.txt", "site/a.txt"] {
+                write(&server, &format!("/releases/{release}/{file}"), whose);
+            }
+        }
+        server.link("/current", "/releases/1");
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+        let plan = app.plan(app.over([source], "web/backup")).await.unwrap();
+        server.link("/current", "/releases/2");
+        sleep_a_moment();
+
+        let done = app.start(&plan, Overwrite).await;
+
+        let files = only_mine(&server, source);
+        match real_is_text {
+            false => assert!(is_whole(&done) && files.len() == 1, "{source}"),
+            // Nobody tells there where it was.
+            true => assert_eq!(done.problems(), [("a.txt", RemoteChanged)], "{source}"),
+        }
+    }
+}
+
+/// Somebody switches to another release while the link waits for its turn.
+#[tokio::test]
+async fn a_link_that_has_come_to_lead_to_itself_meanwhile_does_not_go_there() {
+    let server = server(Login::Open);
+    server.write("/releases/1/report", "where it leads now");
+    server.link("/current", "/releases/1");
+    server.link("/srv/report", "../current/report");
+    server.write("/backup/report", "there");
+    let app = App::new([("web", &server)]);
+    // The first one only tries something out.
+    server.when("symlink /backup/.projectpane-", 2, |server| {
+        server.link("/current", "/backup");
+    });
+
+    let done = app.copy(["web/srv/report"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.problems(), [("report", SameFile)]);
+    assert_eq!(server.read("/backup/report"), b"there");
+    assert_eq!(server.names("/backup"), ["report"]);
+}
+
 // ------------------------------------------- a server that does not tell much
 
 /// Two servers of the list can be one. Then the file that is written is the one

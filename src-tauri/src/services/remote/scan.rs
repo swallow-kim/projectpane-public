@@ -49,6 +49,7 @@ const LOOKS: usize = 256;
 pub(super) enum Place {
     /// For people, and for the disk when it was there at the plan.
     Pc(PathBuf, Option<PlannedPath>),
+    /// Only for people.
     Server(RemotePath),
 }
 
@@ -66,17 +67,6 @@ impl Place {
         names.try_fold(path, |path, name| {
             path.inside(&String::from_utf8_lossy(name))
         })
-    }
-
-    /// What is under this one, for its server.
-    fn on_server<'a>(
-        &self,
-        mut names: impl Iterator<Item = &'a [u8]>,
-    ) -> Result<ServerPath, Fault> {
-        let Self::Server(path) = self else {
-            return Err(Fault::new(FaultCode::InvalidRequest));
-        };
-        names.try_fold(ServerPath::from(path), |path, name| path.inside(name))
     }
 
     /// What is under this one, for people.
@@ -220,6 +210,32 @@ impl RealFolder {
     }
 }
 
+/// Something that was chosen on a server.
+#[derive(Debug)]
+pub(super) struct Origin {
+    name: Box<[u8]>,
+    path: ServerPath,
+    /// The folder that it is in, when its copy stays on the server. Then links
+    /// are copied themselves, and none is on the way to anything that is copied.
+    place: Option<Arc<Watched>>,
+    /// Only for a junction, as it is copied like a folder.
+    leads: Option<Leads>,
+}
+
+impl Origin {
+    /// It is copied to somewhere else, and so is all that links lead to.
+    fn with_links(chosen: &RemotePath) -> Result<Self, Fault> {
+        let name = chosen.name().map(str::as_bytes);
+        let name = name.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
+        Ok(Self {
+            name: name.into(),
+            path: chosen.into(),
+            place: None,
+            leads: None,
+        })
+    }
+}
+
 /// Why an item is not copied, when that is known beforehand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Trouble {
@@ -261,6 +277,8 @@ pub(super) struct Item {
 pub(super) struct Scan {
     /// Where the chosen ones are.
     pub(super) roots: Vec<Place>,
+    /// The same for their server, when they are on one.
+    origins: Vec<Origin>,
     /// The folder that they go to.
     pub(super) target: Place,
     /// The same as it is there, when it is on a server.
@@ -297,8 +315,40 @@ impl Scan {
         self.root(item).on_pc(self.names(item).skip(1))
     }
 
+    fn origin(&self, item: u32) -> Result<&Origin, Fault> {
+        let origin = self.origins.get(self.items[item as usize].root as usize);
+        origin.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
+    }
+
     pub(super) fn source_on_server(&self, item: u32) -> Result<ServerPath, Fault> {
-        self.root(item).on_server(self.names(item).skip(1))
+        let mut names = self.names(item).skip(1);
+        let path = self.origin(item)?.path.clone();
+        names.try_fold(path, |path, name| path.inside(name))
+    }
+
+    /// The folder that a chosen one is in, when its copy stays on its server.
+    /// Nothing else has to be looked at while it is copied.
+    pub(super) fn origin_folder(&self, item: u32) -> Option<&Arc<Watched>> {
+        self.origin(item).ok()?.place.as_ref()
+    }
+
+    /// An item that is a folder, for the same. `above` is the one that it is in,
+    /// if that is an item too.
+    pub(super) fn source_folder(
+        &self,
+        item: u32,
+        above: Option<&Watched>,
+    ) -> Result<Watched, Fault> {
+        let (origin, path) = (self.origin(item)?, self.source_on_server(item)?);
+        let (above, leads) = match above {
+            Some(above) => (above, None),
+            None => {
+                let place = origin.place.as_deref();
+                let place = place.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
+                (place, origin.leads.as_ref())
+            }
+        };
+        Ok(above.inside(path, leads))
     }
 
     pub(super) fn show_source(&self, item: u32) -> String {
@@ -641,24 +691,57 @@ pub(super) fn is_in(path: &[u8], folder: &[u8]) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || folder.ends_with(b"/"))
 }
 
+/// What becomes of the links in a folder.
+#[derive(Clone)]
+enum Links {
+    /// They are followed, but not back. So far they have led here.
+    Followed(Arc<Way>),
+    /// They are copied themselves, and nobody has asked for what is elsewhere.
+    /// So the folder has to be in this one all the time, and it only leads
+    /// somewhere when it is a junction that was chosen.
+    Copied(Arc<Watched>, Option<Leads>),
+}
+
+impl Links {
+    /// What becomes of them in the folder at `path`, for which these are.
+    fn inside(&self, path: &ServerPath) -> Self {
+        match self {
+            Self::Followed(way) => Self::Followed(way.clone()),
+            Self::Copied(above, leads) => {
+                let itself = above.inside(path.clone(), leads.as_ref());
+                Self::Copied(Arc::new(itself), None)
+            }
+        }
+    }
+
+    /// The same for a folder called `name` there.
+    fn of(&self, name: &[u8]) -> Result<Self, Fault> {
+        Ok(match self {
+            Self::Followed(way) => {
+                let (real, before) = (way.real.inside(name)?, way.before.clone());
+                Self::Followed(Arc::new(Way { real, before }))
+            }
+            Self::Copied(itself, _) => Self::Copied(itself.clone(), None),
+        })
+    }
+}
+
 /// A folder on a server that is to be read.
 struct Folder {
     item: u32,
     is_chosen: bool,
     path: ServerPath,
-    /// Only when links are followed.
-    way: Option<Arc<Way>>,
+    links: Links,
 }
 
-/// Looks at files and folders of a server that are to be copied. With `follow`
-/// it goes where the links lead. On a server with Windows it only goes into the
-/// folders themselves, as nobody can see there what leads back.
+/// Looks at files and folders of a server that are to be copied. On one with
+/// Windows it only goes into the folders themselves, as nobody can see there what
+/// leads back. Tells more about the chosen ones, too.
 async fn walk_server(
     session: &Arc<Session>,
-    sources: &[RemotePath],
+    mut chosen: Vec<Origin>,
     has_windows: bool,
-    follow: bool,
-) -> Result<Tree, Fault> {
+) -> Result<(Vec<Origin>, Tree), Fault> {
     let junctions = Junctions::of(session).await?;
     let rules = || Rules {
         from_windows: session.has_windows,
@@ -667,25 +750,24 @@ async fn walk_server(
     let room = room();
     let mut tree = Tree::new();
     let mut folders = Vec::new();
-    let names = sources.iter().map(|source| {
-        let name = source.name().map(str::as_bytes);
-        name.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
-    });
-    let names: Vec<_> = names.collect::<Result<_, _>>()?;
-    let looks = sources.iter().zip(&names).map(|(source, name)| {
-        let trouble = rules().check(name);
-        let look = look_at(session.clone(), source.into(), follow.then_some(None));
+    let looks = chosen.iter().map(|one| {
+        let trouble = rules().check(&one.name);
+        let (session, path, place) = (session.clone(), one.path.clone(), one.place.clone());
         async move {
-            match trouble {
-                Some(trouble) => Ok(Err(trouble)),
-                None => look.await,
+            match (trouble, place) {
+                (Some(trouble), _) => Ok(Err(trouble)),
+                (None, None) => look_behind(session, path, None).await,
+                (None, Some(place)) => look_at(session, path, place, junctions).await,
             }
         }
     });
     let looked = answers(session, looks).await?;
-    for ((source, name), looked) in sources.iter().zip(names).zip(looked) {
-        let above = Above::Nothing(source);
-        add(&mut tree, &mut folders, above, name.into(), looked)?;
+    for (one, looked) in chosen.iter_mut().zip(looked) {
+        if let Ok((_, _, Some(Links::Copied(_, leads)))) = &looked {
+            one.leads = leads.clone();
+        }
+        let (above, name) = (Above::Nothing(&one.path), one.name.clone());
+        add(&mut tree, &mut folders, above, name, looked)?;
     }
     tree.end_level();
     while !folders.is_empty() {
@@ -731,7 +813,7 @@ async fn walk_server(
         }
         tree.end_level();
     }
-    Ok(tree)
+    Ok((chosen, tree))
 }
 
 /// The answers to these questions, in their order. A failure ends all of them.
@@ -760,12 +842,12 @@ where
 }
 
 /// What something on a server is, or why it is not copied.
-type Looked = Result<(Kind, RemoteStat, Option<Arc<Way>>), Trouble>;
+type Looked = Result<(Kind, RemoteStat, Option<Links>), Trouble>;
 
 /// Where something on a server was found.
 enum Above<'a> {
-    /// It is a chosen one.
-    Nothing(&'a RemotePath),
+    /// It is a chosen one, with this path.
+    Nothing(&'a ServerPath),
     Folder(&'a Folder),
 }
 
@@ -780,14 +862,15 @@ fn add(
         Above::Nothing(_) => None,
         Above::Folder(folder) => Some(folder.item),
     };
-    let (kind, stat, way) = match looked {
+    let (kind, stat, links) = match looked {
         Ok(looked) => looked,
         Err(trouble) => return tree.push(parent, Found::no_good(name, trouble)).map(drop),
     };
-    let path = match (&above, kind) {
-        (_, Kind::File | Kind::Link) => None,
-        (Above::Nothing(source), Kind::Folder) => Some(ServerPath::from(*source)),
-        (Above::Folder(folder), Kind::Folder) => Some(folder.path.inside(&name)?),
+    // Only folders have these.
+    let folder = match (links, above) {
+        (None, _) => None,
+        (Some(links), Above::Nothing(path)) => Some((path.clone(), links)),
+        (Some(links), Above::Folder(folder)) => Some((folder.path.inside(&name)?, links)),
     };
     let item = tree.push(
         parent,
@@ -802,11 +885,11 @@ fn add(
             trouble: None,
         },
     )?;
-    folders.extend(path.map(|path| Folder {
+    folders.extend(folder.map(|(path, links)| Folder {
         item,
         is_chosen: parent.is_none(),
         path,
-        way,
+        links,
     }));
     Ok(())
 }
@@ -828,13 +911,22 @@ async fn read_folder(
             _ => Ok(false),
         }
     };
+    let links = folder.links.inside(&folder.path);
     let read = async {
         let opened = Opened::folder(session.clone(), &folder.path);
         let (opened, is_junction) = join!(biased; opened, is_junction);
         if is_junction? {
             return Err(Fault::new(FaultCode::LinkSkipped));
         }
-        all_names(opened?, ASKS, room).await
+        let names = all_names(opened?, ASKS, room);
+        match &links {
+            Links::Followed(_) => names.await,
+            // Something else can have come to its path before it was opened.
+            Links::Copied(itself, _) => {
+                let (is_there, names) = join!(biased; itself.look(session), names);
+                is_there.and(names)
+            }
+        }
     };
     let (mut rows, taken) = session.budget.read(read).await?;
     // They are kept as long as the copy.
@@ -856,16 +948,13 @@ async fn read_folder(
             Err(trouble) => Err(trouble),
             Ok(path) => match stat.kind {
                 EntryKind::File => Ok((Kind::File, stat, None)),
-                EntryKind::Folder => {
-                    let way = folder.way.as_ref().map(|way| {
-                        let (real, before) = (way.real.inside(&name), way.before.clone());
-                        real.map(|real| Arc::new(Way { real, before }))
-                    });
-                    let way = way.transpose();
-                    way.map(|way| (Kind::Folder, stat, way))
-                        .map_err(|fault| Trouble::skipped(fault.code))
+                EntryKind::Folder => match links.of(&name) {
+                    Ok(links) => Ok((Kind::Folder, stat, Some(links))),
+                    Err(fault) => Err(Trouble::skipped(fault.code)),
+                },
+                EntryKind::Link if matches!(links, Links::Copied(..)) => {
+                    Ok((Kind::Link, stat, None))
                 }
-                EntryKind::Link if folder.way.is_none() => Ok((Kind::Link, stat, None)),
                 // Told again below.
                 EntryKind::Link | EntryKind::Unknown => {
                     unclear.push((inside.len(), path));
@@ -877,8 +966,13 @@ async fn read_folder(
     }
     let (places, paths): (Vec<_>, Vec<_>) = unclear.into_iter().unzip();
     let looks = paths.into_iter().map(|path| {
-        let way = folder.way.clone().map(Some);
-        look_at(session.clone(), path, way)
+        let (session, links) = (session.clone(), links.clone());
+        async move {
+            match links {
+                Links::Followed(way) => look_behind(session, path, Some(way)).await,
+                Links::Copied(itself, _) => look_at(session, path, itself, junctions).await,
+            }
+        }
     });
     let looked = answers(session, looks).await?;
     for (place, looked) in places.into_iter().zip(looked) {
@@ -892,29 +986,52 @@ async fn read_folder(
     Ok(inside)
 }
 
-/// Finds out what is at `path`. With `follow` it is what a link leads to, and
-/// that is not somewhere on the way there.
+/// It is only about one of them, unless it is about the connection.
+fn trouble(fault: Fault) -> Result<Looked, Fault> {
+    match is_about_all(&fault) {
+        true => Err(fault),
+        false => Ok(Err(Trouble::failed(&fault))),
+    }
+}
+
+/// Finds out what is at `path` in the folder `above`. Of a link it is the link
+/// itself.
 async fn look_at(
     session: Arc<Session>,
     path: ServerPath,
-    follow: Option<Option<Arc<Way>>>,
+    above: Arc<Watched>,
+    junctions: Option<Junctions>,
+) -> Result<Looked, Fault> {
+    let look = async {
+        let told = session.sftp.lstat(&path);
+        let (told, is_there) = join!(biased; told, above.look(&session));
+        is_there?;
+        let told = stat(&told.map_err(fault)?.attrs);
+        let junction = match junctions.filter(|_| told.kind == EntryKind::Folder) {
+            Some(junctions) => junctions.at(&session, &path).await?,
+            None => None,
+        };
+        Ok((told, junction.map(Leads::Somewhere)))
+    };
+    let (told, leads) = match look.await {
+        Ok(looked) => looked,
+        Err(fault) => return trouble(fault),
+    };
+    Ok(match told.kind {
+        EntryKind::Folder => Ok((Kind::Folder, told, Some(Links::Copied(above, leads)))),
+        EntryKind::Link => Ok((Kind::Link, told, None)),
+        _ => file(told),
+    })
+}
+
+/// Finds out what is at `path`, or what a link there leads to. That is not
+/// somewhere on the way there.
+async fn look_behind(
+    session: Arc<Session>,
+    path: ServerPath,
+    before: Option<Arc<Way>>,
 ) -> Result<Looked, Fault> {
     let sftp = &session.sftp;
-    let trouble = |fault: Fault| match is_about_all(&fault) {
-        true => Err(fault),
-        false => Ok(Err(Trouble::failed(&fault))),
-    };
-    let Some(before) = follow else {
-        let told = match sftp.lstat(&path).await {
-            Ok(told) => stat(&told.attrs),
-            Err(error) => return trouble(fault(error)),
-        };
-        return Ok(match told.kind {
-            EntryKind::Folder => Ok((Kind::Folder, told, None)),
-            EntryKind::Link => Ok((Kind::Link, told, None)),
-            _ => file(told),
-        });
-    };
     let (told, real) = join!(biased; sftp.stat(&path), sftp.realpath(&path));
     let told = match told.map_err(fault) {
         Ok(told) => stat(&told.attrs),
@@ -947,11 +1064,8 @@ async fn look_at(
             }
         }
     }
-    Ok(Ok((
-        Kind::Folder,
-        told,
-        Some(Arc::new(Way { real, before })),
-    )))
+    let links = Links::Followed(Arc::new(Way { real, before }));
+    Ok(Ok((Kind::Folder, told, Some(links))))
 }
 
 /// Whoever opens a pipe waits for somebody else, so only files are.
@@ -983,37 +1097,39 @@ pub(super) async fn scan(sources: Sources, target: Target, stop: Stop) -> Result
         Target::Pc(_) => true,
         Target::Server(session, _) => session.has_windows,
     };
-    let (roots, tree, in_place, (place, real)) = match sources {
+    let (roots, origins, tree, in_place, (place, real)) = match sources {
         Sources::Pc(paths) => {
             let found = target.find().await?;
             let in_place = vec![false; paths.len()];
             let stop = stop.clone();
             let walk = spawn_blocking(move || walk_pc(paths, has_windows, &stop)).await;
             let (roots, tree) = walk.map_err(|_| Fault::new(FaultCode::IoError))??;
-            (roots, tree, in_place, found)
+            (roots, Vec::new(), tree, in_place, found)
         }
         Sources::Server(session, paths) => {
             let stays = matches!(&target, Target::Server(to, _) if Arc::ptr_eq(to, &session));
-            let find = async {
-                let found = target.find().await?;
-                let Some(folder) = found.1.as_ref().filter(|_| stays) else {
-                    return Ok((vec![false; paths.len()], found));
-                };
-                let lies: Vec<_> = find_itself(&session, &paths, &folder.path).await?;
-                let lies = lies.into_iter().map(|(_, lies)| match lies {
-                    Lies::Around => Err(Fault::new(FaultCode::IntoItself)),
-                    lies => Ok(lies == Lies::Inside),
-                });
-                Ok((lies.collect::<Result<_, _>>()?, found))
+            let (found, in_place, (origins, tree)) = match stays {
+                true => {
+                    let found = target.find().await?;
+                    let (origins, in_place) = find_origins(&session, &paths, &found.1).await?;
+                    let walk = walk_server(&session, origins, has_windows);
+                    (found, in_place, walk.await?)
+                }
+                false => {
+                    let origins = paths.iter().map(Origin::with_links);
+                    let origins = origins.collect::<Result<_, _>>()?;
+                    let walk = walk_server(&session, origins, has_windows);
+                    let (found, walked) = try_join!(target.find(), walk)?;
+                    (found, vec![false; paths.len()], walked)
+                }
             };
-            let walk = walk_server(&session, &paths, has_windows, !stays);
-            let ((in_place, found), tree) = try_join!(find, walk)?;
             let roots = paths.into_iter().map(Place::Server).collect();
-            (roots, tree, in_place, found)
+            (roots, origins, tree, in_place, found)
         }
     };
     let mut scan = Scan {
         roots,
+        origins,
         target: place,
         real,
         has_windows,
@@ -1041,6 +1157,48 @@ impl Target {
             }
         }
     }
+}
+
+/// The chosen ones of a copy that stays on its server, and whether they are in
+/// the folder `target` already.
+async fn find_origins(
+    session: &Arc<Session>,
+    chosen: &[RemotePath],
+    target: &Option<RealFolder>,
+) -> Result<(Vec<Origin>, Vec<bool>), Fault> {
+    let target = target.as_ref();
+    let target = target.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
+    let lies = find_itself(session, chosen, &target.path).await?;
+    if lies.iter().any(|(_, lies)| *lies == Lies::Around) {
+        return Err(Fault::new(FaultCode::IntoItself));
+    }
+    let paths = lies.iter().map(|(path, _)| path);
+    let folders = folders_of(session, paths, Watched::only_read).await?;
+    let in_place = lies.iter().map(|(_, lies)| *lies == Lies::Inside);
+    let in_place = in_place.collect();
+    let origins = lies.into_iter().map(|(path, _)| Origin {
+        name: path.name().into(),
+        place: folders.get(&path.above()).cloned(),
+        path,
+        leads: None,
+    });
+    Ok((origins.collect(), in_place))
+}
+
+/// The folders that these are in, as they are watched by `watch`.
+pub(super) async fn folders_of<'a>(
+    session: &Arc<Session>,
+    paths: impl Iterator<Item = &'a ServerPath>,
+    watch: fn(ServerPath, Option<WindowsWay>) -> Watched,
+) -> Result<HashMap<ServerPath, Arc<Watched>>, Fault> {
+    let folders: HashSet<_> = paths.map(ServerPath::above).collect();
+    let known = Known::of(session, folders.iter()).await?;
+    let watched = |folder: ServerPath| {
+        let way = known.as_ref();
+        let way = way.and_then(|known| known.way_if_told(&folder));
+        (folder.clone(), Arc::new(watch(folder, way)))
+    };
+    Ok(folders.into_iter().map(watched).collect())
 }
 
 /// Where the target folder is, seen from a chosen one.

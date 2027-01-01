@@ -10,7 +10,10 @@ use super::{
     names::{Places, put_at, refusal},
     paths::{ServerPath, show_all},
     removal::{Removal, Removed},
-    scan::{Leads, Lies, RealFolder, find_itself, folded, is_in, name_refusal, real_folders, says},
+    scan::{
+        Leads, Lies, RealFolder, find_itself, folded, folders_of, is_in, name_refusal,
+        real_folders, says,
+    },
     sftp::{Opened, all_names, fault, is_about_all, room, stat},
     turns::Stop,
     watched::{Watched, changed},
@@ -26,12 +29,7 @@ use crate::{
     services::copy_jobs::JobKind,
 };
 use serde::Deserialize;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-    vec,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration, vec};
 use tokio::{
     join, select,
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -171,13 +169,8 @@ impl RemoteFiles {
         let find = async {
             let real = RealFolder::at(&session, &target).await?;
             let lies = find_itself(&session, &sources, &real.path).await?;
-            let folders: HashSet<_> = lies.iter().map(|(path, _)| path.above()).collect();
-            let known = Known::of(&session, folders.iter()).await?;
-            let watched = |folder: ServerPath| {
-                let way = known.as_ref().and_then(|known| known.way_if_told(&folder));
-                (folder.clone(), Arc::new(Watched::chosen(folder, way)))
-            };
-            let folders: HashMap<_, _> = folders.into_iter().map(watched).collect();
+            let paths = lies.iter().map(|(path, _)| path);
+            let folders = folders_of(&session, paths, Watched::chosen).await?;
             Ok((real, lies, folders))
         };
         let (real, lies, folders) = links.answer(&self.hub, find).await?;

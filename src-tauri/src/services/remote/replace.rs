@@ -750,14 +750,19 @@ pub(super) fn part_name() -> Result<String, Fault> {
 pub(super) async fn put_link(
     flow: &Flow,
     server: &Arc<Session>,
-    source: &ServerPath,
+    (source, from): (&ServerPath, &Watched),
     target: &ServerPath,
     place: &Arc<Watched>,
     there: &There,
 ) -> Result<(), WriteError> {
     let stop = flow.stop();
-    let (is_there, says) = join!(biased; place.look(server), server.sftp.readlink(source));
-    is_there?;
+    let (says, is_from_there, is_there) = join!(
+        biased;
+        server.sftp.readlink(source),
+        from.look(server),
+        place.look(server),
+    );
+    is_from_there.and(is_there)?;
     let says = text(says.map_err(fault)?)?;
     match there {
         There::Nothing => return make_link(flow, server, &says, target, place).await,

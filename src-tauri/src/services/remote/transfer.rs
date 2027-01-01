@@ -524,7 +524,9 @@ struct Copying<'a> {
     crew: Crew<u32, Made, WriteError>,
     /// The folders on a server that something goes into, by their numbers. The
     /// target folder has none.
-    places: HashMap<Option<u32>, Arc<Watched>>,
+    places: Folders,
+    /// Those that something comes from, when the copy stays on its server.
+    sources: Folders,
     flow: &'a Arc<Flow>,
     work: &'a Work,
     /// The items that are not copied, so that nothing in them is.
@@ -539,6 +541,33 @@ struct Copying<'a> {
     unclear: Vec<Unclear>,
     /// Something has failed only because the connection has ended.
     is_lost: bool,
+}
+
+/// The folders of a job by their numbers.
+type Folders = HashMap<Option<u32>, Arc<Watched>>;
+
+/// The one with this number. It is made from the one that it is in, if that has
+/// a number or is known.
+fn find_folder(
+    known: &mut Folders,
+    items: &[Item],
+    folder: Option<u32>,
+    make: impl Fn(u32, Option<&Watched>) -> Result<Watched, Fault>,
+) -> Result<Arc<Watched>, Fault> {
+    // Those above it come first. There can be very many.
+    let mut way = Vec::new();
+    let mut next = folder;
+    while let Some(number) = next.filter(|_| !known.contains_key(&next)) {
+        way.push(number);
+        next = items[number as usize].parent;
+    }
+    for number in way.into_iter().rev() {
+        let above = known.get(&items[number as usize].parent);
+        let made = make(number, above.map(Arc::as_ref))?;
+        known.insert(Some(number), Arc::new(made));
+    }
+    let found = known.get(&folder).cloned();
+    found.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))
 }
 
 impl<'a> Copying<'a> {
@@ -557,6 +586,7 @@ impl<'a> Copying<'a> {
             copy,
             crew: Crew::new(links, work.stop()),
             places: target.into_iter().map(|target| (None, target)).collect(),
+            sources: Folders::new(),
             flow,
             work,
             is_out: vec![false; copy.items().len()],
@@ -570,26 +600,33 @@ impl<'a> Copying<'a> {
 
     /// The folder with this number on a server, or the target folder.
     fn place(&mut self, folder: Option<u32>) -> Result<Arc<Watched>, Fault> {
-        let on_server = || Fault::new(FaultCode::InvalidRequest);
-        self.places.get(&None).ok_or_else(on_server)?;
-        // Those above it come first. There can be very many.
-        let mut way = Vec::new();
-        let mut next = folder;
-        while let Some(number) = next.filter(|_| !self.places.contains_key(&next)) {
-            way.push(number);
-            next = self.copy.items()[number as usize].parent;
+        let named = &self.copy.named;
+        find_folder(
+            &mut self.places,
+            self.copy.items(),
+            folder,
+            |number, above| {
+                let above = above.ok_or_else(|| Fault::new(FaultCode::InvalidRequest))?;
+                Ok(match named.scan.leads(number, named.new_names()) {
+                    Some(Leads::To(real)) => Watched::planned(real.clone(), None, None),
+                    leads => above.inside(named.target_on_server(number)?, leads),
+                })
+            },
+        )
+    }
+
+    /// The folder that an item comes from, when its copy stays on its server.
+    fn source_of(&mut self, item: u32) -> Result<Option<Arc<Watched>>, Fault> {
+        let scan = &self.copy.named.scan;
+        let (Some(chosen), parent) = (scan.origin_folder(item), scan.items[item as usize].parent)
+        else {
+            return Ok(None);
+        };
+        if parent.is_none() {
+            return Ok(Some(chosen.clone()));
         }
-        for number in way.into_iter().rev() {
-            let named = &self.copy.named;
-            let above = &self.places[&named.scan.items[number as usize].parent];
-            let leads = named.scan.leads(number, named.new_names());
-            let place = match leads {
-                Some(Leads::To(real)) => Watched::planned(real.clone(), None, None),
-                leads => above.inside(named.target_on_server(number)?, leads),
-            };
-            self.places.insert(Some(number), Arc::new(place));
-        }
-        Ok(self.places[&folder].clone())
+        let make = |number, above: Option<&Watched>| scan.source_folder(number, above);
+        find_folder(&mut self.sources, &scan.items, parent, make).map(Some)
     }
 
     /// The folder on a server that an item goes into.
@@ -925,7 +962,7 @@ impl<'a> Copying<'a> {
         let flow = self.flow.clone();
         let from = self.crew.links.from().ok().cloned();
         let to = self.crew.links.to().ok().cloned();
-        let place = self.place_of(number);
+        let (source, place) = (self.source_of(number), self.place_of(number));
         async move {
             let copy = async {
                 let item = &named.scan.items[number as usize];
@@ -936,11 +973,11 @@ impl<'a> Copying<'a> {
                 let source = match from {
                     None => Source::Pc(named.scan.source_on_pc(number)?),
                     Some(session) => Source::Server {
+                        session,
                         path: named.scan.source_on_server(number)?,
                         size: item.size,
                         mode: item.mode,
-                        stays: to.as_ref().is_some_and(|to| Arc::ptr_eq(to, &session)),
-                        session,
+                        place: source?,
                     },
                 };
                 let Some(to) = to else {
@@ -950,8 +987,17 @@ impl<'a> Copying<'a> {
                     return fetched.map(Put::Done).map_err(WriteError::from);
                 };
                 let (place, target) = (place?, named.target_on_server(number)?);
-                if let (Kind::Link, Source::Server { path, .. }) = (item.kind, &source) {
-                    let link = put_link(&flow, &to, path, &target, &place, there).await;
+                if item.kind == Kind::Link {
+                    // Only such a copy has them.
+                    let Source::Server {
+                        path,
+                        place: Some(from),
+                        ..
+                    } = &source
+                    else {
+                        return Err(Fault::new(FaultCode::InvalidRequest).into());
+                    };
+                    let link = put_link(&flow, &to, (path, from), &target, &place, there).await;
                     return link.map(|()| Put::Done(None));
                 }
                 put(&flow, &source, &to, &target, &place, there, in_place).await
