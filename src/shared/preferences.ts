@@ -22,9 +22,11 @@ export type Preferences = {
   legacyPasteNoticeShown: boolean;
   /** Whether the last password for a server was to be stored. */
   saveLogins: boolean;
+  /** What files on servers are edited with. `auto` is VS Code, or Notepad without it, and the program of Windows for what is no text. */
+  remoteEditor: 'auto' | 'vscode' | 'notepad' | 'windows';
 };
 
-export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', menuPrograms: {}, typing: 'filter', rename: 'list', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false, saveLogins: false };
+export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', contextMenu: 'app', menuPrograms: {}, typing: 'filter', rename: 'list', shellMenuPrebuild: true, incrementalWatch: false, diagnostics: false, shellMenuUsed: false, legacyPasteNoticeShown: false, saveLogins: false, remoteEditor: 'auto' };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isMenuProgramChoice = (value: unknown) => isRecord(value) && Object.entries(value).every(([place, on]) => (place === 'items' || place === 'space') && typeof on === 'boolean');
@@ -41,6 +43,7 @@ const accepts: { [K in keyof Preferences]: (value: unknown) => value is Preferen
   shellMenuUsed: (value): value is boolean => typeof value === 'boolean',
   legacyPasteNoticeShown: (value): value is boolean => typeof value === 'boolean',
   saveLogins: (value): value is boolean => typeof value === 'boolean',
+  remoteEditor: (value): value is Preferences['remoteEditor'] => value === 'auto' || value === 'vscode' || value === 'notepad' || value === 'windows',
 };
 
 const storageKey = (key: keyof Preferences) => `projectpane.pref.${key}`;

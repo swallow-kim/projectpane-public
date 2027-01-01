@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { IpcFault } from './fault';
 import { entryIdSchema, type ListingView } from './listing-view';
+import { parseRemotePath } from './remote-path';
 
 export const MAX_ENTRIES = 100_000;
 export const MAX_FRAME = 256 * 1024;
@@ -105,7 +106,8 @@ export function parseFound(value: unknown, expected: Identity): FoundEntry {
   return parsed.data;
 }
 const activationSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ identity: identitySchema, kind: z.literal('file'), path: z.null() }),
+  // Windows has opened it, or it is on a server and still has to be opened here.
+  z.strictObject({ identity: identitySchema, kind: z.literal('file'), path: z.string().max(32_768).refine(path => parseRemotePath(path) !== null).nullable() }),
   z.strictObject({ identity: identitySchema, kind: z.literal('folder'), path: z.string().min(1).max(32_768) }),
 ]).readonly();
 export type Activation = z.infer<typeof activationSchema>;

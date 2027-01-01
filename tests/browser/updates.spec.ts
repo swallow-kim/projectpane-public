@@ -54,6 +54,15 @@ for (const { state, stay } of [{ state: 'results_unsaved', stay: '창 유지' },
     await expect(page.getByRole('dialog', { name: '파일 작업을 마친 뒤 닫기' }).getByRole('button')).toHaveText([stay]);
   });
 }
+test('an update does not close the app over what was not uploaded to a server', async ({ page }) => {
+  await updates(page);
+  const dialog = page.getByRole('dialog', { name: 'ProjectPane 업데이트' });
+  for (const name of ['업데이트 확인', '다운로드', '설치 후 다시 시작']) await dialog.getByRole('button', { name, exact: true }).click();
+  await expect(dialog).toContainText('설정 저장을 확인');
+  await page.evaluate(() => Reflect.get(window, 'p3OperationClose')('edits_unsent'));
+  // The list is there again after the update.
+  await expect(page.getByRole('dialog', { name: '서버에 올리지 않은 변경이 있습니다' }).getByRole('button')).toHaveText(['올리고 종료', '그대로 두고 종료', '편집 목록 보기']);
+});
 test('the update button checks at once, and opening it again keeps a version already found', async ({ page }) => {
   await updates(page);
   const dialog = page.getByRole('dialog', { name: 'ProjectPane 업데이트' });

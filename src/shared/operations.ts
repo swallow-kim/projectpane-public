@@ -6,7 +6,7 @@ import { IpcFault, nativeFaultCodes } from './fault';
 
 const token = z.string().regex(/^[A-Za-z0-9-]{1,80}$/);
 export const operationStatusSchema = z.enum(['queued', 'awaiting_user_decision', 'running', 'cancel_requested', 'succeeded', 'partially_succeeded', 'cancelled', 'failed', 'interrupted_unknown']);
-export const operationCloseSchema = z.enum(['open', 'deciding', 'waiting', 'stopping', 'stopped', 'blocked', 'results_unsaved', 'servers_unclear']);
+export const operationCloseSchema = z.enum(['open', 'deciding', 'waiting', 'stopping', 'stopped', 'blocked', 'results_unsaved', 'servers_unclear', 'edits_unsent']);
 export type OperationCloseState = z.infer<typeof operationCloseSchema>;
 export const operationCountsSchema = z.strictObject({ changed: z.number().int().min(0).max(4_294_967_295), skipped: z.number().int().min(0).max(4_294_967_295), failed: z.number().int().min(0).max(4_294_967_295), unknown: z.number().int().min(0).max(4_294_967_295) });
 export const operationSnapshotSchema = z.strictObject({ id: token, projectId: token.nullable(), status: operationStatusSchema, counts: operationCountsSchema, journalSaved: z.boolean() });
@@ -14,7 +14,7 @@ const progressSchema = z.strictObject({ operationId: token, total: z.number().in
 export const operationStateSchema = z.strictObject({ operations: z.array(operationSnapshotSchema).max(256), closeState: operationCloseSchema, available: z.boolean(), progress: progressSchema.nullable() });
 export type OperationState = z.infer<typeof operationStateSchema>;
 export type OperationSnapshot = z.infer<typeof operationSnapshotSchema>;
-export type CloseChoice = 'wait' | 'cancel' | 'continue' | 'exit_without_results';
+export type CloseChoice = 'wait' | 'cancel' | 'continue' | 'exit_without_results' | 'upload_edits' | 'leave_edits';
 export const closeNoticeSchema = z.strictObject({ closeState: operationCloseSchema });
 export const operationSelectionSchema = z.strictObject({ identity: identitySchema, entryIds: z.array(entryIdSchema).min(1).max(1024) });
 export type OperationSelection = z.infer<typeof operationSelectionSchema>;

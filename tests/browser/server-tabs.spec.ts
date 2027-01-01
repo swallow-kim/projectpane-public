@@ -135,8 +135,8 @@ test('what cannot be opened on a server says why', async ({ page }) => {
   await start(page, { folders: { 'sftp://test-server/srv': [remoteFile('notes.txt'), locked, link] } });
   const said = pane(page).getByRole('alert');
   await go(page, 'sftp://test-server/srv');
-  await row(page, 'notes.txt').dblclick();
-  await expect(said).toHaveText('서버에 있는 파일은 아직 열 수 없습니다. 폴더만 열 수 있습니다.');
+  await row(page, 'dead').dblclick();
+  await expect(said).toHaveText('파일을 찾을 수 없습니다. 목록을 새로 고쳐 주세요. 링크라면 가리키는 대상이 없을 수 있습니다.');
   await row(page, 'a\\xFFb').dblclick();
   await expect(said).toHaveText('경로로 쓸 수 없는 이름이라 열 수 없습니다.');
   await remoteFault(page, 'activate_entry', 'timeout');

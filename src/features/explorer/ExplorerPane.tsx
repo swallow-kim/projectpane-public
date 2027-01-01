@@ -37,6 +37,7 @@ import type { TreeTarget } from '../tree/tree-targets';
 import { openServerTerminal } from '../../shared/remote-ipc';
 import type { ServerItems } from '../../shared/remote-files-ipc';
 import { RemoteBanner } from '../remote/RemoteBanner';
+import { EditStrip } from '../remote/EditStrip';
 import { serverStatus, useServerTab } from '../remote/use-server-tab';
 import { serverPaths } from '../remote/server-paths';
 import { kindShown, serverItems } from '../remote/transfer-plan';
@@ -827,6 +828,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     </div>
     {historyMenu && <FileContextMenu x={historyMenu.x} y={historyMenu.y} label={t("탐색 기록", "History")} actions={historyActions} close={closeHistory} />}
     {serverBanner}
+    {server && <EditStrip server={server} />}
     {compare && <CompareStrip pane={pane} compare={compare} selectDiffering={selectDiffering} />}
     {/* The bottom row: what the list holds on the left, the file actions on the right.
         It is always in view, so a right-click on it opens the folder's menu like the list's empty space. */}

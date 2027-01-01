@@ -149,12 +149,19 @@ describe('pane menu', () => {
       const shown = (overrides: Partial<PaneMenuContext>) => labels(buildPaneMenu(server({ ...windows, ...overrides })));
       expect(shown({ focused: folder })).toEqual(['열기', ...some]);
       expect(shown({ selected: 0, focused: undefined })).toEqual(['여기서 SSH 터미널 열기', '붙여넣기', '새 폴더', '새 파일', '새로 고침']);
-      // Nothing opens a file yet, nor a link that leads nowhere.
-      for (const overrides of [{}, { focused: { name: 'old', kind: 'link', selected: true } }, { selected: 2 }] as const) expect(shown(overrides)).toEqual(some);
+      expect(shown({})).toEqual(['편집 (저장하면 올림)', '연결 프로그램…', ...some]);
+      // Nothing opens a link that leads nowhere, or several files at once.
+      for (const overrides of [{ focused: { name: 'old', kind: 'link', selected: true } }, { selected: 2 }] as const) expect(shown(overrides)).toEqual(some);
+    });
+    it('opens a file to edit it, with the editor of the settings or another one', () => {
+      const menu = server(), actions = buildPaneMenu(menu);
+      for (const label of ['편집 (저장하면 올림)', '연결 프로그램…']) { expect(item(actions, label)?.opens, label).toBe(true); item(actions, label)?.run(); }
+      expect(vi.mocked(menu.run.open).mock.calls).toEqual([[], ['open_with']]);
     });
     it('has no permissions to change where the server has Windows', () => {
-      for (const path of ['sftp://test-server/C:/Users', 'sftp://test-server/d:']) expect(labels(buildPaneMenu(server({ path })))).toEqual(some.filter(label => label !== '권한 바꾸기…'));
-      for (const path of ['sftp://test-server/', 'sftp://test-server/srv/C:/Users', 'sftp://test-server/C:x']) expect(labels(buildPaneMenu(server({ path })))).toEqual(some);
+      const two = (path: string) => labels(buildPaneMenu(server({ path, selected: 2 })));
+      for (const path of ['sftp://test-server/C:/Users', 'sftp://test-server/d:']) expect(two(path)).toEqual(some.filter(label => label !== '권한 바꾸기…'));
+      for (const path of ['sftp://test-server/', 'sftp://test-server/srv/C:/Users', 'sftp://test-server/C:x']) expect(two(path)).toEqual(some);
       // Its drives are at the top.
       const menuFor = (path: string) => labels(buildPaneMenu(server({ path, focused: { name: 'C:', kind: 'folder', selected: true } })));
       expect(menuFor('sftp://test-server/')).toEqual(['열기', ...some.filter(label => label !== '권한 바꾸기…')]);
@@ -182,7 +189,7 @@ describe('pane menu', () => {
       const transfers = ['옆 패널로 내려받기', '다른 폴더로 내려받기…', '복사', '잘라내기', '붙여넣기'];
       expect(refused({ transfer: { available: true, busy: true } })).toEqual(transfers);
       expect(refused({ transfer: { available: false, busy: false } })).toEqual(transfers);
-      expect(refused({ steady: false })).toEqual(some.filter(label => !['여기서 SSH 터미널 열기', '새로 고침'].includes(label)));
+      expect(refused({ steady: false })).toEqual(['편집 (저장하면 올림)', '연결 프로그램…', ...some].filter(label => !['여기서 SSH 터미널 열기', '새로 고침'].includes(label)));
       expect(refused({ selected: 2 })).toEqual(['이름 변경']);
     });
     it('opens the terminal in the shown folder, whatever is selected', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../../tests/fixtures/ipc-contract.json';
-import { MAX_ENTRIES, MAX_FRAME, MAX_MENU_PROGRAMS, MAX_SNAPSHOT_BYTES, MAX_STATIC_VERBS, parseIdentity, parseInstalledPrograms, parseProgramItems, parseOffset, parsePath, parseReply, parseStaticVerbs, startupSchema, syncReplySchema } from './contracts';
+import { MAX_ENTRIES, MAX_FRAME, MAX_MENU_PROGRAMS, MAX_SNAPSHOT_BYTES, MAX_STATIC_VERBS, parseActivation, parseIdentity, parseInstalledPrograms, parseProgramItems, parseOffset, parsePath, parseReply, parseStaticVerbs, startupSchema, syncReplySchema } from './contracts';
 import { IpcFault, toFaultCode } from './fault';
 
 const identity = parseIdentity(fixture.validReply.identity);
@@ -51,6 +51,15 @@ describe('native IPC trust boundary', () => {
     expect(parseReply(reply, identity).batch.entries[0]).not.toHaveProperty('remote');
     for (const remote of [null, {}, { mode: 0o644, link: false }, { mode: 0o10000, link: false, locked: false }, { mode: -1, link: false, locked: false },
       { mode: 'rw-r--r--', link: false, locked: false }, { mode: 0o644, link: false, locked: false, owner: 'private-input' }]) expect(() => read(remote)).toThrow(IpcFault);
+  });
+  it('takes the path of an opened file only when it is on a server', () => {
+    const opened = (answer: object) => parseActivation({ identity, ...answer }, identity);
+    expect(opened({ kind: 'file', path: null }).path).toBeNull();
+    expect(opened({ kind: 'file', path: 'sftp://test-server/etc/nginx.conf' }).path).toBe('sftp://test-server/etc/nginx.conf');
+    expect(opened({ kind: 'folder', path: 'C:\\Work' }).path).toBe('C:\\Work');
+    // Windows has opened such a file already, so nothing here may take it for one to edit.
+    for (const path of ['C:\\Work\\a.txt', 'sftp://', '']) expect(() => opened({ kind: 'file', path }), path).toThrow(new IpcFault('protocol_error'));
+    expect(() => opened({ kind: 'folder', path: null })).toThrow(new IpcFault('protocol_error'));
   });
   it('accepts explicit capped output without raising limits', () => {
     const batch = { ...reply.batch, total: MAX_ENTRIES, complete: true, capped: true, capReason: 'entry_limit', snapshotBytes: MAX_SNAPSHOT_BYTES };

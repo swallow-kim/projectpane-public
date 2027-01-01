@@ -26,6 +26,9 @@ describe('preferences', () => {
     store.set('projectpane.pref.typing', '"other"');
     store.set('projectpane.pref.shellMenuUsed', '"true"');
     store.set('projectpane.pref.saveLogins', '1');
+    // Only chosen for one file at a time.
+    store.set('projectpane.pref.remoteEditor', '"open_with"');
+    expect(readPreference('remoteEditor')).toBe('auto');
     expect(readPreference('diagnostics')).toBe(false);
     expect(readPreference('typing')).toBe('filter');
     expect(readPreference('shellMenuUsed')).toBe(false);
