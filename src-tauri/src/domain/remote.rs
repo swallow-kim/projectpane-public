@@ -10,8 +10,9 @@ use std::fmt::{self, Write};
 const PREFIX: &str = "sftp://";
 /// Many write the whole address behind `Host` in the ssh config.
 const MAX_NAME_BYTES: usize = 255;
-/// As for a path on this PC.
-const MAX_PATH_BYTES: usize = 32_768;
+/// As for a path on this PC, and with the name of the server: no request takes
+/// more.
+const MAX_ADDRESS_BYTES: usize = 32_768;
 const MAX_HOST_BYTES: usize = 255;
 
 fn invalid_path() -> Fault {
@@ -35,6 +36,11 @@ impl ServerName {
             return Err(invalid_path());
         }
         Ok(Self(text.to_owned()))
+    }
+
+    /// Whether the address of a path with so many bytes is too long.
+    fn is_too_long(&self, path: usize) -> bool {
+        PREFIX.len() + self.0.len() + path > MAX_ADDRESS_BYTES
     }
 
     pub fn as_str(&self) -> &str {
@@ -98,7 +104,7 @@ impl RemotePath {
     }
 
     fn between(server: ServerName, path: &str, is_between: &[char]) -> Result<Self, Fault> {
-        if !path.starts_with('/') || path.len() > MAX_PATH_BYTES || path.contains('\0') {
+        if !path.starts_with('/') || server.is_too_long(path.len()) || path.contains('\0') {
             return Err(invalid_path());
         }
         let mut parts = Vec::new();
@@ -139,7 +145,7 @@ impl RemotePath {
         let top = if self.path == "/" { "" } else { &self.path };
         if matches!(name, "" | "." | "..")
             || name.contains(['/', '\0'])
-            || top.len() + 1 + name.len() > MAX_PATH_BYTES
+            || self.server.is_too_long(top.len() + 1 + name.len())
         {
             return Err(invalid_path());
         }
@@ -453,19 +459,19 @@ mod tests {
         assert!(serde_json::from_str::<ServerName>("\"-F\"").is_err());
     }
 
+    /// With the name of the server, as the window can send no more.
     #[test]
     fn a_path_has_up_to_32768_bytes() {
-        let long = "한".repeat(10_922);
-        assert_eq!(at(&format!("sftp://web/{long}")).path().len(), 32_767);
-        let longer = format!("sftp://web/{long}한");
-        assert_eq!(
-            code(RemotePath::parse(&longer).unwrap()),
-            FaultCode::InvalidPath
-        );
-        assert_eq!(
-            code(at(&format!("sftp://web/{long}")).join("a")),
-            FaultCode::InvalidPath
-        );
+        let folder = format!("sftp://web/{}", "한".repeat(10_918));
+        let long = format!("{folder}/ab");
+        assert_eq!(long.len(), 32_768);
+        assert_eq!(at(&long).to_string(), long);
+        assert_eq!(at(&folder).join("ab").unwrap(), at(&long));
+        for longer in [format!("{long}c"), long.replace("web", "web2")] {
+            let longer = RemotePath::parse(&longer).unwrap();
+            assert_eq!(code(longer), FaultCode::InvalidPath);
+        }
+        assert_eq!(code(at(&folder).join("abc")), FaultCode::InvalidPath);
     }
 
     #[test]

@@ -5,7 +5,8 @@ import { IpcFault } from './fault';
 // `domain::remote` in Rust follows the same rules and the same test table.
 const PREFIX = 'sftp://';
 const SERVER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,254}$/;
-const MAX_PATH_BYTES = 32_768;
+/** With the name of the server: no request takes more. */
+const MAX_ADDRESS_BYTES = 32_768;
 const bytes = new TextEncoder();
 
 export interface RemotePath { readonly server: string; readonly path: string }
@@ -25,7 +26,7 @@ function parse(text: string, between: (path: string) => string | RegExp): Remote
   const slash = rest.indexOf('/');
   const server = slash < 0 ? rest : rest.slice(0, slash);
   const path = slash < 0 ? '/' : rest.slice(slash);
-  if (!SERVER.test(server) || path.includes('\0') || bytes.encode(path).length > MAX_PATH_BYTES) return null;
+  if (!SERVER.test(server) || path.includes('\0') || bytes.encode(text).length > MAX_ADDRESS_BYTES) return null;
   const parts: string[] = [];
   for (const part of path.split(between(path))) {
     if (part === '..') parts.pop();
