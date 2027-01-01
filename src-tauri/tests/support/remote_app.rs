@@ -200,20 +200,8 @@ impl App {
         sources: [P; N],
         target: &str,
     ) -> TransferRequest {
-        // The app takes them as they were captured. On a drive that stands for a
-        // shared folder that is another path.
-        let captured = |path: &Path| {
-            let is_elsewhere = env::var_os(ELSEWHERE).is_some();
-            let source = is_elsewhere.then(|| capture_source(path.to_str().unwrap()));
-            match source {
-                Some(Ok(source)) => source.path.into(),
-                _ => path.to_owned(),
-            }
-        };
-        TransferRequest::Upload {
-            sources: sources.map(|path| captured(path.as_ref())).into(),
-            target: on(&format!("web{target}")),
-        }
+        let sources = sources.map(|path| path.as_ref().to_owned());
+        up_to(&format!("web{target}"), sources)
     }
 
     pub fn down<const N: usize>(&self, sources: [&str; N], target: &str) -> TransferRequest {
@@ -367,6 +355,23 @@ pub fn junction(path: &Path, target: &Path) {
     let (path, target) = (on_its_drive(path), on_its_drive(target));
     let mut make = Command::new("cmd");
     run(make.args(["/c", "mklink", "/J"]).arg(path).arg(target));
+}
+
+/// The app takes files of this PC as they were captured. On a drive that stands
+/// for a shared folder they have another path then.
+pub fn up_to(target: &str, sources: impl IntoIterator<Item = PathBuf>) -> TransferRequest {
+    let is_elsewhere = env::var_os(ELSEWHERE).is_some();
+    let captured = |path: PathBuf| {
+        let source = is_elsewhere.then(|| capture_source(path.to_str().unwrap()));
+        match source {
+            Some(Ok(source)) => source.path.into(),
+            _ => path,
+        }
+    };
+    TransferRequest::Upload {
+        sources: sources.into_iter().map(captured).collect(),
+        target: on(target),
+    }
 }
 
 /// Nobody can make a junction through a shared folder. This PC can, where it has

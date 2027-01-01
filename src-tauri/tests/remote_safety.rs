@@ -45,7 +45,7 @@ use projectpane_core::{
 };
 use remote_app::{
     App, Done, LARGE, code, count, delete, junction, large, move_into, name, names, on, saved,
-    set_mode, set_time, swap_for_junction,
+    set_mode, set_time, swap_for_junction, up_to,
 };
 use ssh_client::{both_that_rename, server, until};
 use ssh_server::{
@@ -131,10 +131,7 @@ async fn of_two_that_write_into_a_file_which_was_right_for_both_only_one_does_it
     let mut plans = Vec::new();
     for (name, content) in [("web", 1), ("web2", 2)] {
         let source = app.file(&format!("{name}/a.bin"), vec![content; LARGE]);
-        let request = TransferRequest::Upload {
-            sources: vec![source],
-            target: on(&format!("{name}/srv")),
-        };
+        let request = up_to(&format!("{name}/srv"), [source]);
         plans.push(app.plan(request).await.unwrap());
     }
     hold_for_another(&server, "open /srv/a.bin");
@@ -164,10 +161,7 @@ async fn of_two_uploads_to_a_name_that_was_free_for_both_only_one_gets_it() {
         let mut plans = Vec::new();
         for name in ["web", "web2"] {
             let source = app.file(&format!("{name}/a.txt"), name);
-            let request = TransferRequest::Upload {
-                sources: vec![source],
-                target: on(&format!("{name}/srv")),
-            };
+            let request = up_to(&format!("{name}/srv"), [source]);
             plans.push(app.plan(request).await.unwrap());
         }
         let request = match rename_replaces && !no_hardlink {
@@ -243,8 +237,7 @@ async fn of_two_names_of_one_file_only_one_is_written_into() {
         };
         let mut plans = Vec::new();
         for sources in jobs {
-            let target = on("web/srv");
-            let request = TransferRequest::Upload { sources, target };
+            let request = up_to("web/srv", sources);
             plans.push(app.plan(request).await.unwrap());
         }
 
@@ -278,10 +271,8 @@ async fn a_job_tells_that_it_waits_for_another_one_that_writes_in_place() {
         // Each has a connection of its own.
         let app = App::new([("web", &server), ("web2", &server)]);
         let first = app.up([app.file("a.txt", "first")], "/srv");
-        let second = TransferRequest::Upload {
-            sources: vec![app.file("b.txt", "second"), app.file("new.txt", "new")],
-            target: on("web2/srv"),
-        };
+        let files = [app.file("b.txt", "second"), app.file("new.txt", "new")];
+        let second = up_to("web2/srv", files);
         let first = app.plan(first).await.unwrap();
         let second = app.plan(second).await.unwrap();
         let (go_on, held) = mpsc::channel();
@@ -340,10 +331,7 @@ async fn a_move_does_not_take_away_what_another_job_puts_at_its_old_place() {
     write(&server, "/in/report", "old");
     server.make_folder("/backup");
     let app = App::new([("web", &server), ("web2", &server)]);
-    let request = TransferRequest::Upload {
-        sources: vec![app.file("report", "a new one")],
-        target: on("web2/in"),
-    };
+    let request = up_to("web2/in", [app.file("report", "a new one")]);
     let plan = app.plan(request).await.unwrap();
     server.when("hardlink /in/report", 1, |server| {
         hold_until(|| count(server, "write /in/.projectpane-") > 0);
@@ -850,10 +838,7 @@ async fn nothing_goes_where_a_folder_leads_that_has_become_a_link_meanwhile() {
         let app = App::new([("web", &server)]);
         app.file("site/a.txt", "mine");
         fs::create_dir(app.pc("site/deep")).unwrap();
-        let request = TransferRequest::Upload {
-            sources: and_others(&app, "site"),
-            target: on("web/srv"),
-        };
+        let request = up_to("web/srv", and_others(&app, "site"));
         server.when("mkdir /srv/", 9, |server| {
             becomes_a_link(server, "/srv/site");
         });

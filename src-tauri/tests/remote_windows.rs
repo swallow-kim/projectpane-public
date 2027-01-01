@@ -21,14 +21,11 @@ use projectpane_core::{
         copy_jobs::CopyStatus,
         remote::{
             manage::{ModeChange, NewKind},
-            transfer::{
-                Choice::{Overwrite, Skip},
-                TransferRequest,
-            },
+            transfer::Choice::{Overwrite, Skip},
         },
     },
 };
-use remote_app::{App, LARGE, count, delete, move_into, on};
+use remote_app::{App, LARGE, count, delete, move_into, on, up_to};
 use ssh_client::{server, until};
 use ssh_server::{Login, TestServer, TestServerOptions, disk::OTHER};
 use tokio::{join, time::sleep};
@@ -844,10 +841,8 @@ async fn nothing_goes_into_a_folder_that_becomes_a_junction_while_a_job_goes_on(
         server.when("mkdir /D:/srv/", 9, move |server| {
             becomes_a_junction(server, folder);
         });
-        let target = on("web/D:/srv");
 
-        let request = TransferRequest::Upload { sources, target };
-        let done = app.run(request, Overwrite).await;
+        let done = app.run(up_to("web/D:/srv", sources), Overwrite).await;
 
         let problems = done.problems();
         for name in ["a.txt", "deep"] {
