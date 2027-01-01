@@ -1,4 +1,5 @@
 //! Primary-instance-only window state and bounded, payload-free diagnostics.
+pub mod edits;
 mod geometry;
 mod log_files;
 mod logger;

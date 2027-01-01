@@ -20,7 +20,7 @@ use crate::{
 };
 use names::{CopyNames, Naming, occupied};
 pub use names::{NameLanguage, NewNameScope, NewNames};
-pub(crate) use names::{Units, new_name};
+pub(crate) use names::{Units, changed_name, new_name};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
