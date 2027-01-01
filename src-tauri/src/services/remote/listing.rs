@@ -205,7 +205,8 @@ impl RemoteListings {
         self.work_on(identity, work).await
     }
 
-    /// Opens an entry. The window enters a folder by itself.
+    /// Tells what an entry is and where. The window enters a folder by itself,
+    /// and lets a file be edited.
     pub async fn activate(
         &self,
         identity: Identity,
@@ -216,12 +217,14 @@ impl RemoteListings {
             // What it leads to was not there, or did not answer in time.
             kind = self.follow(&path).await?.kind;
         }
-        if kind != EntryKind::Folder {
-            return Err(Fault::new(FaultCode::UnsupportedProvider));
-        }
+        let kind = match kind {
+            EntryKind::Folder => ActivationKind::Folder,
+            EntryKind::File => ActivationKind::File,
+            _ => return Err(Fault::new(FaultCode::SpecialFile)),
+        };
         Ok(ActivationReply {
             identity,
-            kind: ActivationKind::Folder,
+            kind,
             path: Some(path.to_string()),
         })
     }

@@ -514,6 +514,46 @@ async fn a_link_to_a_folder_is_enterable() {
     assert_eq!(names(&inside), ["inside.txt"]);
 }
 
+/// The window lets it be edited then. Nothing is opened before that.
+#[tokio::test]
+async fn a_file_on_a_server_is_told_with_its_path_when_it_is_opened() {
+    let server = server(Login::Open);
+    server.show(
+        "/srv",
+        vec![
+            Shown::new("a.txt", FILE),
+            Shown::link("b", Some(0o100_640)),
+            Shown::link("c", None),
+            Shown::new("d", 0o010_644),
+            Shown::link("e", Some(0o020_666)),
+        ],
+    );
+    let app = App::new(&server);
+    let id = identity(0, 1);
+    app.start(&id, "sftp://web/srv").await.unwrap();
+    let rows = app.rows(&id).await;
+    let open = async |row: usize| {
+        let opened = app.listings.activate(id.clone(), rows[row].id.clone());
+        opened
+            .await
+            .map(|it| (it.kind, it.path.unwrap_or_default()))
+    };
+
+    for (row, path) in ["sftp://web/srv/a.txt", "sftp://web/srv/b"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(open(row).await, Ok((ActivationKind::File, path.into())));
+    }
+    for (row, code) in [
+        (2, FaultCode::NotFound),
+        (3, FaultCode::SpecialFile),
+        (4, FaultCode::SpecialFile),
+    ] {
+        assert_eq!(open(row).await.unwrap_err().code, code, "{row}");
+    }
+}
+
 #[tokio::test]
 async fn every_link_of_very_many_shows_what_it_leads_to() {
     let server = server(Login::Open);

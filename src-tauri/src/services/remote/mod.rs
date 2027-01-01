@@ -7,6 +7,9 @@
 mod budget;
 mod changes;
 mod directory;
+mod edit_copies;
+mod edit_upload;
+pub mod edits;
 mod fetch;
 mod files;
 #[cfg(test)]
@@ -582,6 +585,14 @@ impl RemoteHub {
             .enter(browse(server), ConnectHow::Silent, false)
             .await?;
         Ok(entered.session)
+    }
+
+    /// The same, if there is one. Nobody tries to connect for it.
+    fn connected(&self, server: &ServerName) -> Option<Arc<Session>> {
+        match self.0.lock().links.get(&browse(server)) {
+            Some(Link::Up(live)) => Some(live.entered.session.clone()),
+            _ => None,
+        }
     }
 
     /// Where a server is, for a program that logs in there by itself.

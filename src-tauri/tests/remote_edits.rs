@@ -1,0 +1,1641 @@
+#![cfg(windows)]
+//! Files on servers that are edited with a program on this PC. With the ssh.exe
+//! of Windows and test servers, and without anything of the user's own. No
+//! editor is started: the tests write into the copies as one does.
+
+#[path = "support/credentials.rs"]
+mod credentials;
+#[path = "support/remote_app.rs"]
+mod remote_app;
+#[path = "support/ssh_client.rs"]
+mod ssh_client;
+#[path = "support/ssh_server.rs"]
+mod ssh_server;
+
+use std::{
+    fs::{self, File, OpenOptions},
+    future::ready,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use FaultCode::*;
+use projectpane_core::{
+    domain::{Fault, FaultCode},
+    platform::editors::{Editor, EditorChoice},
+    services::{
+        copy_jobs::NameLanguage,
+        remote::{
+            edits::{ConflictAnswer, EditState, EditView, RemoteEdits},
+            replace::RemoteStamp,
+            transfer::Choice::Overwrite,
+        },
+    },
+};
+use remote_app::{
+    App, Done, LARGE, all_files, code, count, large, name, on, saved, set_time, up_to,
+};
+use ssh_client::{SOON, server, time_goes_by, until};
+use ssh_server::{Login, TestServer, TestServerOptions, disk::OTHER};
+use tempfile::TempDir;
+use tokio::time::{sleep, timeout};
+
+/// Long enough for everything that a save brings about by itself.
+const A_WHILE: Duration = Duration::from_secs(4);
+
+/// Somebody with an editor.
+struct Desk {
+    app: App,
+    edits: RemoteEdits,
+    /// The data folder of the app.
+    data: TempDir,
+    opened: Arc<Mutex<Vec<(PathBuf, Editor)>>>,
+}
+
+impl Desk {
+    fn at(server: &TestServer) -> Self {
+        Self::with(App::new([("web", server)]))
+    }
+
+    fn with(app: App) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        Self {
+            edits: RemoteEdits::new(data.path(), app.hub.clone()),
+            app,
+            data,
+            opened: Arc::default(),
+        }
+    }
+
+    /// The app ends and starts again.
+    fn start_again(&mut self) {
+        self.edits = RemoteEdits::new(self.data.path(), self.app.hub.clone());
+    }
+
+    async fn begin(&self, path: &str) -> Result<EditView, Fault> {
+        let opened = self.opened.clone();
+        let launch = move |path, editor| {
+            opened.lock().unwrap().push((path, editor));
+            ready(Ok(()))
+        };
+        let begin = self.edits.begin(on(path), EditorChoice::Notepad, launch);
+        timeout(SOON, begin).await.expect("it opens soon")
+    }
+
+    async fn reopen(&self, id: &str) -> Result<(), Fault> {
+        let opened = self.opened.clone();
+        let launch = move |path, editor| {
+            opened.lock().unwrap().push((path, editor));
+            ready(Ok(()))
+        };
+        let reopen = self.edits.reopen(id, EditorChoice::Notepad, launch);
+        timeout(SOON, reopen).await.expect("it opens soon")
+    }
+
+    /// Opens a file and gives the path of its copy on this PC.
+    async fn open(&self, path: &str) -> PathBuf {
+        self.begin(path).await.unwrap();
+        self.opened.lock().unwrap().last().unwrap().0.clone()
+    }
+
+    /// Waits until the only file that is edited is like this.
+    async fn until(&self, is: impl Fn(&EditView) -> bool) -> EditView {
+        let look = async {
+            loop {
+                if let [edit] = &self.edits.list().await[..]
+                    && is(edit)
+                {
+                    return edit.clone();
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        match timeout(SOON, look).await {
+            Ok(edit) => edit,
+            Err(_) => panic!("they stay like this: {:?}", self.edits.list().await),
+        }
+    }
+
+    async fn until_failed(&self) -> EditView {
+        let has_failed = |edit: &EditView| matches!(edit.state, EditState::Failed { .. });
+        self.until(has_failed).await
+    }
+
+    async fn until_uploaded(&self) -> EditView {
+        let is_done = |edit: &EditView| edit.state == EditState::Watching && !edit.unsent;
+        self.until(is_done).await
+    }
+
+    async fn until_conflict(&self) -> (EditView, Option<RemoteStamp>) {
+        let is_conflict = |edit: &EditView| matches!(edit.state, EditState::Conflict { .. });
+        let edit = self.until(is_conflict).await;
+        let EditState::Conflict { server } = edit.state else {
+            unreachable!();
+        };
+        (edit, server)
+    }
+
+    async fn resolve(&self, edit: &EditView, answer: ConflictAnswer) -> Result<(), Fault> {
+        let resolve = self.edits.resolve(&edit.id, answer, NameLanguage::Ko);
+        timeout(SOON, resolve).await.expect("it is done soon")
+    }
+
+    /// All that the app has written for this, but for the list of them.
+    fn all_files(&self) -> Vec<PathBuf> {
+        let mut files = all_files(self.data.path());
+        files.retain(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            path.is_file() && !name.starts_with("index.json")
+        });
+        files
+    }
+}
+
+/// A file as the person finds it, that nobody has touched for long.
+fn write(server: &ssh_server::Shared, path: &str, content: impl AsRef<[u8]>) {
+    server.write(path, content);
+    server.change(path, |file| file.time = 1_600_000_000);
+}
+
+/// Everything that the server does for one connection takes this long.
+fn hold(_: &ssh_server::Shared) {
+    thread::sleep(Duration::from_millis(600));
+}
+
+fn cut(server: &ssh_server::Shared) {
+    server.drop_connections();
+}
+
+/// How often a file was written and has got its name after that.
+fn uploads(server: &ssh_server::Shared) -> usize {
+    count(server, "posix-rename ") + count(server, "rename ") + count(server, "truncate ")
+}
+
+/// Waits until the server has nothing more to do.
+async fn until_quiet(server: &ssh_server::Shared) -> usize {
+    loop {
+        let asked = server.requests().len();
+        sleep(Duration::from_millis(300)).await;
+        if server.requests().len() == asked {
+            return asked;
+        }
+    }
+}
+
+// ------------------------------------------------------------ what is saved
+
+#[tokio::test]
+async fn a_save_reaches_the_server_within_two_seconds() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+
+    let copy = desk.open("web/srv/config.yml").await;
+    assert_eq!(copy.file_name().unwrap(), "config.yml");
+    assert_eq!(fs::read(&copy).unwrap(), b"old");
+    let edit = desk.until_uploaded().await;
+    assert_eq!(
+        (edit.path, edit.uploaded_at_ms),
+        (on("web/srv/config.yml"), None)
+    );
+
+    fs::write(&copy, "new").unwrap();
+    let saved = Instant::now();
+    until(|| server.read("/srv/config.yml") == b"new").await;
+
+    // The PC can be busy with other tests.
+    let took = saved.elapsed();
+    assert!(took < Duration::from_millis(3_500), "{took:?}");
+    assert!(desk.until_uploaded().await.uploaded_at_ms.is_some());
+    assert_eq!(server.names("/srv"), ["config.yml"]);
+}
+
+/// A build on the server goes by its clock, whatever this PC has for a time.
+#[tokio::test]
+async fn an_uploaded_file_keeps_its_permissions_and_gets_the_time_of_the_server() {
+    let server = server(Login::Open);
+    write(&server, "/srv/run.sh", "old");
+    server.change("/srv/run.sh", |file| file.mode = 0o100_750);
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/run.sh").await;
+    let before = server.inode("/srv/run.sh").unwrap().time;
+
+    fs::write(&copy, "new").unwrap();
+    set_time(&copy, 1_500_000_000);
+    until(|| server.read("/srv/run.sh") == b"new").await;
+    desk.until_uploaded().await;
+
+    let file = server.inode("/srv/run.sh").unwrap();
+    assert_eq!(file.mode, 0o100_750);
+    assert!(file.time > before, "{} after {before}", file.time);
+}
+
+#[tokio::test]
+async fn saving_the_same_content_uploads_nothing() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let asked = until_quiet(&server).await;
+
+    fs::write(&copy, "old").unwrap();
+    sleep(A_WHILE).await;
+
+    // The server is not even asked anything.
+    assert_eq!(server.requests().len(), asked);
+    assert_eq!(desk.until_uploaded().await.uploaded_at_ms, None);
+}
+
+#[tokio::test]
+async fn five_quick_saves_upload_the_last_content() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    for number in 1..=5 {
+        fs::write(&copy, format!("save {number}")).unwrap();
+        sleep(Duration::from_millis(100)).await;
+    }
+    until(|| server.read("/srv/config.yml") == b"save 5").await;
+    sleep(A_WHILE).await;
+
+    assert_eq!(uploads(&server), 1, "{:?}", server.requests());
+}
+
+#[tokio::test]
+async fn a_half_written_save_is_not_uploaded() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    let mut file = File::create(&copy).unwrap();
+    for part in ["one ", "two ", "three"] {
+        sleep(Duration::from_millis(500)).await;
+        file.write_all(part.as_bytes()).unwrap();
+    }
+    drop(file);
+    until(|| server.read("/srv/config.yml") == b"one two three").await;
+
+    assert_eq!(uploads(&server), 1, "{:?}", server.requests());
+}
+
+/// Some editors empty a file and only work out then what comes into it.
+#[tokio::test]
+async fn a_file_that_is_emptied_before_it_is_written_is_not_uploaded_empty() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    fs::write(&copy, "").unwrap();
+    sleep(Duration::from_millis(2_500)).await;
+    fs::write(&copy, "new").unwrap();
+    until(|| server.read("/srv/config.yml") == b"new").await;
+    assert_eq!(uploads(&server), 1, "{:?}", server.requests());
+
+    // Somebody can want it empty all the same.
+    fs::write(&copy, "").unwrap();
+    until(|| server.read("/srv/config.yml").is_empty()).await;
+}
+
+#[tokio::test]
+async fn an_editor_that_deletes_and_recreates_the_file_is_followed() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let asked = until_quiet(&server).await;
+
+    fs::remove_file(&copy).unwrap();
+    sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(server.requests().len(), asked);
+    fs::write(&copy, "new").unwrap();
+    until(|| server.read("/srv/config.yml") == b"new").await;
+
+    // Others write beside it and swap.
+    let beside = copy.with_file_name("config.yml~1");
+    fs::write(&beside, "newer").unwrap();
+    fs::rename(&beside, &copy).unwrap();
+    until(|| server.read("/srv/config.yml") == b"newer").await;
+}
+
+/// The editor has it open alone for a while, as Word does.
+#[tokio::test]
+async fn a_copy_that_nobody_else_may_read_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let asked = until_quiet(&server).await;
+
+    let mut alone = OpenOptions::new();
+    let mut file = alone.write(true).share_mode(0).open(&copy).unwrap();
+    file.write_all(b"new").unwrap();
+    sleep(A_WHILE).await;
+    assert_eq!(server.requests().len(), asked);
+    drop(file);
+
+    until(|| server.read("/srv/config.yml") == b"new").await;
+}
+
+#[tokio::test]
+async fn a_save_during_an_upload_is_uploaded_after_it() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let again = copy.clone();
+    let save = move |server: &ssh_server::Shared| {
+        assert_eq!(server.read("/srv/config.yml"), b"old");
+        fs::write(&again, "second").unwrap();
+    };
+    server.when("posix-rename ", 1, save);
+
+    fs::write(&copy, "first").unwrap();
+    until(|| server.read("/srv/config.yml") == b"first").await;
+    until(|| server.read("/srv/config.yml") == b"second").await;
+    desk.until_uploaded().await;
+}
+
+// --------------------------------------------------- what others have changed
+
+#[tokio::test]
+async fn a_changed_server_file_stops_the_upload() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    server.write("/srv/config.yml", "theirs");
+    server.change("/srv/config.yml", |file| file.time = 1_700_000_000);
+    fs::write(&copy, "mine!").unwrap();
+    let (edit, there) = desk.until_conflict().await;
+
+    let (size, mtime) = (Some(6), Some(1_700_000_000));
+    assert_eq!(there, Some(RemoteStamp { size, mtime }));
+    let (size, mtime) = (Some(3), Some(1_600_000_000));
+    assert_eq!(edit.opened, RemoteStamp { size, mtime });
+    assert_eq!(edit.mine.unwrap().size, 5);
+    assert!(edit.unsent);
+    // Another save changes nothing about that.
+    fs::write(&copy, "mine again").unwrap();
+    sleep(A_WHILE).await;
+    assert_eq!(server.read("/srv/config.yml"), b"theirs");
+    assert_eq!(server.names("/srv"), ["config.yml"]);
+    assert_eq!(fs::read(&copy).unwrap(), b"mine again");
+}
+
+#[tokio::test]
+async fn a_deleted_server_file_stops_the_upload() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    let removed = server.disk().remove(b"/srv/config.yml", false);
+    removed.unwrap();
+    fs::write(&copy, "mine").unwrap();
+    let (edit, there) = desk.until_conflict().await;
+    assert_eq!(there, None);
+    assert_eq!(server.names("/srv"), [""; 0]);
+
+    desk.resolve(&edit, ConflictAnswer::Overwrite)
+        .await
+        .unwrap();
+    assert_eq!(server.read("/srv/config.yml"), b"mine");
+    desk.until_uploaded().await;
+}
+
+#[tokio::test]
+async fn new_name_upload_leaves_the_server_version() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    write(&server, "/srv/config (내 수정본).yml", "of somebody else");
+    write(&server, "/srv/config.yml", "theirs");
+
+    fs::write(&copy, "mine").unwrap();
+    let (edit, _) = desk.until_conflict().await;
+    desk.resolve(&edit, ConflictAnswer::NewName).await.unwrap();
+
+    let new = "/srv/config (내 수정본 2).yml";
+    assert_eq!(server.read(new), b"mine");
+    let edit = desk.until_uploaded().await;
+    assert_eq!(edit.path, on(&format!("web{new}")));
+    // What comes next goes there as well.
+    fs::write(&copy, "mine again").unwrap();
+    until(|| server.read(new) == b"mine again").await;
+    assert_eq!(server.read("/srv/config.yml"), b"theirs");
+    let other = server.read("/srv/config (내 수정본).yml");
+    assert_eq!(other, b"of somebody else");
+}
+
+#[tokio::test]
+async fn an_overwrite_only_replaces_the_version_that_was_shown() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    write(&server, "/srv/config.yml", "theirs");
+    fs::write(&copy, "mine").unwrap();
+    let (edit, _) = desk.until_conflict().await;
+
+    write(&server, "/srv/config.yml", "theirs again");
+    let answer = desk.resolve(&edit, ConflictAnswer::Overwrite).await;
+    assert_eq!(code(answer), RemoteChanged);
+    let (edit, there) = desk.until_conflict().await;
+    assert_eq!(there.unwrap().size, Some(12));
+    assert_eq!(server.read("/srv/config.yml"), b"theirs again");
+
+    desk.resolve(&edit, ConflictAnswer::Overwrite)
+        .await
+        .unwrap();
+    assert_eq!(server.read("/srv/config.yml"), b"mine");
+    fs::write(&copy, "mine again").unwrap();
+    until(|| server.read("/srv/config.yml") == b"mine again").await;
+}
+
+/// The person looks at both, and then the own one should go there.
+#[tokio::test]
+async fn an_overwrite_is_about_the_version_that_was_compared() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    write(&server, "/srv/config.yml", "theirs");
+    fs::write(&copy, "mine").unwrap();
+    let (edit, _) = desk.until_conflict().await;
+
+    write(&server, "/srv/config.yml", "theirs again");
+    let compared = Mutex::default();
+    let launch = |theirs: PathBuf, mine| {
+        let content = fs::read(&theirs).unwrap();
+        *compared.lock().unwrap() = Some((content, theirs, mine));
+        ready(Ok(()))
+    };
+    desk.edits.compare(&edit.id, launch).await.unwrap();
+    let (content, theirs, mine) = compared.into_inner().unwrap().unwrap();
+    assert_eq!((&*content, &mine), (&b"theirs again"[..], &copy));
+    assert_eq!(theirs.file_name(), copy.file_name());
+    let (edit, there) = desk.until_conflict().await;
+    assert_eq!(there.unwrap().size, Some(12));
+
+    desk.resolve(&edit, ConflictAnswer::Overwrite)
+        .await
+        .unwrap();
+    assert_eq!(server.read("/srv/config.yml"), b"mine");
+    desk.until_uploaded().await;
+    assert!(!theirs.exists());
+}
+
+/// Such as by `touch`, or by somebody who has made the same change.
+#[tokio::test]
+async fn a_file_with_the_same_content_is_no_other_one_for_its_time() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    server.change("/srv/config.yml", |file| file.time += 100);
+    fs::write(&copy, "mine").unwrap();
+    until(|| server.read("/srv/config.yml") == b"mine").await;
+    desk.until_uploaded().await;
+
+    server.write("/srv/config.yml", "ours");
+    server.change("/srv/config.yml", |file| file.time += 200);
+    let before = server.inode("/srv/config.yml");
+    fs::write(&copy, "ours").unwrap();
+    until(|| count(&server, "read /srv/config.yml") >= 3).await;
+    desk.until_uploaded().await;
+    assert_eq!(server.inode("/srv/config.yml"), before);
+}
+
+/// A new release is there, and both files look the same.
+#[tokio::test]
+async fn a_folder_that_leads_elsewhere_by_then_is_a_conflict() {
+    let server = server(Login::Open);
+    for release in ["1", "2"] {
+        let path = format!("/srv/releases/{release}/app.conf");
+        write(&server, &path, format!("of {release}"));
+    }
+    server.link("/srv/current", "releases/1");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/current/app.conf").await;
+
+    server.put_a_link("/srv/current", "releases/2");
+    fs::write(&copy, "mine").unwrap();
+    let (edit, _) = desk.until_conflict().await;
+    for release in ["1", "2"] {
+        let path = format!("/srv/releases/{release}/app.conf");
+        assert_eq!(server.read(&path), format!("of {release}").as_bytes());
+    }
+
+    desk.resolve(&edit, ConflictAnswer::Overwrite)
+        .await
+        .unwrap();
+    assert_eq!(server.read("/srv/releases/2/app.conf"), b"mine");
+    assert_eq!(server.read("/srv/releases/1/app.conf"), b"of 1");
+}
+
+#[tokio::test]
+async fn a_link_stays_one_and_the_file_behind_it_is_written() {
+    let server = server(Login::Open);
+    write(&server, "/etc/available/site", "old");
+    server.link("/etc/enabled/site", "../available/site");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/etc/enabled/site").await;
+
+    fs::write(&copy, "new").unwrap();
+    until(|| server.read("/etc/available/site") == b"new").await;
+    desk.until_uploaded().await;
+
+    let link = server.inode("/etc/enabled/site").unwrap();
+    assert_eq!(link.target().unwrap(), b"../available/site");
+}
+
+/// The entry in the list stands for another server by then.
+#[tokio::test]
+async fn another_server_that_has_got_the_name_gets_nothing() {
+    let (old, new) = (server(Login::Open), server(Login::Open));
+    for server in [&old, &new] {
+        write(server, "/srv/config.yml", "old");
+    }
+    let app = App::new([]);
+    let save = app.hub.save_server(saved("web", &old), false);
+    save.await.unwrap();
+    let desk = Desk::with(app);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    let save = desk.app.hub.save_server(saved("web", &new), true);
+    save.await.unwrap();
+    fs::write(&copy, "mine").unwrap();
+    let failed = EditState::Failed {
+        code: ServerChanged,
+    };
+    let edit = desk.until(|edit| edit.state == failed).await;
+
+    assert!(edit.unsent);
+    for server in [&old, &new] {
+        assert_eq!(server.read("/srv/config.yml"), b"old");
+    }
+}
+
+// --------------------------------------------------------- broken connections
+
+#[tokio::test]
+async fn a_failed_upload_retries_after_reconnect_and_keeps_the_copy() {
+    let server = server(Login::Password("right"));
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    desk.app.log_in("right").await;
+    let copy = desk.open("web/srv/config.yml").await;
+
+    server.drop_connections();
+    fs::write(&copy, "new").unwrap();
+    let edit = desk.until_failed().await;
+    assert!(edit.unsent);
+    sleep(A_WHILE).await;
+    // Nobody is asked for a password because of a save.
+    assert!(desk.app.hub.prompts().is_empty());
+    assert_eq!(fs::read(&copy).unwrap(), b"new");
+    assert_eq!(server.read("/srv/config.yml"), b"old");
+
+    desk.app.log_in("right").await;
+    until(|| server.read("/srv/config.yml") == b"new").await;
+    desk.until_uploaded().await;
+}
+
+/// One that the server opens without the person is made again at once.
+#[tokio::test]
+async fn a_save_after_a_broken_line_connects_again_when_that_needs_nobody() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    server.drop_connections();
+    fs::write(&copy, "new").unwrap();
+    until(|| server.read("/srv/config.yml") == b"new").await;
+    desk.until_uploaded().await;
+}
+
+/// Writes into the files that are there.
+fn that_writes_in_place() -> TestServer {
+    TestServer::start(TestServerOptions {
+        no_posix_rename: true,
+        ..TestServerOptions::default()
+    })
+}
+
+#[tokio::test]
+async fn a_partial_write_is_finished_without_a_conflict() {
+    // Nothing is in it yet, and some of it.
+    for (request, number) in [("write /srv/data.bin", 1), ("write /srv/data.bin", 3)] {
+        let server = that_writes_in_place();
+        write(&server, "/srv/data.bin", "old");
+        let desk = Desk::at(&server);
+        let copy = desk.open("web/srv/data.bin").await;
+        server.when(request, number, cut);
+
+        fs::write(&copy, large()).unwrap();
+        let edit = desk.until_failed().await;
+        let code = PartlyWritten;
+        assert_eq!(edit.state, EditState::Failed { code });
+        assert_ne!(server.read("/srv/data.bin"), large());
+        // A folder of it is shown again.
+        desk.app.hub.browse(&name("web")).await.unwrap();
+        until(|| server.read("/srv/data.bin") == large()).await;
+        desk.until_uploaded().await;
+    }
+}
+
+/// Something can be reading it, and nobody is looking at the app.
+#[tokio::test]
+async fn a_partial_write_is_finished_by_itself_when_that_needs_nobody() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/data.bin", 2, cut);
+
+    fs::write(&copy, large()).unwrap();
+    let edit = desk.until_failed().await;
+    assert!(edit.broken);
+
+    until(|| server.read("/srv/data.bin") == large()).await;
+    assert!(!desk.until_uploaded().await.broken);
+}
+
+/// On some servers nobody can write into a file while something reads it.
+#[tokio::test]
+async fn a_partial_write_is_finished_by_itself_also_after_a_refusal() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/data.bin", 2, cut);
+    fs::write(&copy, large()).unwrap();
+    let edit = desk.until_failed().await;
+
+    server.change("/srv/data.bin", |file| file.mode = 0o100_444);
+    let refused = desk.edits.upload_now(&edit.id).await;
+    assert_eq!(code(refused), AccessDenied);
+    assert!(desk.until_failed().await.broken);
+    server.change("/srv/data.bin", |file| file.mode = 0o100_644);
+
+    time_goes_by(Duration::from_secs(12)).await;
+    until(|| server.read("/srv/data.bin") == large()).await;
+    assert!(!desk.until_uploaded().await.broken);
+}
+
+/// Whatever goes wrong after that is less important.
+#[tokio::test]
+async fn a_partial_write_is_told_until_it_is_finished() {
+    let server = TestServer::start(TestServerOptions {
+        login: Login::Password("right"),
+        no_posix_rename: true,
+        ..TestServerOptions::default()
+    });
+    write(&server, "/srv/data.bin", "old");
+    let mut desk = Desk::at(&server);
+    desk.app.log_in("right").await;
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/data.bin", 2, cut);
+    fs::write(&copy, large()).unwrap();
+    let edit = desk.until_failed().await;
+
+    assert_ne!(code(desk.edits.upload_now(&edit.id).await), PartlyWritten);
+    let edit = desk.until_failed().await;
+    assert_ne!(
+        edit.state,
+        EditState::Failed {
+            code: PartlyWritten
+        }
+    );
+    assert!(edit.broken);
+
+    desk.start_again();
+    let edit = desk.until(|edit| edit.state == EditState::Leftover).await;
+    assert!(edit.broken);
+    desk.app.log_in("right").await;
+    desk.edits.upload_now(&edit.id).await.unwrap();
+    assert_eq!(server.read("/srv/data.bin"), large());
+}
+
+/// Somebody else has found the half of it and has written their own.
+#[tokio::test]
+async fn a_partial_write_that_somebody_has_changed_is_a_conflict() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/data.bin", 1, cut);
+    fs::write(&copy, large()).unwrap();
+    desk.until_failed().await;
+
+    write(&server, "/srv/data.bin", "theirs");
+    desk.app.hub.browse(&name("web")).await.unwrap();
+    desk.until_conflict().await;
+    assert_eq!(server.read("/srv/data.bin"), b"theirs");
+}
+
+/// The person takes the change back then. What is in the copy has been on the
+/// server before, but is not any more.
+#[tokio::test]
+async fn a_partial_write_is_mended_with_the_old_content_as_well() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/data.bin", 1, cut);
+    fs::write(&copy, large()).unwrap();
+    desk.until_failed().await;
+
+    fs::write(&copy, "old").unwrap();
+    assert_eq!(desk.edits.unsent().await, 1);
+    desk.app.hub.browse(&name("web")).await.unwrap();
+    until(|| server.read("/srv/data.bin") == b"old").await;
+    desk.until_uploaded().await;
+}
+
+/// The new file is there, and the line broke before the answer. By then there
+/// is another save.
+#[tokio::test]
+async fn an_upload_that_nobody_has_heard_of_is_no_change_of_somebody_else() {
+    let server = server(Login::Password("right"));
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    desk.app.log_in("right").await;
+    let copy = desk.open("web/srv/config.yml").await;
+    server.when("posix-rename ", 1, cut);
+
+    fs::write(&copy, "first").unwrap();
+    until(|| server.read("/srv/config.yml") == b"first").await;
+    let code = OutcomeUnknown;
+    let edit = desk.until_failed().await;
+    assert_eq!(edit.state, EditState::Failed { code });
+    fs::write(&copy, "second").unwrap();
+    desk.app.log_in("right").await;
+
+    until(|| server.read("/srv/config.yml") == b"second").await;
+    desk.until_uploaded().await;
+}
+
+#[tokio::test]
+async fn a_file_that_may_not_be_written_says_so() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    server.change("/srv/config.yml", |file| file.uid = OTHER);
+    server.change("/srv", |folder| (folder.uid, folder.gid) = (OTHER, OTHER));
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    fs::write(&copy, "new").unwrap();
+    let failed = EditState::Failed { code: AccessDenied };
+    let edit = desk.until(|edit| edit.state == failed).await;
+    assert_eq!(server.read("/srv/config.yml"), b"old");
+
+    // Somebody has given the right to it.
+    server.change("/srv/config.yml", |file| file.mode = 0o100_666);
+    desk.edits.upload_now(&edit.id).await.unwrap();
+    assert_eq!(server.read("/srv/config.yml"), b"new");
+}
+
+// ------------------------------------------------------------- opening a file
+
+#[tokio::test]
+async fn opening_the_same_file_twice_reuses_the_copy() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+
+    let first = desk.open("web/srv/config.yml").await;
+    let second = desk.open("web/srv/config.yml").await;
+
+    assert_eq!(first, second);
+    assert_eq!(desk.opened.lock().unwrap().len(), 2);
+    assert_eq!(desk.edits.list().await.len(), 1);
+    assert_eq!(count(&server, "open /srv/config.yml"), 1);
+}
+
+/// It was opened yesterday, and the editor is closed long since.
+#[tokio::test]
+async fn a_file_that_has_changed_is_fetched_when_it_is_opened_again() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    write(&server, "/srv/config.yml", "theirs");
+    assert_eq!(desk.open("web/srv/config.yml").await, copy);
+    assert_eq!(fs::read(&copy).unwrap(), b"theirs");
+
+    // That was no save.
+    sleep(A_WHILE).await;
+    assert_eq!(uploads(&server), 0);
+    fs::write(&copy, "mine").unwrap();
+    until(|| server.read("/srv/config.yml") == b"mine").await;
+}
+
+/// Somebody has cleaned up, and wants to edit it all the same.
+#[tokio::test]
+async fn a_copy_that_is_gone_is_fetched_when_the_file_is_opened_again() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+    assert_eq!(desk.open("web/srv/config.yml").await, copy);
+    assert_eq!(fs::read(&copy).unwrap(), b"old");
+    fs::write(&copy, "new").unwrap();
+    until(|| server.read("/srv/config.yml") == b"new").await;
+}
+
+#[tokio::test]
+async fn a_file_that_is_opened_while_its_edit_ends_has_a_copy_that_stays() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let id = desk.edits.list().await.remove(0).id;
+    fs::write(&copy, "new").unwrap();
+    server.when("posix-rename ", 1, hold);
+
+    let again = async {
+        until(|| count(&server, "posix-rename ") > 0).await;
+        desk.open("web/srv/config.yml").await
+    };
+    let (ended, again) = tokio::join!(desk.edits.finish(&id), again);
+
+    ended.unwrap();
+    assert_eq!(fs::read(&again).unwrap(), b"new");
+    assert!(!copy.exists());
+    let edits = desk.edits.list().await;
+    assert_eq!(edits.len(), 1);
+    assert_ne!(edits[0].id, id);
+}
+
+/// Somebody wants to read a log.
+#[tokio::test]
+async fn a_file_that_grows_all_the_time_is_opened_as_it_began() {
+    fn keep_growing(server: &ssh_server::Shared) {
+        server.when("read /srv/app.log", 1, |server| {
+            server.change("/srv/app.log", |file| {
+                file.data.extend_from_slice(b"more\n");
+                file.time += 1;
+            });
+            keep_growing(server);
+        });
+    }
+    let server = server(Login::Open);
+    write(&server, "/srv/app.log", "first\n");
+    let desk = Desk::at(&server);
+    keep_growing(&server);
+
+    let copy = desk.open("web/srv/app.log").await;
+    let text = fs::read_to_string(&copy).unwrap();
+    assert!(
+        text.starts_with("first\n") && text.ends_with('\n'),
+        "{text}"
+    );
+    assert!(server.read("/srv/app.log").starts_with(text.as_bytes()));
+
+    // What has come since then does not go away for a save.
+    fs::write(&copy, "mine").unwrap();
+    desk.until_conflict().await;
+    assert!(server.read("/srv/app.log").starts_with(text.as_bytes()));
+}
+
+#[tokio::test]
+async fn a_save_that_is_not_uploaded_stays_when_the_file_is_opened_again() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    // Both in the same second.
+    write(&server, "/srv/config.yml", "theirs");
+    fs::write(&copy, "mine").unwrap();
+    assert_eq!(desk.open("web/srv/config.yml").await, copy);
+
+    desk.until_conflict().await;
+    assert_eq!(fs::read(&copy).unwrap(), b"mine");
+    assert_eq!(server.read("/srv/config.yml"), b"theirs");
+}
+
+#[tokio::test]
+async fn files_over_100_mb_and_programs_are_refused() {
+    let server = server(Login::Open);
+    write(&server, "/srv/large.iso", vec![b'x'; 100 * 1024 * 1024 + 1]);
+    for name in ["a.exe", "b.BAT", "c.ps1", "d.lnk"] {
+        write(&server, &format!("/srv/{name}"), "x");
+    }
+    write(&server, "/srv/photo.jpg", b"MZ\x90\0 something");
+    let desk = Desk::at(&server);
+
+    let refused = desk.begin("web/srv/large.iso").await;
+    assert_eq!(code(refused), TooLargeToEdit);
+    for name in ["a.exe", "b.BAT", "c.ps1", "d.lnk", "photo.jpg"] {
+        let refused = desk.begin(&format!("web/srv/{name}")).await;
+        assert_eq!(code(refused), ProgramNotOpened, "{name}");
+    }
+
+    assert!(desk.edits.list().await.is_empty());
+    assert!(desk.opened.lock().unwrap().is_empty());
+    // Nothing of them is on this PC.
+    assert_eq!(count(&server, "read /srv/large.iso"), 0);
+    assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+}
+
+#[tokio::test]
+async fn more_than_100_files_are_not_edited_at_once() {
+    let server = server(Login::Open);
+    for number in 0..=100 {
+        write(&server, &format!("/srv/{number}.txt"), "x");
+    }
+    let desk = Desk::at(&server);
+    for number in 0..100 {
+        desk.open(&format!("web/srv/{number}.txt")).await;
+    }
+
+    assert_eq!(code(desk.begin("web/srv/100.txt").await), ResourceLimit);
+    let id = desk.edits.list().await.remove(0).id;
+    desk.edits.finish(&id).await.unwrap();
+    desk.open("web/srv/100.txt").await;
+}
+
+#[tokio::test]
+async fn what_is_no_file_on_this_pc_is_not_opened() {
+    let server = server(Login::Open);
+    for name in ["a:b", "con", "end."] {
+        write(&server, &format!("/srv/{name}"), "x");
+    }
+    server.make_folder("/srv/folder");
+    server.link("/srv/nowhere", "gone");
+    let desk = Desk::at(&server);
+
+    for (name, why) in [
+        ("a:b", NameNotAllowed),
+        ("con", NameNotAllowed),
+        ("end.", NameNotAllowed),
+        ("folder", InvalidRequest),
+        ("nowhere", NotFound),
+        ("gone", NotFound),
+    ] {
+        let refused = desk.begin(&format!("web/srv/{name}")).await;
+        assert_eq!(code(refused), why, "{name}");
+    }
+    assert!(desk.edits.list().await.is_empty());
+}
+
+/// It is large, or the line is slow.
+#[tokio::test]
+async fn a_file_that_is_being_opened_can_be_given_up() {
+    let server = server(Login::Open);
+    write(&server, "/srv/data.bin", large());
+    let desk = Desk::at(&server);
+    desk.app.hub.browse(&name("web")).await.unwrap();
+    server.when("read /srv/data.bin", 2, |server| server.stall());
+
+    let give_up = async {
+        let edit = desk.until(|edit| edit.state == EditState::Opening).await;
+        until(|| count(&server, "read /srv/data.bin") > 1).await;
+        desk.edits.discard(&edit.id).await.unwrap();
+    };
+    let (opened, ()) = tokio::join!(desk.begin("web/srv/data.bin"), give_up);
+
+    assert_eq!(code(opened), Cancelled);
+    server.go_on();
+    assert!(desk.edits.list().await.is_empty());
+    assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+}
+
+#[tokio::test]
+async fn nothing_stays_of_a_file_that_could_not_be_opened() {
+    let server = server(Login::Open);
+    write(&server, "/srv/data.bin", large());
+    let desk = Desk::at(&server);
+    server.when("read /srv/data.bin", 2, cut);
+
+    let broken = desk.begin("web/srv/data.bin").await;
+    assert_eq!(code(broken), RemoteDisconnected);
+    assert!(desk.edits.list().await.is_empty());
+
+    write(&server, "/srv/config.yml", "old");
+    let launch = |_, _| ready(Err(Fault::new(LaunchFailed)));
+    let path = on("web/srv/config.yml");
+    let begin = desk.edits.begin(path, EditorChoice::Notepad, launch);
+    assert_eq!(code(begin.await), LaunchFailed);
+    assert!(desk.edits.list().await.is_empty());
+    assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+}
+
+/// Its server is gone for good, and somebody wants to keep the text.
+#[tokio::test]
+async fn a_copy_can_be_opened_once_more_without_its_server() {
+    let server = server(Login::Password("right"));
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    desk.app.log_in("right").await;
+    let copy = desk.open("web/srv/config.yml").await;
+    server.drop_connections();
+    fs::write(&copy, "mine").unwrap();
+    let edit = desk.until_failed().await;
+    desk.opened.lock().unwrap().clear();
+
+    desk.reopen(&edit.id).await.unwrap();
+
+    let opened = desk.opened.lock().unwrap().clone();
+    assert_eq!(opened, [(copy.clone(), Editor::Notepad)]);
+    assert_eq!(fs::read(&copy).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn a_copy_of_the_last_run_that_is_opened_again_is_edited_on() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let mut desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    desk.start_again();
+    fs::write(&copy, "mine").unwrap();
+    let edit = desk.until(|edit| edit.state == EditState::Leftover).await;
+
+    desk.reopen(&edit.id).await.unwrap();
+    // It still waits for the person.
+    sleep(A_WHILE).await;
+    assert_eq!(server.read("/srv/config.yml"), b"old");
+    desk.edits.upload_now(&edit.id).await.unwrap();
+    assert_eq!(server.read("/srv/config.yml"), b"mine");
+    fs::write(&copy, "more").unwrap();
+    until(|| server.read("/srv/config.yml") == b"more").await;
+    desk.until_uploaded().await;
+}
+
+/// All of its tabs are closed, and the editor is still there.
+#[tokio::test]
+async fn a_server_stays_connected_as_long_as_a_file_of_it_is_edited() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    desk.app.hub.set_tabs(vec![], vec![]);
+
+    time_goes_by(Duration::from_secs(31 * 60)).await;
+
+    assert!(server.connections() > 0);
+    let visits = server.visits();
+    fs::write(&copy, "new").unwrap();
+    until(|| server.read("/srv/config.yml") == b"new").await;
+    // The one for transfers can have been closed.
+    assert!(server.visits() <= visits + 1);
+}
+
+// ---------------------------------------------------------------- the end
+
+#[tokio::test]
+async fn an_end_uploads_what_is_not_there_yet_and_removes_the_copy() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let id = desk.edits.list().await.remove(0).id;
+
+    // Nobody has had the time to look at it.
+    fs::write(&copy, "new").unwrap();
+    desk.edits.finish(&id).await.unwrap();
+
+    assert_eq!(server.read("/srv/config.yml"), b"new");
+    assert!(desk.edits.list().await.is_empty());
+    assert!(!copy.parent().unwrap().exists());
+}
+
+#[tokio::test]
+async fn an_end_that_cannot_upload_keeps_the_copy() {
+    let server = server(Login::Password("right"));
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    desk.app.log_in("right").await;
+    let copy = desk.open("web/srv/config.yml").await;
+    let id = desk.edits.list().await.remove(0).id;
+    server.drop_connections();
+    fs::write(&copy, "new").unwrap();
+
+    desk.edits.finish(&id).await.unwrap_err();
+    assert_eq!(desk.edits.list().await.len(), 1);
+    assert_eq!(fs::read(&copy).unwrap(), b"new");
+    assert_eq!(desk.edits.unsent().await, 1);
+
+    desk.edits.discard(&id).await.unwrap();
+    assert!(desk.edits.list().await.is_empty());
+    assert!(!copy.parent().unwrap().exists());
+    assert_eq!(server.read("/srv/config.yml"), b"old");
+}
+
+/// What was there before is gone by then. Without its end nobody would have any
+/// of both.
+#[tokio::test]
+async fn what_goes_into_a_file_that_is_there_is_ended_before_its_copy_goes() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    let id = desk.edits.list().await.remove(0).id;
+    server.when("write /srv/data.bin", 1, hold);
+    fs::write(&copy, large()).unwrap();
+    until(|| count(&server, "write /srv/data.bin") > 0).await;
+
+    desk.edits.discard(&id).await.unwrap();
+
+    assert_eq!(server.read("/srv/data.bin"), large());
+    assert!(!copy.exists());
+}
+
+#[tokio::test]
+async fn a_copy_that_can_mend_the_file_on_the_server_does_not_go_unasked() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    let id = desk.edits.list().await.remove(0).id;
+    let hold_and_cut = |server: &ssh_server::Shared| {
+        hold(server);
+        cut(server);
+    };
+    server.when("write /srv/data.bin", 1, hold_and_cut);
+    fs::write(&copy, large()).unwrap();
+    until(|| count(&server, "write /srv/data.bin") > 0).await;
+
+    assert_eq!(code(desk.edits.discard(&id).await), PartlyWritten);
+    assert_eq!(fs::read(&copy).unwrap(), large());
+    // By now the person has seen it.
+    desk.edits.discard(&id).await.unwrap();
+    assert!(!copy.exists());
+}
+
+/// A desk beside which a job can write into files of the same server. It has a
+/// connection of its own.
+fn beside_a_job(server: &TestServer) -> Desk {
+    write(server, "/srv/large.bin", "old");
+    Desk::with(App::new([("web", server), ("jobs", server)]))
+}
+
+/// Writes into a file that is there until somebody uses what this tells or drops
+/// it.
+fn held_job(server: &TestServer, app: &App) -> (mpsc::Sender<()>, impl Future<Output = Done>) {
+    let (go_on, wait) = mpsc::channel();
+    let hold = move |_: &ssh_server::Shared| {
+        let _ = wait.recv_timeout(SOON);
+    };
+    server.when("write /srv/large.bin", 1, hold);
+    let source = app.file("large.bin", large());
+    (go_on, app.run(up_to("jobs/srv", [source]), Overwrite))
+}
+
+/// Only one at a time writes into the files that are there, and another one can
+/// take long.
+#[tokio::test]
+async fn an_upload_that_waits_for_a_job_can_be_given_up() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/config.yml", "old");
+    let desk = beside_a_job(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let id = desk.edits.list().await.remove(0).id;
+    let (go_on, job) = held_job(&server, &desk.app);
+
+    let give_up = async {
+        until(|| count(&server, "write /srv/large.bin") > 0).await;
+        fs::write(&copy, "mine").unwrap();
+        desk.until(|edit| edit.state == EditState::Uploading).await;
+        until_quiet(&server).await;
+        assert!(!desk.edits.is_writing());
+        let discard = timeout(SOON / 3, desk.edits.discard(&id));
+        discard.await.expect("it waits for nobody").unwrap();
+        go_on.send(()).unwrap();
+    };
+    let (job, ()) = tokio::join!(job, give_up);
+
+    assert_eq!(job.problems(), []);
+    assert_eq!(server.read("/srv/large.bin"), large());
+    assert_eq!(server.read("/srv/config.yml"), b"old");
+}
+
+/// The list only says that it is uploaded, and not what it is for.
+#[tokio::test]
+async fn a_copy_that_was_not_discarded_mends_the_file_after_that() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = beside_a_job(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/data.bin", 2, cut);
+    fs::write(&copy, large()).unwrap();
+    let id = desk.until_failed().await.id;
+    let (go_on, job) = held_job(&server, &desk.app);
+
+    let discard = async {
+        until(|| count(&server, "write /srv/large.bin") > 0).await;
+        let mend = async { code(desk.edits.upload_now(&id).await) };
+        let discard = async {
+            desk.until(|edit| edit.state == EditState::Uploading).await;
+            until_quiet(&server).await;
+            let discard = timeout(SOON / 3, desk.edits.discard(&id));
+            code(discard.await.expect("it waits for nobody"))
+        };
+        let ended = tokio::join!(mend, discard);
+        go_on.send(()).unwrap();
+        ended
+    };
+    let (job, ended) = tokio::join!(job, discard);
+
+    assert_eq!(job.problems(), []);
+    assert_eq!(ended, (Cancelled, PartlyWritten));
+    time_goes_by(Duration::from_secs(12)).await;
+    until(|| server.read("/srv/data.bin") == large()).await;
+    desk.until_uploaded().await;
+}
+
+#[tokio::test]
+async fn an_upload_ends_with_the_app_and_leaves_nothing_on_the_server() {
+    let server = server(Login::Open);
+    write(&server, "/srv/data.bin", "old");
+    let mut desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write ", 1, hold);
+    fs::write(&copy, large()).unwrap();
+    until(|| count(&server, "write ") > 0).await;
+
+    timeout(SOON, desk.edits.shutdown()).await.unwrap();
+
+    assert_eq!(server.read("/srv/data.bin"), b"old");
+    assert_eq!(server.names("/srv"), ["data.bin"]);
+    desk.start_again();
+    desk.until(|edit| edit.state == EditState::Leftover).await;
+    assert_eq!(fs::read(&copy).unwrap(), large());
+}
+
+#[tokio::test]
+async fn the_app_waits_for_what_goes_into_a_file_that_is_there() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/data.bin", 1, hold);
+    fs::write(&copy, large()).unwrap();
+    until(|| count(&server, "write /srv/data.bin") > 0).await;
+
+    timeout(SOON, desk.edits.shutdown()).await.unwrap();
+
+    assert_eq!(server.read("/srv/data.bin"), large());
+}
+
+/// It is large, or the line is slow.
+#[tokio::test]
+async fn a_long_write_into_a_file_that_is_there_is_not_cut_off_by_the_end() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    let hold = |_: &ssh_server::Shared| thread::sleep(Duration::from_secs(4));
+    server.when("write /srv/data.bin", 1, hold);
+    fs::write(&copy, large()).unwrap();
+    until(|| count(&server, "write /srv/data.bin") > 0).await;
+
+    timeout(SOON, desk.edits.shutdown()).await.unwrap();
+
+    assert_eq!(server.read("/srv/data.bin"), large());
+}
+
+/// What was there is there still, and the copy as well.
+#[tokio::test]
+async fn a_silent_server_does_not_hold_up_the_end_of_the_app() {
+    let server = server(Login::Open);
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write ", 1, |server| server.stall());
+    fs::write(&copy, large()).unwrap();
+    until(|| count(&server, "write ") > 0).await;
+
+    let end = Instant::now();
+    timeout(SOON, desk.edits.shutdown()).await.unwrap();
+
+    let took = end.elapsed();
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    assert_eq!(server.read("/srv/data.bin"), b"old");
+    server.go_on();
+}
+
+/// Somebody can go on saving.
+#[tokio::test]
+async fn nothing_goes_to_a_server_after_the_end_of_the_app() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    let again = copy.clone();
+    let save = move |server: &ssh_server::Shared| {
+        fs::write(&again, "once more").unwrap();
+        hold(server);
+    };
+    server.when("write /srv/data.bin", 1, save);
+    fs::write(&copy, large()).unwrap();
+    until(|| count(&server, "write /srv/data.bin") > 0).await;
+
+    timeout(SOON, desk.edits.shutdown()).await.unwrap();
+
+    sleep(A_WHILE).await;
+    assert_eq!(server.read("/srv/data.bin"), large());
+}
+
+/// Whoever closes the app leaves no broken file there.
+#[tokio::test]
+async fn the_app_knows_whether_something_goes_into_a_file_that_is_there() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/data.bin", 1, hold);
+    fs::write(&copy, large()).unwrap();
+    assert!(!desk.edits.is_writing());
+    until(|| count(&server, "write /srv/data.bin") > 0).await;
+    assert!(desk.edits.is_writing());
+
+    desk.until_uploaded().await;
+    assert!(!desk.edits.is_writing());
+    assert_eq!(server.read("/srv/data.bin"), large());
+}
+
+#[tokio::test]
+async fn what_was_not_uploaded_can_be_when_the_app_closes() {
+    let server = server(Login::Open);
+    for name in ["left.txt", "failed.txt", "other.txt", "new.txt"] {
+        write(&server, &format!("/srv/{name}"), "old");
+    }
+    let mut desk = Desk::at(&server);
+    let left = desk.open("web/srv/left.txt").await;
+    desk.start_again();
+    fs::write(&left, "mine").unwrap();
+    let mut copies = Vec::new();
+    for name in ["failed.txt", "other.txt", "new.txt"] {
+        copies.push(desk.open(&format!("web/srv/{name}")).await);
+    }
+    // Nobody may write this one, and the next one is another by now.
+    server.change("/srv/failed.txt", |file| file.mode = 0o100_444);
+    server.change("/srv", |folder| folder.mode = 0o040_555);
+    write(&server, "/srv/other.txt", "theirs");
+    for copy in &copies[..2] {
+        fs::write(copy, "mine").unwrap();
+    }
+    let state = async |name: &str| {
+        let path = on(&format!("web/srv/{name}"));
+        let edits = desk.edits.list().await;
+        let edit = edits.into_iter().find(|edit| edit.path == path);
+        edit.unwrap().state
+    };
+    while !matches!(state("failed.txt").await, EditState::Failed { .. })
+        || !matches!(state("other.txt").await, EditState::Conflict { .. })
+    {
+        sleep(Duration::from_millis(20)).await;
+    }
+    server.change("/srv/failed.txt", |file| file.mode = 0o100_644);
+    server.change("/srv", |folder| folder.mode = 0o040_755);
+    fs::write(&copies[2], "mine").unwrap();
+    assert_eq!(desk.edits.unsent().await, 3);
+
+    desk.edits.upload_all();
+
+    until(|| server.read("/srv/failed.txt") == b"mine").await;
+    until(|| server.read("/srv/new.txt") == b"mine").await;
+    while desk.edits.unsent().await > 1 {
+        sleep(Duration::from_millis(20)).await;
+    }
+    sleep(A_WHILE).await;
+    // These two still wait for the person.
+    assert!(matches!(
+        state("other.txt").await,
+        EditState::Conflict { .. }
+    ));
+    assert_eq!(server.read("/srv/other.txt"), b"theirs");
+    assert_eq!(state("left.txt").await, EditState::Leftover);
+    assert_eq!(server.read("/srv/left.txt"), b"old");
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_answer_holds_up_no_upload_to_another_one() {
+    let (silent, server) = (server(Login::Open), server(Login::Open));
+    let desk = Desk::with(App::new([("silent", &silent), ("web", &server)]));
+    for server in [&silent, &server] {
+        write(server, "/srv/a.txt", "old");
+    }
+    let first = desk.open("silent/srv/a.txt").await;
+    let second = desk.open("web/srv/a.txt").await;
+    // This one does not go there by itself any more.
+    server.change("/srv/a.txt", |file| file.mode = 0o100_444);
+    server.change("/srv", |folder| folder.mode = 0o040_555);
+    fs::write(&second, "mine").unwrap();
+    while !matches!(desk.edits.list().await[1].state, EditState::Failed { .. }) {
+        sleep(Duration::from_millis(20)).await;
+    }
+    server.change("/srv/a.txt", |file| file.mode = 0o100_644);
+    server.change("/srv", |folder| folder.mode = 0o040_755);
+    silent.stall();
+    fs::write(&first, "mine").unwrap();
+
+    desk.edits.upload_all();
+
+    until(|| server.read("/srv/a.txt") == b"mine").await;
+    assert_eq!(silent.read("/srv/a.txt"), b"old");
+    silent.go_on();
+    until(|| silent.read("/srv/a.txt") == b"mine").await;
+}
+
+/// The editor still has it open, and makes the folder again when it saves.
+#[tokio::test]
+async fn a_save_after_the_end_is_shown_and_not_lost() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let id = desk.edits.list().await.remove(0).id;
+    desk.edits.finish(&id).await.unwrap();
+
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "late").unwrap();
+    let edit = desk.until(|edit| edit.state == EditState::Leftover).await;
+    sleep(A_WHILE).await;
+    assert_eq!(server.read("/srv/config.yml"), b"old");
+
+    desk.edits.upload_now(&edit.id).await.unwrap();
+    assert_eq!(server.read("/srv/config.yml"), b"late");
+    assert!(desk.edits.list().await.is_empty());
+}
+
+#[tokio::test]
+async fn after_a_crash_unsent_copies_are_listed_and_sent_ones_removed() {
+    let server = server(Login::Open);
+    for name in ["sent.txt", "unsent.txt", "same.txt"] {
+        write(&server, &format!("/srv/{name}"), "old");
+    }
+    let mut desk = Desk::at(&server);
+    let sent = desk.open("web/srv/sent.txt").await;
+    let unsent = desk.open("web/srv/unsent.txt").await;
+    let same = desk.open("web/srv/same.txt").await;
+    fs::write(&sent, "new").unwrap();
+    until(|| server.read("/srv/sent.txt") == b"new").await;
+    // By then it is written down as well.
+    let is_done = |edit: &EditView| edit.state == EditState::Watching && !edit.unsent;
+    while !desk.edits.list().await.iter().all(is_done) {
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    desk.start_again();
+    fs::write(&unsent, "mine").unwrap();
+    // The same content, with another time.
+    fs::write(&same, "old").unwrap();
+    let edit = desk.until(|edit| edit.state == EditState::Leftover).await;
+    assert_eq!(edit.path, on("web/srv/unsent.txt"));
+    assert!(!sent.parent().unwrap().exists());
+    assert!(!same.parent().unwrap().exists());
+
+    // It waits for the person.
+    sleep(A_WHILE).await;
+    assert_eq!(server.read("/srv/unsent.txt"), b"old");
+    desk.edits.upload_now(&edit.id).await.unwrap();
+    assert_eq!(server.read("/srv/unsent.txt"), b"mine");
+    assert!(desk.edits.list().await.is_empty());
+    assert!(!unsent.parent().unwrap().exists());
+}
+
+/// A folder with all that is in this one now.
+fn copied(folder: &Path) -> io::Result<TempDir> {
+    let copied = tempfile::tempdir()?;
+    for path in all_files(folder) {
+        let to = copied.path().join(path.strip_prefix(folder).unwrap());
+        match path.is_dir() {
+            true => fs::create_dir_all(to)?,
+            false => fs::write(to, fs::read(path)?)?,
+        }
+    }
+    Ok(copied)
+}
+
+/// The app opens a file and is gone when there `is` such a file on this PC. The
+/// next one starts with all that is there at this moment.
+async fn crash(desk: &mut Desk, path: &str, is: impl Fn(&Path) -> bool) {
+    let moment = async {
+        loop {
+            if let Ok(data) = copied(desk.data.path())
+                && all_files(data.path()).iter().any(|path| is(path))
+            {
+                return data;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let data = tokio::select! {
+        opened = desk.begin(path) => panic!("{opened:?}"),
+        data = moment => data,
+    };
+    desk.data = data;
+    desk.start_again();
+}
+
+fn is_part(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "part")
+}
+
+fn slow() -> TestServer {
+    TestServer::start(TestServerOptions {
+        latency: Duration::from_millis(100),
+        ..TestServerOptions::default()
+    })
+}
+
+/// Nobody has seen anything of it.
+#[tokio::test]
+async fn after_a_crash_nothing_stays_of_a_file_that_was_just_being_opened() {
+    let is_whole = |path: &Path| path.is_file() && path.ends_with("data.bin");
+    for is in [is_part, is_whole] {
+        let server = slow();
+        write(&server, "/srv/data.bin", large());
+        let mut desk = Desk::at(&server);
+        desk.app.hub.browse(&name("web")).await.unwrap();
+
+        crash(&mut desk, "web/srv/data.bin", is).await;
+
+        assert!(desk.edits.list().await.is_empty());
+        assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+        let copy = desk.open("web/srv/data.bin").await;
+        assert_eq!(fs::read(&copy).unwrap(), large());
+    }
+}
+
+/// Somebody else has changed it meanwhile.
+#[tokio::test]
+async fn after_a_crash_nothing_stays_of_a_file_that_was_being_fetched_again() {
+    let server = slow();
+    write(&server, "/srv/data.bin", "old");
+    let mut desk = Desk::at(&server);
+    desk.open("web/srv/data.bin").await;
+    write(&server, "/srv/data.bin", large());
+
+    crash(&mut desk, "web/srv/data.bin", is_part).await;
+
+    assert!(desk.edits.list().await.is_empty());
+    assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+}
+
+/// Both versions are worth something.
+#[tokio::test]
+async fn a_file_with_a_copy_of_the_last_run_is_not_opened_over_it() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let mut desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    desk.start_again();
+    fs::write(&copy, "mine").unwrap();
+    desk.opened.lock().unwrap().clear();
+
+    let edit = desk.begin("web/srv/config.yml").await.unwrap();
+
+    assert_eq!(edit.state, EditState::Leftover);
+    assert!(desk.opened.lock().unwrap().is_empty());
+    assert_eq!(fs::read(&copy).unwrap(), b"mine");
+}
+
+/// Somebody without servers gets no folder for this either.
+#[tokio::test]
+async fn nothing_is_made_before_the_first_file_is_opened() {
+    let server = server(Login::Open);
+    let desk = Desk::at(&server);
+
+    assert!(desk.edits.list().await.is_empty());
+    assert_eq!(desk.edits.unsent().await, 0);
+
+    assert_eq!(all_files(desk.data.path()), [desk.data.path()]);
+    assert_eq!(server.requests(), [""; 0]);
+}
+
+/// More than one request can hold.
+#[tokio::test]
+async fn a_large_file_is_edited_like_a_small_one() {
+    let server = server(Login::Open);
+    write(&server, "/srv/data.bin", large());
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    assert_eq!(fs::read(&copy).unwrap(), large());
+
+    let mut new = large();
+    new[LARGE / 2] ^= 1;
+    fs::write(&copy, &new).unwrap();
+    until(|| server.read("/srv/data.bin") == new).await;
+    desk.until_uploaded().await;
+}
