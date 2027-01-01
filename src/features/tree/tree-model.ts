@@ -1,14 +1,14 @@
 import { childPath, folderName, isPlainName } from '../explorer/navigation';
 import { isConnectionFault, toFaultCode, type FaultCode } from '../../shared/fault';
 import { namesBelow, samePath, volumeRoot } from '../../shared/folder-path';
-import { isRemotePath } from '../../shared/remote-path';
+import { isRemotePath, parseRemotePath } from '../../shared/remote-path';
 import type { TreeFolders, TreeIdentity, TreeTransport } from '../../shared/tree-contracts';
 
 /** Projects whose open folders one tree remembers, so switching back shows them again. */
 const MAX_FORESTS = 4;
 /** Above this many folders in memory, the ones inside closed folders are forgotten; opening such a folder reads it again anyway. */
 export const MAX_TREE_NODES = 50_000;
-/** How long a running read may hold up a folder the person opens before it has to wait its turn again. */
+/** How long a running read may hold up what the person has asked for since before it has to wait its turn again. */
 export const PREEMPT_MS = 300;
 /** At most one read repeated by itself in this time for a folder that keeps failing, so it does not hold up the others. */
 export const RETRY_PAUSE_MS = 60_000;
@@ -34,17 +34,20 @@ export type TreeNode = {
   retryAt: number;
 };
 export type TreeRow = { readonly node: TreeNode; readonly position: number; readonly siblings: number };
-type Read = { readonly node: TreeNode; readonly byPerson: boolean };
+/** `wish` numbers what the person has done: the folder is needed for that, or nobody waits for it (0). */
+type Read = { readonly node: TreeNode; wish: number };
 /** A walk from a root down to the followed folder, opening the folders on the way. One that is `stuck` at a folder that cannot be read goes on when it can be. */
-type Walk = { node: TreeNode; readonly names: readonly string[]; next: number; reread: boolean; stuck: boolean };
-type Forest = { readonly root: TreeNode; outside: TreeNode | null; cursor: TreeNode };
+type Walk = { node: TreeNode; readonly names: readonly string[]; readonly wish: number; next: number; reread: boolean; stuck: boolean };
+type Forest = { readonly root: TreeNode; outside: TreeNode | null; cursor: TreeNode;
+  /** The folders that are to be read, each once. They go on waiting here while another root is shown. */
+  queue: Read[] };
 
 let lastKey = 0;
 function folder(name: string, path: string, parent: TreeNode | null): TreeNode {
   return { key: ++lastKey, name, path, parent, depth: parent ? parent.depth + 1 : 0, expanded: false, children: null, capped: false, error: null, retryAt: 0 };
 }
 /** True for a folder known to hold no folders: it has no expander. */
-export function isLeaf(node: TreeNode): boolean { return node.children?.length === 0; }
+export function isLeaf(node: TreeNode): boolean { return node.children?.length === 0 && !node.capped; }
 
 function isWithin(node: TreeNode, ancestor: TreeNode): boolean {
   for (let at: TreeNode | null = node; at; at = at.parent) if (at === ancestor) return true;
@@ -72,7 +75,7 @@ export class FolderTreeModel {
   private forest: Forest | null = null;
   private target: string | null = null;
   private walk: Walk | null = null;
-  private queue: Read[] = [];
+  private wishes = 0;
   private running: { readonly read: Read; readonly identity: TreeIdentity; readonly since: number } | null = null;
   private preempt: ReturnType<typeof setTimeout> | undefined;
   private visible: readonly TreeRow[] | null = null;
@@ -93,6 +96,7 @@ export class FolderTreeModel {
   private changed() { this.version++; this.visible = null; for (const listener of [...this.listeners]) listener(); }
 
   get cursor(): TreeNode | null { return this.forest?.cursor ?? null; }
+  private get queue(): Read[] { return this.forest?.queue ?? []; }
   get busy(): boolean { return this.running !== null || this.queue.length > 0; }
   isReading(node: TreeNode): boolean { return this.running?.read.node === node || this.queue.some(read => read.node === node); }
 
@@ -115,17 +119,36 @@ export class FolderTreeModel {
     return this.forest.outside ? [this.forest.root, this.forest.outside] : [this.forest.root];
   }
 
-  /** Shows the tree of the folder `path`, with the folders left open when it was last shown. */
-  setRoot(path: string) {
-    if (this.disposed || (this.forest && this.forest.root.path === path)) return;
-    this.stopReads();
-    this.walk = null; this.target = null;
-    const known = this.forests.get(path);
-    const root = known?.root ?? folder(folderName(path), path, null);
-    this.forest = known ?? { root, outside: null, cursor: root };
-    this.forests.delete(path); this.forests.set(path, this.forest);
-    if (this.forests.size > MAX_FORESTS) this.forests.delete(this.forests.keys().next().value!);
-    if (!known) this.open(root, false);
+  /** Shows the tree of the folder `path`, with the folders left open when it was last shown, or none. What was not read by then is read when it is shown again. */
+  setRoot(path: string | null) {
+    if (this.disposed || (this.forest?.root.path ?? null) === path) return;
+    const unread = this.giveUp();
+    if (unread) this.putBack(unread);
+    this.walk = null; this.target = null; this.forest = null;
+    if (path !== null) {
+      const known = this.forests.get(path);
+      const root = known?.root ?? folder(folderName(path), path, null);
+      this.forest = known ?? { root, outside: null, cursor: root, queue: [] };
+      this.forests.delete(path); this.forests.set(path, this.forest);
+      if (this.forests.size > MAX_FORESTS) this.forests.delete(this.forests.keys().next().value!);
+      if (known) this.pump(); else this.open(root);
+    }
+    this.changed();
+  }
+
+  /** The server called `name` is another one from now on, or there is none any more: nothing counts that was read there. */
+  forgetServer(name: string) {
+    if (this.disposed) return;
+    const isThere = (path: string) => parseRemotePath(path)?.server === name;
+    for (const path of this.listings.keys()) if (isThere(path)) this.listings.delete(path);
+    const { forest, target } = this, isShown = forest !== null && [forest.root, forest.outside].some(top => top !== null && isThere(top.path));
+    for (const [path, known] of this.forests) {
+      if (isThere(path)) this.forests.delete(path);
+      else if (known.outside && isThere(known.outside.path)) this.dropOutside(known);
+    }
+    if (!isShown) return;
+    if (isThere(forest.root.path)) { this.giveUp(); this.forest = null; this.setRoot(forest.root.path); }
+    this.target = null; this.follow(target);
     this.changed();
   }
 
@@ -150,17 +173,17 @@ export class FolderTreeModel {
       if (!forest.outside || !samePath(forest.outside.path, volume)) { this.dropOutside(); forest.outside = folder(isRemotePath(volume) ? folderName(volume) : volume, volume, null); }
       root = forest.outside;
     }
-    this.walk = { node: root, names, next: 0, reread: false, stuck: false };
+    this.walk = { node: root, names, wish: ++this.wishes, next: 0, reread: false, stuck: false };
     this.step();
     this.changed();
   }
   isTarget(node: TreeNode): boolean { return this.target !== null && samePath(node.path, this.target); }
 
-  private dropOutside() {
-    const forest = this.forest, outside = forest?.outside;
+  private dropOutside(forest = this.forest) {
+    const outside = forest?.outside;
     if (!forest || !outside) return;
     forest.outside = null;
-    this.forget(node => isWithin(node, outside));
+    this.forget(node => isWithin(node, outside), forest);
     if (isWithin(forest.cursor, outside)) forest.cursor = forest.root;
   }
   private found(node: TreeNode) {
@@ -184,9 +207,9 @@ export class FolderTreeModel {
         walk.node.expanded = true;
         walk.node = child; walk.next++; walk.reread = false;
       } else if (walk.node.children === null || !walk.reread) {
-        // Not there as last read: it may be new, so the folder is read once more.
-        walk.reread = true; walk.node.expanded = true;
-        this.request(walk.node, false);
+        // Not there as last read: it may be new, so the folder is read once more. An answer that is under way can be too old for it, too.
+        walk.reread = this.running?.read.node !== walk.node; walk.node.expanded = true;
+        this.request(walk.node, walk.wish);
         return;
       } else { this.found(walk.node); return; } // Not listed (hidden by a limit, or gone): stop at the nearest folder.
     }
@@ -227,7 +250,7 @@ export class FolderTreeModel {
         node = childNamed(node, name);
       }
       if (!node || node.children === null || failed.includes(node)) continue;
-      if (shown && (node.expanded || isLeaf(node))) { this.request(node, false); this.changed(); }
+      if (shown && (node.expanded || isLeaf(node))) { this.request(node); this.changed(); }
       // Out of sight: only a folder that looked empty has to be asked again when it is opened.
       else if (isLeaf(node)) { node.children = null; this.changed(); }
     }
@@ -238,13 +261,13 @@ export class FolderTreeModel {
     if (this.disposed) return;
     if (!asked) { this.retry(path); return; }
     const failed = this.unanswered(path).filter(node => node === asked || !isStuck(node));
-    for (const node of failed) this.request(node, false);
+    for (const node of failed) this.request(node, node === asked ? ++this.wishes : 0);
     if (failed.length) this.changed();
   }
   /** Tries folders again that did not answer. Nobody has asked for it, so one that keeps failing only has its turn once in a while. */
   private retry(path: string): readonly TreeNode[] {
     const now = performance.now(), failed = this.unanswered(path).filter(node => now >= node.retryAt && !isStuck(node));
-    for (const node of failed) { node.retryAt = now + RETRY_PAUSE_MS; this.request(node, false); }
+    for (const node of failed) { node.retryAt = now + RETRY_PAUSE_MS; this.request(node); }
     if (failed.length) this.changed();
     return failed;
   }
@@ -256,10 +279,10 @@ export class FolderTreeModel {
 
   expand(node: TreeNode) {
     if (node.expanded) return;
-    this.open(node, true);
+    this.open(node, ++this.wishes);
     this.changed();
   }
-  private open(node: TreeNode, byPerson: boolean) { node.expanded = true; this.request(node, byPerson); }
+  private open(node: TreeNode, wish = 0) { node.expanded = true; this.request(node, wish); }
 
   collapse(node: TreeNode) {
     if (!node.expanded) return;
@@ -281,17 +304,15 @@ export class FolderTreeModel {
   /** Reads every open folder on screen again. */
   refresh() {
     if (this.disposed) return;
-    for (const { node } of this.rows()) if (node.expanded || isLeaf(node) && this.isTarget(node)) this.request(node, false);
+    for (const { node } of this.rows()) if (node.expanded || isLeaf(node) && this.isTarget(node)) this.request(node);
     this.changed();
   }
 
   /** Ends the running read and drops the waiting ones; false when there was none. */
   cancel(): boolean {
     if (!this.busy) return false;
-    const unread = [this.running?.read, ...this.queue].flatMap(read => read && read.node.children === null ? [read.node] : []);
+    for (const { node } of [this.giveUp() ?? [], this.queue.splice(0)].flat()) if (node.children === null) node.expanded = false;
     this.walk = null;
-    this.stopReads();
-    for (const node of unread) node.expanded = false;
     this.changed();
     return true;
   }
@@ -299,48 +320,57 @@ export class FolderTreeModel {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.queue = []; this.running = null; this.walk = null;
+    this.queue.length = 0; this.running = null; this.walk = null;
     clearTimeout(this.preempt);
     this.listeners.clear();
     if (this.opened) void this.api.close({ treeId: this.treeId, generation: nextGeneration() }).catch(() => { /* The idle limit ends the worker. */ });
   }
 
-  private request(node: TreeNode, byPerson: boolean) {
-    if (byPerson && this.running?.read.node === node) return;
-    const waiting = this.queue.find(read => read.node === node);
-    if (waiting && !byPerson) return;
-    this.queue = this.queue.filter(read => read !== waiting);
-    if (byPerson) this.queue.unshift({ node, byPerson }); else this.queue.push({ node, byPerson });
+  // ---- All reads go through here. ----
+
+  private request(node: TreeNode, wish = 0) {
+    const running = this.running?.read, waiting = this.queue.find(read => read.node === node);
+    // The answer is under way. Only what nobody waits for is read again after that: the folder can have changed since.
+    if (wish && running?.node === node) running.wish = wish;
+    else if (waiting) waiting.wish = Math.max(waiting.wish, wish);
+    else this.queue.push({ node, wish });
     this.pump();
   }
-  private stopReads() {
+  /** It has its turn again, before all others that are as urgent. */
+  private putBack(read: Read) {
+    const { queue } = this, again = queue.findIndex(waiting => waiting.node === read.node);
+    if (again >= 0) queue.splice(again, 1);
+    queue.unshift(read);
+  }
+  /** Ends the running read, if there is one. */
+  private giveUp(): Read | undefined {
     const running = this.running;
-    this.queue = []; this.running = null;
+    this.running = null;
     clearTimeout(this.preempt);
     if (running) void this.api.cancel(running.identity).catch(() => { /* Already over. */ });
+    return running?.read;
   }
-  private forget(gone: (node: TreeNode) => boolean) {
-    this.queue = this.queue.filter(read => !gone(read.node));
-    const running = this.running;
-    if (!running || !gone(running.read.node)) return;
-    this.running = null;
-    void this.api.cancel(running.identity).catch(() => { /* Already over. */ });
+  private forget(gone: (node: TreeNode) => boolean, forest = this.forest) {
+    if (forest) forest.queue = forest.queue.filter(read => !gone(read.node));
+    if (!this.running || !gone(this.running.read.node)) return;
+    this.giveUp();
     this.pump();
   }
 
-  // One read at a time. A folder the person opens goes first, and does not wait
-  // long for one that answers slowly: that one is read again after it.
+  // One read at a time. What the person has asked for last goes first, and does
+  // not wait long for a folder that answers slowly: that one is read again after it.
   private pump() {
     clearTimeout(this.preempt);
-    if (this.disposed || !this.queue.length) return;
+    const { queue } = this;
+    if (this.disposed || !queue.length) return;
+    const read = queue.reduce((first, other) => other.wish > first.wish ? other : first);
     if (this.running) {
-      if (!this.queue[0]!.byPerson) return;
+      if (read.wish <= this.running.read.wish) return;
       const left = PREEMPT_MS - (performance.now() - this.running.since);
       if (left > 0) { this.preempt = setTimeout(() => { this.pump(); this.changed(); }, left); return; }
-      const { read } = this.running;
-      if (!this.queue.some(waiting => waiting.node === read.node)) this.queue.splice(1, 0, { node: read.node, byPerson: false });
+      this.putBack(this.running.read);
     }
-    const read = this.queue.shift()!;
+    queue.splice(queue.indexOf(read), 1);
     const identity = { treeId: this.treeId, generation: nextGeneration() };
     this.running = { read, identity, since: performance.now() };
     this.opened = true;
@@ -361,13 +391,13 @@ export class FolderTreeModel {
     // A name Windows would read as something else has no path to open it by.
     node.children = reply.folders.filter(name => isPlainName(name, node.path)).map(name => known.get(name) ?? folder(name, childPath(node.path, name), node));
     node.capped = reply.capped; node.error = null; node.retryAt = 0;
-    if (!node.children.length) node.expanded = false;
+    if (isLeaf(node)) node.expanded = false;
     const kept = new Set(node.children);
     const gone = (value: TreeNode): boolean => {
       for (let at = value; at.parent; at = at.parent) if (at.parent === node) return !kept.has(at);
       return false;
     };
-    this.queue = this.queue.filter(read => !gone(read.node));
+    this.forget(gone);
     if (this.walk && gone(this.walk.node)) this.walk = null;
     if (this.forest && gone(this.forest.cursor)) this.forest.cursor = node;
     if (this.walk?.node === node) this.step();
@@ -382,7 +412,7 @@ export class FolderTreeModel {
     node.error = code;
     this.passThrough(node);
     // The folder is gone, so the one that shows it is out of date.
-    if (code === 'not_found' && node.parent) this.request(node.parent, false);
+    if (code === 'not_found' && node.parent) this.request(node.parent);
   }
   private trim() {
     let count = 0;

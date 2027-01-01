@@ -24,8 +24,9 @@ use ssh_client::{HELPER, SOON, home, host, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions};
 use tempfile::TempDir;
 use tokio::{
+    join,
     task::JoinHandle,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 
 const FILE: u32 = 0o100_644;
@@ -203,6 +204,24 @@ async fn a_link_that_gives_no_answer_does_not_hold_up_its_folder() {
     assert_eq!(read.unwrap(), (names(&["docs", "web"]), true));
 }
 
+/// What the panes ask goes over the same connection.
+#[tokio::test]
+async fn a_tree_asks_about_sixteen_links_at_once() {
+    let server = distant_server();
+    let links = (0..400).map(|n| Shown::link(&format!("link {n}"), Some(FOLDER)));
+    server.show("/srv", links.collect());
+    let app = App::new(&server);
+    app.read(1, "sftp://web/").await.unwrap();
+    let began = Instant::now();
+
+    let (folders, is_capped) = app.read(2, "sftp://web/srv").await.unwrap();
+
+    assert_eq!((folders.len(), is_capped), (400, false));
+    // So many each time, and the answers take 100 ms.
+    let took = began.elapsed();
+    assert!(took >= Duration::from_millis(400 / 16 * 100), "{took:?}");
+}
+
 #[tokio::test]
 async fn a_folder_that_gives_no_answer_is_given_up() {
     let server = server(Login::Open);
@@ -259,8 +278,9 @@ async fn a_read_ends_at_once_when_it_is_cancelled_or_its_tree_is_closed() {
     let app = App::new(&server);
 
     for generation in [1, 11] {
+        let [asked, closed] = ["readdir /many", "close /many"].map(|what| count(&server, what));
         let read = app.read_apart(generation, "sftp://web/many");
-        until(|| count(&server, "readdir /many") > 0).await;
+        until(|| count(&server, "readdir /many") > asked).await;
         // That one is over already.
         app.trees.cancel(&identity(generation + 1)).unwrap();
         sleep(Duration::from_millis(50)).await;
@@ -278,12 +298,44 @@ async fn a_read_ends_at_once_when_it_is_cancelled_or_its_tree_is_closed() {
             matches!(code, FaultCode::Cancelled | FaultCode::StaleRequest),
             "{code:?}"
         );
-        until(|| count(&server, "close /many") > 0).await;
+        until(|| count(&server, "close /many") > closed).await;
     }
     // Sent before the tree was closed.
     let late = app.read(12, "sftp://web/many").await;
     assert_eq!(late.unwrap_err().code, FaultCode::StaleRequest);
     assert!(app.read(14, "sftp://web/many").await.is_ok());
+}
+
+/// The tree leaves this PC first, and that takes a moment.
+#[tokio::test]
+async fn a_read_that_is_cancelled_before_it_begins_does_not_begin() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = server(Login::Open);
+    server.make_folder("/srv/site");
+    let app = App::new(&server);
+    let local = FolderTrees::new(HELPER.into(), Duration::from_secs(8));
+    let trees = Trees {
+        local: &local,
+        remote: Some(&app.trees),
+    };
+    let read = |generation, path: &str| {
+        trees.read(ReadTreeFolder {
+            identity: identity(generation),
+            path: path.into(),
+        })
+    };
+    read(1, folder.path().to_str().unwrap()).await.unwrap();
+
+    let there = read(2, "sftp://web/srv");
+    let (there, cancelled) = join!(biased; there, trees.cancel(identity(2)));
+
+    cancelled.unwrap();
+    assert_eq!(there.unwrap_err().code, FaultCode::Cancelled);
+    assert_eq!(server.visits(), 0);
+    // That was only about this one.
+    let there = read(3, "sftp://web/srv").await.unwrap();
+    assert_eq!(there.folders, ["site"]);
+    local.shutdown().await.unwrap();
 }
 
 /// A tree that follows a pane goes along with it.
@@ -323,9 +375,12 @@ async fn a_tree_goes_from_this_pc_to_a_server_and_back() {
         until(|| count(&server, "opendir /mnt/nas") == 1).await;
         read(4, here).await
     };
-    let (waits, back) = tokio::join!(waits, back);
+    let (waits, back) = join!(waits, back);
     assert_eq!(waits.unwrap_err().code, FaultCode::StaleRequest);
     assert_eq!(back.unwrap(), ["here"]);
+    // Nobody waits there any more, so the server is asked another way.
+    time_goes_by(Duration::from_secs(6)).await;
+    until(|| server.visits() == 2 && server.connections() == 1).await;
     for path in [here, "sftp://web/"] {
         assert_eq!(
             read(4, path).await.unwrap_err().code,

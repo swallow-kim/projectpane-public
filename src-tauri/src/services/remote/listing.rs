@@ -359,7 +359,7 @@ impl Source {
         }
         names?;
         let links = rows.lock().await.remote_links();
-        let (targets, _) = follow(hub, &session, &self.folder, links).await;
+        let (targets, _) = follow(hub, &session, &self.folder, links, LINKS_AT_ONCE).await;
         let end = move |rows: &mut Listing| {
             rows.end_remote(targets);
             Ok(())
@@ -369,12 +369,14 @@ impl Source {
 }
 
 /// What the links in a folder lead to, as far as the server tells it soon, and
-/// whether it has told it of all of them. Each `T` belongs to one link.
+/// whether it has told it of all of them. Each `T` belongs to one link. A quick
+/// server is asked about more and more of them at once, up to `most`.
 pub(super) async fn follow<T: Send + 'static>(
     hub: &RemoteHub,
     session: &Arc<Session>,
     folder: &RemotePath,
     links: Vec<(T, Vec<u8>)>,
+    most: usize,
 ) -> (Vec<(T, RemoteStat)>, bool) {
     let mut links = links.into_iter();
     let end = Instant::now() + LINKS;
@@ -398,7 +400,7 @@ pub(super) async fn follow<T: Send + 'static>(
         let next = end.min(Instant::now() + LINK);
         match timeout_at(next, asked.join_next()).await {
             Ok(Some(target)) => {
-                at_once = LINKS_AT_ONCE.min(at_once + 1);
+                at_once = most.min(at_once + 1);
                 match target {
                     Ok((link, Ok(target))) => targets.push((link, stat(&target.attrs))),
                     Ok((_, Err(error))) => are_all &= !is_about_all(&sftp::fault(error)),

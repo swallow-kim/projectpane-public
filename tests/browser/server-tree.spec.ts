@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { callsOf, endLogin, installRemote, loseServer, nextLogin, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, serverIsBack, silentLogin, treeReads, type RemoteWorld } from './remote-fixture';
-import { installFeatures, type FeatureFolder } from './v2-feature-fixture';
+import { callsOf, changeFolder, endLogin, goOn, holdReadings, installRemote, loseServer, nextLogin, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, serverIsBack, silentLogin, treeReads, type RemoteWorld } from './remote-fixture';
+import { featureCalls, installFeatures, type FeatureFolder } from './v2-feature-fixture';
 
 // The folder tree beside a tab that shows a folder on a server.
 const TOP = 'sftp://test-server/', SITE = 'sftp://test-server/srv/site';
@@ -187,6 +187,42 @@ test('a folder whose links were not all told says that not everything is there',
   await start(page, { partly: [`${TOP}srv`] });
   await expect(item(page, 'srv').locator('.tree-note')).toHaveText('일부만 표시');
   await expect(item(page, 'test-server').locator('.tree-note')).toHaveCount(0);
+});
+
+test('a folder of which nothing was told in time does not count as empty', async ({ page }) => {
+  await start(page, { partly: [`${TOP}etc`] });
+  const arrow = item(page, 'etc').locator('.tree-arrow');
+  await arrow.click();
+  await expect(item(page, 'etc').locator('.tree-note')).toHaveText('일부만 표시');
+  await expect(item(page, 'etc')).toHaveAttribute('aria-expanded', 'true');
+  // To open it again reads it again.
+  await arrow.click();
+  await expect(item(page, 'etc')).toHaveAttribute('aria-expanded', 'false');
+  await changeFolder(page, `${TOP}etc`, [remoteFolder('nginx')]);
+  await arrow.click();
+  await expect.poll(() => names(page)).toEqual(['Alpha', 'docs', 'test-server', 'etc', 'nginx', 'srv', 'Site', 'site']);
+});
+
+test('nothing is read any more for a tree that has no root', async ({ page }) => {
+  // Without a project the tree begins where the tab is.
+  await installProjects(page, true);
+  await installFeatures(page, { folders: FOLDERS });
+  await installRemote(page, WORLD);
+  await page.goto('/');
+  await go(page, TOP);
+  await expect(row(page, 'motd')).toBeVisible();
+  await page.keyboard.press('Control+Shift+E');
+  await expect.poll(() => names(page)).toEqual(['test-server', 'etc', 'srv']);
+  await nothingComes(page);
+  await holdReadings(page);
+  await item(page, 'srv').locator('.tree-arrow').click();
+  await expect.poll(async () => (await treeReads(page)).at(-1)).toBe(`${TOP}srv`);
+  expect(await featureCalls(page, 'cancel_tree_read')).toEqual([]);
+  // At This PC.
+  await address(page).press('Alt+ArrowUp');
+  await expect(tree(page)).toHaveCount(0);
+  await expect.poll(async () => (await featureCalls(page, 'cancel_tree_read')).length).toBe(1);
+  await goOn(page);
 });
 
 test('the button stays in a narrow tree', async ({ page }) => {

@@ -10,6 +10,7 @@ import { MAX_TREE_FOLDERS } from '../../shared/tree-contracts';
 import { ROW_HEIGHT } from '../explorer/fixed-list';
 import { isVolumeRoot } from '../explorer/navigation';
 import { useFixedList } from '../explorer/use-fixed-list';
+import { onServerChange } from '../remote/server-changes';
 import { useServers } from '../remote/server-list';
 import { useConnect } from '../remote/use-connect';
 import { waitingFor } from '../remote/waiting';
@@ -72,7 +73,7 @@ function TreeRows({ model, projectRoot, projectName, target, open, notStored, pa
   const root = projectRoot ?? (target.path ? volumeRoot(target.path) : null);
   // The root and the followed folder change together when a project is opened, but arrive one after the other.
   useEffect(() => {
-    if (paused || !root) return;
+    if (paused) return;
     const timer = setTimeout(() => { model.setRoot(root); model.follow(target.path); }, 0);
     return () => clearTimeout(timer);
   }, [model, root, target.path, paused]);
@@ -82,6 +83,7 @@ function TreeRows({ model, projectRoot, projectName, target, open, notStored, pa
     return () => clearTimeout(timer);
   }, [model, target.path, target.listed, paused]);
 
+  useEffect(() => onServerChange(name => model.forgetServer(name)), [model]);
   // Another tab, or the search, can connect a server that the tree waits for.
   const known = useServers(REMOTE_SERVERS && (isRemotePath(root ?? '') || isRemotePath(target.path ?? '')));
   const connected = known.list?.servers.filter(row => row.state === 'connected').map(row => row.name).join() ?? '';

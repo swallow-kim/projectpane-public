@@ -209,6 +209,8 @@ describe('a folder tree', () => {
     const reads = api.reads.length;
     model.reachable(SITE, top); await settle();
     model.reachable(SITE, top); await settle();
+    // A tab can be connected to it by now as well.
+    model.reachable(SITE); await settle();
     expect(api.reads.slice(reads)).toEqual(['sftp://web/']);
     api.held.get('sftp://web/')!(); await settle();
     expect(model.cursor?.path).toBe(SITE);
@@ -343,6 +345,141 @@ describe('a folder tree', () => {
     const late = api.held.get(src)!;
     late(); await settle();
     expect(shown(model)).toEqual(['work', '  docs', '  src', '    app', '    lib']);
+  });
+
+  it('reads a folder once when the followed one is below it, and again only if that one is not there yet', async () => {
+    const api = disk(), model = new FolderTreeModel('tree-window', api);
+    // As when a project is opened.
+    model.setRoot(ROOT); model.follow(`${ROOT}\\src\\app`); await settle();
+    expect(model.cursor?.name).toBe('app');
+    expect(api.reads).toEqual([ROOT, `${ROOT}\\src`]);
+
+    // What is being read can be from before the folder was made.
+    api.hold.add(ROOT);
+    model.refresh(); model.follow(`${ROOT}\\new`); await settle();
+    const begun = api.reads.length;
+    api.held.get(ROOT)!(); await settle();
+    api.folders[ROOT] = ['docs', 'new', 'src'];
+    for (let time = 0; time < 3; time++) { api.held.get(ROOT)?.(); await settle(); }
+    expect(model.cursor?.name).toBe('new');
+    expect(api.reads.slice(begun).filter(path => path === ROOT)).toHaveLength(1);
+  });
+
+  it('reads what is above the followed folder first, and does not wait long for a slow server', async () => {
+    const api = withServer(), model = new FolderTreeModel('tree-window', api);
+    api.hold.add(SITE);
+    model.setRoot(SITE); model.follow(`${ROOT}\\src`); await settle();
+    expect(api.reads).toEqual([SITE]);
+    vi.advanceTimersByTime(PREEMPT_MS); await settle();
+    // All of the way comes before the server has its turn again.
+    expect(api.reads).toEqual([SITE, 'C:\\', ROOT, SITE]);
+    expect(model.cursor?.path).toBe(`${ROOT}\\src`);
+    api.held.get(SITE)!(); await settle();
+    expect(shown(model).slice(0, 4)).toEqual(['site', '  a\\b', '  con', '  log.']);
+    expect(model.busy).toBe(false);
+  });
+
+  it('reads first what the person has asked for last', async () => {
+    const { api, model } = await opened(withServer(), SITE);
+    model.follow('sftp://web/etc'); await settle();
+    const etc = node(model, 'etc'), reads = api.reads.length;
+    // They open a folder that answers slowly, and go somewhere else then.
+    api.hold.add('sftp://web/etc');
+    model.expand(etc); model.follow(`${ROOT}\\docs`); await settle();
+    vi.advanceTimersByTime(PREEMPT_MS); await settle();
+    expect(model.cursor?.path).toBe(`${ROOT}\\docs`);
+    // A folder that they open passes the way to where they went before.
+    const { api: slow, model: other } = await opened();
+    slow.hold.add(`${ROOT}\\src`);
+    other.follow(`${ROOT}\\src\\app`); await settle();
+    other.refresh(); other.expand(node(other, 'docs')); await settle();
+    expect(slow.reads).toEqual([ROOT, `${ROOT}\\src`]);
+    vi.advanceTimersByTime(PREEMPT_MS); await settle();
+    expect(slow.reads.slice(2)).toEqual([`${ROOT}\\docs`, `${ROOT}\\src`]);
+    slow.held.get(`${ROOT}\\src`)!(); await settle();
+    expect(other.cursor?.name).toBe('app');
+    // What nobody waits for comes last.
+    expect(slow.reads.slice(4)).toEqual([ROOT]);
+    expect(api.reads.slice(reads, reads + 3)).toEqual(['sftp://web/etc', 'C:\\', ROOT]);
+  });
+
+  it('goes on with what it was reading when a root is shown again', async () => {
+    const api = disk(), src = `${ROOT}\\src`;
+    api.hold.add(ROOT);
+    const { model } = await opened(api);
+    model.setRoot('C:\\other'); await settle();
+    expect(api.cancelled).toEqual([api.identities[0]]);
+    expect(shown(model)).toEqual(['other', '  deep']);
+    api.hold.clear();
+    // The followed folder can be the root itself.
+    model.setRoot(ROOT); model.follow(ROOT); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src']);
+
+    api.hold.add(src);
+    model.expand(node(model, 'src')); model.expand(node(model, 'docs'));
+    // At "This PC" a window without a project shows no root at all.
+    model.setRoot(null);
+    expect([shown(model), model.busy, api.cancelled.length]).toEqual([[], false, 2]);
+    vi.advanceTimersByTime(PREEMPT_MS); await settle();
+    expect(api.reads.at(-1)).toBe(src);
+    api.hold.clear();
+    model.setRoot(ROOT); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src', '    app', '    lib']);
+    expect(isLeaf(node(model, 'docs'))).toBe(true);
+    expect(model.busy).toBe(false);
+  });
+
+  it('begins anew where a server has become another one', async () => {
+    const api = withServer(), con = `${SITE}/con`;
+    api.folders[con] = ['old'];
+    const { model } = await opened(api, SITE);
+    model.expand(node(model, 'con')); await settle();
+    model.follow(`${con}/old`); model.listed(`${con}/old`, 'a/0'); await settle();
+    const reads = api.reads.length, before = shown(model);
+    model.forgetServer('db'); await settle();
+    expect([shown(model), api.reads.length]).toEqual([before, reads]);
+
+    // Folders with the same names, but others inside. The answer of the one before comes late.
+    api.hold.add(SITE);
+    model.refresh(); await settle();
+    const late = api.held.get(SITE)!;
+    api.hold.clear();
+    api.folders[SITE] = ['con', 'new']; api.folders[con] = ['other'];
+    model.forgetServer('web'); late();
+    expect(shown(model)).toEqual(['site']);
+    await settle();
+    expect(shown(model)).toEqual(['site', '  con', '    other', '  new']);
+    expect(model.cursor?.path).toBe(con);
+    // That it could be listed was about the other server.
+    api.folders['sftp://web/home/me'] = [];
+    model.follow('sftp://web/home/me'); model.listed('sftp://web/home/me', 'b/0');
+    api.folders['sftp://web/'] = ['home']; api.faults.set('sftp://web/home', new IpcFault('access_denied'));
+    model.forgetServer('web'); await settle();
+    expect(shown(model)).toEqual(['site', '  con', '  new', 'web', '  home']);
+
+    // The same for what is not shown at the moment, and for a server beside a project on this PC.
+    api.folders['sftp://web/'] = ['srv']; api.folders['sftp://web/srv'] = ['site'];
+    model.setRoot(ROOT); await settle();
+    model.follow(con); await settle();
+    expect(model.cursor?.path).toBe(con);
+    api.folders[SITE] = ['third'];
+    model.forgetServer('web'); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src', 'web', '  srv', '    site', '      third']);
+    model.setRoot(SITE); await settle();
+    expect(shown(model)).toEqual(['site', '  third']);
+  });
+
+  it('says that there can be more in a folder when nothing was told of it in time', async () => {
+    const { api, model } = await opened(), docs = `${ROOT}\\docs`;
+    api.capped.add(docs);
+    model.expand(node(model, 'docs')); await settle();
+    expect(isLeaf(node(model, 'docs'))).toBe(false);
+    expect([node(model, 'docs').expanded, node(model, 'docs').capped]).toEqual([true, true]);
+    // Closing and opening it asks again, as with any other.
+    api.capped.clear();
+    model.toggle(node(model, 'docs')); model.toggle(node(model, 'docs')); await settle();
+    expect(isLeaf(node(model, 'docs'))).toBe(true);
+    expect(node(model, 'docs').expanded).toBe(false);
   });
 
   it('ends a read when its folder is closed or the person cancels', async () => {

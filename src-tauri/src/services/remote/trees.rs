@@ -1,7 +1,7 @@
 //! Folder trees on servers. As with those of this PC a tree reads one folder at
 //! a time, and a newer read takes the place of the one before it.
 use super::{
-    Awaited, RemoteHub,
+    ANSWER, Awaited, RemoteHub,
     listing::follow,
     logins::Session,
     sftp::{Names, Opened, Told},
@@ -23,8 +23,8 @@ use tokio::{
 
 /// How many times at once a folder is asked for more names.
 const AT_ONCE: usize = 4;
-/// As long as a tree waits for a server that says nothing at all.
-const ANSWER: Duration = Duration::from_secs(8);
+/// About so many links in it is asked at once. Panes use the same connection.
+const LINKS_AT_ONCE: usize = 16;
 /// As long as one folder is read before what was found is shown as capped.
 const BUDGET: Duration = Duration::from_secs(30);
 
@@ -37,6 +37,8 @@ pub struct RemoteTrees {
 struct Tree {
     /// Of the newest read or close, also of a folder on this PC.
     generation: u64,
+    /// Of a read that was cancelled before it has begun.
+    given_up: u64,
     /// The read that goes on. What is sent there ends it.
     reading: Option<(u64, oneshot::Sender<Fault>)>,
 }
@@ -48,7 +50,10 @@ impl Tree {
         }
         self.generation = identity.generation;
         self.end(FaultCode::StaleRequest);
-        Ok(())
+        match self.given_up == identity.generation {
+            true => Err(Fault::new(FaultCode::Cancelled)),
+            false => Ok(()),
+        }
     }
 
     fn end(&mut self, code: FaultCode) {
@@ -116,14 +121,17 @@ impl RemoteTrees {
         })
     }
 
-    /// Ends the read of `identity` if it is the tree's running one.
+    /// Ends the read of `identity` if it is the tree's running one. One that only
+    /// comes after this does not begin.
     pub fn cancel(&self, identity: &TreeIdentity) -> Result<(), Fault> {
         identity.validate()?;
-        if let Some(tree) = self.lock().get_mut(&identity.tree_id)
-            && let Some((generation, _)) = tree.reading
-            && generation == identity.generation
-        {
-            tree.end(FaultCode::Cancelled);
+        if let Some(tree) = tree_of(&mut self.lock(), &identity.tree_id) {
+            let is_this = |(generation, _): &(u64, _)| *generation == identity.generation;
+            if tree.reading.as_ref().is_some_and(is_this) {
+                tree.end(FaultCode::Cancelled);
+            } else if identity.generation > tree.generation {
+                tree.given_up = identity.generation;
+            }
         }
         Ok(())
     }
@@ -153,7 +161,8 @@ impl RemoteTrees {
         let Inside { mut folders, .. } = inside;
         let links = inside.links.into_iter();
         let links = links.map(|name| (name.clone(), name.into_bytes()));
-        let (targets, are_all) = follow(hub, &session, folder, links.collect()).await;
+        let (targets, are_all) =
+            follow(hub, &session, folder, links.collect(), LINKS_AT_ONCE).await;
         let to_folders = targets.into_iter();
         let to_folders = to_folders.filter(|(_, target)| target.kind == EntryKind::Folder);
         folders.extend(to_folders.map(|(name, _)| name));
