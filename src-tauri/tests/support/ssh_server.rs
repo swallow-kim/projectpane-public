@@ -999,9 +999,16 @@ struct Sftp {
     unstored: HashMap<Vec<u8>, String>,
     /// How much of the open files can only be read.
     stored: HashMap<Vec<u8>, u64>,
-    /// `None` in place of the names when it must not be asked for more, and how
-    /// many times it was asked.
-    folders: HashMap<Vec<u8>, (String, Option<vec::IntoIter<File>>, usize)>,
+    folders: HashMap<Vec<u8>, OpenFolder>,
+}
+
+/// A folder whose names are being read.
+struct OpenFolder {
+    path: String,
+    /// `None` when it must not be asked for more.
+    names: Option<vec::IntoIter<File>>,
+    /// How many times it was asked.
+    asked: usize,
 }
 
 impl Sftp {
@@ -1403,8 +1410,12 @@ impl russh_sftp::server::Handler for Sftp {
             files.push(File::new(shown.name.clone(), with_mode(shown.mode)));
         }
         let handle = self.handle()?;
-        let files = Some(files.into_iter());
-        self.folders.insert(handle.clone(), (said, files, 0));
+        let folder = OpenFolder {
+            path: said,
+            names: Some(files.into_iter()),
+            asked: 0,
+        };
+        self.folders.insert(handle.clone(), folder);
         Ok(Handle {
             id,
             handle: handle.into(),
@@ -1412,15 +1423,15 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusCode> {
-        let Some((path, folder, asked)) = self.folders.get_mut(handle.as_bytes()) else {
+        let Some(folder) = self.folders.get_mut(handle.as_bytes()) else {
             return Err(self.stray("readdir"));
         };
-        self.shared.log("readdir", path);
-        let names = folder.as_mut().ok_or(StatusCode::Failure)?;
+        self.shared.log("readdir", &folder.path);
+        let names = folder.names.as_mut().ok_or(StatusCode::Failure)?;
         let files: Vec<File> = names.take(NAMES_PER_REPLY).collect();
-        *asked += 1;
+        folder.asked += 1;
         let mut left_out = self.shared.left_out_names.lock().unwrap();
-        if let Some((_, always)) = left_out.filter(|(number, _)| number == asked) {
+        if let Some((_, always)) = left_out.filter(|(number, _)| *number == folder.asked) {
             *left_out = left_out.filter(|_| always);
             return Err(StatusCode::Failure);
         }
@@ -1429,7 +1440,7 @@ impl russh_sftp::server::Handler for Sftp {
             return Ok(Name { id, files });
         }
         if self.shared.fails_after_the_end.load(Ordering::SeqCst) {
-            *folder = None;
+            folder.names = None;
         }
         Err(StatusCode::Eof)
     }
@@ -1471,7 +1482,7 @@ impl russh_sftp::server::Handler for Sftp {
         self.unstored.remove(handle);
         self.stored.remove(handle);
         let file = self.files.remove(handle).map(|(path, _)| path);
-        let folder = self.folders.remove(handle).map(|(path, ..)| path);
+        let folder = self.folders.remove(handle).map(|folder| folder.path);
         let path = file.or(folder).ok_or_else(|| self.stray("close"))?;
         self.shared.log("close", &path);
         Ok(done(id))

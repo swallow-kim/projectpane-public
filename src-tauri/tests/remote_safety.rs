@@ -13,10 +13,13 @@ mod ssh_client;
 mod ssh_server;
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
+    future::ready,
     io::Write as _,
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
+    pin::pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -41,7 +44,7 @@ use projectpane_core::{
     },
 };
 use remote_app::{
-    App, Done, LARGE, count, delete, junction, large, move_into, names, on, saved, set_mode,
+    App, Done, LARGE, count, delete, junction, large, move_into, name, names, on, saved, set_mode,
     set_time, swap_for_junction,
 };
 use ssh_client::{both_that_rename, server, until};
@@ -49,7 +52,7 @@ use ssh_server::{
     Changes, Login, TestServer, TestServerOptions,
     disk::{Inode, OTHER},
 };
-use tokio::{join, time::sleep};
+use tokio::{join, select, time::sleep};
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::Memory::{
@@ -2050,7 +2053,7 @@ async fn a_folder_that_has_not_got_its_permissions_is_not_a_whole_copy() {
             1,
             move |server| match is_lost {
                 true => server.drop_connections(),
-                false => drop(jobs.cancel(&id)),
+                false => jobs.cancel(&id),
             },
         );
 
@@ -2426,7 +2429,7 @@ async fn a_part_file_that_cannot_be_removed_from_this_pc_is_told() {
             *looks.lock().unwrap() = Some(Look::into(&part));
             match is_lost {
                 true => server.drop_connections(),
-                false => drop(jobs.cancel(&id)),
+                false => jobs.cancel(&id),
             }
         });
 
@@ -2447,72 +2450,166 @@ async fn a_part_file_that_cannot_be_removed_from_this_pc_is_told() {
 
 // ---------------------------------------------------------- after a cancel
 
-/// Everything on the server but the files that are not whole yet, and the names
-/// on this PC.
-fn all(server: &TestServer, app: &App) -> (Vec<(String, usize, Inode)>, Vec<PathBuf>) {
-    let mut there = server.disk().all();
-    there.retain(|(path, ..)| !path.contains("/.projectpane-"));
-    // Some servers move a file by a second name. It loses the old one also after
-    // a cancel, as it would be at both places otherwise.
-    let is_new = |(path, ..): &&(String, usize, _)| path.starts_with("/backup/");
-    let moved: Vec<_> = there.iter().filter(is_new).map(|it| it.1).collect();
-    there.retain(|(path, number, _)| !path.starts_with("/srv/") || !moved.contains(number));
-    for (.., inode) in &mut there {
+/// Everything on the server by its path, with the number of each file. Two names
+/// of one file have the same.
+type There = BTreeMap<String, (usize, Inode)>;
+
+fn there(server: &ssh_server::Shared) -> There {
+    let all = server.disk().all().into_iter();
+    all.map(|(path, number, mut inode)| {
         if inode.is_folder() {
+            // It changes with everything that changes in it.
             inode.time = 0;
         }
+        (path, (number, inode))
+    })
+    .collect()
+}
+
+/// Everything on this PC, with what is in the files.
+type Here = BTreeMap<String, Option<Vec<u8>>>;
+
+fn here(app: &App) -> Here {
+    let all = app.all_files().into_iter();
+    all.map(|path| (path.to_string_lossy().into_owned(), fs::read(&path).ok()))
+        .collect()
+}
+
+/// A file that the app is still writing, or the name of one.
+fn is_part(path: &str) -> bool {
+    path.contains(".projectpane-")
+}
+
+/// The paths of all that is not the same in both.
+fn different<T: PartialEq>(one: &BTreeMap<String, T>, other: &BTreeMap<String, T>) -> Vec<String> {
+    let paths: BTreeSet<_> = one.keys().chain(other.keys()).collect();
+    let paths = paths.into_iter();
+    paths
+        .filter(|path| one.get(*path) != other.get(*path))
+        .cloned()
+        .collect()
+}
+
+/// Whether a request changes something that is not only a part file of the app.
+fn changes_something(request: &str) -> bool {
+    let (kind, paths) = request.split_once(' ').unwrap_or((request, ""));
+    match kind {
+        "rename" | "posix-rename" => !paths.split(' ').all(is_part),
+        // Another name for a file, or more of what is in it.
+        "hardlink" | "copy-data" => !paths.rsplit(' ').next().is_some_and(is_part),
+        "write" | "truncate" | "mkdir" | "symlink" | "setstat" | "fsetstat" | "lsetstat"
+        | "remove" | "rmdir" => !is_part(paths),
+        _ => false,
     }
-    let mut here = app.all_files();
-    here.retain(|path| !path.to_string_lossy().contains(".projectpane-"));
-    here.sort();
-    (there, here)
+}
+
+/// A job that was cancelled.
+struct Cancelled {
+    /// What was there at that moment.
+    there: There,
+    here: Here,
+    /// What was asked of the server after it.
+    asked: Vec<String>,
+    /// It may not have begun.
+    done: Option<Done>,
 }
 
 /// Cancels what `begin` begins at its first request, then at its second and so
-/// on, while the answer to that is on its way. Nothing changes after that.
+/// on, while the answer to that is on its way. Only what has begun by then comes
+/// to its end, nothing is left of what has not, and `check` is to see that the
+/// job tells all of it. It gets what was on the server before the job.
 /// `begin` calls the other function right before the requests that count.
 async fn cancel_at_each_request(
     server: &TestServer,
     app: &App,
     reset: impl Fn(),
     begin: impl AsyncFn(String, &dyn Fn()),
+    check: impl Fn(&There, &Done),
 ) {
+    reset();
+    let id = app.new_id();
+    begin(id.clone(), &|| ()).await;
+    assert_eq!(app.end(&id).await.job.status, CopyStatus::Succeeded);
+    let (whole, whole_here) = (there(server), here(app));
+
     for number in 1.. {
-        let cancel = async |patience| {
-            reset();
-            cancel_at(number, Duration::from_millis(patience), server, app, &begin).await
-        };
-        let mut done = cancel(30).await;
-        // On a PC that is busy what was sent before may only arrive after that.
-        if done.is_err() {
-            done = cancel(1_000).await;
-        }
-        let has_come = done.unwrap_or_else(|requests| {
-            panic!("{number}: {requests:?} after the cancel");
-        });
+        reset();
+        let before = there(server);
+        let (has_come, cancelled) = cancel_at(number, server, app, &begin).await;
         if !has_come {
             assert!(number > 5);
             return;
         }
+        let Some(mut then) = cancelled else {
+            continue;
+        };
+        let at = format!("cancelled at request {number}, after that {:?}", then.asked);
+
+        // A file that is moved by a second name loses the old one, as it would be
+        // at both places otherwise.
+        let new_names = then.there.iter().filter(|it| it.0.starts_with("/backup/"));
+        let moved: Vec<_> = new_names.map(|(_, file)| file.0).collect();
+        let is_moved = |path: &str| {
+            let file = then.there.get(path);
+            path.starts_with("/srv/") && file.is_some_and(|file| moved.contains(&file.0))
+        };
+        let is_wrong = |request: &&String| {
+            let is_old_name = request.strip_prefix("remove ").is_some_and(is_moved);
+            changes_something(request) && !is_old_name
+        };
+        let wrong: Vec<_> = then.asked.iter().filter(is_wrong).collect();
+        assert!(wrong.is_empty(), "{wrong:?} was asked: {at}");
+        let gone = then.there.keys().filter(|it| is_part(it) || is_moved(it));
+        let gone: BTreeSet<_> = gone.cloned().collect();
+        then.there.retain(|path, _| !gone.contains(path));
+        then.here.retain(|path, _| !is_part(path));
+        let now = there(server);
+        assert_eq!(different(&then.there, &now), [""; 0], "{at}");
+        assert_eq!(different(&then.here, &here(app)), [""; 0], "{at}");
+
+        let Some(done) = then.done else {
+            assert_eq!(different(&before, &now), [""; 0], "{at}");
+            continue;
+        };
+        println!("{at}");
+        match done.job.roots_completed == done.job.roots_total {
+            true => {
+                assert_eq!(done.job.status, CopyStatus::Succeeded);
+                assert_eq!(different(&shape(&whole), &shape(&now)), [""; 0]);
+                assert_eq!(different(&whole_here, &here(app)), [""; 0]);
+            }
+            false => assert_eq!(done.job.status, CopyStatus::Cancelled),
+        }
+        check(&before, &done);
     }
 }
 
-/// Whether there were so many requests. Those that came after the cancel if
-/// something has changed after it. What goes out without waiting for the answer
-/// that is held has arrived after `patience`.
+/// Whether there were so many requests, and what has become of the job when it
+/// did not end before the cancel.
 async fn cancel_at(
     number: usize,
-    patience: Duration,
     server: &TestServer,
     app: &App,
     begin: &impl AsyncFn(String, &dyn Fn()),
-) -> Result<bool, Vec<String>> {
-    let is_held = Arc::<AtomicBool>::default();
+) -> (bool, Option<Cancelled>) {
+    const MARK: &str = "/after-the-cancel";
+    // All jobs with a server use the same connection.
+    let session = app
+        .hub
+        .transfer(&name("web"))
+        .await
+        .unwrap()
+        .session
+        .clone();
+    let (is_held, is_over) = <(Arc<AtomicBool>, Arc<AtomicBool>)>::default();
     let arm = || {
-        let is_held = is_held.clone();
+        let (is_held, is_over) = (is_held.clone(), is_over.clone());
         server.when("", number, move |server| {
-            server.stall();
-            is_held.store(true, SeqCst);
+            // The next job can have the request with this number.
+            if !is_over.load(SeqCst) {
+                server.stall();
+                is_held.store(true, SeqCst);
+            }
         });
     };
     let id = app.new_id();
@@ -2520,28 +2617,108 @@ async fn cancel_at(
         let job = app.jobs.get(&id);
         job.is_ok_and(|job| !job.job.status.active())
     };
+    let seen = Arc::<Mutex<Option<There>>>::default();
     let cancel = async {
         until(|| is_held.load(SeqCst) || has_ended()).await;
-        sleep(patience).await;
-        let before = all(server, app);
-        let is_cancelled = !has_ended();
-        app.jobs.cancel(&id);
-        let sent = server.requests().len();
-        server.go_on();
-        is_cancelled.then_some((before, sent))
-    };
-    let ((), cancelled) = join!(begin(id.clone(), &arm), cancel);
-    match app.jobs.get(&id) {
-        Ok(_) => drop(app.end(&id).await),
-        // It has not begun.
-        Err(_) => sleep(Duration::from_millis(50)).await,
-    }
-    match cancelled {
-        Some((before, sent)) if all(server, app) != before => {
-            Err(server.requests().split_off(sent))
+        is_over.store(true, SeqCst);
+        if has_ended() {
+            server.go_on();
+            return None;
         }
-        _ => Ok(is_held.load(SeqCst)),
+        let now = seen.clone();
+        server.when(&format!("lstat {MARK}"), 1, move |server| {
+            *now.lock().unwrap() = Some(there(server));
+        });
+        app.jobs.cancel(&id);
+        // The app has only this thread for its requests, so it sends none between
+        // these two. What comes after this one was sent after the cancel.
+        let mut mark = pin!(session.sftp.lstat(MARK));
+        select! {
+            biased;
+            _ = &mut mark => {}
+            () = ready(()) => {}
+        }
+        // What has begun on this PC comes to its end.
+        sleep(Duration::from_millis(50)).await;
+        let here = here(app);
+        server.go_on();
+        assert!(mark.await.is_err());
+        Some(here)
+    };
+    let ((), here) = join!(begin(id.clone(), &arm), cancel);
+    let has_come = is_held.load(SeqCst);
+    let done = match app.jobs.get(&id) {
+        Ok(_) => Some(app.end(&id).await),
+        Err(_) => None,
+    };
+    let Some(here) = here else {
+        return (has_come, None);
+    };
+    // Nothing may come later either.
+    sleep(Duration::from_millis(50)).await;
+    assert!(session.sftp.lstat("/at-the-end").await.is_err());
+    let mut asked = server.requests();
+    let mark = asked.iter().rposition(|it| it.ends_with(MARK));
+    let asked = asked.split_off(mark.expect("the one right after the cancel") + 1);
+    let there = seen.lock().unwrap().take().expect("what was there");
+    let cancelled = Cancelled {
+        there,
+        here,
+        asked,
+        done,
+    };
+    (has_come, Some(cancelled))
+}
+
+/// What everybody sees of the files: their permissions and what is in them.
+type Shape = BTreeMap<String, (u32, Vec<u8>)>;
+
+fn shape(there: &There) -> Shape {
+    let all = there.iter();
+    all.map(|(path, (_, inode))| (path.clone(), (inode.mode, inode.data.clone())))
+        .collect()
+}
+
+/// What has to be there when exactly that has happened which a job tells. `change`
+/// does it with an item, from its source to where it is now.
+fn as_told(before: Shape, done: &Done, change: impl Fn(&mut Shape, &str, &str)) -> Shape {
+    let mut all = before;
+    for (source, target, status, _) in &done.outcomes {
+        if *status == ItemStatus::Changed {
+            change(&mut all, source, target.as_deref().unwrap());
+        }
     }
+    all
+}
+
+/// The same for copies. Nobody knows what is in a file that is told as not whole.
+fn is_as_told(
+    server: &TestServer,
+    before: &There,
+    done: &Done,
+    source: impl Fn(&str) -> (u32, Vec<u8>),
+) {
+    let change = |all: &mut Shape, from: &str, to: &str| {
+        all.insert(on_web(to).to_owned(), source(from));
+    };
+    let mut told = as_told(shape(before), done, change);
+    let mut now = shape(&there(server));
+    for (_, target, status, reason) in &done.outcomes {
+        match (status, reason) {
+            (ItemStatus::Changed, _) => {}
+            (ItemStatus::Failed, Some(PartlyWritten)) => {
+                let target = on_web(target.as_deref().unwrap());
+                assert!(told.remove(target).is_some() && now.remove(target).is_some());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(different(&told, &now), [""; 0]);
+}
+
+/// The path of something on the server.
+fn on_web(url: &str) -> &str {
+    url.strip_prefix("sftp://web").unwrap()
 }
 
 fn is_begun_or_cancelled(asked: Result<(), Fault>) {
@@ -2563,11 +2740,17 @@ async fn cancel_an_upload(options: TestServerOptions) {
             write(&server, path, "old");
         }
     };
-    cancel_at_each_request(&server, &app, reset, async |id, arm| {
+    let begin = async |id, arm: &dyn Fn()| {
         let request = app.up([&sources[0], &sources[1]], "/srv");
         let plan = app.plan_as(id, request).await.unwrap();
         arm();
         app.begin(&plan, Overwrite).unwrap();
+    };
+    cancel_at_each_request(&server, &app, reset, begin, |before, done| {
+        is_as_told(&server, before, done, |file| match fs::read(file) {
+            Ok(data) => (0o100_644, data),
+            Err(_) => (0o040_755, Vec::new()),
+        });
     })
     .await;
 }
@@ -2634,12 +2817,16 @@ async fn nothing_changes_after_a_copy_on_a_server_is_cancelled() {
         server.link("/srv/site/link", "b.txt");
         server.link("/backup/latest", "gone");
     };
-    cancel_at_each_request(&server, &app, reset, async |id, arm| {
+    let begin = async |id, arm: &dyn Fn()| {
         let sources = ["web/srv/a.txt", "web/srv/site", "web/srv/latest"];
         let request = app.over(sources, "web/backup");
         let plan = app.plan_as(id, request).await.unwrap();
         arm();
         app.begin(&plan, Overwrite).unwrap();
+    };
+    cancel_at_each_request(&server, &app, reset, begin, |before, done| {
+        let all = shape(before);
+        is_as_told(&server, before, done, |file| all[on_web(file)].clone());
     })
     .await;
 }
@@ -2654,11 +2841,25 @@ async fn nothing_changes_after_a_download_is_cancelled() {
         server.write("/srv/site/deep/b.txt", "b");
         let _ = std::fs::remove_dir_all(app.pc("down"));
     };
-    cancel_at_each_request(&server, &app, reset, async |id, arm| {
+    let begin = async |id, arm: &dyn Fn()| {
         let request = app.down(["/srv/a.bin", "/srv/site"], "down");
         let plan = app.plan_as(id, request).await.unwrap();
         arm();
         app.begin(&plan, Skip).unwrap();
+    };
+    cancel_at_each_request(&server, &app, reset, begin, |before, done| {
+        assert_eq!(different(before, &there(&server)), [""; 0]);
+        let mut told = Here::new();
+        for (source, target, status, _) in &done.outcomes {
+            assert_eq!(*status, ItemStatus::Changed);
+            let file = &before[on_web(source)].1;
+            let data = (!file.is_folder()).then(|| file.data.clone());
+            told.insert(target.clone().unwrap(), data);
+        }
+        let down = app.pc("down").join("").to_string_lossy().into_owned();
+        let mut now = here(&app);
+        now.retain(|path, _| path.starts_with(&down));
+        assert_eq!(different(&told, &now), [""; 0]);
     })
     .await;
 }
@@ -2674,11 +2875,27 @@ async fn nothing_changes_after_a_move_is_cancelled() {
             }
             server.make_folder("/backup");
         };
-        cancel_at_each_request(&server, &app, reset, async |id, arm| {
+        let begin = async |id, arm: &dyn Fn()| {
             let sources = ["a.txt", "b.txt", "site"].map(|name| on(&format!("web/srv/{name}")));
             arm();
             let moved = app.files.move_into(id, sources.into(), on("web/backup"));
             is_begun_or_cancelled(moved.await);
+        };
+        cancel_at_each_request(&server, &app, reset, begin, |before, done| {
+            let change = |all: &mut Shape, from: &str, to: &str| {
+                let (from, to) = (on_web(from), on_web(to));
+                let those = all.keys().filter(|path| {
+                    let rest = path.strip_prefix(from);
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                });
+                for path in those.cloned().collect::<Vec<_>>() {
+                    let file = all.remove(&path).unwrap();
+                    all.insert(path.replacen(from, to, 1), file);
+                }
+            };
+            assert_eq!(done.problems(), []);
+            let told = as_told(shape(before), done, change);
+            assert_eq!(different(&told, &shape(&there(&server))), [""; 0]);
         })
         .await;
     }
@@ -2695,19 +2912,43 @@ async fn nothing_changes_after_a_delete_or_a_change_of_permissions_is_cancelled(
         }
     };
     let site = || vec![on("web/srv/site")];
-    cancel_at_each_request(&server, &app, reset, async |id, arm| {
+    // The chosen folder is told once all of it is done, and how many are done by
+    // then at any time.
+    let tells_all = |done: &Done, count: usize, is_all: bool| {
+        assert_eq!(done.job.entries_removed, count as u64);
+        let told = if is_all { vec!["/srv/site"] } else { vec![] };
+        let changed = done.sources(ItemStatus::Changed).into_iter().map(on_web);
+        assert_eq!(changed.collect::<Vec<_>>(), told);
+        assert_eq!(done.outcomes.len(), told.len());
+    };
+    let delete = async |id, arm: &dyn Fn()| {
         arm();
         is_begun_or_cancelled(app.files.delete(id, site()).await);
+    };
+    cancel_at_each_request(&server, &app, reset, delete, |before, done| {
+        let now = there(&server);
+        let gone = different(before, &now);
+        assert!(gone.iter().all(|path| !now.contains_key(path)));
+        tells_all(done, gone.len(), !now.contains_key("/srv/site"));
     })
     .await;
     let change = ModeChange {
         set: 0o020,
         clear: 0o004,
     };
-    cancel_at_each_request(&server, &app, reset, async |id, arm| {
+    let set_mode = async |id, arm: &dyn Fn()| {
         arm();
         let begun = app.files.set_mode(id, site(), change, true).await;
         is_begun_or_cancelled(begun);
+    };
+    cancel_at_each_request(&server, &app, reset, set_mode, |before, done| {
+        let (before, now) = (shape(before), shape(&there(&server)));
+        let changed = different(&before, &now);
+        for path in &changed {
+            assert_eq!(now[path].0, before[path].0 & !0o004 | 0o020, "{path}");
+        }
+        let chosen = before.keys().filter(|path| path.starts_with("/srv/site"));
+        tells_all(done, changed.len(), changed.len() == chosen.count());
     })
     .await;
 }

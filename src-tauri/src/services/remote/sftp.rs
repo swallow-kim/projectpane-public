@@ -296,7 +296,17 @@ impl Opened {
         !self.is_closed.load(Ordering::Relaxed)
     }
 
+    /// Nothing is asked when there is nothing in them.
     pub(super) async fn set(&self, attributes: FileAttributes) -> Result<(), Fault> {
+        let FileAttributes {
+            uid,
+            permissions,
+            mtime,
+            ..
+        } = attributes;
+        if uid.or(permissions).or(mtime).is_none() {
+            return Ok(());
+        }
         let set = self.session.sftp.fsetstat(self.handle.clone(), attributes);
         set.await.map(drop).map_err(fault)
     }

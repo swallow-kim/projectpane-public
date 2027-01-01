@@ -31,9 +31,16 @@ pub(super) struct Watched {
     way: Option<Way>,
     /// What is done in it cannot be undone.
     is_for_good: bool,
-    /// What it was at the last look and how long that holds, or why nothing more
-    /// is done in it.
-    seen: Mutex<Result<(Option<Itself>, Option<Instant>), Fault>>,
+    /// Or why nothing more is done in it.
+    seen: Mutex<Result<Seen, Fault>>,
+}
+
+/// What a folder was at the last look.
+struct Seen {
+    /// It is not known before the first one.
+    itself: Option<Itself>,
+    /// How long that holds.
+    end: Option<Instant>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -72,7 +79,10 @@ impl Watched {
             may_be_link: false,
             way,
             is_for_good: false,
-            seen: Mutex::new(Ok((first, None))),
+            seen: Mutex::new(Ok(Seen {
+                itself: first,
+                end: None,
+            })),
         }
     }
 
@@ -94,7 +104,10 @@ impl Watched {
 
     /// We have just made it. So it is a folder, and needs no look for a moment.
     pub(super) async fn is_made(&self) {
-        *self.seen.lock().await = Ok((None, Some(Instant::now() + A_MOMENT)));
+        *self.seen.lock().await = Ok(Seen {
+            itself: None,
+            end: Some(Instant::now() + A_MOMENT),
+        });
     }
 
     /// Why nothing more is done in it, if somebody has seen that.
@@ -108,8 +121,8 @@ impl Watched {
         let mut seen = self.seen.lock().await;
         let before = match &*seen {
             Err(fault) => return Err(fault.clone()),
-            Ok((_, Some(end))) if Instant::now() < *end => return Ok(()),
-            Ok((before, _)) => before.clone(),
+            Ok(Seen { end: Some(end), .. }) if Instant::now() < *end => return Ok(()),
+            Ok(Seen { itself, .. }) => itself.clone(),
         };
         let start = Instant::now();
         let now = self.itself(session).await.and_then(|now| {
@@ -125,7 +138,10 @@ impl Watched {
                     true => (start.elapsed() * HOLDS).min(A_MOMENT),
                     false => A_MOMENT,
                 };
-                *seen = Ok((Some(now), Some(Instant::now() + holds)));
+                *seen = Ok(Seen {
+                    itself: Some(now),
+                    end: Some(Instant::now() + holds),
+                });
                 Ok(())
             }
             Err(fault) => {
