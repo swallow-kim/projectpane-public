@@ -370,6 +370,8 @@ impl super::update_handoff::Handoff for LiveHandoff {
                 // Every helper that runs the helper executable, the Windows menu
                 // host included: a host left from an earlier menu kept the file
                 // in use, so `workers_closed` refused every such update.
+                let remote = app.state::<super::remote::DesktopRemote>();
+                remote.end_edits().await;
                 tokio::time::timeout(
                     Duration::from_secs(12),
                     projectpane_core::services::stop_helpers(
@@ -379,7 +381,7 @@ impl super::update_handoff::Handoff for LiveHandoff {
                         &app.state::<projectpane_core::services::watch::WatchHub>(),
                         &app.state::<super::operation_runtime::DesktopOperations>()
                             .shell_host,
-                        app.state::<super::remote::DesktopRemote>().last(),
+                        remote.last(),
                     ),
                 )
                 .await

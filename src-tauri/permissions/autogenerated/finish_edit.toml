@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-finish-edit"
+description = "Enables the finish_edit command without any pre-configured scope."
+commands.allow = ["finish_edit"]
+
+[[permission]]
+identifier = "deny-finish-edit"
+description = "Denies the finish_edit command without any pre-configured scope."
+commands.deny = ["finish_edit"]

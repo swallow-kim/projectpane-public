@@ -18,6 +18,9 @@ pub struct DesktopOperations {
     pub admission: Arc<Semaphore>,
     pub closing: AtomicBool,
     pub exit_allowed: AtomicBool,
+    /// The app closes although not everything that was saved in files from
+    /// servers is there. This holds for one closing.
+    pub edits_left: AtomicBool,
     pub shell_menu: Arc<projectpane_core::platform::explorer::context_menu::MenuSession>,
     /// Shows the Windows menu in the helper started as `--shell-menu`.
     pub shell_host: Arc<projectpane_core::platform::explorer::shell_client::ShellHostClient>,
@@ -76,6 +79,7 @@ impl DesktopOperations {
             admission: Arc::new(Semaphore::new(1)),
             closing: AtomicBool::new(false),
             exit_allowed: AtomicBool::new(false),
+            edits_left: AtomicBool::new(false),
             shell_menu: Arc::default(),
             shell_host: Arc::new(
                 projectpane_core::platform::explorer::shell_client::ShellHostClient::new(worker),

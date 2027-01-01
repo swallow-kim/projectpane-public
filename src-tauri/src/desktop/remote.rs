@@ -3,14 +3,15 @@
 //!
 //! `projectpane-remote` is sent without a payload after every change: of the
 //! list, of a connection or of a question. The window then reads what it shows
-//! with `list_servers` and `login_prompts`.
+//! with `list_servers` and `login_prompts`. `projectpane-edits` is the same for
+//! the files that are edited here.
 use super::operation_runtime::{DesktopOperations, main_window};
 use projectpane_core::{
     domain::{
         Fault, FaultCode,
         remote::{RemoteFavorite, RemotePath, SavedServer, ServerName},
     },
-    persistence::{resolve_data_root, servers::ServerStore},
+    persistence::{edits::EditStore, resolve_data_root, servers::ServerStore},
     platform::{
         credentials::{Secret, WindowsCredentials},
         ssh::{installed, launch::SshClient, terminal},
@@ -19,6 +20,7 @@ use projectpane_core::{
         Broker,
         remote::{
             ConnectHow, LoginNote, RemoteHub, ServerList,
+            edits::RemoteEdits,
             jobs::RemoteJobs,
             listing::RemoteListings,
             logins::{LoginAnswer, Prompt},
@@ -35,6 +37,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 const REMOTE_EVENT: &str = "projectpane-remote";
+const EDITS_EVENT: &str = "projectpane-edits";
 /// As long as the app may wait for the end of its connections when it closes.
 const CLOSING: Duration = Duration::from_secs(2);
 
@@ -50,6 +53,7 @@ struct Servers {
     jobs: RemoteJobs,
     transfers: RemoteTransfers,
     files: RemoteFiles,
+    edits: Arc<RemoteEdits>,
 }
 
 impl DesktopRemote {
@@ -63,7 +67,8 @@ impl DesktopRemote {
     /// Made at its first use.
     fn servers(&self, app: &AppHandle) -> Result<&Servers, Fault> {
         let servers = self.servers.get_or_init(|| {
-            let hub = open(app, self.helper.clone())?;
+            let root = data_root(app)?;
+            let hub = open(&root, self.helper.clone())?;
             let (changes, window) = (hub.clone(), app.clone());
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -81,7 +86,16 @@ impl DesktopRemote {
                     signal.notify_one();
                 }
             });
+            let edits = Arc::new(RemoteEdits::new(&root, hub.clone()));
+            let (changes, window) = (edits.clone(), app.clone());
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    changes.changed().await;
+                    let _ = window.emit_to("main", EDITS_EVENT, ());
+                }
+            });
             Ok(Servers {
+                edits,
                 listings: RemoteListings::new(hub.clone()),
                 transfers: RemoteTransfers::new(hub.clone(), jobs.clone()),
                 files: RemoteFiles::new(hub.clone(), jobs.clone()),
@@ -124,6 +138,37 @@ impl DesktopRemote {
         Some(&self.current()?.jobs)
     }
 
+    pub fn edits(&self, app: &AppHandle) -> Result<&RemoteEdits, Fault> {
+        Ok(&self.servers(app)?.edits)
+    }
+
+    /// `None` as long as no server is used.
+    pub fn current_edits(&self) -> Option<&RemoteEdits> {
+        Some(&self.current()?.edits)
+    }
+
+    /// `None` when there can be none, neither of this run nor of an earlier one.
+    /// Nothing is made for somebody without servers, who has one look at the disk
+    /// for it.
+    pub async fn edits_if_used(&self, app: &AppHandle) -> Result<Option<&RemoteEdits>, Fault> {
+        if let Some(edits) = self.current_edits() {
+            return Ok(Some(edits));
+        }
+        let store = EditStore::open(&data_root(app)?);
+        let look = tauri::async_runtime::spawn_blocking(move || store.is_used());
+        match look.await {
+            Ok(false) => Ok(None),
+            _ => self.edits(app).map(Some),
+        }
+    }
+
+    /// Nothing that was edited goes to a server after this.
+    pub async fn end_edits(&self) {
+        if let Some(edits) = self.current_edits() {
+            edits.shutdown().await;
+        }
+    }
+
     /// The hub if servers were used in this run. If not, none is made any more:
     /// an update is about to replace the helper.
     pub fn last(&self) -> Option<&RemoteHub> {
@@ -137,13 +182,14 @@ impl DesktopRemote {
     pub fn close(&self) {
         if let Some(hub) = self.last() {
             tauri::async_runtime::block_on(async {
+                self.end_edits().await;
                 let _ = tokio::time::timeout(CLOSING, hub.shutdown()).await;
             });
         }
     }
 }
 
-fn open(app: &AppHandle, helper: PathBuf) -> Result<RemoteHub, Fault> {
+fn data_root(app: &AppHandle) -> Result<PathBuf, Fault> {
     let unavailable = || Fault::new(FaultCode::IoError);
     let root = match std::env::var_os("PROJECTPANE_DATA_DIR") {
         Some(path) => resolve_data_root(Path::new(""), Some(&path)),
@@ -151,13 +197,16 @@ fn open(app: &AppHandle, helper: PathBuf) -> Result<RemoteHub, Fault> {
             let folder = app.path().app_local_data_dir();
             resolve_data_root(&folder.map_err(|_| unavailable())?, None)
         }
-    }
-    .map_err(|_| unavailable())?;
-    let home = std::env::home_dir().ok_or_else(unavailable)?;
+    };
+    root.map_err(|_| unavailable())
+}
+
+fn open(root: &Path, helper: PathBuf) -> Result<RemoteHub, Fault> {
+    let home = std::env::home_dir();
     Ok(RemoteHub::new(
         move || SshClient::installed(helper.clone()),
-        home,
-        ServerStore::open(&root),
+        home.ok_or_else(|| Fault::new(FaultCode::IoError))?,
+        ServerStore::open(root),
         Arc::new(WindowsCredentials),
     ))
 }

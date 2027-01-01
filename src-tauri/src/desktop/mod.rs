@@ -15,6 +15,7 @@ mod project_roots;
 mod projects;
 mod push;
 mod remote;
+mod remote_edits;
 mod remote_files;
 mod runtime;
 mod startup;
@@ -180,7 +181,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             remote_files::remote_rename,
             remote_files::remote_move,
             remote_files::remote_delete,
-            remote_files::remote_set_mode
+            remote_files::remote_set_mode,
+            remote_edits::begin_edit,
+            remote_edits::list_edits,
+            remote_edits::reopen_edit,
+            remote_edits::resolve_edit,
+            remote_edits::compare_edit,
+            remote_edits::upload_edit,
+            remote_edits::finish_edit,
+            remote_edits::discard_edit
         ])
         .setup(move |app| {
             app.manage(updates::DesktopUpdates::initialize(app.handle()));
