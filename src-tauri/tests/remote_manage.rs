@@ -12,19 +12,26 @@ mod ssh_client;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 use FaultCode::*;
 use projectpane_core::{
-    domain::{Fault, FaultCode, operations::ItemStatus},
+    domain::{EntryKind, Fault, FaultCode, operations::ItemStatus},
     services::{
         copy_jobs::{CopyStatus, JobKind},
-        remote::manage::{ModeChange, NewKind},
+        remote::manage::{ModeChange, NewKind, Selected},
     },
 };
 use remote_app::{App, Done, code, count, delete, move_into, on, set_mode};
 use russh_sftp::protocol::OpenFlags;
-use ssh_client::{both_that_rename, server, until};
+use ssh_client::{both_that_rename, server, time_goes_by, until};
 use ssh_server::{Changes, Login, Shown, TestServer, TestServerOptions, disk::OTHER};
 use tokio::{join, time::timeout};
 
@@ -886,6 +893,124 @@ async fn ask_for(app: &App, change: Change, id: &str) -> Result<(), Fault> {
     }
 }
 
+/// Removes something in `/srv`, or lets everybody write into it and all that is
+/// in it. It was shown as `kind`.
+async fn change_what_was(app: &App, kind: EntryKind, name: &str, change: Change) -> Done {
+    let id = app.new_id();
+    let items = Selected {
+        paths: vec![on(&format!("web/srv/{name}"))],
+        kinds: Some(vec![kind]),
+    };
+    let asked = match change {
+        Change::Mode => {
+            let mode = ModeChange {
+                set: 0o022,
+                clear: 0,
+            };
+            app.files.set_mode(id.clone(), items, mode, true).await
+        }
+        _ => app.files.delete(id.clone(), items).await,
+    };
+    asked.unwrap();
+    app.end(&id).await
+}
+
+/// Everything in a folder, and the folder itself.
+fn all_in(server: &TestServer, folder: &str) -> Vec<(String, u32, Vec<u8>)> {
+    let all = server.disk().all().into_iter();
+    let all = all.filter(|(path, ..)| path.starts_with(folder));
+    all.map(|(path, _, it)| (path, it.mode, it.data)).collect()
+}
+
+/// The list on the screen can be old.
+#[tokio::test]
+async fn what_is_something_else_than_it_was_shown_as_stays_as_it_is() {
+    use EntryKind::{File, Folder, Link, Unknown};
+    for change in [Change::Delete, Change::Mode] {
+        let server = server(Login::Open);
+        for path in ["/data/keep.txt", "/srv/file", "/srv/folder/keep.txt"] {
+            server.write(path, "keep");
+        }
+        server.write("/srv/odd", "x");
+        server.link("/srv/link", "/data");
+        server.link("/srv/link to a file", "/data/keep.txt");
+        let app = App::new([("web", &server)]);
+        let before = all_in(&server, "/");
+
+        for (name, kind) in [
+            ("file", Folder),
+            ("file", Link),
+            ("folder", File),
+            ("folder", Link),
+            ("link", Folder),
+            ("link to a file", File),
+        ] {
+            let done = change_what_was(&app, kind, name, change).await;
+            let what = format!("{change:?} {name} {kind:?}");
+            assert_eq!(done.problems(), [(name, RemoteChanged)], "{what}");
+            assert_eq!(all_in(&server, "/"), before, "{what}");
+        }
+
+        for (name, kind) in [
+            ("file", File),
+            ("folder", Folder),
+            ("link", Link),
+            ("odd", Unknown),
+        ] {
+            let done = change_what_was(&app, kind, name, change).await;
+            assert_eq!(done.problems(), [], "{change:?} {name}");
+            assert_eq!(done.job.counts.changed, 1, "{change:?} {name}");
+        }
+        assert_eq!(server.read("/data/keep.txt"), b"keep");
+    }
+}
+
+/// Somebody puts a link in the place of a folder that was chosen. What it leads
+/// to looks the same. Tells whether there was this moment at all.
+async fn what_was_chosen_becomes_a_link_at(number: usize, change: Change) -> bool {
+    let server = server(Login::Open);
+    for folder in ["/srv/site", "/data"] {
+        server.write(&format!("{folder}/deep/a.txt"), "x");
+    }
+    let app = App::new([("web", &server)]);
+    let theirs = all_in(&server, "/data");
+    let has_come = Arc::new(AtomicBool::new(false));
+    let comes = has_come.clone();
+    server.when("", number, move |server| {
+        comes.store(true, SeqCst);
+        // This one would be about the other folder by itself. Nobody can notice
+        // what comes between a look and the next request.
+        let request = server.requests().pop().unwrap();
+        let changes = ["lsetstat ", "setstat ", "remove ", "rmdir ", "close "];
+        if !changes.iter().any(|it| request.starts_with(it)) {
+            server.put_a_link("/srv/site", "/data");
+            // Longer than anybody goes by what was there before.
+            thread::sleep(Duration::from_millis(600));
+        }
+    });
+
+    let done = change_what_was(&app, EntryKind::Folder, "site", change).await;
+
+    let what = format!("{change:?} {number}: {:?}", done.outcomes);
+    assert_eq!(all_in(&server, "/data"), theirs, "{what}");
+    has_come.load(SeqCst)
+}
+
+#[tokio::test]
+async fn nothing_changes_behind_a_link_that_takes_the_place_of_what_was_chosen() {
+    for change in [Change::Delete, Change::Mode] {
+        for number in (1..).step_by(4) {
+            let at = |number| what_was_chosen_becomes_a_link_at(number, change);
+            let (one, two, three, four) =
+                join!(at(number), at(number + 1), at(number + 2), at(number + 3));
+            if !(one && two && three && four) {
+                assert!(number > 8, "{change:?}");
+                break;
+            }
+        }
+    }
+}
+
 /// Before it begins the app asks the server something. That can take long, and
 /// there is no job yet.
 #[tokio::test]
@@ -1105,6 +1230,151 @@ async fn a_file_that_becomes_a_link_does_not_open_the_one_it_leads_to() {
     }
 }
 
+/// An old system says no to the way that does not follow links. So it is asked in
+/// another way, and the folder can be another one by then.
+#[tokio::test]
+async fn a_link_that_comes_up_between_two_ways_to_change_permissions_is_not_followed() {
+    let server = TestServer::start(TestServerOptions {
+        is_old: true,
+        ..Default::default()
+    });
+    for folder in ["/srv/site", "/data"] {
+        server.write(&format!("{folder}/a.txt"), "x");
+    }
+    let app = App::new([("web", &server)]);
+    let theirs = all_in(&server, "/data");
+    server.when("lsetstat /srv/site/a.txt", 1, |server| {
+        server.put_a_link("/srv/site", "/data");
+        thread::sleep(Duration::from_millis(600));
+    });
+
+    let done = set_mode(&app, ["web/srv/site/a.txt"], 0o066, 0, false).await;
+
+    assert_eq!(done.unwrap().problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(all_in(&server, "/data"), theirs);
+}
+
+/// Linux takes it away when somebody changes a file of a group that they are not
+/// in. Whoever wants to change something else would not know.
+#[tokio::test]
+async fn marks_that_do_not_stay_are_told() {
+    let server = server(Login::Open);
+    for path in ["/srv/tool", "/srv/site/tool", "/srv/site/other"] {
+        server.write(path, "x");
+    }
+    for path in ["/srv/tool", "/srv/site/tool"] {
+        server.change(path, |file| (file.mode, file.gid) = (0o102_750, OTHER));
+    }
+    let app = App::new([("web", &server)]);
+
+    let paths = ["web/srv/tool", "web/srv/site"];
+    let done = set_mode(&app, paths, 0o020, 0, true).await.unwrap();
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    let mut told: Vec<_> = done
+        .outcomes
+        .iter()
+        .map(|it| (&*it.0, it.2, it.3))
+        .collect();
+    told.sort_by_key(|it| it.0);
+    let changed = ItemStatus::Changed;
+    let wanted = [
+        ("sftp://web/srv/site", changed, None),
+        ("sftp://web/srv/site/tool", changed, Some(NotAllKept)),
+        ("sftp://web/srv/tool", changed, Some(NotAllKept)),
+    ];
+    assert_eq!(told, wanted);
+    assert_eq!(done.job.entries_removed, 4);
+    assert_eq!(server.inode("/srv/tool").unwrap().mode, 0o100_770);
+}
+
+/// It has said yes, but that proves nothing.
+#[tokio::test]
+async fn permissions_that_nobody_can_see_afterwards_are_not_told_as_changed() {
+    for request in ["lsetstat", "setstat"] {
+        let server = TestServer::start(TestServerOptions {
+            no_openssh: request == "setstat",
+            ..Default::default()
+        });
+        server.write("/srv/a.txt", "x");
+        let app = App::new([("web", &server)]);
+        server.when(&format!("{request} /srv/a.txt"), 1, |server| {
+            server.fail_to_tell("/srv/a.txt");
+        });
+
+        let done = set_mode(&app, ["web/srv/a.txt"], 0o020, 0, false).await;
+
+        let done = done.unwrap();
+        assert_eq!(done.problems(), [("a.txt", OutcomeUnknown)], "{request}");
+        assert_eq!(done.sources(ItemStatus::Unknown).len(), 1, "{request}");
+    }
+}
+
+/// There can be very many before it, so the list is old when its turn comes.
+#[tokio::test]
+async fn permissions_that_were_right_some_time_ago_are_asked_for_again() {
+    let server = server(Login::Open);
+    server.write("/srv/site/a.txt", "x");
+    server.change("/srv/site/a.txt", |file| file.mode = 0o100_664);
+    let app = App::new([("web", &server)]);
+    server.when("readdir /srv/site", 1, |server| server.stall());
+
+    let id = app.new_id();
+    let (site, change) = (vec![on("web/srv/site")], (0o020, 0));
+    let (set, clear) = change;
+    let change = ModeChange { set, clear };
+    let asked = app.files.set_mode(id.clone(), site, change, true);
+    asked.await.unwrap();
+    until(|| count(&server, "readdir /srv/site") > 0).await;
+    time_goes_by(Duration::from_secs(6)).await;
+    server.change("/srv/site/a.txt", |file| file.mode = 0o100_644);
+    server.go_on();
+    let done = app.end(&id).await;
+
+    assert_eq!(done.problems(), []);
+    assert_eq!(server.inode("/srv/site/a.txt").unwrap().mode, 0o100_664);
+}
+
+/// Nobody has changed anything about it.
+#[tokio::test]
+async fn what_has_vanished_meanwhile_is_told_when_permissions_change() {
+    let server = server(Login::Open);
+    for path in ["/srv/site/a.txt", "/srv/site/b.txt"] {
+        server.write(path, "x");
+    }
+    let app = App::new([("web", &server)]);
+    server.when("lstat /srv/site/a.txt", 1, |server| {
+        server.disk().remove(b"/srv/site/a.txt", false).unwrap();
+    });
+
+    let done = set_mode(&app, ["web/srv/site"], 0o020, 0, true).await;
+
+    assert_eq!(done.unwrap().problems(), [("a.txt", NotFound)]);
+    assert_eq!(server.inode("/srv/site/b.txt").unwrap().mode, 0o100_664);
+}
+
+/// The person would look for a change that nobody has made.
+#[tokio::test]
+async fn what_had_these_permissions_already_is_told_so() {
+    let server = server(Login::Open);
+    for path in ["/srv/a.txt", "/srv/site/b.txt", "/srv/other/c.txt"] {
+        server.write(path, "x");
+    }
+    server.change("/srv/other/c.txt", |file| file.mode = 0o100_600);
+    let app = App::new([("web", &server)]);
+
+    let paths = ["web/srv/a.txt", "web/srv/site", "web/srv/other"];
+    let done = set_mode(&app, paths, 0o040, 0, true).await.unwrap();
+
+    assert_eq!(done.job.status, CopyStatus::Succeeded);
+    assert_eq!(done.problems(), [("a.txt", AlreadySo), ("site", AlreadySo)]);
+    let same = ["sftp://web/srv/a.txt", "sftp://web/srv/site"];
+    assert_eq!(done.sources(ItemStatus::Skipped), same);
+    let changed = ["sftp://web/srv/other"];
+    assert_eq!(done.sources(ItemStatus::Changed), changed);
+    assert_eq!(done.job.entries_removed, 1);
+}
+
 #[tokio::test]
 async fn permissions_change_from_what_they_are_at_that_moment() {
     let server = server(Login::Open);
@@ -1115,7 +1385,7 @@ async fn permissions_change_from_what_they_are_at_that_moment() {
     server.when("readdir /srv/site", 1, |server| {
         server.change("/srv/site/a.txt", |file| file.mode = 0o100_600);
     });
-    server.when("realpath /srv/b.txt", 1, |server| {
+    server.when("lstat /srv/b.txt", 2, |server| {
         server.change("/srv/b.txt", |file| file.mode = 0o104_700);
     });
 
@@ -1232,14 +1502,17 @@ async fn nobody_changes_the_permissions_of_a_whole_server() {
     server.link("/srv/all", "/");
     let app = App::new([("web", &server)]);
 
-    for all in ["web/", "web/srv/all"] {
-        let done = set_mode(&app, [all], 0, 0o004, true).await.unwrap();
-        assert_eq!(done.job.counts.failed, 1, "{all}");
-        assert_eq!(done.outcomes[0].3, Some(InvalidRequest));
-        assert_eq!(count(&server, "opendir "), 0);
-        let asked = count(&server, "lsetstat ") + count(&server, "setstat ");
-        assert_eq!(asked, 0);
-    }
+    // No folder has a row for it.
+    let refused = set_mode(&app, ["web/"], 0, 0o004, true).await;
+    assert_eq!(code(refused), InvalidRequest);
+    let done = set_mode(&app, ["web/srv/all"], 0, 0o004, true)
+        .await
+        .unwrap();
+    assert_eq!(done.problems(), [("all", InvalidRequest)]);
+
+    assert_eq!(count(&server, "opendir "), 0);
+    let asked = count(&server, "lsetstat ") + count(&server, "setstat ");
+    assert_eq!(asked, 0);
 }
 
 #[tokio::test]

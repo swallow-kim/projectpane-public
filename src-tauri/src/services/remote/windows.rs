@@ -1,10 +1,15 @@
 //! What is different on servers with Windows. They tell a junction as a folder
 //! like any other, although all that is in it belongs to another one.
-use super::{logins::Session, paths::ServerPath, sftp::fault, watched::changed};
+use super::{
+    logins::Session,
+    paths::ServerPath,
+    sftp::{FSYNC, POSIX_RENAME, STATVFS, fault, is_about_all},
+    watched::changed,
+};
 use crate::domain::{Fault, FaultCode, remote::drive};
 use russh_sftp::{
     client::{RawSftpSession, error::Error},
-    protocol::StatusCode,
+    protocol::{FileAttributes, StatusCode},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -77,6 +82,31 @@ impl Junctions {
             .map(Some)
     }
 
+    /// Whether it is certain that a server tells them. It can say the same about
+    /// both, and its answer about a folder does not show that. `home` is the
+    /// folder that a login begins in.
+    async fn are_told(self, session: &Session, home: &ServerPath) -> Result<bool, Fault> {
+        let ask = async || {
+            // Every profile has both. The second one is a junction for programs
+            // that do not know the first one.
+            let (folder, junction) = (home.inside(b"AppData")?, home.inside(b"Application Data")?);
+            let folder = has_said(session, &folder).await?;
+            let junction = has_said(session, &junction).await?;
+            Ok(match (folder, junction) {
+                (_, Some(junction)) if junction == self.folder => false,
+                (Some(folder), Some(_)) if folder == self.folder => true,
+                // This one is from Windows itself, and all of its versions do.
+                _ => {
+                    let has = |name| session.extensions.contains_key(name);
+                    self.folder == Some(StatusCode::Failure)
+                        && [FSYNC, STATVFS, POSIX_RENAME].into_iter().all(has)
+                }
+            })
+        };
+        let is_certain = session.tells_junctions.get_or_try_init(ask).await;
+        is_certain.copied()
+    }
+
     /// `None` when nobody can tell.
     pub(super) async fn is_one(
         self,
@@ -122,12 +152,36 @@ impl Known {
         session: &Arc<Session>,
         folders: impl Iterator<Item = &ServerPath>,
     ) -> Result<Option<Self>, Fault> {
-        let Some(junctions) = Junctions::of(session).await? else {
+        match Junctions::of(session).await? {
+            Some(junctions) => Self::find(junctions, session, folders).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The same for somebody who removes everything in the folders. What is only
+    /// likely is not enough for that. `home` is the folder that a login begins in.
+    pub(super) async fn for_good(
+        session: &Arc<Session>,
+        folders: impl Iterator<Item = &ServerPath>,
+        home: &ServerPath,
+    ) -> Result<Option<Self>, Fault> {
+        let Some(mut junctions) = Junctions::of(session).await? else {
             return Ok(None);
         };
+        if junctions.folder.is_some() && !junctions.are_told(session, home).await? {
+            junctions.folder = None;
+        }
+        Self::find(junctions, session, folders).await.map(Some)
+    }
+
+    async fn find(
+        junctions: Junctions,
+        session: &Arc<Session>,
+        folders: impl Iterator<Item = &ServerPath>,
+    ) -> Result<Self, Fault> {
         if junctions.folder.is_none() {
             let found = None;
-            return Ok(Some(Self { junctions, found }));
+            return Ok(Self { junctions, found });
         }
         let mut asked = JoinSet::new();
         for folder in folders.flat_map(ServerPath::way).collect::<HashSet<_>>() {
@@ -144,7 +198,7 @@ impl Known {
             found.extend(junction.map(|junction| (folder, junction)));
         }
         let found = Some(found);
-        Ok(Some(Self { junctions, found }))
+        Ok(Self { junctions, found })
     }
 
     /// Whether at least one of them is one, or can be.
@@ -223,17 +277,60 @@ impl Way {
 pub(super) struct HiddenHome(pub(super) ServerPath);
 
 impl HiddenHome {
-    /// Whether a folder seems to be this one.
+    /// Whether a folder is this one. It is when nothing differs that is told
+    /// about both. Fails when nobody can say it.
     pub(super) async fn is_at(&self, session: &Session, path: &ServerPath) -> Result<bool, Fault> {
-        let (home, other) = join!(biased; session.sftp.stat(&self.0), session.sftp.stat(path));
-        let home = match home.map_err(fault) {
-            // Nobody has to be able to log in there.
-            Err(fault) if fault.code == FaultCode::NotFound => return Ok(false),
-            home => home?.attrs,
-        };
-        let other = other.map_err(fault)?.attrs;
-        Ok((home.mtime, home.permissions) == (other.mtime, other.permissions))
+        // Something can go on in it, or on the way to it. Then an answer is not
+        // right any more when the other one comes.
+        for _ in 0..3 {
+            let other = async { session.sftp.stat(path).await.map_err(fault) };
+            let (before, other, after) = match session.answers_in_order() {
+                true => join!(biased; self.now(session), other, self.now(session)),
+                false => (
+                    self.now(session).await,
+                    other.await,
+                    self.now(session).await,
+                ),
+            };
+            let home = match (before?, after?) {
+                // Nobody has to be able to log in there.
+                (None, None) => return Ok(false),
+                (Some(before), Some(after)) if !is_another(&before, &after) => after,
+                _ => continue,
+            };
+            let other = other?.attrs;
+            if is_another(&home, &other) {
+                return Ok(false);
+            }
+            let is_told = [home, other]
+                .iter()
+                .all(|folder| folder.mtime.is_some() && folder.permissions.is_some());
+            let refusal = || Fault::new(FaultCode::UnsupportedProvider);
+            return is_told.then_some(true).ok_or_else(refusal);
+        }
+        Err(changed())
     }
+
+    /// `None` when it is not there.
+    async fn now(&self, session: &Session) -> Result<Option<FileAttributes>, Fault> {
+        match session.sftp.stat(&self.0).await.map_err(fault) {
+            Ok(home) => Ok(Some(home.attrs)),
+            Err(fault) if fault.code == FaultCode::NotFound => Ok(None),
+            Err(fault) => Err(fault),
+        }
+    }
+}
+
+/// Whether something differs that is told about both of these folders.
+fn is_another(one: &FileAttributes, other: &FileAttributes) -> bool {
+    let told = |folder: &FileAttributes| {
+        let all = [folder.mtime, folder.permissions, folder.uid, folder.gid];
+        all.map(|told| told.map(u64::from))
+            .into_iter()
+            .chain([folder.size])
+    };
+    let mut both = told(one).zip(told(other)).filter_map(|(a, b)| a.zip(b));
+    both.any(|(one, other)| one != other)
 }
 
 /// `None` when the server tells where it leads. That is so for links, and for
@@ -243,5 +340,19 @@ async fn where_to(session: &Session, path: &ServerPath) -> Result<Option<StatusC
         Ok(_) => Ok(None),
         Err(Error::Status(status)) => Ok(Some(status.status_code)),
         Err(error) => Err(fault(error)),
+    }
+}
+
+/// The same answer, or `None` when it says nothing about what is there.
+async fn has_said(
+    session: &Session,
+    path: &ServerPath,
+) -> Result<Option<Option<StatusCode>>, Fault> {
+    use StatusCode::{NoSuchFile, OpUnsupported, PermissionDenied};
+    match where_to(session, path).await {
+        Ok(Some(NoSuchFile | OpUnsupported | PermissionDenied)) => Ok(None),
+        Ok(says) => Ok(Some(says)),
+        Err(fault) if is_about_all(&fault) => Err(fault),
+        Err(_) => Ok(None),
     }
 }

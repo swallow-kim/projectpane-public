@@ -163,11 +163,13 @@ impl Job {
 }
 
 impl Outcome {
-    /// What was left out because somebody wanted it so is no problem. A copy that
-    /// is there, but not quite like its original, is one.
+    /// What was left out because somebody wanted it so, or because it was right
+    /// already, is no problem. A copy that is there, but not quite like its
+    /// original, is one.
     fn is_kept(&self, filter: OutcomeFilter) -> bool {
-        let is_unwanted = self.reason == Some(FaultCode::DestinationExists);
-        filter.keeps(self.status) || (self.reason.is_some() && !is_unwanted)
+        let is_fine = [FaultCode::DestinationExists, FaultCode::AlreadySo];
+        let has_trouble = self.reason.is_some_and(|reason| !is_fine.contains(&reason));
+        filter.keeps(self.status) || has_trouble
     }
 
     /// A file on a server is not whole, something is left there, or nobody knows

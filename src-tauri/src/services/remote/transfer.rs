@@ -14,7 +14,7 @@ use super::{
         Work::{Change, Look},
     },
     logins::Session,
-    modes::Permissions,
+    modes::{self, Permissions},
     names::{Removal, Unheard, refusal, remove_ours},
     paths::ServerPath,
     replace::{Put, put, put_link},
@@ -997,7 +997,7 @@ impl<'a> Copying<'a> {
                 self.crew.begin(Change, number, async move {
                     let itself = itself?;
                     let set = set_mode(&session, &itself, &path, mode, &stop).await;
-                    set.map(|_| Made::new()).map_err(WriteError::from)
+                    set.map(|()| Made::new()).map_err(WriteError::from)
                 });
             }
             while let Some(done) = self.crew.next().await {
@@ -1034,21 +1034,20 @@ async fn set_mode(
     path: &ServerPath,
     mode: u32,
     stop: &Stop,
-) -> Result<bool, Fault> {
+) -> Result<(), Fault> {
     let folder = Permissions {
         session,
+        place: itself,
         path,
         kind: EntryKind::Folder,
-        may_be_link: false,
+        says: None,
     };
     let to = |now: Option<u32>| Some(now.unwrap_or_default() & 0o7_000 | mode & 0o777);
-    let (is_there, now) = join!(biased; itself.look(session), folder.now());
-    is_there?;
-    let now = now?;
-    // That can have taken long.
-    itself.look(session).await?;
-    let changed = folder.change(now, to, stop).await;
-    changed.map_err(|error| error.fault)
+    match folder.change(to, stop).await {
+        Ok(modes::Change::Partly) => Err(Fault::new(FaultCode::NotAllKept)),
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.fault),
+    }
 }
 
 /// Removes the files that did not become whole and are still there, and finds

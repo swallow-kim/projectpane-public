@@ -19,6 +19,7 @@ pub mod manage;
 mod modes;
 mod names;
 mod paths;
+mod removal;
 pub mod replace;
 mod scan;
 mod sftp;

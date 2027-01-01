@@ -145,6 +145,103 @@ async fn what_may_be_a_junction_is_not_entered_where_nobody_can_tell() {
     assert_eq!(server.read("/D:/data/keep.txt"), b"keep");
 }
 
+/// Every profile has such a junction, for old programs.
+fn with_a_profile(server: &TestServer) {
+    let profile = "/C:/Users/tester";
+    server.make_folder(&format!("{profile}/AppData/Roaming"));
+    server.junction(
+        &format!("{profile}/Application Data"),
+        &format!("{profile}/AppData/Roaming"),
+    );
+}
+
+/// A server can say the same about both. Then it would look like a full folder.
+#[tokio::test]
+async fn a_full_folder_stays_where_nobody_has_seen_what_a_junction_looks_like() {
+    for (no_openssh, has_profile, junctions_look_like_folders) in [
+        (false, true, true),
+        (true, true, true),
+        (true, false, true),
+        (true, false, false),
+    ] {
+        let server = windows_with(TestServerOptions {
+            home: b"/C:/Users/tester",
+            no_openssh,
+            junctions_look_like_folders,
+            ..Default::default()
+        });
+        server.make_folder("/C:/Users/tester");
+        if has_profile {
+            with_a_profile(&server);
+        }
+        server.change("/C:/Users/tester", |home| home.time = 1_600_000_000);
+        for path in ["/D:/data/keep.txt", "/D:/srv/site/a.txt", "/D:/srv/b.txt"] {
+            server.write(path, "keep");
+        }
+        server.junction("/D:/srv/site/data", "/D:/data");
+        server.make_folder("/D:/srv/empty");
+        let app = App::new([("web", &server)]);
+
+        let paths = ["web/D:/srv/site", "web/D:/srv/b.txt", "web/D:/srv/empty"];
+        let done = delete(&app, paths).await.unwrap();
+
+        let what = format!("{no_openssh} {has_profile} {junctions_look_like_folders}");
+        let why = [("site", UnsupportedProvider)];
+        assert_eq!(done.problems(), why, "{what}");
+        assert_eq!(server.names("/D:/srv"), ["site"], "{what}");
+        assert_eq!(server.names("/D:/srv/site"), ["a.txt", "data"], "{what}");
+        assert_eq!(server.names("/D:/data"), ["keep.txt"], "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_full_folder_goes_where_the_profile_shows_what_a_junction_looks_like() {
+    let server = windows_with(TestServerOptions {
+        home: b"/C:/Users/tester",
+        no_openssh: true,
+        ..Default::default()
+    });
+    with_a_profile(&server);
+    for path in ["/D:/data/keep.txt", "/D:/srv/site/deep/a.txt"] {
+        server.write(path, "keep");
+    }
+    server.junction("/D:/srv/site/data", "/D:/data");
+    let app = App::new([("web", &server)]);
+
+    let done = delete(&app, ["web/D:/srv/site"]).await.unwrap();
+
+    assert_eq!(done.problems(), []);
+    assert_eq!(server.names("/D:/srv"), [""; 0]);
+    assert_eq!(server.names("/D:/data"), ["keep.txt"]);
+}
+
+/// Everybody goes to the newest release by one.
+#[tokio::test]
+async fn nothing_goes_behind_a_junction_that_leads_elsewhere_meanwhile() {
+    let server = windows();
+    for release in ["1", "2"] {
+        let logs = format!("/D:/releases/{release}/logs");
+        server.write(&format!("{logs}/a.txt"), "x");
+        // Only the home folder is as new as it.
+        server.change(&logs, |folder| folder.time = 1_500_000_000);
+    }
+    server.junction("/D:/current", "/D:/releases/1");
+    server.change("/D:/current", |junction| junction.time = 1_600_000_000);
+    let app = App::new([("web", &server)]);
+    server.when("readdir /D:/current/logs", 1, |server| {
+        server.junction("/D:/current", "/D:/releases/2");
+        thread::sleep(Duration::from_millis(600));
+    });
+
+    let done = delete(&app, ["web/D:/current/logs"]).await.unwrap();
+
+    assert_eq!(done.problems(), [("logs", RemoteChanged)]);
+    for release in ["1", "2"] {
+        let logs = server.names(&format!("/D:/releases/{release}/logs"));
+        assert_eq!(logs, ["a.txt"], "{release}");
+    }
+}
+
 /// The folder that they are in can become one at any time.
 #[tokio::test]
 async fn a_junction_that_comes_up_above_the_chosen_ones_is_noticed_soon() {
@@ -227,6 +324,106 @@ async fn what_cannot_go_stays_read_only() {
     assert_eq!(server.inode("/D:/srv/site/file").unwrap().mode, 0o100_405);
 }
 
+/// The mark is off for a moment, and nobody hears whether the file is gone.
+#[tokio::test]
+async fn a_file_that_may_have_lost_its_mark_is_told() {
+    let server = windows();
+    server.write("/D:/srv/a.txt", "x");
+    server.change("/D:/srv/a.txt", |file| file.mode = 0o100_405);
+    let app = App::new([("web", &server)]);
+    server.when("remove /D:/srv/a.txt", 2, |server| {
+        server.drop_connections();
+    });
+
+    let done = delete(&app, ["web/D:/srv/a.txt"]).await.unwrap();
+
+    assert_eq!(done.problems(), [("a.txt", ModeNotRestored)]);
+    assert_eq!(done.sources(ItemStatus::Unknown).len(), 1);
+}
+
+#[tokio::test]
+async fn a_mark_that_is_taken_off_during_a_cancel_comes_back() {
+    for is_cut in [false, true] {
+        let server = windows();
+        server.write("/D:/srv/a.txt", "x");
+        server.change("/D:/srv/a.txt", |file| file.mode = 0o100_405);
+        let app = App::new([("web", &server)]);
+        let id = app.new_id();
+        let (jobs, job) = (app.jobs.clone(), id.clone());
+        server.when("setstat /D:/srv/a.txt", 1, move |server| {
+            jobs.cancel(&job);
+            if is_cut {
+                server.drop_connections();
+            }
+        });
+
+        let file = vec![on("web/D:/srv/a.txt")];
+        app.files.delete(id.clone(), file).await.unwrap();
+        let done = app.end(&id).await;
+
+        assert_eq!(done.job.status, CopyStatus::Cancelled, "{is_cut}");
+        let (mode, problems) = match is_cut {
+            false => (0o100_405, vec![]),
+            // Nobody can do anything about it any more.
+            true => (0o100_605, vec![("a.txt", ModeNotRestored)]),
+        };
+        assert_eq!(done.problems(), problems, "{is_cut}");
+        assert_eq!(server.inode("/D:/srv/a.txt").unwrap().mode, mode);
+        assert_eq!(count(&server, "remove "), 1, "{is_cut}");
+    }
+}
+
+/// Whatever is there by then, the mark of the file behind it is not touched.
+#[tokio::test]
+async fn the_mark_of_something_else_stays_when_a_link_takes_the_place() {
+    for (path, other) in [
+        ("/D:/srv/a.txt", "/D:/data/keep.txt"),
+        ("/D:/srv/folder", "/D:/data"),
+    ] {
+        let server = windows();
+        server.write("/D:/srv/a.txt", "x");
+        server.make_folder("/D:/srv/folder");
+        server.change(path, |it| it.mode &= !0o200);
+        let before = server.inode(other).unwrap().mode;
+        let app = App::new([("web", &server)]);
+        let first = ["remove ", "rmdir "][usize::from(path.ends_with("folder"))];
+        server.when(&format!("{first}{path}"), 1, move |server| {
+            match path.ends_with("folder") {
+                true => server.junction(path, other),
+                false => server.link(path, other),
+            }
+            server.change(path, |it| (it.uid, it.mode) = (OTHER, it.mode & !0o200));
+        });
+
+        let done = delete(&app, [&*format!("web{path}")]).await.unwrap();
+
+        let name = path.rsplit('/').next().unwrap();
+        assert_eq!(done.problems(), [(name, AccessDenied)]);
+        assert_eq!(server.inode(other).unwrap().mode, before, "{path}");
+        assert_eq!(count(&server, "setstat "), 0, "{path}");
+    }
+}
+
+/// To take the mark off is another request, and the folder can be another one by
+/// then.
+#[tokio::test]
+async fn a_read_only_file_behind_a_junction_that_has_come_up_stays() {
+    let server = windows();
+    for path in ["/D:/srv/app/a.txt", "/D:/data/a.txt"] {
+        server.write(path, "x");
+        server.change(path, |file| file.mode = 0o100_405);
+    }
+    let app = App::new([("web", &server)]);
+    server.when("remove /D:/srv/app/a.txt", 1, |server| {
+        becomes_a_junction(server, "/D:/srv/app");
+    });
+
+    let done = delete(&app, ["web/D:/srv/app/a.txt"]).await.unwrap();
+
+    assert_eq!(done.problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(server.inode("/D:/data/a.txt").unwrap().mode, 0o100_405);
+}
+
 #[tokio::test]
 async fn a_whole_drive_or_the_home_folder_cannot_be_removed() {
     let server = windows();
@@ -282,6 +479,83 @@ async fn the_home_folder_is_kept_also_behind_a_junction() {
 
     assert_eq!(server.names("/D:/people"), ["tester"]);
     assert_eq!(server.names("/D:/people/tester"), ["a.txt"]);
+}
+
+/// The home folder is behind a junction. An answer about it can be missing, or
+/// be out of date a moment later.
+#[tokio::test]
+async fn the_home_folder_is_kept_when_what_is_told_about_it_changes() {
+    let server = windows_at(b"/C:/Users/tester");
+    server.write("/D:/people/tester/a.txt", "x");
+    server.junction("/C:/Users", "/D:/people");
+    let app = App::new([("web", &server)]);
+
+    // Somebody puts the junction there anew.
+    server.when("stat /C:/Users/tester", 1, |server| {
+        server.disk().remove(b"/C:/Users", true).unwrap();
+    });
+    server.when("stat /D:/people/tester", 1, |server| {
+        server.junction("/C:/Users", "/D:/people");
+    });
+    let done = delete(&app, ["web/D:/people/tester"]).await.unwrap();
+    assert_eq!(done.problems(), [("tester", ProtectedFolder)]);
+
+    // A program makes a file there.
+    server.when("stat /D:/people/tester", 1, |server| {
+        server.change("/D:/people/tester", |folder| folder.time += 100);
+    });
+    let done = delete(&app, ["web/D:/people/tester"]).await.unwrap();
+    assert_eq!(done.problems(), [("tester", ProtectedFolder)]);
+
+    server.fail_to_tell("/C:/Users/tester");
+    let done = delete(&app, ["web/D:/people/tester"]).await.unwrap();
+    assert_eq!(done.problems(), [("tester", IoError)]);
+
+    assert_eq!(server.names("/D:/people/tester"), ["a.txt"]);
+    let asked = count(&server, "opendir ") + count(&server, "remove ");
+    assert_eq!(asked, 0);
+}
+
+#[tokio::test]
+async fn no_folder_goes_where_nobody_can_say_which_one_is_the_home_folder() {
+    let server = windows_with(TestServerOptions {
+        home: b"/C:/Users/tester",
+        hides: &["time"],
+        ..Default::default()
+    });
+    server.write("/D:/people/tester/a.txt", "x");
+    server.write("/D:/people/b.txt", "x");
+    server.junction("/C:/Users", "/D:/people");
+    let app = App::new([("web", &server)]);
+
+    let paths = ["web/D:/people/tester", "web/D:/people/b.txt"];
+    let done = delete(&app, paths).await.unwrap();
+
+    assert_eq!(done.problems(), [("tester", UnsupportedProvider)]);
+    assert_eq!(server.names("/D:/people"), ["tester"]);
+    assert_eq!(server.names("/D:/people/tester"), ["a.txt"]);
+}
+
+/// The question about the home folder can take longer than anybody goes by what
+/// was there before.
+#[tokio::test]
+async fn a_junction_that_comes_up_during_the_question_about_the_home_folder_is_noticed() {
+    let server = windows();
+    for folder in ["/D:/srv/app/logs", "/D:/data/logs"] {
+        server.make_folder(folder);
+        server.change(folder, |folder| folder.time = 1_600_000_000);
+    }
+    // Only then the home folder could have another path.
+    server.junction("/D:/www", "/D:/srv");
+    let app = App::new([("web", &server)]);
+    server.when("stat /D:/www/app/logs", 1, |server| {
+        becomes_a_junction(server, "/D:/srv/app");
+    });
+
+    let done = delete(&app, ["web/D:/www/app/logs"]).await.unwrap();
+
+    assert_eq!(done.problems(), [("logs", RemoteChanged)]);
+    assert_eq!(server.names("/D:/data"), ["keep.txt", "logs"]);
 }
 
 /// The home folder has the usual path, and another one through a junction.

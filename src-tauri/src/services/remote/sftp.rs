@@ -31,6 +31,7 @@ pub(super) const HARDLINK: &str = "hardlink@openssh.com";
 /// Servers with this one do one thing after the other, and never replace a file
 /// by the usual way to rename one.
 pub(super) const FSYNC: &str = "fsync@openssh.com";
+pub(super) const STATVFS: &str = "statvfs@openssh.com";
 
 /// As many files and folders fit into a job at once.
 pub(super) const MOST: usize = 500_000;

@@ -7,13 +7,13 @@ use super::{
     remote::DesktopRemote,
 };
 use projectpane_core::{
-    domain::{Fault, FaultCode, remote::RemotePath},
+    domain::{EntryKind, Fault, FaultCode, remote::RemotePath},
     services::{
         copy_jobs::{NameLanguage, OutcomeFilter},
         remote::{
             Stop,
             jobs::{RemoteJob, RemoteJobs, RemoteOutcomes},
-            manage::{ModeChange, NewKind},
+            manage::{ModeChange, NewKind, Selected},
             transfer::{Choice, TransferPlan, TransferRequest},
         },
     },
@@ -28,6 +28,8 @@ use tauri::{Manager, State, WebviewWindow};
 pub struct ServerItems {
     folder: RemotePath,
     names: Vec<String>,
+    /// What their rows showed.
+    kinds: Option<Vec<EntryKind>>,
 }
 
 impl ServerItems {
@@ -36,6 +38,12 @@ impl ServerItems {
             .iter()
             .map(|name| self.folder.join(name))
             .collect()
+    }
+
+    fn selected(self) -> Result<Selected, Fault> {
+        let paths = self.paths()?;
+        let kinds = self.kinds;
+        Ok(Selected { paths, kinds })
     }
 }
 
@@ -218,7 +226,7 @@ pub async fn remote_delete(
     main_window(&window)?;
     not_closing(&operations)?;
     let files = remote.files(window.app_handle())?;
-    files.delete(id, items.paths()?).await
+    files.delete(id, items.selected()?).await
 }
 
 /// Changes permissions, with `recursive` also of everything in the folders.
@@ -235,7 +243,9 @@ pub async fn remote_set_mode(
     main_window(&window)?;
     not_closing(&operations)?;
     let files = remote.files(window.app_handle())?;
-    files.set_mode(id, items.paths()?, change, recursive).await
+    files
+        .set_mode(id, items.selected()?, change, recursive)
+        .await
 }
 
 #[cfg(test)]

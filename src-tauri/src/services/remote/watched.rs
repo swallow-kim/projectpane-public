@@ -92,17 +92,14 @@ impl Watched {
         }
     }
 
-    /// The same when it was chosen itself, whatever it is.
-    pub(super) fn chosen_inside(&self, path: ServerPath) -> Self {
-        Self {
-            may_be_link: true,
-            ..self.inside(path, None)
-        }
-    }
-
     /// We have just made it. So it is a folder, and needs no look for a moment.
     pub(super) async fn is_made(&self) {
         *self.seen.lock().await = Ok((None, Some(Instant::now() + A_MOMENT)));
+    }
+
+    /// Why nothing more is done in it, if somebody has seen that.
+    pub(super) async fn lost(&self) -> Option<Fault> {
+        self.seen.lock().await.as_ref().err().cloned()
     }
 
     /// Fails when its path does not lead to it any more. Those that ask at the

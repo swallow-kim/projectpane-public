@@ -147,6 +147,8 @@ pub struct Session {
     pub(super) says_first: OnceCell<bool>,
     /// How it tells junctions, once somebody had to know it.
     pub(super) junctions: OnceCell<Junctions>,
+    /// Whether that is certain, once somebody was to remove something there.
+    pub(super) tells_junctions: OnceCell<bool>,
     /// Who has logged in where. The name in the list can be given to another
     /// server while this one is still connected.
     pub(super) address: String,
@@ -208,6 +210,7 @@ impl Session {
             is_old: AtomicBool::new(false),
             says_first: OnceCell::new(),
             junctions: OnceCell::new(),
+            tells_junctions: OnceCell::new(),
             address: String::new(),
             machine: String::new(),
             turns: Arc::default(),
@@ -547,6 +550,7 @@ impl Login<'_> {
                 is_old: AtomicBool::new(false),
                 says_first: OnceCell::new(),
                 junctions: OnceCell::new(),
+                tells_junctions: OnceCell::new(),
                 address: self.target.identity(),
                 machine: self.target.machine(),
                 turns: self.logins.turns.clone(),

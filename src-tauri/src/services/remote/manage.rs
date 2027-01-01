@@ -6,13 +6,14 @@ use super::{
     jobs::{About, Items, NewJob, RemoteJobs, Work},
     links::{self, Crew, Host, Links, Route},
     logins::Session,
-    modes::Permissions,
+    modes::{Change, Permissions},
     names::{Places, put_at, refusal},
     paths::{ServerPath, show_all},
-    scan::{Lies, RealFolder, find_itself, folded, is_in, name_refusal, real_folders},
+    removal::{Removal, Removed},
+    scan::{Leads, Lies, RealFolder, find_itself, folded, is_in, name_refusal, real_folders, says},
     sftp::{Opened, all_names, fault, is_about_all, room, stat},
     turns::Stop,
-    watched::Watched,
+    watched::{Watched, changed},
     windows::{HiddenHome, Known},
 };
 use crate::{
@@ -28,11 +29,13 @@ use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
+    time::Duration,
     vec,
 };
 use tokio::{
     join, select,
     sync::{OwnedSemaphorePermit, Semaphore},
+    time::Instant,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -65,8 +68,9 @@ impl ModeChange {
 /// Files and folders that somebody has selected.
 pub struct Selected {
     pub paths: Vec<RemotePath>,
-    /// What each of them was on the screen, as far as that is known. A link
-    /// counts as one there wherever it leads.
+    /// What each of them was on the screen, if that is known. A link is one
+    /// there wherever it leads. Nothing is done with what is something else by
+    /// now.
     pub kinds: Option<Vec<EntryKind>>,
 }
 
@@ -192,14 +196,13 @@ impl RemoteFiles {
     /// it is only the link.
     pub async fn delete(&self, id: String, items: impl Into<Selected>) -> Result<(), Fault> {
         let asked = self.jobs.ask(&id)?;
-        asked
-            .wait(self.begin_to_delete(id, items.into().paths))
-            .await
+        asked.wait(self.begin_to_delete(id, items.into())).await
     }
 
-    async fn begin_to_delete(&self, id: String, paths: Vec<RemotePath>) -> Result<(), Fault> {
+    async fn begin_to_delete(&self, id: String, items: Selected) -> Result<(), Fault> {
         let protected = || Fault::new(FaultCode::ProtectedFolder);
-        let server = one_server(&paths)?;
+        let paths = &items.paths;
+        let server = one_server(paths)?;
         let is_top = |path: &RemotePath| {
             let itself = path.path().as_bytes();
             path.name().is_none() || drive(itself) == Some(itself)
@@ -212,11 +215,8 @@ impl RemoteFiles {
         let find = async {
             let home = session.sftp.realpath(".").await.map_err(fault)?;
             let home = ServerPath::told(home)?;
-            let above = real_folders(&session, &paths).await?;
-            let names = paths.iter().map(|path| path.name().unwrap_or_default());
-            let real = above.iter().zip(names);
-            let real = real.map(|(above, name)| above.inside(name));
-            let real: Vec<_> = real.collect::<Result<_, _>>()?;
+            let above = real_folders(&session, paths).await?;
+            let real = all_inside(&above, paths)?;
             // Without the home folder nobody may be able to log in any more. Not
             // every server says that it takes upper and lower case for the same.
             let fold = |path: &ServerPath| folded(path, true);
@@ -225,7 +225,8 @@ impl RemoteFiles {
             }
             // The home folder has another path too when a junction is on the way
             // to it or to the chosen ones.
-            let Some(known) = Known::of(&session, above.iter().chain([&home])).await? else {
+            let folders = above.iter().chain([&home]);
+            let Some(known) = Known::for_good(&session, folders, &home).await? else {
                 return Ok((real, None));
             };
             let is_hidden = known.may_have_some();
@@ -233,8 +234,8 @@ impl RemoteFiles {
             Ok((real, Some(Windows { known, home })))
         };
         let (real, windows) = links.answer(&self.hub, find).await?;
-        let task = Task::Remove { real, windows };
-        self.walk(id, JobKind::ServerDelete, paths, task, links)
+        let task = Task::Remove(windows);
+        self.walk(id, JobKind::ServerDelete, items, real, task, links)
     }
 
     /// Changes the permissions, with `recursive` also of everything in the
@@ -249,26 +250,31 @@ impl RemoteFiles {
     ) -> Result<(), Fault> {
         let asked = self.jobs.ask(&id)?;
         let task = Task::SetMode { change, recursive };
-        let paths = items.into().paths;
-        asked.wait(self.begin_to_set_mode(id, paths, task)).await
+        asked
+            .wait(self.begin_to_set_mode(id, items.into(), task))
+            .await
     }
 
     async fn begin_to_set_mode(
         &self,
         id: String,
-        paths: Vec<RemotePath>,
+        items: Selected,
         task: Task,
     ) -> Result<(), Fault> {
         if matches!(&task, Task::SetMode { change, .. } if !change.has_sense()) {
             return Err(invalid());
         }
-        let route = Route::only(Host::new(one_server(&paths)?));
-        let links = Links::to_work(&self.hub, &route).await?;
-        if links.to()?.has_windows {
+        let paths = &items.paths;
+        let route = Route::only(Host::new(one_server(paths)?));
+        let mut links = Links::to_work(&self.hub, &route).await?;
+        let session = links.to()?.clone();
+        if session.has_windows {
             // It has other ones, and only makes files read-only by these.
             return Err(Fault::new(FaultCode::UnsupportedProvider));
         }
-        self.walk(id, JobKind::ServerMode, paths, task, links)
+        let find = async { all_inside(&real_folders(&session, paths).await?, paths) };
+        let real = links.answer(&self.hub, find).await?;
+        self.walk(id, JobKind::ServerMode, items, real, task, links)
     }
 
     fn begin(
@@ -293,12 +299,19 @@ impl RemoteFiles {
         &self,
         id: String,
         kind: JobKind,
-        paths: Vec<RemotePath>,
+        items: Selected,
+        real: Vec<ServerPath>,
         task: Task,
         links: Links,
     ) -> Result<(), Fault> {
         let session = links.to()?.clone();
-        let target = None;
+        let (target, Selected { paths, kinds }) = (None, items);
+        if kinds
+            .as_ref()
+            .is_some_and(|kinds| kinds.len() != paths.len())
+        {
+            return Err(invalid());
+        }
         let (chosen, work) = self.begin(id, kind, Chosen { paths, target })?;
         let crew = Crew::new(links, work.stop());
         tokio::spawn(async move {
@@ -308,10 +321,13 @@ impl RemoteFiles {
                 session,
                 steps: steps.collect(),
                 chosen,
+                kinds,
+                real,
                 task,
                 work: &work,
                 above: HashMap::new(),
                 folders: HashMap::new(),
+                changed: HashMap::new(),
                 count: 0,
                 room: room(),
             };
@@ -331,6 +347,13 @@ fn one_server(paths: &[RemotePath]) -> Result<&ServerName, Fault> {
     let server = paths.first().ok_or_else(invalid)?.server();
     let is_one = paths.iter().all(|path| path.server() == server);
     is_one.then_some(server).ok_or_else(invalid)
+}
+
+/// The paths of these in the folders that they are in, one of those for each.
+fn all_inside(folders: &[ServerPath], paths: &[RemotePath]) -> Result<Vec<ServerPath>, Fault> {
+    let names = paths.iter().map(|path| path.name().unwrap_or_default());
+    let all = folders.iter().zip(names);
+    all.map(|(folder, name)| folder.inside(name)).collect()
 }
 
 /// The path for something new in a folder.
@@ -444,17 +467,14 @@ const READY: usize = 8;
 /// Larger files count as large when they are removed.
 const LARGE: u64 = 64 << 20;
 
+/// What was told longer ago than this does not say any more that there is nothing
+/// to do.
+const FRESH: Duration = Duration::from_secs(5);
+
 /// What is done with each file, and with each folder after everything in it.
 enum Task {
-    Remove {
-        /// The paths of the chosen ones, without links above them.
-        real: Vec<ServerPath>,
-        windows: Option<Windows>,
-    },
-    SetMode {
-        change: ModeChange,
-        recursive: bool,
-    },
+    Remove(Option<Windows>),
+    SetMode { change: ModeChange, recursive: bool },
 }
 
 /// What has to be known to remove something on a server with Windows.
@@ -469,6 +489,10 @@ struct Walk<'a> {
     crew: Crew<Step, Answer, WriteError>,
     session: Arc<Session>,
     chosen: Arc<Chosen>,
+    /// See `Selected`.
+    kinds: Option<Vec<EntryKind>>,
+    /// The paths of the chosen ones, without links above them.
+    real: Vec<ServerPath>,
     task: Task,
     work: &'a Work,
     /// What is to be done. The last goes first, so that a folder is done before
@@ -479,6 +503,9 @@ struct Walk<'a> {
     /// The folders that are not done yet, by their numbers.
     folders: HashMap<u32, Folder>,
     count: u32,
+    /// The chosen ones that have got other permissions, or have something in them
+    /// that has.
+    changed: HashMap<u32, Change>,
     /// For the names in all of them.
     room: Arc<Semaphore>,
 }
@@ -495,11 +522,20 @@ struct Entry {
     above: Above,
     /// The folder that it is in.
     place: Arc<Watched>,
+    found: Found,
+    /// Why nobody may touch it.
+    refusal: Option<FaultCode>,
+}
+
+/// Something that was there when the server was asked.
+struct Found {
     /// Without links on the way.
     path: ServerPath,
     told: RemoteStat,
-    /// Why nobody may touch it.
-    refusal: Option<FaultCode>,
+    /// What a chosen link says, when the server does not tell where it leads.
+    /// Everything else is about what is at its end.
+    says: Option<Box<[u8]>>,
+    asked: Instant,
 }
 
 struct Folder {
@@ -507,6 +543,8 @@ struct Folder {
     itself: Arc<Watched>,
     /// What is in it and did not have its turn yet.
     rest: vec::IntoIter<RemoteRow>,
+    /// When the server was asked for that.
+    asked: Instant,
     /// How many steps about what is in it are not done.
     left: usize,
     /// Something in it is still there.
@@ -538,25 +576,27 @@ enum Step {
 
 /// What is asked of the server for a step.
 enum Request {
-    /// What is there itself.
-    Look(ServerPath),
-    /// What is there at the end of all links.
-    Follow(ServerPath),
+    /// What a chosen one is, which was this on the screen.
+    Look {
+        path: ServerPath,
+        shown: Option<EntryKind>,
+        /// A link stands for what it leads to.
+        follows: bool,
+    },
     /// The names in a folder.
     Read(ServerPath),
     Remove {
         place: Arc<Watched>,
+        itself: Option<Arc<Watched>>,
         path: ServerPath,
         kind: EntryKind,
-        /// Only for Windows.
-        mode: Option<u32>,
         home: Option<Arc<HiddenHome>>,
     },
     SetMode {
         place: Arc<Watched>,
         path: ServerPath,
         kind: EntryKind,
-        may_be_link: bool,
+        says: Option<Box<[u8]>>,
         change: ModeChange,
     },
     Nothing,
@@ -565,12 +605,15 @@ enum Request {
 }
 
 enum Answer {
-    Done,
-    /// It was right already.
-    AsItWas,
-    Is(ServerPath, RemoteStat),
-    /// With the room that they have.
-    Names(Vec<RemoteRow>, OwnedSemaphorePermit),
+    /// With `None` it was right already.
+    Done(Change),
+    Is(Found),
+    /// With the room that they have, and when the server was asked for them.
+    Names(Vec<RemoteRow>, OwnedSemaphorePermit, Instant),
+    /// It is a folder with something in it.
+    Full,
+    /// See `Removed`.
+    Unmarked(ItemStatus, Fault),
     /// The folder that it is in is not the same one any more, or nobody can say
     /// it. So nothing was changed.
     Lost(Fault),
@@ -605,7 +648,7 @@ impl Walk<'_> {
             let (is_unclear, fault) = (error.is_unclear(), error.fault);
             self.crew.failed(&fault);
             if is_unclear {
-                self.unclear(step, &fault);
+                self.leave_as_it_is(step, ItemStatus::Unknown, &fault);
             // Nothing was changed, and either nobody wants it any more or nobody
             // can go on.
             } else if fault.code != FaultCode::Cancelled && !is_about_all(&fault) {
@@ -617,7 +660,7 @@ impl Walk<'_> {
     fn kind(&self, step: &Step) -> links::Work {
         match (step, &self.task) {
             (Step::Look(_) | Step::Read(_) | Step::More(_), _) => links::Work::Look,
-            (Step::File(entry), Task::Remove { .. }) if entry.told.size >= Some(LARGE) => {
+            (Step::File(entry), Task::Remove(_)) if entry.found.told.size >= Some(LARGE) => {
                 links::Work::Remove
             }
             _ => links::Work::Change,
@@ -628,64 +671,65 @@ impl Walk<'_> {
         let folder = |number: &u32| self.folders.get(number);
         let request = match step {
             Step::Look(item) => Some(self.look(*item)),
-            Step::Read(number) => folder(number).map(|it| Request::Read(it.entry.path.clone())),
+            Step::Read(number) => {
+                folder(number).map(|it| Request::Read(it.entry.found.path.clone()))
+            }
             Step::More(_) => None,
             Step::Open(number) | Step::Folder(number) => {
-                folder(number).map(|it| self.change(&it.entry))
+                folder(number).map(|it| self.change(&it.entry, Some(&it.itself)))
             }
-            Step::File(entry) => Some(self.change(entry)),
+            Step::File(entry) => Some(self.change(entry, None)),
         };
         request.unwrap_or(Request::Nothing)
     }
 
     fn look(&self, item: u32) -> Request {
-        let path = &self.chosen.paths[item as usize];
-        match &self.task {
-            Task::SetMode { .. } => Request::Follow(path.into()),
-            Task::Remove { real, .. } => {
-                let name = path.name().unwrap_or_default().as_bytes();
-                self.refusal(name).map_or_else(
-                    || Request::Look(real[item as usize].clone()),
-                    Request::Refused,
-                )
-            }
+        let path = self.real[item as usize].clone();
+        if let Some(code) = self.refusal(path.name()) {
+            return Request::Refused(code);
+        }
+        let kinds = self.kinds.as_ref();
+        Request::Look {
+            path,
+            shown: kinds.map(|kinds| kinds[item as usize]),
+            follows: matches!(self.task, Task::SetMode { .. }),
         }
     }
 
-    /// What does it with a file or folder.
-    fn change(&self, entry: &Entry) -> Request {
-        let (place, path) = (entry.place.clone(), entry.path.clone());
-        let kind = entry.told.kind;
+    /// What does it with a file, or with a folder, which was this at first.
+    fn change(&self, entry: &Entry, itself: Option<&Arc<Watched>>) -> Request {
+        if let Some(code) = entry.refusal {
+            return Request::Refused(code);
+        }
+        let Found {
+            path,
+            told,
+            says,
+            asked,
+        } = &entry.found;
+        let (place, path, kind) = (entry.place.clone(), path.clone(), told.kind);
         match &self.task {
-            _ if entry.refusal.is_some() => {
-                entry.refusal.map_or(Request::Nothing, Request::Refused)
-            }
-            Task::Remove { windows, .. } => Request::Remove {
+            Task::Remove(windows) => Request::Remove {
                 place,
+                itself: itself.cloned(),
                 path,
                 kind,
-                mode: entry.told.mode.filter(|_| windows.is_some()),
                 home: windows.as_ref().and_then(|windows| windows.home.clone()),
             },
-            Task::SetMode { change, .. } => match entry.told.mode {
-                Some(mode) if change.of(mode) == mode & 0o7_777 => Request::Nothing,
-                _ => Request::SetMode {
-                    place,
-                    path,
-                    kind,
-                    may_be_link: self.may_be_link(entry.above),
-                    change: *change,
-                },
-            },
+            Task::SetMode { change, .. } => {
+                let is_right = |mode: u32| change.of(mode) == mode & 0o7_777;
+                match told.mode.is_some_and(is_right) && asked.elapsed() < FRESH {
+                    true => Request::Nothing,
+                    false => Request::SetMode {
+                        place,
+                        path,
+                        kind,
+                        says: says.clone(),
+                        change: *change,
+                    },
+                }
+            }
         }
-    }
-
-    /// Not every server tells where a link leads that was chosen.
-    fn may_be_link(&self, above: Above) -> bool {
-        matches!(
-            (above, &self.task),
-            (Above::Nothing(_), Task::SetMode { .. })
-        )
     }
 
     /// The folder that something is in.
@@ -694,7 +738,7 @@ impl Walk<'_> {
             return Some(self.folders.get(&number)?.itself.clone());
         }
         let windows = match &self.task {
-            Task::Remove { windows, .. } => windows.as_ref(),
+            Task::Remove(windows) => windows.as_ref(),
             Task::SetMode { .. } => None,
         };
         let folder = path.above();
@@ -715,42 +759,74 @@ impl Walk<'_> {
 
     fn answered(&mut self, step: Step, answer: Answer) {
         match (step, answer) {
-            (Step::Look(item), Answer::Is(path, told)) => {
-                let is_all = path.trimmed().is_empty() && self.goes_in();
+            (Step::Look(item), Answer::Is(found)) => {
+                let is_all = found.path.trimmed().is_empty() && self.goes_in();
                 let refusal = is_all.then_some(FaultCode::InvalidRequest);
-                self.add(Above::Nothing(item), path, told, refusal);
+                self.add(Above::Nothing(item), found, refusal);
             }
-            (Step::Read(number), Answer::Names(names, taken)) => self.go_in(number, names, taken),
+            (Step::Read(number), Answer::Names(names, taken, asked)) => {
+                self.go_in(number, names, taken, asked);
+            }
             (Step::More(number), _) => {
                 self.go_on(number);
                 self.one_less(number);
             }
             (step, Answer::Lost(fault)) => self.lost(step, fault),
-            (Step::Open(number), answer) => {
-                self.count_in(&answer);
-                if let Some(folder) = self.folders.get_mut(&number) {
+            (step, Answer::Unmarked(status, fault)) => {
+                self.crew.failed(&fault);
+                let fault = Fault::new(FaultCode::ModeNotRestored);
+                self.leave_as_it_is(step, status, &fault);
+            }
+            (Step::Open(number), Answer::Done(change)) => {
+                if let Some(mut folder) = self.folders.remove(&number) {
+                    self.count_in(&folder.entry, change);
                     folder.is_changed = true;
+                    self.folders.insert(number, folder);
                 }
                 self.steps.push(Step::Read(number));
             }
-            (Step::File(entry), answer) => {
-                self.count_in(&answer);
+            (Step::File(entry), Answer::Done(change)) => {
+                self.count_in(&entry, change);
                 self.finish(entry.above, true);
             }
-            (Step::Folder(number), answer) => {
+            (Step::Folder(number), Answer::Done(change)) => {
                 if let Some(folder) = self.folders.remove(&number) {
-                    self.count_in(&answer);
+                    self.count_in(&folder.entry, change);
                     self.close(folder, true);
                 }
             }
+            (Step::Folder(number), Answer::Full) => self.empty(number),
             // The server has answered something else.
             (step, _) => self.refused(step, Fault::new(FaultCode::ProtocolError)),
         }
     }
 
-    fn count_in(&self, answer: &Answer) {
-        if matches!(answer, Answer::Done) {
-            self.work.entry_done();
+    fn count_in(&mut self, entry: &Entry, change: Change) {
+        if change == Change::None {
+            return;
+        }
+        self.work.entry_done();
+        // The chosen ones are told at their end.
+        if change == Change::Partly && !entry.is_chosen() {
+            let note = Fault::new(FaultCode::NotAllKept);
+            self.record(self.about(entry), ItemStatus::Changed, &note);
+        }
+        let top = self.way(entry).last().map(|top| top.above);
+        if let Some(Above::Nothing(item)) = top {
+            let own = entry.is_chosen().then_some(change);
+            let told = self.changed.entry(item).or_insert(Change::Done);
+            *told = own.unwrap_or(Change::Done).max(*told);
+        }
+    }
+
+    /// What a step was about that has none after it.
+    fn last_entry(&mut self, step: Step) -> Option<Entry> {
+        match step {
+            Step::File(entry) => Some(entry),
+            Step::Open(number) | Step::Folder(number) => {
+                self.folders.remove(&number).map(|folder| folder.entry)
+            }
+            Step::Look(_) | Step::Read(_) | Step::More(_) => None,
         }
     }
 
@@ -760,14 +836,7 @@ impl Walk<'_> {
         if is_about_all(&fault) {
             return self.crew.failed(&fault);
         }
-        let entry = match step {
-            Step::File(entry) => Some(entry),
-            Step::Open(number) | Step::Folder(number) => {
-                self.folders.remove(&number).map(|folder| folder.entry)
-            }
-            Step::Look(_) | Step::Read(_) | Step::More(_) => None,
-        };
-        let Some(entry) = entry else {
+        let Some(entry) = self.last_entry(step) else {
             return;
         };
         let Above::Folder(number) = entry.above else {
@@ -783,37 +852,32 @@ impl Walk<'_> {
     /// Whether it is about everything in the folders too.
     fn goes_in(&self) -> bool {
         match self.task {
-            Task::Remove { .. } => true,
+            Task::Remove(_) => true,
             Task::SetMode { recursive, .. } => recursive,
         }
     }
 
     /// Something was found, and what is to be done with it comes next.
-    fn add(
-        &mut self,
-        above: Above,
-        path: ServerPath,
-        told: RemoteStat,
-        refusal: Option<FaultCode>,
-    ) {
-        let Some(place) = self.place(above, &path) else {
+    fn add(&mut self, above: Above, found: Found, refusal: Option<FaultCode>) {
+        let Some(place) = self.place(above, &found.path) else {
             return;
         };
+        let is_folder = found.told.kind == EntryKind::Folder;
         let entry = Entry {
             above,
             place,
-            path,
-            told,
+            found,
             refusal,
         };
-        if told.kind != EntryKind::Folder || refusal.is_some() || !self.goes_in() {
+        if !is_folder || refusal.is_some() || !self.goes_in() {
             self.steps.push(Step::File(entry));
             return;
         }
-        let itself = match self.may_be_link(above) {
-            true => entry.place.chosen_inside(entry.path.clone()),
-            false => entry.place.inside(entry.path.clone(), None),
-        };
+        let Found {
+            path, says, asked, ..
+        } = &entry.found;
+        let (says, asked) = (says.clone().map(Leads::Says), *asked);
+        let itself = entry.place.inside(path.clone(), says.as_ref());
         self.count += 1;
         self.folders.insert(
             self.count,
@@ -821,6 +885,7 @@ impl Walk<'_> {
                 entry,
                 itself: Arc::new(itself),
                 rest: Vec::new().into_iter(),
+                asked,
                 left: 0,
                 is_kept: false,
                 is_changed: false,
@@ -831,14 +896,34 @@ impl Walk<'_> {
         );
         self.steps.push(match self.task {
             // That is all for a junction. Nobody goes into one that has to stay.
-            Task::Remove {
-                windows: Some(_), ..
-            } => Step::Folder(self.count),
+            Task::Remove(Some(_)) => Step::Folder(self.count),
             _ => Step::Read(self.count),
         });
     }
 
-    fn go_in(&mut self, number: u32, mut names: Vec<RemoteRow>, taken: OwnedSemaphorePermit) {
+    /// A folder on a server with Windows is not empty, so all that is in it goes
+    /// first.
+    fn empty(&mut self, number: u32) {
+        let Some(folder) = self.folders.get_mut(&number) else {
+            return;
+        };
+        if !folder.is_full {
+            folder.is_full = true;
+            self.steps.push(Step::Read(number));
+        // Something has come into it again.
+        } else if let Some(folder) = self.folders.remove(&number) {
+            let full = || Fault::new(FaultCode::IoError);
+            self.fail(folder.entry, folder.trouble.unwrap_or_else(full));
+        }
+    }
+
+    fn go_in(
+        &mut self,
+        number: u32,
+        mut names: Vec<RemoteRow>,
+        taken: OwnedSemaphorePermit,
+        asked: Instant,
+    ) {
         if let Task::SetMode { .. } = self.task {
             // They have none of their own, and lead anywhere.
             names.retain(|row| row.stat.kind != EntryKind::Link);
@@ -850,6 +935,7 @@ impl Walk<'_> {
         };
         folder.rest = names.into_iter();
         folder.taken = Some(taken);
+        folder.asked = asked;
         // This is a step as well. Otherwise the folder could be done with before
         // all of them had their turn.
         folder.left += 1;
@@ -866,17 +952,25 @@ impl Walk<'_> {
         let next: Vec<_> = folder.rest.by_ref().take(count).collect();
         let is_more = folder.rest.len() > 0;
         folder.left += next.len() + usize::from(is_more);
-        let path = folder.entry.path.clone();
+        let (path, asked) = (folder.entry.found.path.clone(), folder.asked);
         if is_more {
             self.steps.push(Step::More(number));
         }
         for RemoteRow { name, stat } in next.into_iter().rev() {
-            let place = match self.refusal(&name) {
+            let path = match self.refusal(&name) {
                 Some(code) => Err(Fault::new(code)),
                 None => path.inside(&name),
             };
-            match place {
-                Ok(place) => self.add(Above::Folder(number), place, stat, None),
+            match path {
+                Ok(path) => {
+                    let found = Found {
+                        path,
+                        told: stat,
+                        says: None,
+                        asked,
+                    };
+                    self.add(Above::Folder(number), found, None);
+                }
                 Err(fault) => {
                     self.record(self.about_inside(number, &name), ItemStatus::Failed, &fault);
                     self.finish(Above::Folder(number), false);
@@ -909,7 +1003,7 @@ impl Walk<'_> {
         // Something else can have its path now.
         let is_lost = folder.trouble.as_ref();
         let is_lost = is_lost.is_some_and(|fault| fault.code == FaultCode::RemoteChanged);
-        let must_stay = matches!(self.task, Task::Remove { .. }) && folder.is_kept;
+        let must_stay = matches!(self.task, Task::Remove(_)) && folder.is_kept;
         if !is_done && !is_lost && !must_stay {
             self.steps.push(Step::Folder(number));
         } else if let Some(folder) = self.folders.remove(&number) {
@@ -922,7 +1016,7 @@ impl Walk<'_> {
         let Folder { entry, trouble, .. } = folder;
         match (trouble, &self.task) {
             // It has been empty.
-            (_, Task::Remove { .. }) if is_done => self.finish(entry.above, true),
+            (_, Task::Remove(_)) if is_done => self.finish(entry.above, true),
             (Some(fault), _) => self.fail(entry, fault),
             (None, _) if is_done => self.finish(entry.above, true),
             // Those in it that are still there are told already.
@@ -945,9 +1039,9 @@ impl Walk<'_> {
                     return;
                 };
                 let may_help = match self.task {
-                    Task::Remove { .. } => false,
+                    Task::Remove(_) => false,
                     Task::SetMode { change, .. } => {
-                        let mode = folder.entry.told.mode;
+                        let mode = folder.entry.found.told.mode;
                         mode.is_none_or(|mode| change.of(mode) != mode & 0o7_777)
                     }
                 };
@@ -960,25 +1054,17 @@ impl Walk<'_> {
             }
             Step::More(_) => {}
             Step::Open(number) | Step::Folder(number) => {
-                let Some(mut folder) = self.folders.remove(&number) else {
-                    return;
-                };
-                // So says Windows about one that is not empty.
-                let is_full = fault.code == FaultCode::IoError && !folder.is_full;
-                if self.session.has_windows && is_full {
-                    folder.is_full = true;
-                    self.folders.insert(number, folder);
-                    self.steps.push(Step::Read(number));
-                    return;
+                if let Some(folder) = self.folders.remove(&number) {
+                    self.fail(folder.entry, folder.trouble.unwrap_or(fault));
                 }
-                self.fail(folder.entry, folder.trouble.unwrap_or(fault));
             }
         }
     }
 
     /// It has not worked with a file or folder.
     fn fail(&mut self, entry: Entry, fault: Fault) {
-        if fault.code == FaultCode::NotFound && !entry.is_chosen() {
+        let is_gone = fault.code == FaultCode::NotFound && matches!(self.task, Task::Remove(_));
+        if is_gone && !entry.is_chosen() {
             // Somebody else has removed it meanwhile.
             return self.finish(entry.above, true);
         }
@@ -986,28 +1072,24 @@ impl Walk<'_> {
         self.finish(entry.above, false);
     }
 
-    /// The server has not said whether it has done something.
-    fn unclear(&mut self, step: Step, fault: &Fault) {
-        let entry = match step {
-            Step::File(entry) => Some(entry),
-            Step::Open(number) | Step::Folder(number) => {
-                self.folders.remove(&number).map(|folder| folder.entry)
-            }
-            Step::Look(_) | Step::Read(_) | Step::More(_) => None,
+    /// Something is not as it was, or nobody knows. That is told also when nobody
+    /// wants the job any more.
+    fn leave_as_it_is(&mut self, step: Step, status: ItemStatus, fault: &Fault) {
+        let Some(entry) = self.last_entry(step) else {
+            return;
         };
-        if let Some(entry) = entry {
-            self.record(self.about(&entry), ItemStatus::Unknown, fault);
-            // The folder that it is in has to stay.
-            if self.crew.goes_on() && !entry.is_chosen() {
-                self.finish(entry.above, false);
-            }
+        self.record(self.about(&entry), status, fault);
+        // The folder that it is in has to stay.
+        let is_known = status != ItemStatus::Unknown;
+        if self.crew.goes_on() && (is_known || !entry.is_chosen()) {
+            self.finish(entry.above, false);
         }
     }
 
     fn about(&self, entry: &Entry) -> About {
         match entry.above {
             Above::Nothing(item) => About::Item(item),
-            Above::Folder(number) => self.about_inside(number, entry.path.name()),
+            Above::Folder(number) => self.about_inside(number, entry.found.path.name()),
         }
     }
 
@@ -1023,7 +1105,7 @@ impl Walk<'_> {
             Above::Nothing(item) => self.chosen.paths[item as usize].to_string(),
             Above::Folder(_) => String::new(),
         };
-        let rest = folder.path.strip_prefix(top.path.trimmed());
+        let rest = folder.found.path.strip_prefix(top.found.path.trimmed());
         let rest = show_all(rest.unwrap_or_default());
         let known = [known.trim_end_matches('/'), rest.trim_end_matches('/')].concat();
         About::Other(format!("{known}/{}", show_name(name).0))
@@ -1038,8 +1120,7 @@ impl Walk<'_> {
         match above {
             Above::Nothing(item) => {
                 if is_done {
-                    let about = About::Item(item);
-                    self.work.record(about, ItemStatus::Changed, None);
+                    self.tell(item);
                 }
                 self.work.root_done();
             }
@@ -1050,6 +1131,20 @@ impl Walk<'_> {
                 self.one_less(number);
             }
         }
+    }
+
+    /// All is done with a chosen one.
+    fn tell(&mut self, item: u32) {
+        let change = match self.task {
+            Task::Remove(_) => Change::Done,
+            Task::SetMode { .. } => self.changed.remove(&item).unwrap_or(Change::None),
+        };
+        let (status, note) = match change {
+            Change::None => (ItemStatus::Skipped, Some(FaultCode::AlreadySo)),
+            Change::Done => (ItemStatus::Changed, None),
+            Change::Partly => (ItemStatus::Changed, Some(FaultCode::NotAllKept)),
+        };
+        self.work.record(About::Item(item), status, note);
     }
 }
 
@@ -1065,20 +1160,16 @@ async fn ask(
     room: Arc<Semaphore>,
     stop: Stop,
 ) -> Result<Answer, WriteError> {
-    let sftp = &session.sftp;
     match request {
-        Request::Nothing => Ok(Answer::AsItWas),
+        Request::Nothing => Ok(Answer::Done(Change::None)),
         Request::Refused(code) => Err(Fault::new(code).into()),
-        Request::Look(path) => {
-            let told = sftp.lstat(&path).await.map_err(fault)?;
-            Ok(Answer::Is(path, stat(&told.attrs)))
-        }
-        Request::Follow(path) => {
-            let (told, real) = join!(biased; sftp.stat(&path), sftp.realpath(&path));
-            let told = stat(&told.map_err(fault)?.attrs);
-            Ok(Answer::Is(ServerPath::told(real.map_err(fault)?)?, told))
-        }
+        Request::Look {
+            path,
+            shown,
+            follows,
+        } => Ok(Answer::Is(look(&session, path, shown, follows).await?)),
         Request::Read(path) => {
+            let asked = Instant::now();
             let read = async {
                 let folder = Opened::folder(session.clone(), &path).await?;
                 // All of them before the first one is removed, as a server can
@@ -1090,96 +1181,102 @@ async fn ask(
                 read = read => read?,
                 fault = stop.comes() => return Err(fault.into()),
             };
-            Ok(Answer::Names(names, taken))
+            Ok(Answer::Names(names, taken, asked))
         }
         Request::Remove {
             place,
+            itself,
             path,
             kind,
-            mode,
             home,
         } => {
-            let is_home = async {
-                match home.filter(|_| kind == EntryKind::Folder) {
-                    Some(home) => home.is_at(&session, &path).await,
-                    None => Ok(false),
-                }
+            let removal = Removal {
+                session: &session,
+                place: &place,
+                itself: itself.as_deref(),
+                path: &path,
+                kind,
+                home: home.as_deref(),
+                stop: &stop,
             };
-            let (look, is_home) = join!(biased; place.look(&session), is_home);
-            if let Err(fault) = look {
-                return Ok(Answer::Lost(fault));
+            match removal.run().await {
+                Ok(Removed::Gone) => Ok(Answer::Done(Change::Done)),
+                Ok(Removed::Full) => Ok(Answer::Full),
+                Ok(Removed::Unmarked(status, fault)) => Ok(Answer::Unmarked(status, fault)),
+                Err(error) => or_lost(error, &place).await,
             }
-            if is_home? {
-                return Err(Fault::new(FaultCode::ProtectedFolder).into());
-            }
-            let removed = remove(&session, &path, kind, mode, &stop).await;
-            removed.map(|()| Answer::Done)
         }
         Request::SetMode {
             place,
             path,
             kind,
-            may_be_link,
+            says,
             change,
         } => {
             let entry = Permissions {
                 session: &session,
+                place: &place,
                 path: &path,
                 kind,
-                may_be_link,
+                says: says.as_deref(),
             };
-            let (look, now) = join!(biased; place.look(&session), entry.now());
-            if let Err(fault) = look {
-                return Ok(Answer::Lost(fault));
-            }
             // Those that are to stay as they are would be lost.
             let to = |now: Option<u32>| now.map(|now| change.of(now));
-            match entry.change(now?, to, &stop).await? {
-                true => Ok(Answer::Done),
-                false => Ok(Answer::AsItWas),
+            match entry.change(to, &stop).await {
+                Ok(change) => Ok(Answer::Done(change)),
+                Err(error) => or_lost(error, &place).await,
             }
         }
     }
 }
 
-/// With the `mode` of a server with Windows it also removes what is marked as
-/// read-only there, as on this PC, and links to folders.
-async fn remove(
+/// It is more than that one thing when the folder that it is in is another one
+/// by now.
+async fn or_lost(error: WriteError, place: &Watched) -> Result<Answer, WriteError> {
+    let is_known = !error.is_unclear() && error.fault.code != FaultCode::Cancelled;
+    match place.lost().await.filter(|_| is_known) {
+        Some(fault) => Ok(Answer::Lost(fault)),
+        None => Err(error),
+    }
+}
+
+/// What a chosen one is by now. Some servers do not tell what something is.
+async fn look(
     session: &Session,
-    path: &ServerPath,
-    kind: EntryKind,
-    mode: Option<u32>,
-    stop: &Stop,
-) -> Result<(), WriteError> {
-    let remove = async |is_folder: bool| match is_folder {
-        true => changes::remove_folder(session, path, stop).await,
-        false => changes::remove(session, path, stop).await,
+    path: ServerPath,
+    shown: Option<EntryKind>,
+    follows: bool,
+) -> Result<Found, Fault> {
+    let asked = Instant::now();
+    let sftp = &session.sftp;
+    let told = stat(&sftp.lstat(&path).await.map_err(fault)?.attrs);
+    let is_known = |kind: &EntryKind| *kind != EntryKind::Unknown;
+    let both = shown.filter(is_known).zip(Some(told.kind).filter(is_known));
+    if both.is_some_and(|(shown, now)| shown != now) {
+        return Err(changed());
+    }
+    if !follows || told.kind != EntryKind::Link {
+        let says = None;
+        return Ok(Found {
+            path,
+            told,
+            says,
+            asked,
+        });
+    }
+    let (told, real) = join!(biased; sftp.stat(&path), sftp.realpath(&path));
+    let told = stat(&told.map_err(fault)?.attrs);
+    let real = ServerPath::told(real.map_err(fault)?)?;
+    let says = match real == path {
+        true => Some(says(session, &path).await?),
+        false => None,
     };
-    let is_folder = kind == EntryKind::Folder;
-    let (refused, mode) = match (remove(is_folder).await, mode) {
-        (Err(refused), Some(mode)) if refused.fault.code == FaultCode::AccessDenied => {
-            (refused, mode)
-        }
-        (removed, _) => return removed,
-    };
-    stop.check()?;
-    if kind == EntryKind::Link {
-        let removed = remove(true).await;
-        return removed.map_err(|error| if error.is_unclear() { error } else { refused });
-    }
-    let writable = mode & 0o7_777 | 0o200;
-    if mode & 0o200 != 0
-        || changes::set_mode(session, path, writable, stop)
-            .await
-            .is_err()
-    {
-        return Err(refused);
-    }
-    let removed = remove(is_folder).await;
-    if removed.is_err() {
-        let _ = changes::set_mode(session, path, mode & 0o7_777, &Stop::never()).await;
-    }
-    removed
+    Ok(Found {
+        path: real,
+        told,
+        says,
+        asked,
+    })
 }
 
 #[cfg(test)]
