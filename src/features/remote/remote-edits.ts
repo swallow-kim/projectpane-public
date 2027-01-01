@@ -54,7 +54,6 @@ export class RemoteEditList {
 
   /** Opens a file in an editor, or shows what the person has to decide first. */
   async begin(path: string, editor: Editor): Promise<void> {
-    this.isFollowed = true;
     await this.followed.start();
     const edit = await this.service.begin(path, editor);
     if (edit.state.kind !== 'leftover' && edit.state.kind !== 'conflict') return;
@@ -79,7 +78,7 @@ export class RemoteEditList {
     for (const edit of before) {
       const now = next.find(({ id }) => id === edit.id);
       // One that has ended can have been uploaded at the last moment.
-      if (now ? now.uploadedAtMs !== edit.uploadedAtMs : edit.unsent || edit.state.kind === 'uploading') folders.add(editFolder(now ?? edit));
+      if (now ? now.uploadedAtMs !== edit.uploadedAtMs : edit.unsent || edit.state.kind === 'uploading') folders.add(editFolder(edit));
     }
     for (const folder of folders) for (const listener of [...this.uploaded]) listener(folder);
   }

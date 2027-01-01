@@ -1489,6 +1489,30 @@ async fn nothing_goes_to_a_server_after_the_end_of_the_app() {
     assert_eq!(server.read("/srv/data.bin"), large());
 }
 
+/// Somebody has asked for it before the end, and the one before was under way.
+#[tokio::test]
+async fn an_upload_that_waits_for_another_one_does_not_begin_after_the_end_of_the_app() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    let again = copy.clone();
+    let save = move |server: &ssh_server::Shared| {
+        fs::write(&again, "once more").unwrap();
+        hold(server);
+    };
+    server.when("write /srv/data.bin", 1, save);
+    fs::write(&copy, large()).unwrap();
+    until(|| count(&server, "write /srv/data.bin") > 0).await;
+    let id = desk.edits.list().await[0].id.clone();
+
+    let (next, ()) = tokio::join!(biased; desk.edits.upload_now(&id), desk.edits.shutdown());
+
+    assert_eq!(code(next), Cancelled);
+    assert_eq!(server.read("/srv/data.bin"), large());
+    assert_eq!(fs::read(&copy).unwrap(), b"once more");
+}
+
 /// Whoever closes the app leaves no broken file there.
 #[tokio::test]
 async fn the_app_knows_whether_something_goes_into_a_file_that_is_there() {

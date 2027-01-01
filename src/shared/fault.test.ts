@@ -150,6 +150,11 @@ describe('messages for a file that is edited and was not uploaded', () => {
     // Nothing there is called Connect.
     expect(editFaultMessage('login_needed')).toBe('서버에 로그인해야 합니다.');
     for (const code of ['access_denied', 'host_unreachable', 'timeout'] as const) expect(editFaultMessage(code), code).toBe(serverFileFaultMessage(code));
+    expect(editFaultMessage('not_found')).toContain('이 파일이 있던 폴더');
+    for (const code of ['invalid_request', 'special_file'] as const) expect(editFaultMessage(code), code).toContain('파일이 아닌 것');
+    expect(editFaultMessage('outcome_unknown')).toContain('올라갔는지 알 수 없습니다');
+    expect(editFaultMessage('busy')).toContain('아직 이 파일에 쓰고 있습니다');
+    expect(editFaultMessage('cancelled')).toBe('올리기를 멈췄습니다.');
     setLanguage('en');
     for (const code of ['remote_disconnected', 'server_changed', 'partly_written', 'outcome_unknown', 'not_found', 'invalid_request', 'cancelled'] as const) expect(editFaultMessage(code), code).not.toMatch(/listing|[가-힣]/);
   });

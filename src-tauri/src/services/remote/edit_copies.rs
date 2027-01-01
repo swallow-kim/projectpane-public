@@ -381,6 +381,11 @@ mod tests {
     use std::{
         fs::OpenOptions,
         os::windows::fs::OpenOptionsExt,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
         time::{Duration, SystemTime},
     };
     use tempfile::{TempDir, tempdir};
@@ -453,6 +458,34 @@ mod tests {
         drop(sent);
         files.settled();
         assert_eq!(files.pending_size(), None);
+    }
+
+    /// An editor saves over and over while the copy is read.
+    #[test]
+    fn what_is_sent_is_never_of_two_saves() {
+        let (_root, files, _) = files("");
+        let (copy, is_over) = (files.copy(), Arc::new(AtomicBool::new(false)));
+        let ends = is_over.clone();
+        let editor = thread::spawn(move || {
+            for version in (1..=u8::MAX).cycle() {
+                if ends.load(Ordering::Relaxed) {
+                    return;
+                }
+                // Each has its own length and its own content.
+                let content = vec![version; 4 * CHUNK + usize::from(version)];
+                fs::write(&copy, content).unwrap();
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        for _ in 0..25 {
+            if files.take().unwrap().is_some() {
+                let sent = fs::read(files.beside("sending")).unwrap();
+                let first = sent.first().copied().unwrap_or_default();
+                assert!(sent == vec![first; sent.len()], "a part of each of two");
+            }
+        }
+        is_over.store(true, Ordering::Relaxed);
+        editor.join().unwrap();
     }
 
     #[test]
