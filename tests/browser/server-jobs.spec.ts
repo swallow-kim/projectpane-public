@@ -129,9 +129,9 @@ test('copies that are short of something, and those nobody knows about, are amon
   await results.getByRole('button', { name: '문제 항목만', exact: true }).click();
   await expect(items).toHaveText([
     `올림: C:\\Alpha\\log.txt→ ${FOLDER}/log.txt복사하는 동안 원본이 바뀌었습니다. 사본에는 처음 본 크기까지만 있습니다.`,
-    `올림: C:\\Alpha\\run.sh→ ${FOLDER}/run.sh내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다.`,
+    `올림: C:\\Alpha\\run.sh→ ${FOLDER}/run.sh내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다. 서버에 있는 사본은 로그인한 계정만 읽을 수 있는 상태일 수 있습니다.`,
     `확인 필요: C:\\Alpha\\b.txt→ ${FOLDER}/b.txt서버와 연결이 끊어졌습니다.`,
-    `실패: ${FOLDER}/.projectpane-0123.part쓰다 만 임시 파일이 위 경로에 남아 있을 수 있습니다. 그곳에 쓰고 있는 다른 전송이 없으면 이 파일만 지워도 됩니다.`,
+    `실패: ${FOLDER}/.projectpane-0123.part쓰다 만 임시 파일이 위 경로에 남아 있을 수 있습니다. 그사이 다른 파일이 그 자리에 있을 수도 있으니, 그곳에 쓰고 있는 다른 전송이 없고 필요 없는 파일인 것을 확인한 뒤에만 지우세요.`,
   ]);
 });
 

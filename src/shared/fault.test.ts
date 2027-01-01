@@ -90,15 +90,19 @@ describe('messages for files on servers', () => {
 
   it('tell what is left when a file was not finished, on a server or on this PC', () => {
     // Another transfer can be writing a file with such a name just now, so it is only about the one that is shown.
-    expect(serverFileFaultMessage('part_left')).toBe('쓰다 만 임시 파일이 위 경로에 남아 있을 수 있습니다. 그곳에 쓰고 있는 다른 전송이 없으면 이 파일만 지워도 됩니다.');
+    // That one can be somebody else's by now: the app has left it because it was not certain.
+    expect(serverFileFaultMessage('part_left')).toBe('쓰다 만 임시 파일이 위 경로에 남아 있을 수 있습니다. 그사이 다른 파일이 그 자리에 있을 수도 있으니, 그곳에 쓰고 있는 다른 전송이 없고 필요 없는 파일인 것을 확인한 뒤에만 지우세요.');
     expect(serverFileFaultMessage('partly_written')).toContain('덜 써진 채');
     setLanguage('en');
-    expect(serverFileFaultMessage('part_left')).toMatch(/may still be at the path above.*no other transfer is writing there.*this one file/);
+    expect(serverFileFaultMessage('part_left')).toMatch(/may still be at the path above.*something else.*only when no other transfer is writing there.*nobody needs it/);
   });
 
   it('say what a copy is short of when it was made all the same', () => {
     expect(serverFileFaultMessage('source_grew')).toBe('복사하는 동안 원본이 바뀌었습니다. 사본에는 처음 본 크기까지만 있습니다.');
-    expect(serverFileFaultMessage('not_all_kept')).toBe('내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다.');
+    // It stays closed to others when it is not known who may read the original.
+    expect(serverFileFaultMessage('not_all_kept')).toBe('내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다. 서버에 있는 사본은 로그인한 계정만 읽을 수 있는 상태일 수 있습니다.');
+    setLanguage('en');
+    expect(serverFileFaultMessage('not_all_kept')).toMatch(/could not be kept.*on a server.*only.*the account you logged in with/);
   });
 
   it('do not take silence for a refusal when a folder was to be made or something was to get another name', () => {

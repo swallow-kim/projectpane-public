@@ -51,9 +51,10 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   remote_changed: t('서버에 있는 파일이 그사이 바뀌었습니다.', 'The file on the server has changed in the meantime.'),
   server_changed: t('이 서버의 설정이 그동안 바뀌어 작업하지 않았습니다. 다시 시도하세요.', 'The settings of this server have changed meanwhile, so nothing was done. Try again.'),
   source_grew: t('복사하는 동안 원본이 바뀌었습니다. 사본에는 처음 본 크기까지만 있습니다.', 'The original changed while it was copied. The copy ends where the original ended at first.'),
-  not_all_kept: t('내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다.', 'The content was copied, but its permissions or its time could not be kept.'),
-  // Shown under the path of that file. Others with such a name can belong to transfers that go on.
-  part_left: t('쓰다 만 임시 파일이 위 경로에 남아 있을 수 있습니다. 그곳에 쓰고 있는 다른 전송이 없으면 이 파일만 지워도 됩니다.', 'A temporary file that was not finished may still be at the path above. If no other transfer is writing there, you can delete this one file.'),
+  not_all_kept: t('내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다. 서버에 있는 사본은 로그인한 계정만 읽을 수 있는 상태일 수 있습니다.', 'The content was copied, but its permissions or its time could not be kept. A copy on a server may be readable only for the account you logged in with.'),
+  // Shown under the path of that file. Others with such a name can belong to transfers that go on, and this one can be
+  // somebody else's by now.
+  part_left: t('쓰다 만 임시 파일이 위 경로에 남아 있을 수 있습니다. 그사이 다른 파일이 그 자리에 있을 수도 있으니, 그곳에 쓰고 있는 다른 전송이 없고 필요 없는 파일인 것을 확인한 뒤에만 지우세요.', 'A temporary file that was not finished may still be at the path above, or something else by now. Delete it only when no other transfer is writing there and you have made sure that nobody needs it.'),
   partly_written: t('원래 파일에 직접 쓰다가 멈춰 서버의 파일이 덜 써진 채 남았습니다. 다시 올려 덮어쓰세요.', 'Writing into the original file stopped halfway, so the file on the server is incomplete. Upload it again and replace it.'),
   outcome_unknown: t('서버의 답을 받지 못해 됐는지 알 수 없습니다. 폴더를 새로 고쳐 확인하세요.', 'No answer came from the server, so it is not known whether this was done. Refresh the folder and check.'),
   size_unknown: t('원본의 크기를 알 수 없어 복사하지 않았습니다.', 'The size of the original is not known, so it was not copied.'),
