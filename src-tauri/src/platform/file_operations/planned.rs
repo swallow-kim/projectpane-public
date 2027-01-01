@@ -7,6 +7,7 @@ use super::{
     child_listing::{Listing, RawChild},
     delete_tree, guarded_io,
     identity::canonical_path,
+    volume_profile::is_wsl_path,
 };
 use crate::{
     domain::{Fault, FaultCode},
@@ -37,6 +38,7 @@ use windows_sys::Win32::{
 };
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+const BACKSLASH: u16 = b'\\' as u16;
 
 /// A file or folder on this PC.
 #[derive(Clone, Debug)]
@@ -53,6 +55,10 @@ struct Root {
     path: PathBuf,
     /// Where that was at the plan, without links.
     real: Vec<u16>,
+    /// Another PC has it.
+    is_shared: bool,
+    /// Where it was in the words of that one, if it has answered.
+    told: Option<Vec<u16>>,
 }
 
 /// What a folder tells about something in it.
@@ -102,7 +108,14 @@ impl PlannedPath {
 
     fn new(path: PathBuf, file: &File) -> Result<Self, Fault> {
         let real = real_path(file)?;
-        let root = Arc::new(Root { path, real });
+        let is_shared = is_shared(&real);
+        let told = is_shared.then(|| told_path(file).ok()).flatten();
+        let root = Arc::new(Root {
+            path,
+            real,
+            is_shared,
+            told,
+        });
         let names = Vec::new();
         Ok(Self { root, names })
     }
@@ -136,26 +149,51 @@ impl PlannedPath {
         path
     }
 
-    fn real(&self) -> Vec<u16> {
-        const BACKSLASH: u16 = b'\\' as u16;
-        let mut real = self.root.real.clone();
+    /// Where this is when its root is at `root`.
+    fn below(&self, root: &[u16]) -> Vec<u16> {
+        let mut path = root.to_vec();
         for name in &self.names {
             // A drive has one already.
-            if real.last() != Some(&BACKSLASH) {
-                real.push(BACKSLASH);
+            if path.last() != Some(&BACKSLASH) {
+                path.push(BACKSLASH);
             }
-            real.extend(name.encode_utf16());
+            path.extend(name.encode_utf16());
         }
-        real
+        path
     }
 
     /// Links are followed, and then it is not where it was.
     fn open(&self, access: u32, share: u32, flags: u32) -> Result<File, Fault> {
         let file = open(&self.path(), access, share, flags)?;
-        match real_path(&file)? == self.real() {
+        let is_there = real_path(&file)? == self.below(&self.root.real)
+            && (!self.root.is_shared || self.is_there_for_others(&file)?);
+        match is_there {
             true => Ok(file),
             false => Err(Fault::new(FaultCode::UnsafeReparsePoint)),
         }
+    }
+
+    /// The PC that shares a folder follows the links in it, and `real_path` only
+    /// gives the path that it was asked for. So that one has to tell it too.
+    fn is_there_for_others(&self, file: &File) -> Result<bool, Fault> {
+        let mut path = self.root.path.clone();
+        if let Some(root) = &self.root.told {
+            if told_path(file).is_ok_and(|path| path == self.below(root)) {
+                return Ok(true);
+            }
+            // It can have other words for the names below the root.
+            let (access, flags) = (FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS);
+            if told_path(&open(&path, access, SHARE_ALL, flags)?)? != *root {
+                return Ok(false);
+            }
+        }
+        for name in &self.names {
+            path.push(name);
+            if fs::symlink_metadata(&path)?.is_symlink() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Opens the folder. As long as it is open nobody can move or remove it, or
@@ -324,6 +362,20 @@ fn real_path(file: &File) -> Result<Vec<u16>, Fault> {
     final_path(file, FILE_NAME_OPENED | VOLUME_NAME_NT)
 }
 
+/// The same in the words of whoever has it. On a local drive that is slower, and
+/// needs more rights.
+fn told_path(file: &File) -> Result<Vec<u16>, Fault> {
+    final_path(file, FILE_NAME_NORMALIZED | VOLUME_NAME_NT)
+}
+
+/// Whether another PC has what is at this path. WSL is none: there Windows
+/// follows no links.
+fn is_shared(real: &[u16]) -> bool {
+    let real = String::from_utf16_lossy(real);
+    let path = real.strip_prefix(r"\Device\Mup\");
+    path.is_some_and(|path| !is_wsl_path(&format!(r"\\{path}")))
+}
+
 fn final_path(file: &File, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Result<Vec<u16>, Fault> {
     let mut path = vec![0; 512];
     loop {
@@ -360,7 +412,7 @@ mod tests {
     fn folder() -> (tempfile::TempDir, PathBuf) {
         let folder = tempfile::tempdir().unwrap();
         let path = fs::canonicalize(folder.path()).unwrap();
-        let path = path.to_str().unwrap().strip_prefix(r"\\?\").unwrap().into();
+        let path = canonical_path(path.to_str().unwrap()).unwrap().into();
         (folder, path)
     }
 
@@ -411,6 +463,79 @@ mod tests {
             let made = folder.inside("new").unwrap();
             made.make_folder().unwrap();
             fs::remove_dir(long.join("another long name/new")).unwrap();
+        }
+    }
+
+    /// Nobody else shares a folder here, so this PC answers as if it did.
+    #[test]
+    fn a_link_that_another_pc_follows_is_noticed() {
+        let (_folder, top) = folder();
+        let at = |path: &str| top.join(path.replace('/', r"\"));
+        for path in ["work/site/logs", "other/logs", "another/site/logs"] {
+            fs::create_dir_all(at(path)).unwrap();
+        }
+        let about = |path: &Path| {
+            let (access, flags) = (FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS);
+            open(path, access, SHARE_ALL, flags).unwrap()
+        };
+        let shared = |path: &str, names: &[&str], is_told: bool| {
+            let path = at(path);
+            let root = Root {
+                real: Vec::new(),
+                is_shared: true,
+                told: is_told.then(|| told_path(&about(&path)).unwrap()),
+                path,
+            };
+            PlannedPath {
+                root: Arc::new(root),
+                names: names.iter().map(|&name| name.to_owned()).collect(),
+            }
+        };
+        let is_there = |folder: &PlannedPath| {
+            let file = about(&folder.path());
+            folder.is_there_for_others(&file).unwrap()
+        };
+        let put_a_link = |path: &str, target: &str| {
+            fs::rename(at(path), at("away")).unwrap();
+            junction(&at(path), &at(target));
+        };
+        let take_it_away = |path: &str| {
+            fs::remove_dir(at(path)).unwrap();
+            fs::rename(at("away"), at(path)).unwrap();
+        };
+
+        // Not every one tells where something is.
+        for is_told in [true, false] {
+            let logs = shared("work", &["site", "logs"], is_told);
+            assert!(is_there(&logs), "{is_told}");
+            // And it can have other words for a name.
+            let others = shared("work", &["SITE", "logs"], is_told);
+            assert!(is_there(&others), "{is_told}");
+
+            put_a_link("work/site", "other");
+            assert!(!is_there(&logs), "{is_told}");
+            assert!(!is_there(&others), "{is_told}");
+            take_it_away("work/site");
+        }
+
+        // The chosen folder is another one then.
+        let logs = shared("work/site", &["logs"], true);
+        assert!(is_there(&logs));
+        put_a_link("work", "another");
+        assert!(!is_there(&logs));
+        take_it_away("work");
+    }
+
+    #[test]
+    fn a_folder_of_another_pc_is_known_by_its_path() {
+        for (path, is_one) in [
+            (r"\Device\Mup\nas\photos\2026", true),
+            (r"\Device\Mup\wsl.localhost\Ubuntu\home", false),
+            (r"\Device\Mup\wsl$\Ubuntu\home", false),
+            (r"\Device\HarddiskVolume3\photos", false),
+        ] {
+            let text: Vec<_> = path.encode_utf16().collect();
+            assert_eq!(is_shared(&text), is_one, "{path}");
         }
     }
 
