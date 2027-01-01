@@ -45,7 +45,7 @@ export const searchItemSchema = z.strictObject({
   /** Stays the same for this match for the life of its search. */
   id: z.string().min(1).max(32),
   name: z.string().min(1).max(32_768),
-  /** Relative to the search root, separated by `\`; it ends with `name`. */
+  /** Relative to the search root, separated by `\`, or by `/` on a server; it ends with `name`. */
   path: z.string().min(1).max(32_768),
   kind: z.enum(['file', 'folder', 'link', 'unknown']),
   modifiedAtMs: integer(8_640_000_000_000_000, -8_640_000_000_000_000).nullable(),

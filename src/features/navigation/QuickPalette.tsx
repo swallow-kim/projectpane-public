@@ -6,19 +6,22 @@ import type { Favorite } from '../favorites/favorites';
 import { useServers } from '../remote/server-list';
 import { localizePalette, searchPalette, type PaletteAction, type PaletteItem } from './palette';
 import { FindFiles } from './FindFiles';
+import type { SearchRoot } from './name-search';
 
-/** "Go": projects, tabs, folders and commands of the open workspace. "Find": file names under the project folder. */
+/** "Go": projects, tabs, folders and commands of the open workspace. "Find": file names under the project folder, or under the shown folder on a server. */
 export type PaletteMode = 'go' | 'find';
 const MODES = [['go', 'Ctrl+Shift+P', 'Control+Shift+P'], ['find', 'Ctrl+Shift+F', 'Control+Shift+F']] as const;
 
-export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, dismiss, run }: {
+export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, dismiss, run, notStored }: {
   /** What can be chosen, with the favorites on servers. They may come only after the palette has opened. */
   readonly items: (onServers: readonly Favorite[]) => readonly PaletteItem[];
   /** The mode the palette opens in; the switch at its top and both shortcuts change it. */
   readonly mode?: PaletteMode;
-  /** The open project's folder, searched by the "Find files" mode; null when no project is open. */
-  readonly findRoot?: string | null;
+  /** Searched by the "Find files" mode; null when no project is open. */
+  readonly findRoot?: SearchRoot | null;
   readonly dismiss: () => void; readonly run: (action: PaletteAction) => void;
+  /** Windows did not keep the password of a server that was connected from here. */
+  readonly notStored: () => void;
 }) {
   useLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -102,7 +105,7 @@ export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, di
         tabIndex={mode === value ? 0 : -1} onClick={() => setMode(value)}>{value === 'go' ? t("이동", "Go to") : t("파일 찾기", "Find files")}<kbd>{keys}</kbd></button>)}
     </div>
     <div className="palette-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-mode-${mode}`}>
-    {mode === 'find' ? <FindFiles id={id} root={findRoot} query={findQuery} changeQuery={setFindQuery} input={input} keys={findKeys} close={close} /> : <>
+    {mode === 'find' ? <FindFiles id={id} place={findRoot} query={findQuery} changeQuery={setFindQuery} input={input} keys={findKeys} close={close} notStored={notStored} /> : <>
     <input ref={input} role="combobox" aria-label={t("빠른 이동 검색", "Search quick navigation")} aria-autocomplete="list" aria-expanded="true" aria-controls={`${id}-results`}
       aria-activedescendant={results.length ? `${id}-${active}` : undefined} autoComplete="off" maxLength={256} value={query}
       placeholder={t("프로젝트, 탭, 즐겨찾기, 최근 폴더, 명령", "Projects, tabs, favorites, recent folders, commands")} onChange={event => { setQuery(event.target.value); setChosen(null); drawn.current = null; }} />

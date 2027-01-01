@@ -49,6 +49,19 @@ describe('the servers in use', () => {
     expect(told).toEqual([[['web'], []], [[], ['web']], [['web'], []], [[], ['web']], [[], []]]);
   });
 
+  it('are in use with a project that has its root there, whatever its tabs show', async () => {
+    const root = (id: string) => ({ alpha: 'sftp://web/srv', gamma: 'sftp://nas/' })[id];
+    use.show('alpha', ['C:\\Work'], root);
+    await settle();
+    use.show('beta', ['sftp://db/'], root);
+    await settle();
+    // Nobody has opened the third one yet.
+    expect(told).toEqual([[['web'], []], [['db'], ['web']]]);
+    use.show('beta', ['sftp://db/'], () => undefined);
+    await settle();
+    expect(told.slice(2)).toEqual([[['db'], []]]);
+  });
+
   it('of a workspace that is no project are active only', async () => {
     use.show(null, ['sftp://web/srv']);
     await settle();

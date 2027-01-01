@@ -42,6 +42,22 @@ describe('project relative navigation', () => {
       expect(resolveNavigationPath('sftp://web/C:\\Users', root, false, 'sftp://web/', parseRemotePath)).toBe('sftp://web/C:\\Users');
     }
   });
+  it('goes from the folder on a server that is the root of the project', () => {
+    const root = 'sftp://web/srv/site';
+    for (const shown of ['', 'C:\\Work', 'sftp://web/etc', 'sftp://db/']) {
+      expect(resolveNavigationPath('config/nginx', root, false, shown)).toBe('sftp://web/srv/site/config/nginx');
+      expect(resolveNavigationPath('.', root, false, shown)).toBe(root);
+      expect(resolveNavigationPath('../other', root, false, shown)).toBe('sftp://web/srv/other');
+      expect(resolveNavigationPath('D:\\Work', root, false, shown)).toBe('D:\\Work');
+    }
+    // On Linux a name can hold what stands between two folders on Windows.
+    expect(resolveNavigationPath('a\\b', root)).toBe('sftp://web/srv/site/a\\b');
+    expect(resolveNavigationPath('docs\\new', 'sftp://web/C:/Work')).toBe('sftp://web/C:/Work/docs/new');
+    expect(resolveNavigationPath('docs', 'sftp://web/')).toBe('sftp://web/docs');
+    // From the top of what? Only the server that is shown can be meant.
+    expect(resolveNavigationPath('/etc', root, false, 'sftp://db/var')).toBe('sftp://db/etc');
+    for (const input of ['/etc', '\\Users', 'C:', 'C:notes']) expect(() => resolveNavigationPath(input, root, false, 'C:\\Work'), input).toThrow('invalid_path');
+  });
   it('takes only full paths in a project rooted at This PC', () => {
     expect(resolveNavigationPath('D:\\Work', undefined, true)).toBe('D:\\Work');
     expect(resolveNavigationPath('\\\\nas\\share', undefined, true)).toBe('\\\\nas\\share');

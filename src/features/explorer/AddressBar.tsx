@@ -36,6 +36,7 @@ export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot,
   const drawn = draft === path && (path !== '' || atHome);
   const parts = drawn ? addressParts(path, projectRoot, projectName, homeRoot) : null;
   const last = parts ? parts.segments.length - 1 : -1;
+  const rootSign = parts?.root?.server ? <ServerIcon /> : <i className="root-marker" />;
   return <div className="address" data-drawn={drawn || undefined} data-inside={parts?.root ? true : undefined}>
     <input title={path || draft} ref={input} aria-label={t('패널 {number} 주소', 'Pane {number} address', { number: pane + 1 })} placeholder={t("절대 경로 (예: C:\\Work)", "Absolute path (e.g. C:\\Work)")}
       value={draft} spellCheck={false} autoComplete="off" onChange={event => changeDraft(event.target.value)}
@@ -45,8 +46,8 @@ export function AddressBar({ pane, input, path, draft, changeDraft, projectRoot,
     {parts && <div className="address-path" aria-hidden="true">
       {!parts.root && !parts.segments.length && <span className="address-segment address-home" data-current="true"><ThisPcIcon />{t("내 PC", "This PC")}</span>}
       {parts.root && (parts.segments.length
-        ? <button type="button" tabIndex={-1} className="address-root" disabled={!canNavigate} title={parts.root.path} onClick={() => navigate(parts.root!.path)}><i className="root-marker" />{parts.root.label}</button>
-        : <span className="address-root"><i className="root-marker" />{parts.root.label}</span>)}
+        ? <button type="button" tabIndex={-1} className="address-root" disabled={!canNavigate} title={parts.root.path} onClick={() => navigate(parts.root!.path)}>{rootSign}{parts.root.label}</button>
+        : <span className="address-root">{rootSign}{parts.root.label}</span>)}
       {parts.segments.map((segment, index) => <Fragment key={segment.path}>
         {(index > 0 || parts.root) && <span className="address-separator">›</span>}
         {index === last ? <span className={segment.server ? 'address-segment address-server' : 'address-segment'} data-current="true">{segment.server && <ServerIcon />}{segment.label}</span>

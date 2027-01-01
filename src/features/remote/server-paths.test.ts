@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { entryIdForName } from '../explorer/navigation';
-import { serverPaths } from './server-paths';
+import { relativeServerPaths, serverPaths } from './server-paths';
 
 const id = (name: string) => entryIdForName(name, 'sftp://test-server/');
 // `a`, a byte that is not UTF-8, `b`.
@@ -24,5 +24,22 @@ describe('the text for the paths of entries on a server', () => {
   it('is nothing without entries or for a folder of this PC', () => {
     expect(serverPaths('sftp://test-server/srv', [])).toBeNull();
     expect(serverPaths('C:\\work', [id('site')])).toBeNull();
+  });
+});
+
+describe('the text for the paths of entries from another folder on', () => {
+  const ROOT = 'sftp://test-server/srv/site';
+  it('has the folders between them, and begins with no slash', () => {
+    expect(relativeServerPaths(ROOT, `${ROOT}/css/print`, [id('main.css'), id('a\\b.css')])).toBe('css/print/main.css\r\ncss/print/a\\b.css');
+    expect(relativeServerPaths(ROOT, ROOT, [id('css')])).toBe('css');
+    expect(relativeServerPaths('sftp://test-server/', 'sftp://test-server/srv', [id('site')])).toBe('srv/site');
+  });
+  it('is nothing for what is not below that folder, or has no path', () => {
+    expect(relativeServerPaths(ROOT, 'sftp://test-server/srv', [id('site')])).toBeNull();
+    expect(relativeServerPaths(ROOT, 'sftp://test-server/srv', [id('site2')])).toBeNull();
+    expect(relativeServerPaths(ROOT, 'sftp://nas/srv/site', [id('css')])).toBeNull();
+    expect(relativeServerPaths('C:\\srv', ROOT, [id('css')])).toBeNull();
+    expect(relativeServerPaths(ROOT, ROOT, [id('css'), LOCKED])).toBeNull();
+    expect(relativeServerPaths(ROOT, ROOT, [])).toBeNull();
   });
 });

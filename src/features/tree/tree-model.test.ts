@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IpcFault } from '../../shared/fault';
+import { samePath, volumeRoot } from '../../shared/folder-path';
 import type { TreeFolders, TreeIdentity, TreeTransport } from '../../shared/tree-contracts';
-import { FolderTreeModel, isLeaf, MAX_TREE_NODES, PREEMPT_MS, RETRY_PAUSE_MS, volumeRoot } from './tree-model';
+import { FolderTreeModel, isLeaf, MAX_TREE_NODES, PREEMPT_MS, RETRY_PAUSE_MS } from './tree-model';
 
 /** Folders by path; a read of an absent one fails as not found, and a held one waits for `release`. */
 class Disk implements TreeTransport {
@@ -112,6 +113,147 @@ describe('a folder tree', () => {
     expect(volumeRoot('\\\\host\\share\\a\\b')).toBe('\\\\host\\share');
     expect(volumeRoot('\\\\wsl.localhost\\Ubuntu\\home')).toBe('\\\\wsl.localhost\\Ubuntu');
     expect(volumeRoot('not a path')).toBeNull();
+    expect(volumeRoot('sftp://web/var/www')).toBe('sftp://web/');
+    expect(volumeRoot('sftp://web')).toBe('sftp://web/');
+    expect(volumeRoot('sftp://')).toBeNull();
+  });
+
+  it('tells two folders of a server apart that differ only in case, and a server from this PC', () => {
+    expect(samePath('sftp://web/A', 'sftp://web/A')).toBe(true);
+    expect(samePath('sftp://web/A', 'sftp://web/a')).toBe(false);
+    expect(samePath('sftp://web/A', 'sftp://db/A')).toBe(false);
+    expect(samePath('sftp://web/', 'C:\\')).toBe(false);
+    expect(samePath('C:\\', 'sftp://web/')).toBe(false);
+  });
+
+  const SITE = 'sftp://web/srv/site';
+  const withServer = () => new Disk({ ...disk().folders, 'sftp://web/': ['etc', 'srv'], 'sftp://web/etc': [], 'sftp://web/srv': ['Site', 'site'], [SITE]: ['a\\b', 'con', 'log.'], [`${SITE}/a\\b`]: [], 'sftp://web/srv/Site': [] });
+
+  it('shows a folder on a server below the name of the server while it is followed', async () => {
+    const { model } = await opened(withServer());
+    model.follow(SITE); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src', 'web', '  etc', '  srv', '    Site', '    site']);
+    expect(model.cursor?.path).toBe(SITE);
+    // Names that differ only in case are two folders there.
+    model.follow('sftp://web/srv/Site'); await settle();
+    expect(model.cursor?.path).toBe('sftp://web/srv/Site');
+    model.follow('sftp://web/srv/SITE'); await settle();
+    expect(model.cursor?.path).toBe('sftp://web/srv');
+    model.follow(ROOT); await settle();
+    expect(shown(model)).toEqual(['work', '  docs', '  src']);
+  });
+
+  it('starts at the folder on a server that is the root of the project', async () => {
+    const { model } = await opened(withServer(), SITE);
+    // A server can have names that Windows cannot.
+    expect(shown(model)).toEqual(['site', '  a\\b', '  con', '  log.']);
+    model.follow(`${SITE}/a\\b`); await settle();
+    expect(model.cursor?.name).toBe('a\\b');
+    model.follow('sftp://web/etc'); await settle();
+    expect(shown(model).slice(4)).toEqual(['web', '  etc', '  srv']);
+  });
+
+  it('reads a server that could not be reached again once it can be, and goes on to the folder of the tab', async () => {
+    const api = withServer(), down = new IpcFault('login_needed');
+    for (const folder of ['sftp://web/', SITE]) api.faults.set(folder, down);
+    const { model } = await opened(api);
+    model.follow(SITE); await settle();
+    const top = () => model.rows().find(row => row.node.path === 'sftp://web/')!.node;
+    expect([top().error, model.cursor?.path]).toEqual(['login_needed', 'sftp://web/']);
+    const reads = api.reads.length;
+    // Neither another server nor this PC says anything about it.
+    model.reachable('sftp://db/', top()); model.listed(ROOT, 'a/0'); model.listed('sftp://db/', 'b/0'); await settle();
+    expect(api.reads.slice(reads)).toEqual([ROOT]);
+    // The person can ask each time, however often that did not help before.
+    for (let time = 0; time < 3; time++) { model.reachable('sftp://web/', top()); await settle(); }
+    expect(api.reads.slice(reads + 1)).toEqual(['sftp://web/', 'sftp://web/', 'sftp://web/']);
+    api.faults.clear();
+    model.reachable(SITE); await settle();
+    expect(top().error).toBeNull();
+    expect(model.cursor?.path).toBe(SITE);
+  });
+
+  it('does not read a folder that breaks the connection again and again by itself', async () => {
+    const api = withServer(), etc = 'sftp://web/etc';
+    const { model } = await opened(api);
+    model.follow(SITE); await settle();
+    // The server hangs there, so the connection is made once more, and is there again.
+    api.faults.set(etc, new IpcFault('timeout'));
+    model.expand(node(model, 'etc')); await settle();
+    expect(node(model, 'etc').error).toBe('timeout');
+    const reads = () => api.reads.filter(path => path === etc).length;
+    for (let time = 0; time < 3; time++) { model.reachable('sftp://web/'); await settle(); }
+    model.listed(SITE, 'a/0'); await settle();
+    // Nor when the person has connected the server for another folder.
+    model.reachable('sftp://web/', node(model, 'web')); await settle();
+    expect(reads()).toBe(1);
+    // It ends the connection: that can have had another reason, so it is tried once more.
+    api.faults.set(etc, new IpcFault('remote_disconnected'));
+    model.reachable('sftp://web/', node(model, 'etc')); await settle();
+    expect(reads()).toBe(2);
+    for (let time = 0; time < 3; time++) { model.reachable('sftp://web/'); await settle(); }
+    expect(reads()).toBe(3);
+    vi.advanceTimersByTime(RETRY_PAUSE_MS);
+    model.reachable('sftp://web/'); await settle();
+    expect(reads()).toBe(4);
+  });
+
+  it('waits for a login after the person has closed the question, and does not ask twice at the same time', async () => {
+    const api = withServer();
+    api.faults.set('sftp://web/', new IpcFault('cancelled'));
+    const { model } = await opened(api);
+    model.follow(SITE); await settle();
+    const top = model.rows().find(row => row.node.path === 'sftp://web/')!.node;
+    expect(top.error).toBe('login_needed');
+    api.faults.clear(); api.hold.add('sftp://web/');
+    const reads = api.reads.length;
+    model.reachable(SITE, top); await settle();
+    model.reachable(SITE, top); await settle();
+    expect(api.reads.slice(reads)).toEqual(['sftp://web/']);
+    api.held.get('sftp://web/')!(); await settle();
+    expect(model.cursor?.path).toBe(SITE);
+    expect(api.reads.filter(path => path === 'sftp://web/')).toHaveLength(2);
+  });
+
+  it('goes on below a folder of a server that may only be entered', async () => {
+    const ME = 'sftp://web/home/me', other = 'sftp://web/home/other';
+    const api = new Disk({ ...disk().folders, 'sftp://web/': ['etc', 'home'], [ME]: ['site'], [`${ME}/site`]: [], [other]: [] });
+    api.faults.set('sftp://web/home', new IpcFault('access_denied'));
+    const { model } = await opened(api);
+    model.follow(`${ME}/site`); await settle();
+    // Only one that could be listed is known to be there.
+    expect(shown(model).slice(3)).toEqual(['web', '  etc', '  home']);
+    expect([model.cursor?.name, node(model, 'home').error]).toEqual(['home', 'access_denied']);
+    api.hold.add(ME);
+    model.listed(`${ME}/site`, 'a/0');
+    expect(shown(model).slice(3)).toEqual(['web', '  etc', '  home', '    me']);
+    await settle(); api.hold.clear(); api.held.get(ME)!(); await settle();
+    const all = ['web', '  etc', '  home', '    me', '      site'];
+    expect(shown(model).slice(3)).toEqual(all);
+    expect([model.cursor?.path, node(model, 'home').error]).toEqual([`${ME}/site`, 'access_denied']);
+    // Nobody can be told of the others, and what is known stays.
+    model.refresh(); await settle();
+    expect(shown(model).slice(3)).toEqual(all);
+    // The list can be there before the tree has got so far.
+    model.listed(other, 'a/1'); model.follow(other); await settle();
+    expect(shown(model).slice(3)).toEqual([...all, '    other']);
+    expect(model.cursor?.path).toBe(other);
+    // On this PC it ends there as ever.
+    api.faults.set('C:\\', new IpcFault('access_denied'));
+    model.listed('C:\\other', 'a/2'); model.follow('C:\\other'); await settle();
+    expect(shown(model).slice(3)).toEqual(['C:\\']);
+  });
+
+  it('stays where the person has gone since a folder could not be read', async () => {
+    const api = withServer();
+    api.faults.set('sftp://web/', new IpcFault('remote_disconnected'));
+    const { model } = await opened(api);
+    model.follow(SITE); await settle();
+    model.moveTo(node(model, 'docs'));
+    api.faults.clear();
+    model.listed(SITE, 'a/0'); await settle();
+    expect(model.cursor?.name).toBe('docs');
+    expect(shown(model)).toEqual(['work', '  docs', '  src', 'web', '  etc', '  srv']);
   });
 
   it('follows names in a WSL distribution by their exact case, and others in any case', async () => {

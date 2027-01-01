@@ -1,5 +1,6 @@
 import { t } from '../../shared/i18n';
 import { MAX_ITEMS_AT_ONCE, type ChosenExtensionItem, type Entry, type ExtensionItem, type FolderProgram, type ItemProgram, type LaunchVerb, type ProgramItems, type StaticVerb } from '../../shared/contracts';
+import { namesBelow } from '../../shared/folder-path';
 import { hasDrive, joinRemote } from '../../shared/remote-path';
 import type { FileMenuAction } from './FileContextMenu';
 import { DOWNLOAD_BESIDE, shortcutLabel } from './list-keys';
@@ -31,6 +32,7 @@ export type PaneMenuContext = {
     readonly download: (folder?: string) => void;
     readonly permissions: () => void;
   };
+  /** The root of the project, when it is on this PC or the server as the folder is. */
   readonly projectRoot?: string;
   readonly recycleEligible: boolean;
   /** The commands registered for every file, for folders and for the empty space. */
@@ -67,8 +69,14 @@ const ARCHIVE = /\.(zip|7z|rar|tar|gz|bz2|xz|tgz|egg|alz)$/i;
 const ELEVATABLE = /\.(exe|bat|cmd|msi)$/i;
 const MAX_FILE_ACTION_ITEMS = 1024;
 
+/** Copies paths from the root of the project on, or else from the shown folder. */
+const relativePath = (projectRoot: string | undefined, folder: string, disabled: boolean, run: PaneMenuContext['run']): FileMenuAction => ({ id: 'relative-path', group: 'clipboard',
+  label: projectRoot ? t("상대경로 복사 (프로젝트 루트 기준)", "Copy relative path (project root)") : t("상대경로 복사 (현재 폴더 기준)", "Copy relative path (current folder)"),
+  description: t('{base} 기준: {path} · 여러 항목은 한 줄씩 복사합니다.', 'Relative to {base}: {path} · One item per line.', { base: projectRoot ? t('프로젝트 루트', 'project root') : t('현재 패널 폴더', 'current pane folder'), path: projectRoot ?? folder }),
+  disabled, run: () => run.native('relative_path') });
+
 /** The menu on a server. Windows, its programs and its shell cannot reach such a folder. */
-function buildServerMenu({ selected, focused, steady, transfer, path, run }: PaneMenuContext, server: NonNullable<PaneMenuContext['server']>): readonly FileMenuAction[] {
+function buildServerMenu({ selected, focused, steady, transfer, path, projectRoot, run }: PaneMenuContext, server: NonNullable<PaneMenuContext['server']>): readonly FileMenuAction[] {
   const only = selected === 1 && focused?.selected ? focused : undefined;
   const { beside } = server;
   const cannotCopy = !steady || !transfer.available || transfer.busy;
@@ -92,6 +100,7 @@ function buildServerMenu({ selected, focused, steady, transfer, path, run }: Pan
       description: only?.locked ? t("이름에 경로로 쓸 수 없는 글자가 있어 이름만 복사합니다.", "The name has characters no path can hold, so only the name is copied.")
         : t("선택 항목의 서버 안 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the paths of selected items on the server as text, one item per line."),
       disabled: !steady || selected > MAX_ITEMS_AT_ONCE, run: () => run.native('absolute_path') },
+    ...(projectRoot && namesBelow(projectRoot, path) && !only?.locked ? [relativePath(projectRoot, path, !steady || selected > MAX_ITEMS_AT_ONCE, run)] : []),
     { id: 'rename', group: 'organize', label: shortcutLabel('rename'), shortcut: 'F2', disabled: cannotAct || selected !== 1, run: () => run.file('rename') },
     // OpenSSH for Windows only knows whether a file can be written to. Its drives are at the top.
     ...(hasDrive(only?.kind === 'folder' && !only.locked ? joinRemote(path, only.name) : path) ? [] : [{ id: 'permissions', group: 'organize' as const, label: t("권한 바꾸기…", "Change permissions…"), disabled: cannotAct, run: () => server.permissions() }]),
@@ -166,10 +175,7 @@ export function buildPaneMenu(context: PaneMenuContext): readonly FileMenuAction
     { id: 'absolute-path', group: 'clipboard', label: shortcutLabel('absolute-path'), shortcut: 'Ctrl+Shift+C',
       description: t("선택 항목의 전체 경로를 텍스트로 복사합니다. 여러 항목은 한 줄씩 복사합니다.", "Copy the full paths of selected items as text, one item per line."),
       disabled: !steady || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('absolute_path') },
-    { id: 'relative-path', group: 'clipboard',
-      label: context.projectRoot ? t("상대경로 복사 (프로젝트 루트 기준)", "Copy relative path (project root)") : t("상대경로 복사 (현재 폴더 기준)", "Copy relative path (current folder)"),
-      description: t('{base} 기준: {path} · 여러 항목은 한 줄씩 복사합니다.', 'Relative to {base}: {path} · One item per line.', { base: context.projectRoot ? t('프로젝트 루트', 'project root') : t('현재 패널 폴더', 'current pane folder'), path: context.projectRoot ?? context.path }),
-      disabled: !steady || !context.path || !transfer.available || transfer.busy || nativeLimit, run: () => run.native('relative_path') },
+    relativePath(context.projectRoot, context.path, !steady || !context.path || !transfer.available || transfer.busy || nativeLimit, run),
     { id: 'copy-to', group: 'organize', label: t("복사...", "Copy to..."), description: t("대상 폴더를 정해 복사합니다.", "Copy to a folder you choose."), disabled: !steady || !selected, run: () => run.file('copy') },
     { id: 'move-to', group: 'organize', label: t("이동...", "Move to..."), description: t("대상 폴더를 정해 이동합니다.", "Move to a folder you choose."), disabled: !steady || !selected, run: () => run.file('move') },
     { id: 'rename', group: 'organize', label: shortcutLabel('rename'), shortcut: 'F2', disabled: !steady || !one, run: () => run.file('rename') },

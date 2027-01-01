@@ -1,4 +1,5 @@
 import type { Entry } from '../../shared/contracts';
+import { namesBelow } from '../../shared/folder-path';
 import { joinRemote, parseRemotePath } from '../../shared/remote-path';
 import { nameOfEntryId } from '../explorer/navigation';
 
@@ -13,4 +14,13 @@ export function serverPaths(folder: string, entryIds: readonly string[], shown?:
   const names = entryIds.map(id => nameOfEntryId(id));
   if (names.every(name => name !== null)) return { paths: names.map(name => parseRemotePath(joinRemote(folder, name))!.path).join('\r\n') };
   return entryIds.length === 1 && shown?.id === entryIds[0] ? { name: shown.name } : null;
+}
+
+/** The same from the folder `root` on. Null when one of them is not below it or no path can name it. */
+export function relativeServerPaths(root: string, folder: string, entryIds: readonly string[]): string | null {
+  const lines = entryIds.map(id => {
+    const name = nameOfEntryId(id);
+    return name === null ? '' : namesBelow(root, joinRemote(folder, name))?.join('/') ?? '';
+  });
+  return lines.length && lines.every(Boolean) ? lines.join('\r\n') : null;
 }

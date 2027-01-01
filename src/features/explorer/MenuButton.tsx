@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react';
-import { FileContextMenu, type FileMenuAction } from '../features/explorer/FileContextMenu';
+import { FileContextMenu, type FileMenuAction } from './FileContextMenu';
 
 /** A button that opens a menu below itself; the menu returns focus to the button when it closes. */
 export function MenuButton({ label, title, className, items, children, disabled, describedBy, align = 'start' }: {

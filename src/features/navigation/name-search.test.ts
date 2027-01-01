@@ -132,6 +132,52 @@ describe('a search field', () => {
     second.starts[1]!.answer(batch(0, 1, 1, 'complete')); await flush();
     expect(second.changed.mock.calls.length).toBe(calls);
   });
+  it('tries again at once what has failed, and nothing else', async () => {
+    const { search, starts, elapse } = harness();
+    search.retry(true);
+    search.setQuery('same');
+    // It is about to begin anyway.
+    search.retry(true); await flush();
+    expect(starts).toHaveLength(0);
+    await elapse(SEARCH_DEBOUNCE_MS);
+    starts[0]!.fail(new IpcFault('login_needed')); await flush();
+    expect(search.state).toMatchObject({ phase: 'error', fault: 'login_needed' });
+    search.retry(true);
+    expect(search.state).toMatchObject({ phase: 'pending', query: 'same', fault: null });
+    search.retry(true);
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!.query).toBe('same');
+    expect(starts[1]!.identity.generation).toBeGreaterThan(starts[0]!.identity.generation);
+    starts[1]!.answer(batch(0, 1, 1, 'complete')); await flush();
+    expect(search.state).toMatchObject({ phase: 'complete', query: 'same' });
+    search.retry(true);
+    expect(starts).toHaveLength(2);
+    // Typing goes on from what has failed as ever.
+    search.setQuery('other'); await elapse(SEARCH_DEBOUNCE_MS);
+    starts[2]!.fail(new IpcFault('login_needed')); await flush();
+    search.setQuery('others'); search.retry(true); await flush();
+    expect(starts).toHaveLength(3);
+    await elapse(SEARCH_DEBOUNCE_MS);
+    expect(starts[3]!.query).toBe('others');
+    starts[3]!.fail(new IpcFault('login_needed')); await flush();
+    // Nobody reads it any more.
+    search.dispose(); search.retry(true); await elapse(SEARCH_DEBOUNCE_MS);
+    expect(starts).toHaveLength(4);
+  });
+  it('does not try again by itself where the server was stuck', async () => {
+    const { search, starts, elapse } = harness();
+    search.setQuery('same'); await elapse(SEARCH_DEBOUNCE_MS);
+    starts[0]!.answer(batch(0, 1, 1, 'error', { fault: 'timeout' })); await flush();
+    expect(search.state).toMatchObject({ phase: 'error', fault: 'timeout' });
+    // The connection is made once more then, and is there again.
+    search.retry(false);
+    expect(search.state.phase).toBe('error');
+    search.retry(true);
+    expect(starts).toHaveLength(2);
+    starts[1]!.fail(new IpcFault('remote_disconnected')); await flush();
+    search.retry(false);
+    expect(starts).toHaveLength(3);
+  });
   it('does not search again for the same text', async () => {
     const { search, starts, elapse } = harness();
     search.setQuery('same'); await elapse(SEARCH_DEBOUNCE_MS);

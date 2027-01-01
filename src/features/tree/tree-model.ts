@@ -1,6 +1,7 @@
 import { childPath, folderName, isPlainName } from '../explorer/navigation';
-import { normalizeAbsolutePath, toPathRef } from '../../shared/projects-path';
-import { toFaultCode, type FaultCode } from '../../shared/fault';
+import { isConnectionFault, toFaultCode, type FaultCode } from '../../shared/fault';
+import { namesBelow, samePath, volumeRoot } from '../../shared/folder-path';
+import { isRemotePath } from '../../shared/remote-path';
 import type { TreeFolders, TreeIdentity, TreeTransport } from '../../shared/tree-contracts';
 
 /** Projects whose open folders one tree remembers, so switching back shows them again. */
@@ -11,8 +12,10 @@ export const MAX_TREE_NODES = 50_000;
 export const PREEMPT_MS = 300;
 /** At most one read repeated by itself in this time for a folder that keeps failing, so it does not hold up the others. */
 export const RETRY_PAUSE_MS = 60_000;
-/** Failures that say the folder did not answer, so it may answer later. */
-const UNANSWERED: ReadonlySet<FaultCode> = new Set(['timeout', 'io_error', 'worker_unavailable', 'busy']);
+/** The folder did not answer, so it may answer later. */
+const isUnanswered = (code: FaultCode): boolean => code === 'io_error' || code === 'busy' || isConnectionFault(code);
+/** The server was stuck at this folder, and so was what the panes asked over the same connection. */
+const isStuck = ({ error, path }: TreeNode): boolean => error === 'timeout' && isRemotePath(path);
 
 export type TreeNode = {
   /** Its own for each node: one folder can be shown below two roots. */
@@ -32,8 +35,8 @@ export type TreeNode = {
 };
 export type TreeRow = { readonly node: TreeNode; readonly position: number; readonly siblings: number };
 type Read = { readonly node: TreeNode; readonly byPerson: boolean };
-/** A walk from a root down to the followed folder, opening the folders on the way. */
-type Walk = { node: TreeNode; readonly names: readonly string[]; next: number; reread: boolean };
+/** A walk from a root down to the followed folder, opening the folders on the way. One that is `stuck` at a folder that cannot be read goes on when it can be. */
+type Walk = { node: TreeNode; readonly names: readonly string[]; next: number; reread: boolean; stuck: boolean };
 type Forest = { readonly root: TreeNode; outside: TreeNode | null; cursor: TreeNode };
 
 let lastKey = 0;
@@ -43,21 +46,6 @@ function folder(name: string, path: string, parent: TreeNode | null): TreeNode {
 /** True for a folder known to hold no folders: it has no expander. */
 export function isLeaf(node: TreeNode): boolean { return node.children?.length === 0; }
 
-/** `path` as the names below `root`; null when it is not in `root` or not a path the app can compare. */
-function namesBelow(root: string, path: string): readonly string[] | null {
-  try {
-    const ref = toPathRef(root, path);
-    return ref.kind === 'relative' ? ref.value.split('\\').filter(Boolean) : null;
-  } catch { return null; }
-}
-export function samePath(a: string, b: string): boolean { return namesBelow(a, b)?.length === 0; }
-/** The drive or the share that holds `path`. */
-export function volumeRoot(path: string): string | null {
-  try {
-    const full = normalizeAbsolutePath(path);
-    return /^[A-Z]:\\/.exec(full)?.[0] ?? /^\\\\[^\\]+\\[^\\]+/.exec(full)?.[0] ?? null;
-  } catch { return null; }
-}
 function isWithin(node: TreeNode, ancestor: TreeNode): boolean {
   for (let at: TreeNode | null = node; at; at = at.parent) if (at === ancestor) return true;
   return false;
@@ -159,10 +147,10 @@ export class FolderTreeModel {
       const volume = volumeRoot(path);
       names = volume === null ? null : namesBelow(volume, path);
       if (volume === null || !names) { this.dropOutside(); this.changed(); return; }
-      if (!forest.outside || !samePath(forest.outside.path, volume)) { this.dropOutside(); forest.outside = folder(volume, volume, null); }
+      if (!forest.outside || !samePath(forest.outside.path, volume)) { this.dropOutside(); forest.outside = folder(isRemotePath(volume) ? folderName(volume) : volume, volume, null); }
       root = forest.outside;
     }
-    this.walk = { node: root, names, next: 0, reread: false };
+    this.walk = { node: root, names, next: 0, reread: false, stuck: false };
     this.step();
     this.changed();
   }
@@ -177,6 +165,9 @@ export class FolderTreeModel {
   }
   private found(node: TreeNode) {
     this.walk = null;
+    this.reach(node);
+  }
+  private reach(node: TreeNode) {
     if (this.forest) this.forest.cursor = node;
     this.reveal++;
     this.changed();
@@ -184,6 +175,7 @@ export class FolderTreeModel {
   // Goes down as far as the folders already read allow, and asks for the next one.
   private step() {
     const walk = this.walk;
+    if (walk) walk.stuck = false;
     while (walk && this.walk === walk) {
       const name = walk.names[walk.next];
       if (name === undefined) { this.found(walk.node); return; }
@@ -201,6 +193,19 @@ export class FolderTreeModel {
   }
 
   /**
+   * A folder on a server can be one that may only be entered, as the one with
+   * the homes of all people often is. The next folder on the way is there all
+   * the same when the followed one could be listed.
+   */
+  private passThrough(node: TreeNode) {
+    const walk = this.walk, name = walk?.names[walk.next];
+    if (walk?.node !== node || name === undefined || node.error !== 'access_denied' || !isRemotePath(node.path)) return;
+    if (this.target === null || !this.listings.has(this.target)) return;
+    node.children = [...node.children ?? [], folder(name, childPath(node.path, name), node)];
+    this.step();
+  }
+
+  /**
    * The followed place shows the reading `listing` of the folder `path`. A new
    * one means the folder may have changed, so the tree reads it too if it shows
    * what is inside; the same one again (another sort, another pane) does not.
@@ -210,10 +215,8 @@ export class FolderTreeModel {
     if (this.disposed || !this.forest || this.listings.get(path) === listing) return;
     if (this.listings.size >= 256) this.listings.clear();
     this.listings.set(path, listing);
-    const volume = volumeRoot(path)?.toLowerCase();
-    const failed = this.rows().map(row => row.node).filter(node => node.error !== null && UNANSWERED.has(node.error) && performance.now() >= node.retryAt && volumeRoot(node.path)?.toLowerCase() === volume);
-    for (const node of failed) { node.retryAt = performance.now() + RETRY_PAUSE_MS; this.request(node, false); }
-    if (failed.length) this.changed();
+    if (this.walk?.stuck) { this.passThrough(this.walk.node); this.changed(); }
+    const failed = this.retry(path);
     for (const root of this.roots()) {
       const names = namesBelow(root.path, path);
       if (!names) continue;
@@ -228,6 +231,27 @@ export class FolderTreeModel {
       // Out of sight: only a folder that looked empty has to be asked again when it is opened.
       else if (isLeaf(node)) { node.children = null; this.changed(); }
     }
+  }
+
+  /** The server that holds `path` can be reached again: folders there that could not be read are tried now. The person may have connected it for the folder `asked`. */
+  reachable(path: string, asked?: TreeNode) {
+    if (this.disposed) return;
+    if (!asked) { this.retry(path); return; }
+    const failed = this.unanswered(path).filter(node => node === asked || !isStuck(node));
+    for (const node of failed) this.request(node, false);
+    if (failed.length) this.changed();
+  }
+  /** Tries folders again that did not answer. Nobody has asked for it, so one that keeps failing only has its turn once in a while. */
+  private retry(path: string): readonly TreeNode[] {
+    const now = performance.now(), failed = this.unanswered(path).filter(node => now >= node.retryAt && !isStuck(node));
+    for (const node of failed) { node.retryAt = now + RETRY_PAUSE_MS; this.request(node, false); }
+    if (failed.length) this.changed();
+    return failed;
+  }
+  /** The folders on screen that did not answer, in the drive, share or server that holds `path`. Nobody asks them at the moment. */
+  private unanswered(path: string): readonly TreeNode[] {
+    const volume = volumeRoot(path)?.toLowerCase();
+    return this.rows().map(row => row.node).filter(node => node.error !== null && isUnanswered(node.error) && volumeRoot(node.path)?.toLowerCase() === volume && !this.isReading(node));
   }
 
   expand(node: TreeNode) {
@@ -250,8 +274,8 @@ export class FolderTreeModel {
 
   moveTo(node: TreeNode) {
     if (!this.forest) return;
-    this.forest.cursor = node; this.reveal++;
-    this.changed();
+    if (this.walk?.stuck) this.walk = null;
+    this.reach(node);
   }
 
   /** Reads every open folder on screen again. */
@@ -349,11 +373,14 @@ export class FolderTreeModel {
     if (this.walk?.node === node) this.step();
     this.trim();
   }
-  private fail(node: TreeNode, code: FaultCode) {
-    if (this.walk?.node === node) this.found(node);
+  private fail(node: TreeNode, told: FaultCode) {
+    if (this.walk?.node === node) { this.walk.stuck = true; this.reach(node); }
+    // On a server the person has closed the question for the password.
+    const code = told === 'cancelled' && isRemotePath(node.path) ? 'login_needed' : told;
     // Cancelled by the backend (the app is closing), not by the person: nothing to say.
     if (code === 'cancelled' || code === 'stale_request') { if (node.children === null) node.expanded = false; return; }
     node.error = code;
+    this.passThrough(node);
     // The folder is gone, so the one that shows it is out of date.
     if (code === 'not_found' && node.parent) this.request(node.parent, false);
   }

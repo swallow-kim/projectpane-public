@@ -20,11 +20,16 @@ export class ServerUse {
   constructor(private readonly tell: (active: readonly string[], parked: readonly string[]) => Promise<void> = setServerTabs,
     private readonly tabsOf: (projectId: string) => RemoteTabs = loadRemoteTabs) {}
 
-  /** `paths` are the folders of all tabs on the screen, also of panes that the layout hides. No `projectId` for a workspace that is no project. */
-  show(projectId: string | null, paths: readonly string[]): void {
+  /**
+   * `paths` are the folders of all tabs on the screen, also of panes that the
+   * layout hides, and `rootOf` tells the folder on a server that is the root of a
+   * project. No `projectId` for a workspace that is no project.
+   */
+  show(projectId: string | null, paths: readonly string[], rootOf: (projectId: string) => string | undefined = () => undefined): void {
     if (projectId !== null) this.opened.add(projectId);
-    const others = [...this.opened].filter(id => id !== projectId).flatMap(id => Object.values(this.tabsOf(id)));
-    this.now = JSON.stringify([paths, others].map(paths => [...new Set(serversOf(paths))].sort()));
+    const active = [...paths, projectId === null ? '' : rootOf(projectId) ?? ''];
+    const parked = [...this.opened].filter(id => id !== projectId).flatMap(id => [...Object.values(this.tabsOf(id)), rootOf(id) ?? '']);
+    this.now = JSON.stringify([active, parked].map(paths => [...new Set(serversOf(paths))].sort()));
     if (!this.telling) void this.send();
   }
 

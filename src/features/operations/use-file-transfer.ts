@@ -76,6 +76,7 @@ async function movedOnServer(id: string): Promise<Why> {
     : () => t('잘라낸 항목을 모두 옮기지는 못했습니다. 복사·삭제 작업에서 결과를 확인한 뒤 남은 항목을 다시 잘라내세요.', 'Not all of the cut items were moved. Check the results in Copy and delete jobs, then cut the rest again.');
 }
 export const INTERNAL_TRANSFER = 'application/x-projectpane-transfer';
+export const relativePathsCopied = (count: number, base: string) => t('상대경로 {count}개를 텍스트로 복사했습니다 · 기준: {base}', 'Copied {count} relative paths as text · Base: {base}', { count, base });
 type Pasted = (job: StartedCopy, destination: string) => void;
 /** What a paste finds on the Windows clipboard, or why it cannot tell. Looking can raise the clipboard's number; `before` is the one it had. */
 type Looked = { readonly before: number | null; readonly state: ClipboardState | FaultCode };
@@ -422,7 +423,7 @@ export function useFileTransfer(projectId: string | null, open: (question: FileA
           dropRecord();
           setNotice(() => action === 'absolute_path'
             ? t('절대경로 {count}개를 텍스트로 복사했습니다', 'Copied {count} absolute paths as text', { count: selection.entryIds.length })
-            : t('상대경로 {count}개를 텍스트로 복사했습니다 · 기준: {base}', 'Copied {count} relative paths as text · Base: {base}', { count: selection.entryIds.length, base: basePath ?? '' }));
+            : relativePathsCopied(selection.entryIds.length, basePath ?? ''));
         }
         return;
       }

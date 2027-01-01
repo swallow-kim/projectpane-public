@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { featureCalls, installFeatures, type FeatureOptions } from './v2-feature-fixture';
+import { featureCalls, installFeatures, searchGoesOn, type FeatureOptions } from './v2-feature-fixture';
 import { findButton } from './v2-ui-fixture';
 
 // The palette's "Find files" mode: file name search under the open project's folder.
@@ -35,7 +35,7 @@ const status = (page: Page) => palette(page).locator('.find-status');
 const names = (page: Page) => found(page).locator('.find-name').allTextContents();
 
 test('Ctrl+Shift+F and the switch at the top open the find mode; results arrive as the search runs', async ({ page }) => {
-  await open(page, { search: { step: 2, delayMs: 350 } });
+  await open(page, { search: { step: 2, held: true } });
   // The top bar button still opens the palette in its "go to" mode; the switch is two tabs with their shortcuts.
   await findButton(page).click();
   const modes = palette(page).getByRole('tablist', { name: '찾을 대상', exact: true });
@@ -68,6 +68,7 @@ test('Ctrl+Shift+F and the switch at the top open the find mode; results arrive 
   // Matches come in while the search still runs.
   await expect(status(page)).toHaveText(/^찾는 중… \d+개 확인 · 2개 찾음$/);
   await expect(found(page)).toHaveCount(2);
+  await searchGoesOn(page);
   await expect(status(page)).toHaveText('5개 찾음');
   // node_modules is excluded, so its report-lib.js is not found.
   expect(await names(page)).toEqual(['report.txt', 'Annual Report.pdf', 'reports', 'report-view.tsx', '보고서 Report.docx']);
@@ -128,7 +129,7 @@ test('a search that stops after checking too many items names that limit, and an
 });
 
 test('closing the palette cancels the search', async ({ page }) => {
-  await open(page, { search: { step: 1, delayMs: 300 } });
+  await open(page, { search: { step: 1, held: true } });
   await page.keyboard.press('Control+Shift+F');
   await field(page).fill('report');
   await expect(status(page)).toHaveText(/^찾는 중… \d+개 확인/);
