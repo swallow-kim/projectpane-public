@@ -2693,6 +2693,39 @@ async fn a_copy_of_which_nothing_is_written_down_is_shown() {
     desk.begin("web/srv/config.yml").await.unwrap();
 }
 
+/// The same was on its way to the server when that went away.
+#[tokio::test]
+async fn a_discarded_file_does_not_come_back_as_what_was_on_its_way() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let mut desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    server.go_away();
+    fs::write(&copy, "mine").unwrap();
+    desk.until_failed().await;
+    desk.edits.shutdown().await;
+    let on_its_way = copy.parent().unwrap().with_extension("sending");
+    assert_eq!(fs::read(&on_its_way).unwrap(), b"mine");
+    for list in lists(&desk) {
+        fs::write(list, "{").unwrap();
+    }
+    desk.start_again();
+    let list = desk.edits.list().await.unwrap();
+    let [lost] = &list.lost[..] else {
+        panic!("{list:?}");
+    };
+    assert_eq!(lost.name, "config.yml");
+
+    desk.edits.discard(&lost.id, &lost.version).await.unwrap();
+
+    for _ in 0..2 {
+        let list = desk.edits.list().await.unwrap();
+        assert!(list.lost.is_empty(), "{list:?}");
+        desk.start_again();
+    }
+    assert!(!on_its_way.exists());
+}
+
 /// This app cannot read it, and must not throw away anything that is in it.
 #[tokio::test]
 async fn a_list_of_a_newer_app_is_told_and_stays() {

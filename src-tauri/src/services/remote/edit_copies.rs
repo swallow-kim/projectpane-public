@@ -477,14 +477,39 @@ pub(super) fn look(path: &Path) -> Result<Option<CopyStamp>, Fault> {
     }
 }
 
-/// Removes a file that somebody has thrown away when it still looks like this.
-pub(super) fn discard(path: &Path, version: CopyStamp) -> Result<bool, Fault> {
-    let is_gone = remove_if(path, |file| Ok(stamp(&file.metadata()?) == version))?;
-    if let Some(folder) = path.parent() {
-        // Only when nothing is in it.
-        let _ = fs::remove_dir(folder);
+/// Removes one of the files that `find_lost` has found, as somebody has thrown it
+/// away, when it still looks like `version`. What was on its way to the server with
+/// the same in it goes as well. Tells what there is to show instead of it, or
+/// `None` when it looks differently.
+pub(super) fn discard(
+    folder: &Path,
+    name: &Path,
+    version: CopyStamp,
+) -> Result<Option<Vec<PathBuf>>, Fault> {
+    let mut unwanted = None;
+    let is_gone = remove_if(&folder.join(name), |file| {
+        let is_it = stamp(&file.metadata()?) == version;
+        if is_it {
+            unwanted = Some(read(file, |_| Ok(()))?);
+        }
+        Ok(is_it)
+    })?;
+    if !is_gone {
+        return Ok(None);
     }
-    Ok(is_gone)
+    let first = name.iter().next().unwrap_or_default().to_string_lossy();
+    let id = first.split('.').next().unwrap_or_default();
+    let is_unwanted = |file: &mut File| Ok(Some(read(file, |_| Ok(()))?) == unwanted);
+    let mut left = ["sending", "pending"]
+        .map(|what| PathBuf::from(format!("{id}.{what}")))
+        .to_vec();
+    left.retain(|name| remove_if(&folder.join(name), is_unwanted) != Ok(true));
+    // Only when nothing is in it.
+    let _ = fs::remove_dir(folder.join(id));
+    if entries(&folder.join(id)).next().is_some() {
+        left.clear();
+    }
+    Ok(Some(left))
 }
 
 fn stamp(about: &fs::Metadata) -> CopyStamp {
@@ -907,7 +932,7 @@ mod tests {
     /// The list of edits is gone, and only these files are there.
     #[test]
     fn files_of_which_nothing_is_written_down_are_found() {
-        let (root, files, record) = files("first");
+        let (root, files, _) = files("first");
         files.sends("second");
         files.fetch("theirs");
         let other = ID.replace('1', "2");
@@ -930,14 +955,47 @@ mod tests {
         assert!(!files.theirs().exists());
         assert!(!root.path().join(ID.replace('1', "3")).exists());
         assert_eq!(fs::read(files.copy()).unwrap(), b"second");
+    }
+
+    /// Nobody has seen what was on its way.
+    #[test]
+    fn only_what_somebody_has_seen_goes_with_a_discarded_file() {
+        let (root, files, _) = files("first");
+        files.sends("second");
+        let beside = files.copy().with_file_name("b.txt");
+        fs::write(&beside, "of the editor").unwrap();
+        fs::write(files.copy(), "third, and longer").unwrap();
+        let copy = Path::new(ID).join("a.txt");
+        let discard = |name: &Path, version| discard(root.path(), name, version);
 
         let version = files.look().unwrap().unwrap();
         fs::write(files.copy(), "of another program").unwrap();
-        assert_eq!(discard(&files.copy(), version), Ok(false));
+        assert_eq!(discard(&copy, version), Ok(None));
         let version = files.look().unwrap().unwrap();
-        assert_eq!(discard(&files.copy(), version), Ok(true));
-        assert!(!root.path().join(ID).exists());
-        drop(record);
+        // Something newer is in the folder still.
+        assert_eq!(discard(&copy, version), Ok(Some(Vec::new())));
+        assert!(!files.copy().exists());
+        let version = look(&beside).unwrap().unwrap();
+        let pending = PathBuf::from(format!("{ID}.pending"));
+        let beside = Path::new(ID).join("b.txt");
+        assert_eq!(discard(&beside, version), Ok(Some(vec![pending.clone()])));
+        assert_eq!(all_in(&root), [format!("{ID}.pending")]);
+        let version = look(&root.path().join(&pending)).unwrap().unwrap();
+        assert_eq!(discard(&pending, version), Ok(Some(Vec::new())));
+        assert_eq!(all_in(&root), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_was_on_its_way_goes_with_a_discarded_file_that_is_the_same() {
+        let (root, files, _) = files("first");
+        files.sends("second");
+        fs::copy(files.beside("pending"), files.beside("sending")).unwrap();
+        let version = files.look().unwrap().unwrap();
+
+        let left = discard(root.path(), &Path::new(ID).join("a.txt"), version);
+
+        assert_eq!(left, Ok(Some(Vec::new())));
+        assert_eq!(all_in(&root), Vec::<String>::new());
     }
 
     #[test]

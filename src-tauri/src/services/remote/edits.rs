@@ -1043,8 +1043,8 @@ impl RemoteEdits {
     /// seen: somebody has saved it again, or the file on the server has just been
     /// broken, and the copy can still mend that.
     pub async fn discard(&self, id: &str, version: &str) -> Result<(), Fault> {
-        if let Some((name, path)) = self.find_lost(id) {
-            return self.discard_lost(&name, path, version).await;
+        if let Some((name, _)) = self.find_lost(id) {
+            return self.discard_lost(name, version).await;
         }
         let edit = self.find(id)?;
         if edit.state() == EditState::Opening || show(edit.clone()).await?.version != version {
@@ -1088,19 +1088,23 @@ impl RemoteEdits {
         Ok(())
     }
 
-    async fn discard_lost(&self, name: &Path, path: PathBuf, seen: &str) -> Result<(), Fault> {
-        let seen = seen.to_owned();
+    async fn discard_lost(&self, name: PathBuf, seen: &str) -> Result<(), Fault> {
+        let folder = self.shared.store.folder().to_owned();
+        let (file, seen) = (name.clone(), seen.to_owned());
         let discard = move || {
-            let copy = edit_copies::look(&path)?;
-            let Some(copy) = copy.filter(|copy| version(Some(*copy), false) == seen) else {
-                return Ok(false);
-            };
-            edit_copies::discard(&path, copy)
+            let copy = edit_copies::look(&folder.join(&file))?;
+            match copy.filter(|copy| version(Some(*copy), false) == seen) {
+                Some(copy) => edit_copies::discard(&folder, &file, copy),
+                None => Ok(None),
+            }
         };
-        if !on_pc(discard).await? {
-            return Err(Fault::new(FaultCode::StaleRequest));
+        let left = on_pc(discard).await?;
+        let left = left.ok_or_else(|| Fault::new(FaultCode::StaleRequest))?;
+        {
+            let mut lost = self.shared.lost();
+            lost.retain(|lost| *lost != name && !left.contains(lost));
+            lost.extend(left);
         }
-        self.shared.lost().retain(|lost| lost != name);
         self.shared.changed.notify_one();
         Ok(())
     }
