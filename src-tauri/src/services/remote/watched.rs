@@ -12,7 +12,11 @@ use super::{
     windows::Way,
 };
 use crate::domain::{EntryKind, Fault, FaultCode};
-use std::{sync::Arc, time::Duration};
+use std::{
+    ptr,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 use tokio::{join, sync::Mutex, time::Instant};
 
 /// Most of the time goes into the work itself when a look holds for as long as
@@ -41,8 +45,17 @@ pub(super) struct Watched {
 struct Seen {
     /// It is not known before the first one.
     itself: Option<Itself>,
-    /// How long that holds.
-    end: Option<Instant>,
+    last: Option<Last>,
+}
+
+/// When that look was, and until when it holds.
+#[derive(Debug)]
+struct Last {
+    /// It says nothing to another connection. That can lead to another machine,
+    /// and nobody has heard anything until it was there.
+    session: Weak<Session>,
+    start: Instant,
+    end: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +65,21 @@ enum Itself {
     Unknown,
     /// With what it says.
     Link(Box<[u8]>),
+}
+
+impl Last {
+    fn new(session: &Arc<Session>, start: Instant, holds: Duration) -> Self {
+        Self {
+            session: Arc::downgrade(session),
+            start,
+            end: start + holds,
+        }
+    }
+
+    /// As long as this is there no other one can have the same address.
+    fn is_over(&self, session: &Arc<Session>) -> bool {
+        ptr::eq(self.session.as_ptr(), Arc::as_ptr(session))
+    }
 }
 
 impl Watched {
@@ -90,7 +118,7 @@ impl Watched {
             is_for_good: false,
             seen: Mutex::new(Ok(Seen {
                 itself: first,
-                end: None,
+                last: None,
             })),
         }
     }
@@ -112,11 +140,10 @@ impl Watched {
     }
 
     /// We have just made it. So it is a folder, and needs no look for a moment.
-    pub(super) async fn is_made(&self) {
-        *self.seen.lock().await = Ok(Seen {
-            itself: None,
-            end: Some(Instant::now() + A_MOMENT),
-        });
+    pub(super) async fn is_made(&self, session: &Arc<Session>) {
+        let itself = None;
+        let last = Some(Last::new(session, Instant::now(), A_MOMENT));
+        *self.seen.lock().await = Ok(Seen { itself, last });
     }
 
     /// Why nothing more is done in it, if somebody has seen that.
@@ -125,12 +152,33 @@ impl Watched {
     }
 
     /// Fails when its path does not lead to it any more. Those that ask at the
-    /// same time share one look.
+    /// same time share one look, and it holds for a moment.
     pub(super) async fn look(&self, session: &Arc<Session>) -> Result<(), Fault> {
+        self.look_unless(session, |last| Instant::now() < last.end)
+            .await
+    }
+
+    /// The same for somebody who has just been told what is in it, or that
+    /// something is not. An earlier look does not say that this was about the
+    /// same folder.
+    pub(super) async fn look_anew(&self, session: &Arc<Session>) -> Result<(), Fault> {
+        let asked = Instant::now();
+        self.look_unless(session, |last| asked < last.start).await
+    }
+
+    async fn look_unless(
+        &self,
+        session: &Arc<Session>,
+        holds: impl Fn(&Last) -> bool,
+    ) -> Result<(), Fault> {
         let mut seen = self.seen.lock().await;
         let before = match &*seen {
             Err(fault) => return Err(fault.clone()),
-            Ok(Seen { end: Some(end), .. }) if Instant::now() < *end => return Ok(()),
+            Ok(Seen {
+                last: Some(last), ..
+            }) if last.is_over(session) && holds(last) => {
+                return Ok(());
+            }
             Ok(Seen { itself, .. }) => itself.clone(),
         };
         let start = Instant::now();
@@ -149,7 +197,7 @@ impl Watched {
                 };
                 *seen = Ok(Seen {
                     itself: Some(now),
-                    end: Some(Instant::now() + holds),
+                    last: Some(Last::new(session, start, start.elapsed() + holds)),
                 });
                 Ok(())
             }
@@ -214,4 +262,104 @@ where
         false => look().await,
     };
     Ok((others, seen?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::remote::{RemotePath, ServerName};
+    use russh_sftp::{
+        protocol::{Attrs, File, FileAttributes, Name, SftpString, StatusCode},
+        server::{Handler, run},
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::duplex;
+
+    /// On this server each path leads to a folder, or else to a link.
+    #[derive(Clone, Default)]
+    struct Folders {
+        are_links: Arc<AtomicBool>,
+    }
+
+    impl Folders {
+        async fn connect(&self) -> Arc<Session> {
+            let (ours, its) = duplex(1 << 10);
+            run(its, self.clone()).await;
+            Arc::new(Session::over(ours).await)
+        }
+
+        fn become_links(&self) {
+            self.are_links.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl Handler for Folders {
+        type Error = StatusCode;
+
+        fn unimplemented(&self) -> StatusCode {
+            StatusCode::OpUnsupported
+        }
+
+        async fn lstat(&mut self, id: u32, _: SftpString) -> Result<Attrs, StatusCode> {
+            let mode = match self.are_links.load(Ordering::Relaxed) {
+                true => 0o120_777,
+                false => 0o040_755,
+            };
+            let attrs = FileAttributes {
+                permissions: Some(mode),
+                ..FileAttributes::empty()
+            };
+            Ok(Attrs { id, attrs })
+        }
+
+        async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
+            let files = vec![File::dummy(path)];
+            Ok(Name { id, files })
+        }
+
+        async fn readlink(&mut self, id: u32, _: SftpString) -> Result<Name, StatusCode> {
+            let files = vec![File::dummy("/data")];
+            Ok(Name { id, files })
+        }
+    }
+
+    fn site() -> Watched {
+        let server = ServerName::parse("web").unwrap();
+        let site = RemotePath::new(server, "/srv/site").unwrap();
+        Watched::planned(ServerPath::from(&site), None, None)
+    }
+
+    /// The next connection can lead to another machine, and until it was there
+    /// nobody has heard anything.
+    #[tokio::test(start_paused = true)]
+    async fn a_look_does_not_hold_for_another_connection() {
+        for is_made in [false, true] {
+            let server = Folders::default();
+            let (one, other) = (server.connect().await, server.connect().await);
+            let site = site();
+            match is_made {
+                true => site.is_made(&one).await,
+                false => site.look(&one).await.unwrap(),
+            }
+
+            server.become_links();
+
+            assert_eq!(site.look(&one).await, Ok(()), "{is_made}");
+            assert_eq!(site.look(&other).await, Err(changed()), "{is_made}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_look_for_what_was_just_told_is_never_older_than_that() {
+        let server = Folders::default();
+        let session = server.connect().await;
+        let site = site();
+        site.look(&session).await.unwrap();
+        site.look_anew(&session).await.unwrap();
+
+        server.become_links();
+
+        assert_eq!(site.look(&session).await, Ok(()));
+        assert_eq!(site.look_anew(&session).await, Err(changed()));
+    }
 }

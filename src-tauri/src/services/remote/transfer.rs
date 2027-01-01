@@ -882,7 +882,7 @@ impl<'a> Copying<'a> {
             place.look(&session).await?;
             match changes::make_folder(&session, &path, mode, &stop).await {
                 Ok(()) => {
-                    itself.is_made().await;
+                    itself.is_made(&session).await;
                     Ok(Made::new())
                 }
                 Err(error) => Err(refusal(&session, &path, error).await),

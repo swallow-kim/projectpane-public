@@ -3564,28 +3564,73 @@ async fn a_file_that_is_another_one_by_now_is_not_told_as_copied() {
     }
 }
 
-/// What has the name where a link leads by then looks just like it.
-#[tokio::test]
-async fn a_file_is_not_looked_for_in_another_folder_when_no_answer_came() {
-    let server = server(Login::Open);
-    server.make_folder("/srv/site");
-    write(&server, "/data/a.txt", "new");
-    let app = App::new([("web", &server)]);
-    let file = app.file("a.txt", "new");
-    set_time(&file, BEFORE.into());
-    server.when("rename /srv/site/.projectpane-", 1, |server| {
+/// The connection breaks at `request` in `/srv/site`. After that somebody puts a
+/// link in the place of this folder, and the request with this number is the
+/// first one that is answered with it.
+fn breaks_and_becomes_a_link(server: &TestServer, request: &str, number: usize) {
+    server.when(&format!("{request} /srv/site/"), 1, move |server| {
         server.drop_connections();
-        server.when("lstat /srv/site", 1, |server| {
-            becomes_a_link(server, "/srv/site");
+        server.when("", number, |server| {
+            server.put_a_link("/srv/site", "/data");
         });
     });
+}
 
-    let done = app.upload([file], "/srv/site", Overwrite).await;
+/// What has the name where a link leads by then looks just like it. This can
+/// come at each moment, however soon the next connection is there.
+#[tokio::test]
+async fn a_file_is_not_looked_for_in_another_folder_when_no_answer_came() {
+    for number in 1.. {
+        let server = server(Login::Open);
+        server.make_folder("/srv/site");
+        write(&server, "/data/a.txt", "new");
+        let app = App::new([("web", &server)]);
+        let file = app.file("a.txt", "new");
+        set_time(&file, BEFORE.into());
+        breaks_and_becomes_a_link(&server, "rename", number);
 
-    let why = format!("{:?}", done.outcomes);
-    assert_eq!(done.sources(ItemStatus::Changed), [""; 0], "{why}");
-    assert_eq!(done.sources(ItemStatus::Unknown).len(), 1, "{why}");
-    assert_eq!(server.read("/srv/site.old/a.txt"), b"new");
+        let done = app.upload([file], "/srv/site", Overwrite).await;
+
+        let why = format!("{number}: {:?}", done.outcomes);
+        let copied = done.sources(ItemStatus::Changed);
+        if server.names("/srv") == ["site"] {
+            assert_eq!(copied.len(), 1, "{why}");
+            assert!(number > 4);
+            break;
+        }
+        assert_eq!(server.read("/srv/site.old/a.txt"), b"new");
+        assert_eq!(copied, [""; 0], "{why}");
+        assert_eq!(done.sources(ItemStatus::Unknown).len(), 1, "{why}");
+    }
+}
+
+/// Nobody finds it where the link leads, and it is still in the other folder.
+#[tokio::test]
+async fn a_part_file_is_told_when_its_folder_is_another_one_before_it_is_removed() {
+    for number in 1.. {
+        let server = server(Login::Open);
+        server.make_folder("/srv/site");
+        server.make_folder("/data");
+        let app = App::new([("web", &server)]);
+        let file = app.file("a.txt", "new");
+        breaks_and_becomes_a_link(&server, "write", number);
+
+        let done = app.upload([file], "/srv/site", Overwrite).await;
+
+        let is_another = server.names("/srv") != ["site"];
+        let left = server.names(match is_another {
+            true => "/srv/site.old",
+            false => "/srv/site",
+        });
+        let left = left.iter().map(|part| (&**part, PartLeft));
+        let why: Vec<_> = left.chain([("a.txt", RemoteDisconnected)]).collect();
+        assert_eq!(done.problems(), why, "{number}");
+        if !is_another {
+            assert_eq!(why.len(), 1);
+            assert!(number > 3);
+            break;
+        }
+    }
 }
 
 #[tokio::test]

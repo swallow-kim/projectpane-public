@@ -145,27 +145,33 @@ pub(super) async fn remove_ours(
     path: &ServerPath,
     Nameless { ours, place }: &Nameless,
 ) -> Result<Removal, Fault> {
-    let (is_there, found) = join!(biased; place.look(server), ours.at(server, path));
-    remove_found(server, path, found?, is_there).await
+    let found = ours.at(server, path).await?;
+    remove_found(server, path, found, place).await
 }
 
-/// The same right after a look at the path, and at the folder that it should be
-/// in. When that is another one by now, it can still be in the one that was
-/// there before. So nothing says that it is gone.
+/// The same right after a look at the path.
 pub(super) async fn remove_found(
-    server: &Session,
+    server: &Arc<Session>,
     path: &ServerPath,
     found: Found,
-    is_there: Result<(), Fault>,
+    place: &Watched,
 ) -> Result<Removal, Fault> {
+    let removal = take_away(server, path, found).await?;
+    if removal == Removal::Gone {
+        place.look_anew(server).await?;
+    }
+    Ok(removal)
+}
+
+/// The same when nobody has looked yet whether the folder is another one by now.
+/// It can still be in the one that was there before then, and is not gone.
+async fn take_away(server: &Session, path: &ServerPath, found: Found) -> Result<Removal, Fault> {
     match found {
-        Found::Nothing => is_there.map(|()| Removal::Gone),
+        Found::Nothing => Ok(Removal::Gone),
         Found::Other => Ok(Removal::Other),
         Found::Ours | Found::Unsure => match changes::remove(server, path, &Stop::never()).await {
             Ok(()) => Ok(Removal::Done),
-            Err(error) if error.fault.code == FaultCode::NotFound => {
-                is_there.map(|()| Removal::Gone)
-            }
+            Err(error) if error.fault.code == FaultCode::NotFound => Ok(Removal::Gone),
             Err(error) => Err(error.fault),
         },
     }
@@ -192,20 +198,28 @@ impl Unheard {
         server: &Arc<Session>,
         flow: &Flow,
     ) -> Result<Option<bool>, Fault> {
-        // Otherwise both names are about another folder.
-        self.itself.place.look(server).await?;
-        let removal = remove_ours(server, &self.part, &self.itself).await?;
-        if removal != Removal::Other {
+        let Nameless { ours, place } = &self.itself;
+        place.look(server).await?;
+        let found = ours.at(server, &self.part).await?;
+        let removal = take_away(server, &self.part, found).await?;
+        let was_there = removal == Removal::Done;
+        if was_there {
             flow.parts().remove(&self.part);
         }
-        let was_there = removal == Removal::Done;
         if was_there && !self.is_new {
             // One takes the place of another in one go.
             return Ok(Some(false));
         }
         // Many servers give a file its new name before they take away the old
         // one, so it can have had both.
-        Ok(match self.itself.ours.at(server, &self.name).await? {
+        let named = ours.at(server, &self.name).await?;
+        // Otherwise both names can have been about another folder, and what is
+        // in that can look just like it.
+        place.look_anew(server).await?;
+        if removal != Removal::Other {
+            flow.parts().remove(&self.part);
+        }
+        Ok(match named {
             Found::Ours => Some(true),
             Found::Nothing => Some(false),
             Found::Other if was_there => Some(false),

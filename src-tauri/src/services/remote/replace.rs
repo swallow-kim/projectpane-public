@@ -717,8 +717,7 @@ impl Part {
                 let _ = join!(biased; self.file.stat(), self.file.close());
             }
         };
-        let look = look(server, &self.path);
-        let ((), is_there, there) = join!(biased; close, self.place.look(server), look);
+        let ((), there) = join!(biased; close, look(server, &self.path));
         let Some(mut itself) = self.flow.parts().get(&self.path).cloned() else {
             return;
         };
@@ -730,7 +729,7 @@ impl Part {
             return;
         };
         let found = itself.ours.found(there.as_ref());
-        let removed = remove_found(server, &self.path, found, is_there).await;
+        let removed = remove_found(server, &self.path, found, &self.place).await;
         if removed.is_ok_and(|removal| removal != Removal::Other) {
             self.flow.parts().remove(&self.path);
         }
@@ -947,11 +946,8 @@ async fn says_first(
     for (path, there) in both {
         if says(there).ours.at(server, path).await? == Found::Ours {
             flow.parts().remove(there);
-            let is_there = place.look(server).await;
-            if remove_found(server, path, Found::Ours, is_there)
-                .await
-                .is_ok()
-            {
+            let removed = remove_found(server, path, Found::Ours, place).await;
+            if removed.is_ok() {
                 flow.parts().remove(path);
             }
             return Ok(*path == other);
