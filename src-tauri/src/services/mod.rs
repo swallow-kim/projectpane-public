@@ -14,6 +14,14 @@ pub use listings::Listings;
 #[cfg(windows)]
 pub mod remote;
 #[cfg(windows)]
+mod searches;
+#[cfg(windows)]
+pub use searches::Searches;
+#[cfg(windows)]
+mod trees;
+#[cfg(windows)]
+pub use trees::Trees;
+#[cfg(windows)]
 pub mod watch;
 
 #[cfg(windows)]

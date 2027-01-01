@@ -319,16 +319,11 @@ pub(super) async fn all_names(
     };
     let mut names = Names::of(folder, at_once);
     let (mut rows, mut taken) = (Vec::new(), take(0)?);
-    let mut in_vain = 0;
     while let Some(told) = names.next().await? {
         let Told::Names(new) = told else {
-            (rows, taken, in_vain) = (Vec::new(), take(0)?, 0);
+            (rows, taken) = (Vec::new(), take(0)?);
             continue;
         };
-        in_vain = if new.is_empty() { in_vain + 1 } else { 0 };
-        if in_vain > IN_VAIN {
-            return Err(Fault::new(FaultCode::ProtocolError));
-        }
         let size = new.iter().map(|row| 1 + row.name.len() as u32 / 256);
         taken.merge(take(size.sum())?);
         rows.extend(new);
@@ -354,6 +349,8 @@ pub(super) struct Names {
     failure: Option<Fault>,
     /// It is asked for one after the other.
     is_again: bool,
+    /// So many of the last answers had no name.
+    in_vain: usize,
 }
 
 impl Names {
@@ -365,6 +362,7 @@ impl Names {
             has_ended: false,
             failure: None,
             is_again: false,
+            in_vain: 0,
         };
         for _ in 0..at_once {
             names.ask();
@@ -402,7 +400,12 @@ impl Names {
             let files = files.into_iter();
             let files =
                 files.filter(|file| !matches!(file.filename.as_bytes(), b"" | b"." | b".."));
-            return Ok(Some(Told::Names(files.map(row).collect())));
+            let rows: Vec<_> = files.map(row).collect();
+            self.in_vain = if rows.is_empty() { self.in_vain + 1 } else { 0 };
+            if self.in_vain > IN_VAIN {
+                return Err(Fault::new(FaultCode::ProtocolError));
+            }
+            return Ok(Some(Told::Names(rows)));
         }
         if let Some(fault) = self.failure.take() {
             return match self.is_again {
@@ -431,6 +434,7 @@ impl Names {
         self.is_first = true;
         self.has_ended = false;
         self.is_again = true;
+        self.in_vain = 0;
         self.ask();
         Ok(Told::Again)
     }

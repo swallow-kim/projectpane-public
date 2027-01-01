@@ -5,7 +5,7 @@ use super::{
     Awaited, ConnectHow, QUICK_ANSWER, RemoteHub,
     logins::Session,
     paths::ServerPath,
-    sftp::{self, IN_VAIN, Names, Opened, Told, stat},
+    sftp::{self, IN_VAIN, Names, Opened, Told, is_about_all, stat},
 };
 use crate::{
     domain::{remote::RemotePath, *},
@@ -358,48 +358,58 @@ impl Source {
             hub.give_up(server, &session);
         }
         names?;
-        let targets = self.follow_links(&session, rows).await;
+        let links = rows.lock().await.remote_links();
+        let (targets, _) = follow(hub, &session, &self.folder, links).await;
         let end = move |rows: &mut Listing| {
             rows.end_remote(targets);
             Ok(())
         };
         work_on(rows.clone(), end).await
     }
+}
 
-    /// What the links lead to, as far as the server tells it soon.
-    async fn follow_links(&self, session: &Arc<Session>, rows: &Rows) -> Vec<(usize, RemoteStat)> {
-        let mut links = rows.lock().await.remote_links().into_iter();
-        let folder = ServerPath::from(&self.folder);
-        let end = Instant::now() + LINKS;
-        let awaited = Awaited::new(&self.hub, self.folder.server(), session);
-        let (mut asked, mut at_once, mut targets) = (JoinSet::new(), AT_ONCE, Vec::new());
-        loop {
-            // A slow server is not asked for much more than it can tell by the
-            // end, as what is asked next has to wait for the rest.
-            while asked.len() < at_once
-                && let Some((place, name)) = links.next()
-            {
-                // Nobody can say what others are.
-                let Ok(link) = folder.inside(name) else {
-                    continue;
-                };
-                let session = session.clone();
-                asked.spawn(async move { (place, session.sftp.stat(&link).await) });
-            }
-            let next = end.min(Instant::now() + LINK);
-            match timeout_at(next, asked.join_next()).await {
-                Ok(Some(target)) => {
-                    at_once = LINKS_AT_ONCE.min(at_once + 1);
-                    if let Ok((place, Ok(target))) = target {
-                        targets.push((place, stat(&target.attrs)));
-                    }
+/// What the links in a folder lead to, as far as the server tells it soon, and
+/// whether it has told it of all of them. Each `T` belongs to one link.
+pub(super) async fn follow<T: Send + 'static>(
+    hub: &RemoteHub,
+    session: &Arc<Session>,
+    folder: &RemotePath,
+    links: Vec<(T, Vec<u8>)>,
+) -> (Vec<(T, RemoteStat)>, bool) {
+    let mut links = links.into_iter();
+    let end = Instant::now() + LINKS;
+    let awaited = Awaited::new(hub, folder.server(), session);
+    let folder = ServerPath::from(folder);
+    let (mut asked, mut at_once) = (JoinSet::new(), AT_ONCE);
+    let (mut targets, mut are_all) = (Vec::new(), true);
+    loop {
+        // A slow server is not asked for much more than it can tell by the
+        // end, as what is asked next has to wait for the rest.
+        while asked.len() < at_once
+            && let Some((link, name)) = links.next()
+        {
+            // Nobody can say what others are.
+            let Ok(path) = folder.inside(name) else {
+                continue;
+            };
+            let session = session.clone();
+            asked.spawn(async move { (link, session.sftp.stat(&path).await) });
+        }
+        let next = end.min(Instant::now() + LINK);
+        match timeout_at(next, asked.join_next()).await {
+            Ok(Some(target)) => {
+                at_once = LINKS_AT_ONCE.min(at_once + 1);
+                match target {
+                    Ok((link, Ok(target))) => targets.push((link, stat(&target.attrs))),
+                    Ok((_, Err(error))) => are_all &= !is_about_all(&sftp::fault(error)),
+                    Err(_) => are_all = false,
                 }
-                Ok(None) => {
-                    awaited.has_come();
-                    return targets;
-                }
-                Err(_) => return targets,
             }
+            Ok(None) => {
+                awaited.has_come();
+                return (targets, are_all);
+            }
+            Err(_) => return (targets, false),
         }
     }
 }

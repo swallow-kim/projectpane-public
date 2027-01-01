@@ -7,10 +7,10 @@ use projectpane_core::{
     domain::{
         ActivationReply, CancelNameSearch, Fault, FoundEntry, Identity, LaunchVerb, ListingView,
         LocateReply, ReadNameSearch, ReadTreeFolder, Reply, SearchReply, StartNameSearch,
-        SyncReply, TreeFolderReply, TreeIdentity, remote::RemotePath,
+        SyncReply, TreeFolderReply, TreeIdentity,
     },
     persistence::{EventKind, LogEvent},
-    services::{Broker, FolderTrees, Listings, NameSearch},
+    services::{Broker, FolderTrees, Listings, NameSearch, Searches, Trees},
 };
 use tauri::Manager;
 
@@ -20,6 +20,20 @@ fn listings<'a>(broker: &'a Broker, remote: &'a DesktopRemote) -> Listings<'a> {
     Listings {
         broker,
         remote: remote.current_listings(),
+    }
+}
+
+fn trees<'a>(local: &'a FolderTrees, remote: &'a DesktopRemote) -> Trees<'a> {
+    Trees {
+        local,
+        remote: remote.current_trees(),
+    }
+}
+
+fn searches<'a>(local: &'a NameSearch, remote: &'a DesktopRemote) -> Searches<'a> {
+    Searches {
+        local,
+        remote: remote.current_search(),
     }
 }
 
@@ -112,10 +126,7 @@ pub async fn start_listing(
 ) -> Result<Reply, Fault> {
     let (broker, remote) = (app.state::<Broker>(), app.state::<DesktopRemote>());
     let pane = identity.pane;
-    if RemotePath::parse(&path).is_some() {
-        // From here on the listings of servers are there.
-        remote.listings(&app)?;
-    }
+    remote.prepare(&app, &path)?;
     let result = listings(&broker, &remote)
         .start(
             identity,
@@ -240,54 +251,62 @@ pub async fn cancel_listing(
 /// Starts a file name search under a folder, ending the one before it.
 #[tauri::command]
 pub async fn start_name_search(
-    search: tauri::State<'_, NameSearch>,
+    app: tauri::AppHandle,
     request: StartNameSearch,
 ) -> Result<SearchReply, Fault> {
-    search.start(request).await
+    let (search, remote) = (app.state::<NameSearch>(), app.state::<DesktopRemote>());
+    remote.prepare(&app, &request.root)?;
+    searches(&search, &remote).start(request).await
 }
 
 /// The matches from `request.offset` on and the walk's progress.
 #[tauri::command]
 pub async fn read_name_search(
     search: tauri::State<'_, NameSearch>,
+    remote: tauri::State<'_, DesktopRemote>,
     request: ReadNameSearch,
 ) -> Result<SearchReply, Fault> {
-    search.read(request).await
+    searches(&search, &remote).read(request).await
 }
 
 #[tauri::command]
 pub async fn cancel_name_search(
     search: tauri::State<'_, NameSearch>,
+    remote: tauri::State<'_, DesktopRemote>,
     request: CancelNameSearch,
 ) -> Result<(), Fault> {
-    search.cancel(request).await
+    searches(&search, &remote).cancel(request).await
 }
 
 /// The folders directly inside one folder, for the tree `request.identity` names.
 #[tauri::command]
 pub async fn read_tree_folder(
-    trees: tauri::State<'_, FolderTrees>,
+    app: tauri::AppHandle,
     request: ReadTreeFolder,
 ) -> Result<TreeFolderReply, Fault> {
-    trees.read(request).await
+    let (local, remote) = (app.state::<FolderTrees>(), app.state::<DesktopRemote>());
+    remote.prepare(&app, &request.path)?;
+    trees(&local, &remote).read(request).await
 }
 
 /// Ends a tree's running read.
 #[tauri::command]
 pub async fn cancel_tree_read(
-    trees: tauri::State<'_, FolderTrees>,
+    local: tauri::State<'_, FolderTrees>,
+    remote: tauri::State<'_, DesktopRemote>,
     identity: TreeIdentity,
 ) -> Result<(), Fault> {
-    trees.cancel(identity).await
+    trees(&local, &remote).cancel(identity).await
 }
 
 /// Ends the worker of a tree that is no longer shown.
 #[tauri::command]
 pub async fn close_tree(
-    trees: tauri::State<'_, FolderTrees>,
+    local: tauri::State<'_, FolderTrees>,
+    remote: tauri::State<'_, DesktopRemote>,
     identity: TreeIdentity,
 ) -> Result<(), Fault> {
-    trees.close(identity).await
+    trees(&local, &remote).close(identity).await
 }
 
 fn log_result<T>(

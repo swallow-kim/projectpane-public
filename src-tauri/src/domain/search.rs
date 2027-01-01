@@ -119,7 +119,7 @@ pub struct SearchItem {
     /// Stays the same for this match for the life of its search.
     pub id: String,
     pub name: String,
-    /// Relative to the search root, separated by `\`.
+    /// Relative to the search root, separated by `\`, or by `/` on a server.
     pub path: String,
     pub kind: EntryKind,
     #[serde(deserialize_with = "Option::deserialize")]

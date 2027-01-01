@@ -80,7 +80,7 @@ fn many_files(folder: &Path, count: usize) {
 }
 
 fn matches(query: &str, name: &str) -> bool {
-    Matcher::new(query).matches(OsStr::new(name), &mut String::new())
+    Matcher::new(query).matches(name, &mut String::new())
 }
 
 #[test]
@@ -354,14 +354,14 @@ fn dropping_a_search_stops_its_thread() {
     drop(search);
     // The walk thread holds the only other reference and lets go when it ends.
     wait_until("the walk thread ends", || Arc::strong_count(&shared) == 1);
-    let end = shared.gathered().end;
+    let end = shared.results.gathered().end;
     // Either the cancel was seen, or the walk was already through.
     assert!(
         matches!(end, Some(End::Cancelled | End::Complete)),
         "{end:?}"
     );
     if end == Some(End::Cancelled) {
-        assert!(shared.visited.load(Ordering::Acquire) < 40 * 51);
+        assert!(shared.results.visited.load(Ordering::Acquire) < 40 * 51);
     }
 }
 
@@ -484,8 +484,17 @@ fn matches_are_read_in_pages_while_the_walk_is_still_running() {
     let search = Search {
         shared: Arc::default(),
     };
-    search.shared.gathered().results.extend((0..300).map(found));
-    search.shared.visited.store(1_000, Ordering::Release);
+    search
+        .shared
+        .results
+        .gathered()
+        .results
+        .extend((0..300).map(found));
+    search
+        .shared
+        .results
+        .visited
+        .store(1_000, Ordering::Release);
     let first = search.read(0).unwrap();
     assert_eq!(first.status, SearchStatus::Running);
     assert_eq!(
@@ -503,10 +512,11 @@ fn matches_are_read_in_pages_while_the_walk_is_still_running() {
     // The walk goes on; the next read continues where the caller stopped.
     search
         .shared
+        .results
         .gathered()
         .results
         .extend((300..310).map(found));
-    search.shared.gathered().end = Some(End::Complete);
+    search.shared.results.gathered().end = Some(End::Complete);
     let last = search.read(300).unwrap();
     assert_eq!(
         (last.items.len(), last.total, last.status),
@@ -524,6 +534,7 @@ fn a_page_stays_inside_one_reply_frame() {
     let long = "가".repeat(10_000);
     search
         .shared
+        .results
         .gathered()
         .results
         .extend((0..40).map(|index| Found {
@@ -533,7 +544,7 @@ fn a_page_stays_inside_one_reply_frame() {
             modified_at_ms: None,
             size_bytes: None,
         }));
-    search.shared.gathered().end = Some(End::Complete);
+    search.shared.results.gathered().end = Some(End::Complete);
     let mut offset = 0;
     let mut pages = 0;
     while offset < 40 {
@@ -552,7 +563,7 @@ fn a_search_reply_survives_the_untagged_worker_wire() {
     let search = Search {
         shared: Arc::default(),
     };
-    search.shared.gathered().results.push(found(0));
+    search.shared.results.gathered().results.push(found(0));
     for end in [
         None,
         Some(End::Complete),
@@ -560,7 +571,7 @@ fn a_search_reply_survives_the_untagged_worker_wire() {
         Some(End::Cancelled),
         Some(End::Failed(FaultCode::ResourceLimit)),
     ] {
-        search.shared.gathered().end = end;
+        search.shared.results.gathered().end = end;
         let sent = search.read(0).unwrap();
         let wire: Result<WorkerResponse, Fault> = Ok(WorkerResponse::Search(sent.clone()));
         let back: Result<WorkerResponse, Fault> =
