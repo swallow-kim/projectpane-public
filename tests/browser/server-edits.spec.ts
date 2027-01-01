@@ -299,6 +299,19 @@ test('what was saved is only thrown away after a second click', async ({ page })
   expect(await callsOf(page, 'discard_edit')).toEqual([{ id: 'edit-1' }]);
 });
 
+test('a file whose changes were thrown away is not told to be uploaded', async ({ page }) => {
+  await start(page, [{ path: NOTES, state: { kind: 'failed', code: 'access_denied' }, unsent: true }]);
+  await button(page, '편집 목록').click();
+  await allEdits(page).getByRole('button', { name: 'notes.txt: 올리기' }).click();
+  // It is still edited. What is saved in it next does not get there.
+  await expect(allEdits(page).getByRole('button', { name: 'notes.txt: 편집 끝내기' })).toBeVisible();
+  await changeEdits(page, { state: { kind: 'failed', code: 'access_denied' }, unsent: true });
+  await allEdits(page).getByRole('button', { name: 'notes.txt: 변경 버리기…' }).click();
+  await allEdits(page).getByRole('button', { name: '버리기', exact: true }).click();
+  await expect(allEdits(page).getByRole('listitem')).toHaveCount(0);
+  await expect(allEdits(page)).not.toContainText('올렸습니다');
+});
+
 test('the only whole copy of a file is not thrown away unasked', async ({ page }) => {
   // Something else has gone wrong since it was broken.
   await start(page, [{ path: NOTES, state: { kind: 'failed', code: 'remote_disconnected' }, unsent: true, broken: true }]);
@@ -324,6 +337,9 @@ test('what the run before could not upload is shown once at the start', async ({
   await row(page, 'deploy.sh').dblclick();
   await allEdits(page).getByRole('button', { name: 'deploy.sh: 올리기' }).click();
   await expect(allEdits(page).getByRole('listitem')).toHaveCount(1);
+  // Its row is gone, with the button that was clicked.
+  await expect(allEdits(page).getByText('deploy.sh: 서버에 올렸습니다.', { exact: true })).toBeVisible();
+  await expect(allEdits(page).getByRole('button', { name: '닫기', exact: true })).toBeFocused();
 });
 
 test('a start without anything left asks only once and shows nothing', async ({ page }) => {

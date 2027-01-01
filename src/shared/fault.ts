@@ -134,6 +134,7 @@ export function serverNameFaultMessage(code: FaultCode): string {
 export function editFaultMessage(code: FaultCode): string {
   switch (code) {
     case 'remote_disconnected': return t('연결이 끊겼습니다.', 'The connection was lost.');
+    case 'login_needed': return t('서버에 로그인해야 합니다.', 'You need to log in to the server.');
     case 'not_found': return t('서버에서 이 파일이 있던 폴더를 찾을 수 없습니다.', 'The folder of this file was not found on the server.');
     case 'invalid_request':
     case 'special_file': return t('서버의 그 자리에 파일이 아닌 것이 있습니다.', 'Something that is not a file is in its place on the server.');

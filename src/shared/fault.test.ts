@@ -147,7 +147,9 @@ describe('messages for a file that is edited and was not uploaded', () => {
     expect(editFaultMessage('server_changed')).toBe('파일을 연 뒤에 이 서버의 주소나 사용자가 바뀌었습니다.');
     expect(editFaultMessage('partly_written')).toContain('덜 써진');
     expect(editFaultMessage('partly_written')).toContain('다시 올리');
-    for (const code of ['access_denied', 'login_needed', 'timeout'] as const) expect(editFaultMessage(code), code).toBe(serverFileFaultMessage(code));
+    // Nothing there is called Connect.
+    expect(editFaultMessage('login_needed')).toBe('서버에 로그인해야 합니다.');
+    for (const code of ['access_denied', 'host_unreachable', 'timeout'] as const) expect(editFaultMessage(code), code).toBe(serverFileFaultMessage(code));
     setLanguage('en');
     for (const code of ['remote_disconnected', 'server_changed', 'partly_written', 'outcome_unknown', 'not_found', 'invalid_request', 'cancelled'] as const) expect(editFaultMessage(code), code).not.toMatch(/listing|[가-힣]/);
   });

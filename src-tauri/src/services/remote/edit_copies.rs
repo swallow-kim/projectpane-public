@@ -173,7 +173,11 @@ impl Files {
     /// left: parts of what was on its way, and zeros where nothing has arrived.
     pub(super) fn is_part(&self) -> Result<bool, Fault> {
         let mut theirs = File::open(self.theirs())?;
-        let mut ours = File::open(self.beside("pending"))?;
+        let mut ours = match File::open(self.beside("pending")) {
+            // Nobody can tell any more.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            ours => ours?,
+        };
         if theirs.metadata()?.len() > ours.metadata()?.len() {
             return Ok(false);
         }
@@ -597,6 +601,10 @@ mod tests {
             fs::write(files.place_of_theirs(), theirs).unwrap();
             assert_eq!(files.is_part(), Ok(is_part), "{theirs:?}");
         }
+        // Something on this PC has removed what was on its way.
+        fs::write(files.place_of_theirs(), "one ").unwrap();
+        files.settled();
+        assert_eq!(files.is_part(), Ok(false));
     }
 
     #[test]
