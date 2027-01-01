@@ -72,11 +72,19 @@ pub fn clipboard_sequence(window: WebviewWindow) -> Result<u32, Fault> {
 }
 
 /// The clipboard's number, this app's marker, whether files are offered and
-/// the drop effect. The file list is not looked at.
+/// the drop effect. Never the file list. For files that go to a server it is
+/// about what was there with the number `sequence`.
 #[tauri::command]
-pub async fn clipboard_state(window: WebviewWindow) -> Result<ClipboardState, Fault> {
+pub async fn clipboard_state(
+    window: WebviewWindow,
+    sequence: Option<u32>,
+) -> Result<ClipboardState, Fault> {
     main_window(&window)?;
-    tokio::task::spawn_blocking(clipboard::read_state)
+    let read = move || match sequence {
+        Some(chosen) => clipboard::read_chosen_state(chosen),
+        None => clipboard::read_state(),
+    };
+    tokio::task::spawn_blocking(read)
         .await
         .map_err(|_| Fault::new(FaultCode::IoError))?
 }

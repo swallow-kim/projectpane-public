@@ -208,9 +208,12 @@ fn the_window_reads_what_it_gets() {
         entries_removed: 7,
         ..running.clone()
     };
-    let jobs = [running, failed].map(|job| RemoteJob {
+    let jobs = [(running, false, true), (failed, true, false)];
+    let jobs = jobs.map(|(job, unseen, waits)| RemoteJob {
         job,
         server: name("test-server"),
+        unseen,
+        waits,
     });
     assert_eq!(serde_json::to_value(jobs).unwrap(), replies["jobs"]);
     let kinds = [

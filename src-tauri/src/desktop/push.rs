@@ -529,6 +529,8 @@ mod tests {
         let upload = |status: &str| RemoteJob {
             job: copy(status),
             server: ServerName::parse("test-server").unwrap(),
+            unseen: false,
+            waits: false,
         };
         let (none, idle) = job_state(&[], &[]).unwrap();
         assert_eq!(idle, Pace::Idle);
@@ -540,6 +542,19 @@ mod tests {
         assert_eq!(pace, Pace::Running);
         // Each of them is another state.
         assert!(none != ended && ended != running);
+        let (unseen, waits) = (upload("failed"), upload("running"));
+        let unseen = RemoteJob {
+            unseen: true,
+            ..unseen
+        };
+        let waits = RemoteJob {
+            waits: true,
+            ..waits
+        };
+        let (unseen, idle) = job_state(&[copy("succeeded")], &[unseen]).unwrap();
+        assert_eq!(idle, Pace::Idle);
+        let (waits, _) = job_state(&[copy("succeeded")], &[waits]).unwrap();
+        assert!(unseen != ended && waits != running);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -34,7 +35,7 @@ use projectpane_core::{
             manage::ModeChange,
             transfer::{
                 Choice::{NewName, Overwrite, Skip},
-                TransferRequest,
+                TransferPlan, TransferRequest,
             },
         },
     },
@@ -260,6 +261,55 @@ async fn of_two_names_of_one_file_only_one_is_written_into() {
         };
         let problems: Vec<_> = done.iter().flat_map(Done::problems).collect();
         assert_eq!(problems, [(other, RemoteChanged)], "{in_one_job} {hides:?}");
+    }
+}
+
+/// That can take long. What is new on the server does not wait for it.
+#[tokio::test]
+async fn a_job_tells_that_it_waits_for_another_one_that_writes_in_place() {
+    for is_cancelled in [false, true] {
+        let server = that_writes_in_place();
+        for name in ["a.txt", "b.txt"] {
+            write(&server, &format!("/srv/{name}"), "old");
+        }
+        // Each has a connection of its own.
+        let app = App::new([("web", &server), ("web2", &server)]);
+        let first = app.up([app.file("a.txt", "first")], "/srv");
+        let second = TransferRequest::Upload {
+            sources: vec![app.file("b.txt", "second"), app.file("new.txt", "new")],
+            target: on("web2/srv"),
+        };
+        let first = app.plan(first).await.unwrap();
+        let second = app.plan(second).await.unwrap();
+        let (go_on, held) = mpsc::channel();
+        server.when("write /srv/a.txt", 1, move |_| {
+            let _ = held.recv_timeout(Duration::from_secs(20));
+        });
+        let waits = |plan: &TransferPlan| app.jobs.get(&plan.id).unwrap().waits;
+
+        app.begin(&first, Overwrite).unwrap();
+        until(|| count(&server, "write /srv/a.txt") > 0).await;
+        app.begin(&second, Overwrite).unwrap();
+        until(|| waits(&second)).await;
+
+        assert_eq!(server.read("/srv/new.txt"), b"new");
+        assert_eq!(server.read("/srv/b.txt"), b"old");
+        assert!(!waits(&first));
+        if is_cancelled {
+            app.transfers.cancel(&second.id);
+        } else {
+            go_on.send(()).unwrap();
+        }
+        let done = app.end(&second.id).await;
+        assert!(!waits(&second));
+        match is_cancelled {
+            true => assert_eq!(done.job.status, CopyStatus::Cancelled),
+            false => assert_eq!(done.problems(), []),
+        }
+        drop(go_on);
+        assert_eq!(app.end(&first.id).await.problems(), []);
+        let now = if is_cancelled { "old" } else { "second" };
+        assert_eq!(server.read("/srv/b.txt"), now.as_bytes());
     }
 }
 

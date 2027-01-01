@@ -12,13 +12,12 @@ use crate::{
 use serde::Serialize;
 use std::{
     collections::VecDeque,
+    mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
 };
 use tokio::{
     select,
     sync::{Notify, watch},
-    time::Instant,
 };
 
 /// As many go on at once.
@@ -27,8 +26,6 @@ const ACTIVE: usize = 8;
 /// more items or outcomes than this.
 const ENDED: usize = 64;
 const OUTCOMES: usize = 1_000_000;
-/// Who closes the app after this time has seen what a job has told at its end.
-const TO_BE_SEEN: Duration = Duration::from_secs(60);
 /// So many cancels are remembered that came before what they are about.
 const EARLY: usize = 64;
 
@@ -39,6 +36,11 @@ pub struct RemoteJob {
     pub job: Snapshot,
     /// The one that is told in the list of jobs.
     pub server: ServerName,
+    /// It has left files on a server that are not whole, or that nobody knows
+    /// about, and nobody has looked at these results yet.
+    pub unseen: bool,
+    /// It goes on once another job has written its files on the same server.
+    pub waits: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -80,9 +82,9 @@ struct State {
     is_closing: bool,
     /// How many have ended.
     ends: u64,
-    /// When the last one has ended that somebody has to hear of before the app
-    /// closes.
-    unclear: Option<Instant>,
+    /// One was forgotten before anybody has looked at it. See
+    /// `RemoteJob::unseen`.
+    has_lost_one: bool,
 }
 
 struct Job {
@@ -98,7 +100,7 @@ struct Job {
 struct End {
     /// Its place among all that have ended.
     number: u64,
-    /// See `Outcome::is_unclear`.
+    /// See `is_unclear`.
     is_unclear: bool,
 }
 
@@ -171,13 +173,13 @@ impl Outcome {
         let has_trouble = self.reason.is_some_and(|reason| !is_fine.contains(&reason));
         filter.keeps(self.status) || has_trouble
     }
+}
 
-    /// A file on a server is not whole, something is left there, or nobody knows
-    /// what has become of it. Nothing tells of that after the app has ended.
-    fn is_unclear(&self) -> bool {
-        let reasons = [FaultCode::PartlyWritten, FaultCode::PartLeft];
-        self.status == ItemStatus::Unknown || self.reason.is_some_and(|it| reasons.contains(&it))
-    }
+/// A file is not whole, a part of one is left, or nobody knows what has become
+/// of something. Nothing tells of that after the app has ended.
+fn is_unclear(status: ItemStatus, reason: Option<FaultCode>) -> bool {
+    let reasons = [FaultCode::PartlyWritten, FaultCode::PartLeft];
+    status == ItemStatus::Unknown || reason.is_some_and(|reason| reasons.contains(&reason))
 }
 
 impl State {
@@ -255,10 +257,6 @@ impl RemoteJobs {
     /// its end, or is cancelled as well.
     pub fn close(&self, cancel: bool) {
         let mut state = self.lock();
-        if !state.is_closing {
-            let unclear = state.unclear.take();
-            state.unclear = unclear.filter(|since| since.elapsed() < TO_BE_SEEN);
-        }
         state.is_closing = true;
         if cancel {
             state.jobs.iter_mut().for_each(Job::cancel);
@@ -272,20 +270,30 @@ impl RemoteJobs {
     /// more.
     pub fn has_unclear(&self) -> bool {
         let state = self.lock();
-        state.unclear.is_some() && !state.jobs.iter().any(Job::is_active)
+        let has_unseen = state.has_lost_one || state.jobs.iter().any(|job| job.shown.unseen);
+        has_unseen && !state.jobs.iter().any(Job::is_active)
     }
 
-    /// Somebody has heard of them. Tells whether there were some.
+    /// Nobody wants to look at them. Tells whether there were some.
     pub fn acknowledge(&self) -> bool {
-        self.lock().unclear.take().is_some()
+        let mut state = self.lock();
+        let mut has_unseen = mem::take(&mut state.has_lost_one);
+        for job in &mut state.jobs {
+            has_unseen |= mem::take(&mut job.shown.unseen);
+        }
+        drop(state);
+        if has_unseen {
+            self.0.changed.notify_one();
+        }
+        has_unseen
     }
 
     /// The app does not close after all. Whoever wants that can look at the
-    /// results now.
+    /// results now, except at those that are forgotten.
     pub fn keep_open(&self) {
         let mut state = self.lock();
         state.is_closing = false;
-        state.unclear = None;
+        state.has_lost_one = false;
     }
 
     /// The outcomes from `offset` on that `filter` keeps, `limit` at most.
@@ -338,6 +346,25 @@ impl RemoteJobs {
         })
     }
 
+    /// The same for somebody who looks at them.
+    pub fn show(
+        &self,
+        id: &str,
+        offset: u64,
+        limit: usize,
+        filter: OutcomeFilter,
+    ) -> Result<RemoteOutcomes, Fault> {
+        let page = self.outcomes(id, offset, limit, filter)?;
+        let mut items = page.items.iter();
+        if items.any(|item| is_unclear(item.status, item.reason)) {
+            let was_unseen = self.with(id, |job| mem::take(&mut job.shown.unseen));
+            if was_unseen.unwrap_or_default() {
+                self.0.changed.notify_one();
+            }
+        }
+        Ok(page)
+    }
+
     fn with<T>(&self, id: &str, work: impl FnOnce(&mut Job) -> T) -> Result<T, Fault> {
         let mut state = self.lock();
         let job = state.job(id).map(work);
@@ -379,6 +406,8 @@ impl RemoteJobs {
                     entries_removed: 0,
                 },
                 server: new.server,
+                unseen: false,
+                waits: false,
             },
             flow: None,
             stop,
@@ -397,7 +426,7 @@ impl RemoteJobs {
     }
 
     /// Those that ended first go first. What tells of files that are not whole
-    /// goes after all others.
+    /// goes after all others, and last what nobody has looked at.
     fn forget_old(state: &mut State) {
         loop {
             let ended = state.jobs.iter().filter(|job| job.end.is_some()).count();
@@ -408,12 +437,14 @@ impl RemoteJobs {
             // The newest one is what the person wants to see.
             let places = state.jobs.iter().enumerate().filter_map(|(place, job)| {
                 let end = job.end.as_ref()?;
-                (end.number != state.ends).then_some((end.is_unclear, end.number, place))
+                let order = (job.shown.unseen, end.is_unclear, end.number);
+                (end.number != state.ends).then_some((order, place))
             });
-            let Some((.., oldest)) = places.min() else {
+            let Some((_, oldest)) = places.min() else {
                 return;
             };
-            state.jobs.remove(oldest);
+            let forgotten = state.jobs.remove(oldest);
+            state.has_lost_one |= forgotten.shown.unseen;
         }
     }
 }
@@ -499,6 +530,12 @@ impl Work {
         });
     }
 
+    /// Whether it has to wait for another job on the same server.
+    pub(super) fn waits(&self, waits: bool) {
+        self.change(|job| job.shown.waits = waits);
+        self.jobs.0.changed.notify_one();
+    }
+
     /// There is nothing more to do for one of the chosen items.
     pub(super) fn root_done(&self) {
         self.change(|job| job.shown.job.roots_completed += 1);
@@ -522,8 +559,11 @@ impl Drop for Work {
         state.ends += 1;
         let number = state.ends;
         if let Some(job) = state.job(&self.id) {
-            let is_unclear = job.outcomes.iter().any(Outcome::is_unclear);
+            let mut outcomes = job.outcomes.iter();
+            let is_unclear = outcomes.any(|outcome| is_unclear(outcome.status, outcome.reason));
             job.end = Some(End { number, is_unclear });
+            job.shown.unseen = is_unclear;
+            job.shown.waits = false;
             if let Some(flow) = job.flow.take() {
                 job.shown.job.bytes_copied = flow.copied();
             }
@@ -537,9 +577,6 @@ impl Drop for Work {
             } else {
                 job.status = CopyStatus::Succeeded;
             }
-            if is_unclear {
-                state.unclear = Some(Instant::now());
-            }
         }
         RemoteJobs::forget_old(&mut state);
         drop(state);
@@ -551,7 +588,6 @@ impl Drop for Work {
 mod tests {
     use super::*;
     use crate::domain::FaultCode::*;
-    use tokio::time::advance;
 
     /// So many of them.
     struct Some(usize);
@@ -693,49 +729,128 @@ mod tests {
         work.end(None);
     }
 
+    const UNCLEAR: [(ItemStatus, FaultCode); 3] = [
+        (ItemStatus::Failed, PartlyWritten),
+        (ItemStatus::Failed, PartLeft),
+        (ItemStatus::Unknown, RemoteDisconnected),
+    ];
+
+    fn unseen(jobs: &RemoteJobs) -> Vec<String> {
+        let unseen = jobs.list().into_iter().filter(|job| job.unseen);
+        unseen.map(|job| job.job.id).collect()
+    }
+
     /// The results are gone with the app.
-    #[tokio::test(start_paused = true)]
-    async fn the_app_waits_until_somebody_has_heard_of_what_is_not_whole() {
-        for (status, reason) in [
-            (ItemStatus::Failed, PartlyWritten),
-            (ItemStatus::Failed, PartLeft),
-            (ItemStatus::Unknown, RemoteDisconnected),
-        ] {
+    #[test]
+    fn the_app_does_not_close_before_somebody_has_seen_what_is_not_whole() {
+        for (status, reason) in UNCLEAR {
             let jobs = RemoteJobs::default();
             let (first, second) = (begin(&jobs, "first"), begin(&jobs, "second"));
             let first = first.unwrap();
             first.record(About::Item(0), status, Option::Some(reason));
             jobs.close(true);
-            // It may be about to clean up.
+            // It may be about to clean up, and the other one goes on.
             assert!(!jobs.has_unclear());
+            assert_eq!(unseen(&jobs), [""; 0]);
             drop(first);
-            // The other one needs its time.
-            advance(Duration::from_secs(600)).await;
+            assert!(!jobs.has_unclear());
+            assert_eq!(unseen(&jobs), ["first"], "{reason:?}");
             drop(second);
-            jobs.close(true);
             assert!(jobs.has_unclear(), "{reason:?}");
-            assert!(jobs.acknowledge());
-            assert!(!jobs.has_unclear() && !jobs.acknowledge());
 
+            // Going back to the app does not show anything.
             jobs.keep_open();
-            leave(&jobs, "third", status, reason);
+            leave(&jobs, "third", ItemStatus::Failed, IoError);
             jobs.close(false);
             assert!(jobs.has_unclear());
-            // Somebody looks which ones they are, and closes the app then.
-            jobs.keep_open();
-            jobs.close(false);
-            assert!(!jobs.has_unclear());
+            assert_eq!(unseen(&jobs), ["first"]);
+            jobs.show("first", 0, 16, OutcomeFilter::All).unwrap();
+            assert!(!jobs.has_unclear() && !jobs.acknowledge());
+            assert_eq!(unseen(&jobs), [""; 0]);
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn the_app_does_not_ask_about_what_was_there_to_be_seen() {
+    #[test]
+    fn the_app_closes_when_nobody_wants_to_see_what_is_not_whole() {
         let jobs = RemoteJobs::default();
         leave(&jobs, "first", ItemStatus::Failed, PartlyWritten);
-        advance(Duration::from_secs(61)).await;
-        leave(&jobs, "second", ItemStatus::Failed, IoError);
+        leave(&jobs, "second", ItemStatus::Unknown, Timeout);
+        assert!(jobs.acknowledge());
+        assert!(!jobs.has_unclear() && !jobs.acknowledge());
+        assert_eq!(unseen(&jobs), [""; 0]);
+    }
+
+    #[test]
+    fn only_the_page_that_tells_of_it_shows_what_is_not_whole() {
+        let jobs = RemoteJobs::default();
+        let work = begin(&jobs, "first").unwrap();
+        for _ in 0..3 {
+            work.record(About::Item(0), ItemStatus::Changed, None);
+        }
+        work.record(
+            About::Item(0),
+            ItemStatus::Failed,
+            Option::Some(PartlyWritten),
+        );
+        // More can come after this.
+        let show = |offset, filter| jobs.show("first", offset, 2, filter).unwrap();
+        assert_eq!(show(2, OutcomeFilter::All).items.len(), 2);
+        work.end(None);
+        assert_eq!(unseen(&jobs), ["first"]);
+
+        // Somebody who only looks for it has not shown it to anybody.
+        let found = jobs.outcomes("first", 0, 2, OutcomeFilter::Problems);
+        assert_eq!(found.unwrap().items.len(), 1);
+        show(0, OutcomeFilter::All);
+        assert_eq!(unseen(&jobs), ["first"]);
+        assert_eq!(show(0, OutcomeFilter::Problems).items.len(), 1);
+        assert_eq!(unseen(&jobs), [""; 0]);
+    }
+
+    /// Nobody can look at it any more, but somebody has to hear of it once.
+    #[test]
+    fn a_job_that_was_forgotten_before_anybody_has_seen_it_still_counts() {
+        let jobs = RemoteJobs::default();
+        for n in 0..=ENDED {
+            leave(&jobs, &format!("job-{n}"), ItemStatus::Unknown, Timeout);
+        }
+        assert!(!has(&jobs, "job-0"));
+        for id in unseen(&jobs) {
+            jobs.show(&id, 0, 16, OutcomeFilter::All).unwrap();
+        }
+        jobs.close(false);
+        assert!(jobs.has_unclear());
+        jobs.keep_open();
         jobs.close(false);
         assert!(!jobs.has_unclear());
+    }
+
+    /// What was seen has to make room first.
+    #[test]
+    fn what_nobody_has_seen_yet_is_forgotten_last() {
+        let jobs = RemoteJobs::default();
+        leave(&jobs, "first", ItemStatus::Unknown, Timeout);
+        leave(&jobs, "second", ItemStatus::Unknown, Timeout);
+        jobs.show("second", 0, 16, OutcomeFilter::All).unwrap();
+        for n in 2..=ENDED {
+            leave(&jobs, &format!("job-{n}"), ItemStatus::Unknown, Timeout);
+        }
+        assert!(has(&jobs, "first") && !has(&jobs, "second"));
+    }
+
+    #[test]
+    fn what_was_right_already_is_no_problem() {
+        let jobs = RemoteJobs::default();
+        let work = begin(&jobs, "first").unwrap();
+        for reason in [DestinationExists, AlreadySo, NotAllKept, LinkSkipped] {
+            let status = ItemStatus::Skipped;
+            work.record(About::Item(0), status, Option::Some(reason));
+        }
+        work.end(None);
+        let page = jobs.outcomes("first", 0, 16, OutcomeFilter::Problems);
+        let reasons = page.unwrap().items.into_iter().map(|item| item.reason);
+        let told = [NotAllKept, LinkSkipped].map(Option::Some);
+        assert_eq!(reasons.collect::<Vec<_>>(), told);
     }
 
     #[test]

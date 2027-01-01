@@ -2,17 +2,25 @@
 
 use super::{
     OleApartment, ShellSelection, current_clipboard_object, format, get_clipboard_object,
-    native_error, same_clipboard_sequence, set_and_flush_clipboard,
+    native_error, retry_clipboard_open, same_clipboard_sequence, set_and_flush_clipboard,
 };
 use crate::domain::{Fault, FaultCode};
 use serde::Serialize;
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    sync::{Mutex, PoisonError},
+};
 use windows::{
     Win32::{
-        Foundation::{DV_E_CLIPFORMAT, DV_E_FORMATETC, DV_E_TYMED, S_OK},
+        Foundation::{
+            CLIPBRD_E_CANT_OPEN, DV_E_CLIPFORMAT, DV_E_FORMATETC, DV_E_TYMED, HGLOBAL, S_OK,
+        },
         System::{
             Com::{IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL},
-            DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW},
+            DataExchange::{
+                CloseClipboard, GetClipboardData, GetClipboardSequenceNumber,
+                IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+            },
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             Ole::{OleFlushClipboard, OleSetClipboard, ReleaseStgMedium},
         },
@@ -23,6 +31,10 @@ use windows::{
 
 pub const MARKER_FORMAT: PCWSTR = w!("ProjectPane.Transfer");
 const CF_HDROP: u16 = 15;
+
+/// Whoever puts something there needs the clipboard once more to make what it has
+/// promised. Nobody else of this app keeps it open meanwhile.
+static IN_USE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,6 +218,7 @@ fn publish(paths: &[String], marker: &str, intent: DropIntent) -> Result<u32, Fa
     if !valid_marker(marker) {
         return Err(Fault::new(FaultCode::InvalidRequest));
     }
+    let _alone = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
     let _ole = OleApartment::new()?;
     let object = transfer_object(paths, marker, intent)?;
     let sequence = Cell::new(0);
@@ -238,54 +251,117 @@ pub fn publish_cut_marker(marker: &str) -> Result<u32, Fault> {
     publish(&[], marker, DropIntent::Unspecified)
 }
 
-// Reads the marker, the effect and whether files are offered. The file list is
-// asked for, but not looked at.
+// Reads the marker, the effect and whether files are offered; never the file list.
 pub fn read_state() -> Result<ClipboardState, Fault> {
+    let sequence = current_sequence()?;
     let _ole = OleApartment::new()?;
-    let read = || {
-        let object = get_clipboard_object()?;
-        let files = offers(&object, CF_HDROP);
-        if files {
-            have_made(&object, CF_HDROP);
-        }
-        Ok((read_marker(&object)?, files, read_intent(&object)?))
-    };
-    let (sequence, (marker, files, intent)) = read_settled(current_sequence, read)?;
+    let object = get_clipboard_object()?;
+    state_of(&object, sequence)
+}
+
+fn state_of(object: &IDataObject, sequence: u32) -> Result<ClipboardState, Fault> {
     Ok(ClipboardState {
         sequence,
-        marker,
-        files,
-        intent,
+        marker: read_marker(object)?,
+        files: offers(object, CF_HDROP),
+        intent: read_intent(object)?,
     })
 }
 
-/// What `read` finds on the clipboard, with the number that belongs to it. Some
-/// programs only make their data when somebody asks for it, and the number
-/// changes by that. So it is read again until the number stays.
-fn read_settled<T>(
-    current: impl Fn() -> Result<u32, Fault>,
-    mut read: impl FnMut() -> Result<T, Fault>,
-) -> Result<(u32, T), Fault> {
-    let mut before = current()?;
-    for _ in 0..4 {
-        let found = read()?;
-        let after = current()?;
-        if after == before {
-            return Ok((after, found));
-        }
-        before = after;
-    }
-    Err(Fault::new(FaultCode::Busy))
+/// What is on the clipboard while nobody can put something else there.
+trait Content {
+    fn sequence(&self) -> u32;
+    fn offers(&self, format: u16) -> bool;
+    /// At most `limit` bytes. A program that has only promised them makes them
+    /// now, which raises the number.
+    fn bytes(&self, format: u16, limit: usize) -> Result<Vec<u8>, Fault>;
 }
 
-/// Has the program make its data now, if it has not done so yet. Whether that
-/// works is seen when somebody needs it.
-fn have_made(object: &IDataObject, format_id: u16) {
-    // SAFETY: the object is alive and the FORMATETC is fully initialized.
-    if let Ok(mut medium) = unsafe { object.GetData(&format(format_id)) } {
-        // SAFETY: the medium was returned by GetData and is released exactly once.
-        unsafe { ReleaseStgMedium(&mut medium) };
+/// The clipboard. Others cannot open it as long as this is there.
+struct Opened;
+
+impl Opened {
+    /// As long as its number is `chosen`.
+    fn new(chosen: u32) -> Result<Self, Fault> {
+        // SAFETY: reading the sequence number has no preconditions.
+        let is_chosen = || same_clipboard_sequence(chosen, unsafe { GetClipboardSequenceNumber() });
+        // Another program only has it open for a moment.
+        // SAFETY: this thread closes it again when the result goes away.
+        let open = || unsafe { OpenClipboard(None) }.map_err(|_| CLIPBRD_E_CANT_OPEN.into());
+        match retry_clipboard_open(open, is_chosen, std::thread::sleep) {
+            Ok(()) => Ok(Self),
+            Err(_) if !is_chosen() => Err(Fault::new(FaultCode::StaleRequest)),
+            Err(error) => Err(native_error(error)),
+        }
     }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        // SAFETY: this thread has opened it.
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+impl Content for Opened {
+    fn sequence(&self) -> u32 {
+        // SAFETY: reading the sequence number has no preconditions.
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn offers(&self, format: u16) -> bool {
+        // SAFETY: this has no preconditions.
+        unsafe { IsClipboardFormatAvailable(format.into()) }.is_ok()
+    }
+
+    fn bytes(&self, format: u16, limit: usize) -> Result<Vec<u8>, Fault> {
+        // SAFETY: this thread has opened the clipboard, which keeps the memory.
+        let handle = unsafe { GetClipboardData(format.into()) }.map_err(native_error)?;
+        let handle = HGLOBAL(handle.0);
+        // SAFETY: as above.
+        let size = unsafe { GlobalSize(handle) }.min(limit);
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        // SAFETY: as above.
+        let pointer = unsafe { GlobalLock(handle) };
+        if pointer.is_null() {
+            return Err(Fault::new(FaultCode::IoError));
+        }
+        // SAFETY: the locked block holds at least `size` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) }.to_vec();
+        // SAFETY: balances the GlobalLock above.
+        let _ = unsafe { GlobalUnlock(handle) };
+        Ok(bytes)
+    }
+}
+
+/// The same for files that go to a server, which are only collected later. They
+/// are the ones that somebody has chosen when the clipboard had the number
+/// `chosen`. A program that has only promised them makes their list now, and the
+/// number that it has after this stays.
+pub fn read_chosen_state(chosen: u32) -> Result<ClipboardState, Fault> {
+    let _alone = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+    chosen_state(&Opened::new(chosen)?, chosen)
+}
+
+fn chosen_state(content: &impl Content, chosen: u32) -> Result<ClipboardState, Fault> {
+    if !same_clipboard_sequence(chosen, content.sequence()) {
+        return Err(Fault::new(FaultCode::StaleRequest));
+    }
+    let bytes = |format, limit| match content.offers(format) {
+        true => content.bytes(format, limit).map(Some),
+        false => Ok(None),
+    };
+    let files = bytes(CF_HDROP, 0)?.is_some();
+    let marker = bytes(register(MARKER_FORMAT)?, MARKER_BYTES)?;
+    let effect = bytes(preferred_drop_effect()?, EFFECT_BYTES)?;
+    Ok(ClipboardState {
+        sequence: content.sequence(),
+        marker: marker_in(marker),
+        files,
+        intent: intent_in(effect)?,
+    })
 }
 
 // Shell data objects answer S_FALSE for formats they lack, so only S_OK means offered.
@@ -295,20 +371,31 @@ pub(crate) fn offers(object: &IDataObject, format_id: u16) -> bool {
     result == S_OK
 }
 
+/// A valid marker is 36 bytes plus NUL; anything longer is not ours.
+const MARKER_BYTES: usize = 64;
+const EFFECT_BYTES: usize = 4;
+
 pub(crate) fn read_marker(object: &IDataObject) -> Result<Option<String>, Fault> {
-    // A valid marker is 36 bytes plus NUL; anything longer is not ours.
-    let Some(bytes) = get_bytes(object, register(MARKER_FORMAT)?, 64, false)? else {
-        return Ok(None);
-    };
+    let bytes = get_bytes(object, register(MARKER_FORMAT)?, MARKER_BYTES, false)?;
+    Ok(marker_in(bytes))
+}
+
+fn marker_in(bytes: Option<Vec<u8>>) -> Option<String> {
+    let bytes = bytes?;
     let text = bytes.split(|byte| *byte == 0).next().unwrap_or_default();
-    Ok(std::str::from_utf8(text)
+    std::str::from_utf8(text)
         .ok()
         .filter(|marker| valid_marker(marker))
-        .map(str::to_owned))
+        .map(str::to_owned)
 }
 
 pub(crate) fn read_intent(object: &IDataObject) -> Result<DropIntent, Fault> {
-    let Some(bytes) = get_bytes(object, preferred_drop_effect()?, 4, true)? else {
+    let effect = preferred_drop_effect()?;
+    intent_in(get_bytes(object, effect, EFFECT_BYTES, true)?)
+}
+
+fn intent_in(bytes: Option<Vec<u8>>) -> Result<DropIntent, Fault> {
+    let Some(bytes) = bytes else {
         return Ok(DropIntent::Unspecified);
     };
     let bytes: [u8; 4] = bytes
@@ -337,19 +424,29 @@ fn intent_from_effect(effect: u32) -> Result<DropIntent, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::explorer::OleApartment;
+    use crate::platform::explorer::{OleApartment, visit_clipboard_paths};
+    use std::{
+        cell::RefCell,
+        collections::HashMap,
+        sync::{Arc, Mutex, mpsc},
+        time::Duration,
+    };
     use windows::Win32::{
-        Foundation::{E_NOTIMPL, OLE_E_ADVISENOTSUPPORTED},
+        Foundation::{E_NOTIMPL, OLE_E_ADVISENOTSUPPORTED, S_FALSE},
         System::{
             Com::{
                 FORMATETC, IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, TYMED_NULL,
             },
             Ole::OleGetClipboard,
         },
+        UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW},
     };
     use windows::core::{BOOL, Ref, implement};
 
     const MARKER: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    /// What was asked of an object, and about which format.
+    type Asked = Arc<Mutex<Vec<(&'static str, u16)>>>;
 
     // Offers CF_HDROP for one real file and answers the drop-effect format with a
     // chosen failure or an empty (TYMED_NULL) medium; other formats are absent.
@@ -357,12 +454,14 @@ mod tests {
     struct EffectSource {
         effect: Option<HRESULT>,
         drop: Vec<u8>,
+        asked: Asked,
     }
 
     impl IDataObject_Impl for EffectSource_Impl {
         fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
             // SAFETY: COM passes a valid FORMATETC for the duration of the call.
             let id = unsafe { (*format).cfFormat };
+            self.asked.lock().unwrap().push(("get", id));
             if id == CF_HDROP {
                 // SAFETY: a movable allocation the caller releases with the medium.
                 let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, self.drop.len()) }?;
@@ -399,8 +498,11 @@ mod tests {
         fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
             Err(E_NOTIMPL.into())
         }
-        fn QueryGetData(&self, _: *const FORMATETC) -> HRESULT {
-            E_NOTIMPL
+        fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+            // SAFETY: COM passes a valid FORMATETC for the duration of the call.
+            let id = unsafe { (*format).cfFormat };
+            self.asked.lock().unwrap().push(("query", id));
+            if id == CF_HDROP { S_OK } else { S_FALSE }
         }
         fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
             E_NOTIMPL
@@ -434,6 +536,12 @@ mod tests {
 
     // Offers one real file, which goes away with the directory.
     fn one_file(effect: Option<HRESULT>) -> (IDataObject, tempfile::TempDir) {
+        let (object, dir, _) = one_file_that_tells(effect);
+        (object, dir)
+    }
+
+    /// The same, with what was asked of it.
+    fn one_file_that_tells(effect: Option<HRESULT>) -> (IDataObject, tempfile::TempDir, Asked) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.txt");
         std::fs::write(&file, b"x").unwrap();
@@ -445,7 +553,39 @@ mod tests {
         for unit in file.to_str().unwrap().encode_utf16().chain([0, 0]) {
             drop.extend(unit.to_le_bytes());
         }
-        (EffectSource { effect, drop }.into(), dir)
+        let asked = Asked::default();
+        let source = EffectSource {
+            effect,
+            drop,
+            asked: asked.clone(),
+        };
+        (source.into(), dir, asked)
+    }
+
+    /// A program can take long to make a list of many files. So a paste on this PC
+    /// asks for it once, when it collects them.
+    #[test]
+    fn a_paste_on_this_pc_asks_for_the_list_of_files_only_once() {
+        let marker = register(MARKER_FORMAT).unwrap();
+        let effect = preferred_drop_effect().unwrap();
+        let (object, _dir, asked) = one_file_that_tells(Some(DV_E_FORMATETC));
+
+        let state = state_of(&object, 7).unwrap();
+
+        assert_eq!((state.sequence, state.files), (7, true));
+        let looked = [("get", marker), ("query", CF_HDROP), ("get", effect)];
+        assert_eq!(*asked.lock().unwrap(), looked);
+
+        asked.lock().unwrap().clear();
+        let mut count = 0;
+        crate::platform::explorer::visit_object_paths(&object, true, |_| {
+            count += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+        let taken = [("get", effect), ("get", CF_HDROP)];
+        assert_eq!(*asked.lock().unwrap(), taken);
     }
 
     // Runs the paste path over one real file; returns how many paths it accepted.
@@ -514,28 +654,111 @@ mod tests {
         }
     }
 
-    /// Some programs only make their data when somebody asks for it, and the number
-    /// changes by that.
-    #[test]
-    fn the_state_has_the_number_that_stays_after_it_was_read() {
-        let number = Cell::new(7);
-        let reads = Cell::new(0);
-        let read = |changes: u32| {
-            reads.set(reads.get() + 1);
-            if reads.get() <= changes {
-                number.set(number.get() + 1);
-            }
-            Ok(reads.get())
-        };
-        let current = || Ok(number.get());
+    /// A clipboard with what some program has put there. It raises the number when
+    /// it makes what it has only promised.
+    struct Promised {
+        number: Cell<u32>,
+        data: HashMap<u16, Option<Vec<u8>>>,
+        made: RefCell<Vec<u16>>,
+    }
 
-        assert_eq!(read_settled(current, || read(0)).unwrap(), (7, 1));
-        reads.set(0);
-        assert_eq!(read_settled(current, || read(1)).unwrap(), (8, 2));
-        reads.set(0);
-        let never = read_settled(current, || read(u32::MAX));
-        assert_eq!(never.unwrap_err().code, FaultCode::Busy);
-        assert!(reads.get() < 10);
+    impl Content for Promised {
+        fn sequence(&self) -> u32 {
+            self.number.get()
+        }
+        fn offers(&self, format: u16) -> bool {
+            self.data.contains_key(&format)
+        }
+        fn bytes(&self, format: u16, limit: usize) -> Result<Vec<u8>, Fault> {
+            if !self.made.borrow().contains(&format) {
+                self.made.borrow_mut().push(format);
+                self.number.set(self.number.get() + 1);
+            }
+            let data = self.data.get(&format).cloned().flatten();
+            let mut data = data.ok_or_else(|| Fault::new(FaultCode::IoError))?;
+            data.truncate(limit);
+            Ok(data)
+        }
+    }
+
+    fn promised(data: &[(u16, Option<&[u8]>)]) -> Promised {
+        let data = data
+            .iter()
+            .map(|(format, data)| (*format, data.map(Vec::from)));
+        Promised {
+            number: Cell::new(12),
+            data: data.collect(),
+            made: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn files_for_a_server_have_the_number_that_stays_once_their_list_is_made() {
+        let marker = register(MARKER_FORMAT).unwrap();
+        let effect = preferred_drop_effect().unwrap();
+        let text = format!("{MARKER}\0");
+        for (data, has_marker, intent, sequence) in [
+            (
+                vec![(CF_HDROP, Some(&b"list"[..]))],
+                false,
+                DropIntent::Unspecified,
+                13,
+            ),
+            (
+                vec![
+                    (CF_HDROP, Some(&b"list"[..])),
+                    (marker, Some(text.as_bytes())),
+                    (effect, Some(&[5, 0, 0, 0][..])),
+                ],
+                true,
+                DropIntent::Copy,
+                15,
+            ),
+        ] {
+            let content = promised(&data);
+            let state = chosen_state(&content, 12).unwrap();
+            assert!(content.made.borrow().contains(&CF_HDROP));
+            assert_eq!(state.marker.as_deref(), has_marker.then_some(MARKER));
+            assert_eq!((state.files, state.intent), (true, intent));
+            assert_eq!(state.sequence, sequence);
+        }
+    }
+
+    #[test]
+    fn a_clipboard_without_files_is_told_for_a_server_too() {
+        let marker = register(MARKER_FORMAT).unwrap();
+        let text = format!("{MARKER}\0");
+        let content = promised(&[(marker, Some(text.as_bytes()))]);
+        let state = chosen_state(&content, 12).unwrap();
+        assert_eq!(
+            (state.files, state.marker.as_deref()),
+            (false, Some(MARKER))
+        );
+        assert!(!content.made.borrow().contains(&CF_HDROP));
+    }
+
+    /// Something else has come there since somebody has pressed the keys.
+    #[test]
+    fn nothing_is_made_for_a_server_once_the_clipboard_has_changed() {
+        let content = promised(&[(CF_HDROP, Some(b"list"))]);
+        for chosen in [0, 11, 13] {
+            let changed = chosen_state(&content, chosen).unwrap_err();
+            assert_eq!(changed.code, FaultCode::StaleRequest);
+        }
+        assert!(content.made.borrow().is_empty());
+    }
+
+    /// Without them nobody would know whether it is a copy or a cut.
+    #[test]
+    fn what_is_promised_for_a_server_and_not_given_is_a_fault() {
+        let effect = preferred_drop_effect().unwrap();
+        for data in [
+            vec![(CF_HDROP, None)],
+            vec![(CF_HDROP, Some(&b"list"[..])), (effect, None)],
+        ] {
+            let failed = chosen_state(&promised(&data), 12).unwrap_err();
+            assert_eq!(failed.code, FaultCode::IoError);
+        }
     }
 
     #[test]
@@ -543,6 +766,7 @@ mod tests {
         let object: IDataObject = EffectSource {
             effect: Some(DV_E_FORMATETC),
             drop: Vec::new(),
+            asked: Asked::default(),
         }
         .into();
         assert_eq!(read_intent(&object).unwrap(), DropIntent::Unspecified);
@@ -721,6 +945,66 @@ mod tests {
 
         let published = publish_cut_marker(MARKER).unwrap();
         check("cut", published, false, DropIntent::Unspecified);
+    }
+
+    /// Explorer also makes the list of files only when somebody asks for it, and
+    /// needs its messages for that.
+    #[test]
+    #[ignore = "real clipboard: controller only"]
+    fn real_clipboard_files_for_a_server_keep_their_number_once_it_was_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let (is_put, put) = mpsc::channel();
+        let (end, ended) = mpsc::channel::<()>();
+        let paths = vec![path.clone()];
+        let program = std::thread::spawn(move || {
+            let _ole = OleApartment::new().unwrap();
+            let object = transfer_object(&paths, MARKER, DropIntent::Copy).unwrap();
+            // SAFETY: the data object is alive and owned by this OLE apartment.
+            unsafe { OleSetClipboard(&object) }.unwrap();
+            is_put.send(()).unwrap();
+            while ended.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                let mut message = MSG::default();
+                // SAFETY: these are the messages of this thread.
+                while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    // SAFETY: as above.
+                    unsafe { DispatchMessageW(&message) };
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // SAFETY: as above; what was promised cannot be made any more.
+            unsafe { OleSetClipboard(None) }.unwrap();
+        });
+        put.recv().unwrap();
+
+        let chosen = current_sequence().unwrap();
+        let state = read_chosen_state(chosen).unwrap();
+        let after = current_sequence().unwrap();
+        let mut taken = Vec::new();
+        let visit = |path| {
+            taken.push(path);
+            Ok(())
+        };
+        let visited = visit_clipboard_paths(false, Some(state.sequence), visit);
+        let at_the_end = current_sequence().unwrap();
+        println!(
+            "chosen={chosen} told={} after={after} collected={at_the_end}",
+            state.sequence
+        );
+        end.send(()).unwrap();
+        program.join().unwrap();
+
+        assert_eq!(state.marker.as_deref(), Some(MARKER));
+        assert_eq!((state.files, state.intent), (true, DropIntent::Copy));
+        assert_eq!(after, state.sequence);
+        visited.unwrap();
+        assert_eq!(taken, [path]);
+        assert_eq!(at_the_end, state.sequence);
+        // They are gone by now.
+        let changed = read_chosen_state(state.sequence).unwrap_err();
+        assert_eq!(changed.code, FaultCode::StaleRequest);
     }
 
     #[test]

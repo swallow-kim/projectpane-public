@@ -155,6 +155,8 @@ pub async fn list_transfers(
     Ok(jobs.unwrap_or_default())
 }
 
+/// With `shown` the window puts them in front of somebody. Files that are not
+/// whole do not hold the app open any more after that.
 #[tauri::command]
 pub async fn read_transfer_outcomes(
     window: WebviewWindow,
@@ -163,11 +165,15 @@ pub async fn read_transfer_outcomes(
     offset: u64,
     limit: usize,
     filter: OutcomeFilter,
+    shown: Option<bool>,
 ) -> Result<RemoteOutcomes, Fault> {
     main_window(&window)?;
     let jobs = remote.current_jobs();
     let jobs = jobs.ok_or_else(|| Fault::new(FaultCode::NotFound))?;
-    jobs.outcomes(&id, offset, limit, filter)
+    match shown.unwrap_or_default() {
+        true => jobs.show(&id, offset, limit, filter),
+        false => jobs.outcomes(&id, offset, limit, filter),
+    }
 }
 
 /// Makes an empty file or folder, and tells its path.
@@ -265,6 +271,19 @@ mod tests {
         let paths = server.paths().unwrap();
         let paths: Vec<_> = paths.iter().map(ToString::to_string).collect();
         assert_eq!(paths, ["sftp://web/srv/a", "sftp://web/srv/b c"]);
+        // An older window says nothing about what they are.
+        assert!(server.selected().unwrap().kinds.is_none());
+        let server =
+            items(r#"{"folder":"sftp://web/srv","names":["a","b"],"kinds":["link","unknown"]}"#);
+        let TransferItems::Server(server) = server.unwrap() else {
+            panic!();
+        };
+        let selected = server.selected().unwrap();
+        assert_eq!(selected.paths.len(), 2);
+        assert_eq!(
+            selected.kinds,
+            Some(vec![EntryKind::Link, EntryKind::Unknown])
+        );
 
         let captured = items(r#"{"capture":"x"}"#).unwrap();
         assert!(matches!(captured, TransferItems::Captured(items) if items.capture == "x"));
@@ -272,6 +291,7 @@ mod tests {
             r#"{"folder":"sftp://web/srv"}"#,
             r#"{"folder":"C:\\srv","names":["a"]}"#,
             r#"{"capture":"x","names":["a"]}"#,
+            r#"{"folder":"sftp://web/srv","names":["a"],"kinds":["device"]}"#,
         ] {
             assert!(items(bad).is_err(), "{bad}");
         }
@@ -282,7 +302,13 @@ mod tests {
         for name in ["..", ".", "", "../x", "/etc", "a/b"] {
             let folder = RemotePath::parse("sftp://web/srv").unwrap().unwrap();
             let names = vec!["a".to_owned(), name.to_owned()];
-            let refused = ServerItems { folder, names }.paths();
+            let kinds = None;
+            let refused = ServerItems {
+                folder,
+                names,
+                kinds,
+            }
+            .paths();
             assert_eq!(refused.unwrap_err().code, FaultCode::InvalidPath, "{name}");
         }
     }

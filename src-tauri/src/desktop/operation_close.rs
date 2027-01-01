@@ -33,12 +33,13 @@ trait Closing: Sync {
     fn close(&self, cancel: bool) -> Result<(), Fault>;
     fn keep_open(&self) -> Result<(), Fault>;
     /// Whether something is not whole or not clear after a job, and nobody has
-    /// heard of it yet. Those that write down their results have nothing to
+    /// looked at it yet. Those that write down their results have nothing to
     /// tell here.
     fn has_unclear(&self) -> bool {
         false
     }
-    /// Somebody has heard of it now. Tells whether there was something.
+    /// Somebody has heard of it and does not want to look at it. Tells whether
+    /// there was something.
     fn acknowledge(&self) -> bool {
         false
     }

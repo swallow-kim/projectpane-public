@@ -34,6 +34,7 @@ use std::{
     collections::{HashMap, HashSet},
     mem,
     path::PathBuf,
+    pin::pin,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
@@ -45,6 +46,8 @@ const PLANS: usize = 4;
 const TOLD: usize = 100;
 /// Larger files need many requests by themselves, so they come one by one.
 const SMALL: u64 = 255 << 10;
+/// A job that waits longer than this for another one says so.
+const WAITS: Duration = Duration::from_millis(300);
 /// How long it may take to connect again only to clean up.
 const CLEAN_UP: Duration = Duration::from_secs(20);
 
@@ -862,8 +865,19 @@ impl<'a> Copying<'a> {
         // Nobody tells which names are those of one file. So only one job at a
         // time writes into files of a machine, and it knows which of its own look
         // the same. It has nothing else under way as long as it waits.
-        let in_place = [Key::in_place(&to)];
-        if let Ok(_turn) = to.turns.take(in_place, self.flow.stop()).await {
+        let turn = to.turns.take([Key::in_place(&to)], self.flow.stop());
+        let mut turn = pin!(turn);
+        let turn = match timeout(WAITS, &mut turn).await {
+            Ok(turn) => turn,
+            // Whoever looks at the list wants to know why nothing goes on.
+            Err(_) => {
+                self.work.waits(true);
+                let turn = turn.await;
+                self.work.waits(false);
+                turn
+            }
+        };
+        if let Ok(_turn) = turn {
             self.copy_each(later, true).await;
         }
     }
