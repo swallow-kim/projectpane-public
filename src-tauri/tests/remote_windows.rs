@@ -947,7 +947,7 @@ async fn a_server_is_not_asked_about_all_folders_above_at_once() {
     let folder = format!("/D:{}", "/deep".repeat(100));
     server.write(&format!("{folder}/a.txt"), "x");
     let app = App::new([("web", &server)]);
-    server.when("readlink /D:/deep", 1, |server| server.stall());
+    server.stall_at("readlink /D:/deep", 1);
 
     let (id, path) = (app.new_id(), on(&format!("web{folder}/a.txt")));
     let begin = app.files.delete(id.clone(), vec![path]);

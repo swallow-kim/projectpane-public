@@ -414,7 +414,18 @@ impl Shared {
         self.waits.lock().unwrap().push(Wait {
             request: request.to_owned(),
             left: number,
-            act: Box::new(act),
+            act: Act::Call(Box::new(act)),
+        });
+    }
+
+    /// Falls silent when the request that begins like this comes for the
+    /// `number`th time, as `stall` does. Whoever finds the request in the list
+    /// can be sure that no answer comes any more.
+    pub fn stall_at(&self, request: &str, number: usize) {
+        self.waits.lock().unwrap().push(Wait {
+            request: request.to_owned(),
+            left: number,
+            act: Act::Stall,
         });
     }
 
@@ -565,7 +576,12 @@ struct Wait {
     request: String,
     /// How many more like this come.
     left: usize,
-    act: Box<dyn FnOnce(&Shared) + Send>,
+    act: Act,
+}
+
+enum Act {
+    Call(Box<dyn FnOnce(&Shared) + Send>),
+    Stall,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -592,10 +608,15 @@ impl Shared {
         }
         let due: Vec<_> = waits.extract_if(.., |wait| wait.left == 0).collect();
         drop(waits);
+        if due.iter().any(|wait| matches!(wait.act, Act::Stall)) {
+            self.stall();
+        }
         self.requests.lock().unwrap().push(request);
         for wait in due {
-            // What was answered before is on its way, however long this takes.
-            block_in_place(|| (wait.act)(self));
+            if let Act::Call(act) = wait.act {
+                // What was answered before is on its way, however long this takes.
+                block_in_place(|| act(self));
+            }
         }
     }
 

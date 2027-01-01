@@ -1588,7 +1588,7 @@ async fn a_file_that_is_being_opened_can_be_given_up() {
     write(&server, "/srv/data.bin", large());
     let desk = Desk::at(&server);
     desk.app.hub.browse(&name("web")).await.unwrap();
-    server.when("read /srv/data.bin", 2, |server| server.stall());
+    server.stall_at("read /srv/data.bin", 2);
 
     let give_up = async {
         let edit = desk.until(|edit| edit.state == EditState::Opening).await;
@@ -1798,7 +1798,7 @@ async fn an_edit_can_be_discarded_while_its_server_gives_no_answer() {
         let desk = Desk::at(&server);
         let copy = desk.open("web/srv/config.yml").await;
         match is_late {
-            true => server.when("realpath /srv", 1, |server| server.stall()),
+            true => server.stall_at("realpath /srv", 1),
             false => server.stall(),
         }
         fs::write(&copy, "new").unwrap();
@@ -2174,7 +2174,7 @@ async fn a_silent_server_does_not_hold_up_the_end_of_the_app() {
     write(&server, "/srv/data.bin", "old");
     let desk = Desk::at(&server);
     let copy = desk.open("web/srv/data.bin").await;
-    server.when("write ", 1, |server| server.stall());
+    server.stall_at("write ", 1);
     fs::write(&copy, large()).unwrap();
     until(|| count(&server, "write ") > 0).await;
 
