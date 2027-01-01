@@ -29,6 +29,7 @@ use projectpane_core::{
     services::{
         copy_jobs::NameLanguage,
         remote::{
+            ConnectHow,
             edits::{ConflictAnswer, EditState, EditView, RemoteEdits},
             replace::RemoteStamp,
             transfer::Choice::Overwrite,
@@ -601,9 +602,12 @@ async fn a_failed_upload_retries_after_reconnect_and_keeps_the_copy() {
     fs::write(&copy, "new").unwrap();
     let edit = desk.until_failed().await;
     assert!(edit.unsent);
-    sleep(A_WHILE).await;
-    // Nobody is asked for a password because of a save.
+    let visits = server.visits();
+    time_goes_by(Duration::from_secs(60)).await;
+    // Nobody is asked for a password because of a save, and the server hears of
+    // no login that cannot work.
     assert!(desk.app.hub.prompts().is_empty());
+    assert_eq!(server.visits(), visits);
     assert_eq!(fs::read(&copy).unwrap(), b"new");
     assert_eq!(server.read("/srv/config.yml"), b"old");
 
@@ -626,6 +630,105 @@ async fn a_save_after_a_broken_line_connects_again_when_that_needs_nobody() {
     desk.until_uploaded().await;
 }
 
+/// Nobody has to look at the app or to save it once more.
+#[tokio::test]
+async fn an_upload_that_has_broken_is_tried_again_by_itself() {
+    let server = server(Login::Open);
+    write(&server, "/srv/data.bin", "old");
+    let desk = Desk::at(&server);
+    // A pane shows the folder, and its connection stays.
+    desk.app.hub.browse(&name("web")).await.unwrap();
+    let copy = desk.open("web/srv/data.bin").await;
+    server.when("write /srv/.projectpane-", 2, cut);
+
+    fs::write(&copy, large()).unwrap();
+    let edit = desk.until_failed().await;
+    assert!(edit.unsent && !edit.broken);
+    assert_eq!(server.read("/srv/data.bin"), b"old");
+
+    time_goes_by(Duration::from_secs(12)).await;
+    until(|| server.read("/srv/data.bin") == large()).await;
+    desk.until_uploaded().await;
+}
+
+/// The time goes by for the app, and so slowly that a login needs only a few
+/// seconds of it.
+async fn time_goes_on(time: Duration) {
+    for _ in 0..time.as_secs() / 5 {
+        time_goes_by(Duration::from_secs(5)).await;
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// This PC has no network for a while.
+#[tokio::test]
+async fn a_server_that_is_not_there_is_tried_less_and_less_until_it_is() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+
+    server.go_away();
+    fs::write(&copy, "new").unwrap();
+    desk.until_failed().await;
+    let visits = server.visits();
+    for _ in 0..24 {
+        time_goes_on(Duration::from_secs(5)).await;
+        // Nobody sees that it was not there once more.
+        let edit = desk.edits.list().await.remove(0);
+        assert!(matches!(edit.state, EditState::Failed { .. }), "{edit:?}");
+    }
+    let tries = server.visits() - visits;
+    assert!((3..=5).contains(&tries), "{tries} tries in two minutes");
+
+    server.come_back();
+    time_goes_on(Duration::from_secs(90)).await;
+    until(|| server.read("/srv/config.yml") == b"new").await;
+    desk.until_uploaded().await;
+}
+
+/// That is not put off because it has not worked before.
+#[tokio::test]
+async fn a_save_connects_again_also_when_that_has_not_worked_for_the_one_before() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    server.go_away();
+    fs::write(&copy, "new").unwrap();
+    desk.until_failed().await;
+    // It is not tried by itself soon.
+    time_goes_on(Duration::from_secs(90)).await;
+
+    server.come_back();
+    fs::write(&copy, "newer").unwrap();
+
+    until(|| server.read("/srv/config.yml") == b"newer").await;
+    desk.until_uploaded().await;
+}
+
+#[tokio::test]
+async fn a_save_does_not_connect_a_server_that_somebody_has_disconnected() {
+    let server = server(Login::Open);
+    write(&server, "/srv/config.yml", "old");
+    let desk = Desk::at(&server);
+    let copy = desk.open("web/srv/config.yml").await;
+    let web = name("web");
+    desk.app.hub.disconnect(&web);
+    let visits = server.visits();
+
+    fs::write(&copy, "new").unwrap();
+    desk.until_failed().await;
+    time_goes_by(Duration::from_secs(60)).await;
+    assert_eq!(server.visits(), visits);
+
+    // They want it again.
+    let hub = &desk.app.hub;
+    hub.connect(&web, ConnectHow::Ask).await.unwrap();
+    until(|| server.read("/srv/config.yml") == b"new").await;
+    desk.until_uploaded().await;
+}
+
 /// Writes into the files that are there.
 fn that_writes_in_place() -> TestServer {
     TestServer::start(TestServerOptions {
@@ -636,13 +739,15 @@ fn that_writes_in_place() -> TestServer {
 
 #[tokio::test]
 async fn a_partial_write_is_finished_without_a_conflict() {
-    // Nothing is in it yet, and some of it.
-    for (request, number) in [("write /srv/data.bin", 1), ("write /srv/data.bin", 3)] {
+    // Nothing is in it yet, and some of it. Before that it was as long as the new
+    // one, or not.
+    let as_long: Vec<u8> = large().iter().map(|byte| !byte).collect();
+    for (before, number) in [(&b"old"[..], 1), (b"old", 3), (&as_long, 3)] {
         let server = that_writes_in_place();
-        write(&server, "/srv/data.bin", "old");
+        write(&server, "/srv/data.bin", before);
         let desk = Desk::at(&server);
         let copy = desk.open("web/srv/data.bin").await;
-        server.when(request, number, cut);
+        server.when("write /srv/data.bin", number, cut);
 
         fs::write(&copy, large()).unwrap();
         let edit = desk.until_failed().await;
@@ -1072,6 +1177,8 @@ async fn a_copy_of_the_last_run_that_is_opened_again_is_edited_on() {
     // It still waits for the person.
     sleep(A_WHILE).await;
     assert_eq!(server.read("/srv/config.yml"), b"old");
+    // The app asks about it when it closes.
+    assert_eq!(desk.edits.unsent().await, 1);
     desk.edits.upload_now(&edit.id).await.unwrap();
     assert_eq!(server.read("/srv/config.yml"), b"mine");
     fs::write(&copy, "more").unwrap();
@@ -1178,6 +1285,34 @@ async fn a_copy_that_can_mend_the_file_on_the_server_does_not_go_unasked() {
     // By now the person has seen it.
     desk.edits.discard(&id).await.unwrap();
     assert!(!copy.exists());
+}
+
+/// That can take a minute, and there is nothing that the person would wait for.
+#[tokio::test]
+async fn an_edit_can_be_discarded_while_its_server_gives_no_answer() {
+    // It says nothing from the beginning, and when it is asked about the file.
+    for is_late in [false, true] {
+        let server = server(Login::Open);
+        write(&server, "/srv/config.yml", "old");
+        let desk = Desk::at(&server);
+        let copy = desk.open("web/srv/config.yml").await;
+        let id = desk.edits.list().await.remove(0).id;
+        match is_late {
+            true => server.when("realpath /srv", 1, |server| server.stall()),
+            false => server.stall(),
+        }
+        fs::write(&copy, "new").unwrap();
+        desk.until(|edit| edit.state == EditState::Uploading).await;
+        sleep(Duration::from_millis(500)).await;
+
+        let discard = timeout(SOON / 3, desk.edits.discard(&id));
+        discard.await.expect("it waits for nobody").unwrap();
+
+        assert!(!copy.exists());
+        server.go_on();
+        until_quiet(&server).await;
+        assert_eq!(server.read("/srv/config.yml"), b"old");
+    }
 }
 
 /// A desk beside which a job can write into files of the same server. It has a
@@ -1591,6 +1726,32 @@ async fn after_a_crash_nothing_stays_of_a_file_that_was_being_fetched_again() {
 
     assert!(desk.edits.list().await.is_empty());
     assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+}
+
+/// It was written down before whose the half of it is.
+#[tokio::test]
+async fn after_a_crash_in_the_middle_of_a_write_the_file_is_mended_without_a_conflict() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/data.bin", "old");
+    let mut desk = Desk::at(&server);
+    let copy = desk.open("web/srv/data.bin").await;
+    let (tell, at_that_moment) = mpsc::channel();
+    let folder = desk.data.path().to_owned();
+    server.when("write /srv/data.bin", 2, move |server| {
+        tell.send(copied(&folder).unwrap()).unwrap();
+        cut(server);
+    });
+    fs::write(&copy, large()).unwrap();
+    desk.until_failed().await;
+    desk.data = at_that_moment.recv().unwrap();
+
+    desk.start_again();
+
+    let edit = desk.until(|edit| edit.state == EditState::Leftover).await;
+    assert!(edit.broken);
+    assert_ne!(server.read("/srv/data.bin"), large());
+    desk.edits.upload_now(&edit.id).await.unwrap();
+    assert_eq!(server.read("/srv/data.bin"), large());
 }
 
 /// Both versions are worth something.

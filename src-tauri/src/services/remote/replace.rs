@@ -324,7 +324,9 @@ impl Old<'_> {
             }
         }
         let mut full = None;
-        if size == new_size {
+        // Whoever mends it after a break has to know what in it is ours. So
+        // nothing of the old content stays, unless that can be the new one.
+        if size == new_size && content.can_be_there {
             match self.open_itself(server, path, stop).await {
                 Ok(file) => full = Some(file),
                 Err(fault) if is_about_all(&fault) || fault.code == FaultCode::Cancelled => {

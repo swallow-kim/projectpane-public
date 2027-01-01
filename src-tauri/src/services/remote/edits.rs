@@ -12,6 +12,7 @@ use super::{
     changes::WriteError,
     edit_copies::{Fetched, Files, on_pc, remove_parts},
     edit_upload::{Line, MOST, Outcome, Parts, Target},
+    is_about_the_way,
     links::Host,
     logins::Session,
     replace::{Put, RemoteStamp},
@@ -51,10 +52,11 @@ const EMPTY: u32 = 5;
 /// For a person that waits, when a program is just writing the copy.
 const SOON: Duration = Duration::from_millis(200);
 const SOON_TRIES: usize = 15;
-/// How long after it has broken a file on the server is mended, as something can
-/// be reading it. Whoever cannot be reached is tried less and less often.
-const MEND: Duration = Duration::from_secs(5);
-const MEND_MOST: Duration = Duration::from_secs(300);
+/// How soon something is tried again by itself: to reach a server, and to mend a
+/// file that has broken there, as something can be reading that. What does not
+/// work then is tried less and less often.
+const AGAIN: Duration = Duration::from_secs(5);
+const AGAIN_MOST: Duration = Duration::from_secs(300);
 /// How long the end of the app waits until what is not whole is removed.
 const LAST: Duration = Duration::from_secs(2);
 /// The same for what goes into a file that is there.
@@ -174,10 +176,18 @@ struct Work {
     /// these nothing is tried again that has failed.
     tried: Option<CopyStamp>,
     session: Option<Weak<Session>>,
-    /// When a broken file on the server is to be mended, and how long that was
-    /// put off.
-    mend: Option<(Instant, Duration)>,
+    /// When it is tried again by itself, and how long that was put off.
+    again: Option<(Instant, Duration)>,
     parts: Parts,
+}
+
+impl Work {
+    /// The pause until the next try gets twice as long.
+    fn put_off(&mut self) {
+        let pause = self.again.map(|(_, pause)| 2 * pause);
+        let pause = pause.map_or(AGAIN, |pause| pause.min(AGAIN_MOST));
+        self.again = Some((Instant::now() + pause, pause));
+    }
 }
 
 /// Why something was not uploaded.
@@ -270,11 +280,14 @@ impl Edit {
         self.stop();
     }
 
-    /// Whether something was saved in this run that is not on the server. Looks
-    /// at the copy.
+    /// Whether something that somebody had open in this run is not on the server.
+    /// Looks at the copy.
     fn is_unsent(&self) -> bool {
-        let is_here = ![EditState::Opening, EditState::Leftover].contains(&self.state());
-        is_here && self.files.is_unsent(&self.record())
+        let was_open = {
+            let now = self.now();
+            now.state != EditState::Opening && !now.is_leftover
+        };
+        was_open && self.files.is_unsent(&self.record())
     }
 
     fn is_stopped(&self) -> bool {
@@ -471,15 +484,15 @@ impl RemoteEdits {
         views.await.unwrap_or_default()
     }
 
-    /// In how many something was saved in this run that is not on the server.
+    /// How many that somebody had open in this run are not on their server as they
+    /// were saved.
     pub async fn unsent(&self) -> usize {
         let edits = self.shared.edits().clone();
         let count = move || Ok(edits.iter().filter(|edit| edit.is_unsent()).count());
         on_pc(count).await.unwrap_or_default()
     }
 
-    /// Begins to upload everything that was saved in this run and is not on its
-    /// server. The list tells what becomes of each.
+    /// Begins to upload all of these. The list tells what becomes of each.
     pub fn upload_all(&self) {
         for edit in self.shared.edits().clone() {
             let shared = self.shared.clone();
@@ -819,9 +832,11 @@ impl Shared {
     }
 
     /// The connection for something about an edit. Another server that has got
-    /// the name is refused.
+    /// the name is refused. Nobody looks at the app when they save something in an
+    /// editor, so it is also tried when that has not worked before.
     async fn line(&self, edit: &Edit) -> Result<Line, Fault> {
         let record = edit.record();
+        self.hub.forget_failure(record.path.server());
         let host = Host::known(record.path.server(), &record.address);
         let stop = Stop::when(edit.stop.subscribe());
         Line::to(&self.hub, host, stop).await
@@ -851,7 +866,7 @@ impl Shared {
     /// away for that.
     async fn renew(&self, edit: &Edit, line: &mut Line, target: &Target) -> Result<(), Fault> {
         // An upload can be under way. Nobody has to wait for that.
-        let Ok(mut work) = edit.work.try_lock() else {
+        let Ok(mut work) = timeout(SOON, edit.work.lock()).await else {
             return Ok(());
         };
         if edit.is_over() {
@@ -911,8 +926,8 @@ impl Shared {
                 EditState::Watching => true,
                 EditState::Failed { .. } => {
                     work.tried != Some(now)
-                        || work.mend.is_some_and(|(at, _)| at <= Instant::now())
                         || self.is_connected_anew(&record, &work)
+                        || self.is_worth_a_try(&edit, &mut work).await
                 }
                 _ => false,
             };
@@ -934,6 +949,16 @@ impl Shared {
         let now = now.map(|session| Arc::downgrade(&session));
         let before = work.session.as_ref();
         now.is_some_and(|now| before.is_none_or(|before| !before.ptr_eq(&now)))
+    }
+
+    /// Whether it is time to try something again. When the server is not there
+    /// yet, nobody has to hear that once more.
+    async fn is_worth_a_try(&self, edit: &Edit, work: &mut Work) -> bool {
+        if work.again.is_none_or(|(at, _)| at > Instant::now()) {
+            return false;
+        }
+        work.put_off();
+        !matches!(self.line(edit).await, Err(fault) if is_about_the_way(&fault))
     }
 
     /// The same as `upload` for somebody who waits for it.
@@ -966,11 +991,16 @@ impl Shared {
                 EditState::Failed { code: fault.code }
             }
         };
-        let pause = work
-            .mend
-            .map_or(MEND, |(_, pause)| (2 * pause).min(MEND_MOST));
-        let mend = edit.is_broken().then(|| (Instant::now() + pause, pause));
-        work.mend = mend;
+        match &done {
+            Err(Trouble::Fault(fault)) if edit.is_broken() || is_about_the_way(fault) => {
+                // Otherwise the time of the next try is known.
+                if work.again.is_none() {
+                    work.put_off();
+                }
+            }
+            Err(Trouble::Busy) => {}
+            _ => work.again = None,
+        }
         if done.is_ok() {
             work.shown = None;
             if edit.now().is_leftover {

@@ -92,7 +92,8 @@ impl Target {
 impl Line {
     /// Nobody is asked anything for it.
     pub(super) async fn to(hub: &RemoteHub, host: Host, stop: Stop) -> Result<Self, Fault> {
-        let links = Links::to_work(hub, &Route::only(host)).await?;
+        let route = Route::only(host);
+        let links = stop.unless_it_comes(Links::to_work(hub, &route)).await?;
         let host = links.route().to;
         Ok(Self {
             hub: hub.clone(),
@@ -110,7 +111,8 @@ impl Line {
     /// What is at `path` now. Fails when its folder is not there.
     pub(super) async fn look(&mut self, path: &RemotePath) -> Result<Target, Fault> {
         let session = self.links.to()?.clone();
-        self.links.answer(&self.hub, look(&session, path)).await
+        let look = self.links.answer(&self.hub, look(&session, path));
+        self.flow.stop().unless_it_comes(look).await
     }
 
     /// Why what is there cannot be fetched.
@@ -125,7 +127,8 @@ impl Line {
             There::Other => {
                 let session = self.links.to().ok()?.clone();
                 let about = async { session.sftp.stat(&target.path).await.map_err(fault) };
-                match self.links.answer(&self.hub, about).await {
+                let about = self.links.answer(&self.hub, about);
+                match self.flow.stop().unless_it_comes(about).await {
                     Ok(_) => FaultCode::SpecialFile,
                     Err(fault) => fault.code,
                 }

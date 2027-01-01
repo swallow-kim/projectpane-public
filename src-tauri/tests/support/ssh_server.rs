@@ -233,6 +233,7 @@ impl TestServer {
             host_key: Mutex::new(host_key),
             lines: Mutex::default(),
             visits: AtomicUsize::new(0),
+            is_away: AtomicBool::default(),
             up: Throttle::new(options.rate),
             down: Throttle::new(options.rate),
             disk,
@@ -312,6 +313,16 @@ impl Shared {
     /// more. New ones work.
     pub fn stall(&self) {
         self.set_lines(Line::Silent);
+    }
+
+    /// Cuts the connections there are, and every new one before it says a word.
+    pub fn go_away(&self) {
+        self.is_away.store(true, Ordering::SeqCst);
+        self.drop_connections();
+    }
+
+    pub fn come_back(&self) {
+        self.is_away.store(false, Ordering::SeqCst);
     }
 
     /// What was held back since then comes through.
@@ -523,6 +534,7 @@ pub struct Shared {
     host_key: Mutex<PrivateKey>,
     lines: Mutex<Vec<watch::Sender<Line>>>,
     visits: AtomicUsize,
+    is_away: AtomicBool,
     up: Throttle,
     down: Throttle,
     disk: Arc<Mutex<Disk>>,
@@ -612,6 +624,10 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             lines.retain(|line| !line.is_closed());
             lines.push(line);
             shared.visits.fetch_add(1, Ordering::SeqCst);
+        }
+        if shared.is_away.load(Ordering::SeqCst) {
+            let _ = client.set_zero_linger();
+            continue;
         }
         let (near, far) = tokio::io::duplex(1 << 20);
         tokio::spawn(relay(client, near, state, shared.clone()));

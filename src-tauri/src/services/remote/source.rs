@@ -48,6 +48,8 @@ pub(super) struct Content {
     mode: Option<u32>,
     /// The time that a copy of it gets.
     modified: Option<SystemTime>,
+    /// Whether it can be in the very file that it goes to.
+    pub(super) can_be_there: bool,
     /// All that was there at the first look, when that is not much.
     pub(super) data: Option<Vec<u8>>,
     /// The look after all of that was read.
@@ -101,7 +103,7 @@ impl Source {
                 let (first, file) = opened.map_err(|_| Fault::new(FaultCode::IoError))??;
                 let mut content = Content::new(End::pc(file), first, None);
                 if matches!(self, Self::Edited(_)) {
-                    content.modified = None;
+                    (content.modified, content.can_be_there) = (None, false);
                 }
                 content.begin(flow, piece).await?;
                 return Ok(content);
@@ -209,6 +211,7 @@ impl Content {
             size: first.size,
             mode,
             modified: first.modified,
+            can_be_there: true,
             data: None,
             later: None,
         }
