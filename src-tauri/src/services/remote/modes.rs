@@ -77,11 +77,11 @@ impl Permissions<'_> {
         is_there?;
         let now = now?;
         let mode = to(now).ok_or_else(refusal)?;
+        // That can have taken long.
+        self.place.look(session).await?;
         if now.is_some_and(|now| now & 0o7_777 == mode) {
             return Ok(Change::None);
         }
-        // That can have taken long.
-        self.place.look(session).await?;
         let set = async {
             match never_follows {
                 true => changes::set_own_mode(session, path, mode, stop).await,

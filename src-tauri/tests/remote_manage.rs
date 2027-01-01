@@ -1395,6 +1395,27 @@ async fn what_has_vanished_meanwhile_is_told_when_permissions_change() {
     assert_eq!(server.inode("/srv/site/b.txt").unwrap().mode, 0o100_664);
 }
 
+/// That one has them, and not the file that was chosen.
+#[tokio::test]
+async fn a_file_behind_a_link_that_has_come_up_is_not_told_as_right_already() {
+    let server = server(Login::Open);
+    for (folder, mode) in [("/srv/site", 0o100_600), ("/data", 0o100_640)] {
+        let path = format!("{folder}/a.txt");
+        server.write(&path, "x");
+        server.change(&path, |file| file.mode = mode);
+    }
+    let app = App::new([("web", &server)]);
+    // The first time it is only looked at.
+    server.when("lstat /srv/site/a.txt", 2, |server| {
+        server.put_a_link("/srv/site", "/data");
+        thread::sleep(Duration::from_millis(600));
+    });
+
+    let done = set_mode(&app, ["web/srv/site/a.txt"], 0o040, 0, false).await;
+
+    assert_eq!(done.unwrap().problems(), [("a.txt", RemoteChanged)]);
+}
+
 /// The person would look for a change that nobody has made.
 #[tokio::test]
 async fn what_had_these_permissions_already_is_told_so() {
