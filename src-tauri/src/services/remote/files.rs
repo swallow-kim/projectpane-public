@@ -1,6 +1,7 @@
 //! The content of files on its way to and from servers.
 use super::{
     budget::{Budgets, Gate, Turns},
+    changes,
     logins::Session,
     names::Nameless,
     paths::ServerPath,
@@ -136,10 +137,7 @@ impl Flow {
     ) -> Result<u64, Fault> {
         if let Some(data) = content.data.take() {
             let size = data.len() as u64;
-            let write = async {
-                self.stop.check()?;
-                to.write(0, data).await
-            };
+            let write = to.write(0, data, &self.stop);
             match to {
                 _ if size == 0 => {}
                 End::Pc(_) => write.await?,
@@ -164,8 +162,7 @@ impl Flow {
             let (flow, from, to) = (self.clone(), from.clone(), to.clone());
             async move {
                 let data = is_over.unless_it_comes(from.read_all(at, length)).await?;
-                flow.stop.check()?;
-                to.write(at, data).await?;
+                to.write(at, data, &flow.stop).await?;
                 flow.copied.fetch_add(length, Ordering::Relaxed);
                 Ok(())
             }
@@ -304,8 +301,7 @@ impl Flow {
                 if at + size > UNTOLD {
                     return Err(Fault::new(FaultCode::SizeUnknown));
                 }
-                self.stop.check()?;
-                to.write(at, data).await?;
+                to.write(at, data, &self.stop).await?;
                 Ok(size)
             };
             let size: u64 = self.in_turn(copy).await?;
@@ -323,8 +319,7 @@ impl Flow {
         while at < size {
             let length = self.chunk.min(size - at);
             let turns = self.budgets.piece(&self.stop).await?;
-            self.stop.check()?;
-            let copied = from.copy_to(to, at, length);
+            let copied = changes::copy(from, to, at, length, &self.stop);
             let (copied, there) = match from.session.answers_in_order() {
                 true => join!(biased; copied, to.stat()),
                 false => (copied.await, to.stat().await),
@@ -408,11 +403,14 @@ impl End {
         Ok(data)
     }
 
-    async fn write(&self, at: u64, data: Vec<u8>) -> Result<(), Fault> {
+    /// Not if nobody wants it any more by then.
+    async fn write(&self, at: u64, data: Vec<u8>, stop: &Stop) -> Result<(), Fault> {
         match self {
-            Self::Server(file) => file.write(at, data).await,
+            Self::Server(file) => changes::write(file, at, data, stop).await,
             Self::Pc(file) => {
+                let stop = stop.clone();
                 let write = move |file: &File| {
+                    stop.check()?;
                     let mut left = &data[..];
                     while !left.is_empty() {
                         let at = at + (data.len() - left.len()) as u64;

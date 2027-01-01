@@ -6,9 +6,7 @@ use crate::{
 };
 use russh_sftp::{
     client::error::Error,
-    protocol::{
-        File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString, StatusCode,
-    },
+    protocol::{File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, StatusCode},
 };
 use std::{
     mem,
@@ -241,38 +239,13 @@ impl Opened {
         }
     }
 
-    pub(super) async fn write(&self, at: u64, data: Vec<u8>) -> Result<(), Fault> {
-        if !data.is_empty() {
-            self.is_changed.store(true, Ordering::Relaxed);
-        }
-        let written = self.session.sftp.write(self.handle.clone(), at, data);
-        written.await.map(drop).map_err(fault)
+    pub(super) fn handle(&self) -> SftpHandle {
+        self.handle.clone()
     }
 
-    /// The server itself writes `length` bytes from `at` on to the same place
-    /// in `to`. That it has worked does not say that all of them are there.
-    pub(super) async fn copy_to(&self, to: &Self, at: u64, length: u64) -> Result<(), Fault> {
-        let mut request = Vec::new();
-        to.is_changed.store(true, Ordering::Relaxed);
-        let handle = |request: &mut Vec<u8>, handle: &SftpHandle| {
-            request.extend((handle.as_ref().len() as u32).to_be_bytes());
-            request.extend(handle.as_ref());
-        };
-        handle(&mut request, &self.handle);
-        request.extend(at.to_be_bytes());
-        request.extend(length.to_be_bytes());
-        handle(&mut request, &to.handle);
-        request.extend(at.to_be_bytes());
-        match self.session.sftp.extended(COPY_DATA, request).await {
-            Ok(Packet::Status(status)) if status.status_code == StatusCode::Ok => Ok(()),
-            // It has become shorter.
-            Ok(Packet::Status(status)) if status.status_code == StatusCode::Eof => {
-                Err(Fault::new(FaultCode::RemoteChanged))
-            }
-            Ok(Packet::Status(status)) => Err(fault(status.into())),
-            Ok(_) => Err(Fault::new(FaultCode::ProtocolError)),
-            Err(error) => Err(fault(error)),
-        }
+    /// From now on something may have been written into it.
+    pub(super) fn begins_to_change(&self) {
+        self.is_changed.store(true, Ordering::Relaxed);
     }
 
     /// Whether something may have been written into it.
@@ -287,28 +260,18 @@ impl Opened {
         Ok(told)
     }
 
-    /// As it was told the last time.
+    /// As it was told the last time, unless somebody has given the file away
+    /// since.
     pub(super) fn owner(&self) -> Option<(u32, u32)> {
         *self.owner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn is_open(&self) -> bool {
-        !self.is_closed.load(Ordering::Relaxed)
+    pub(super) fn forget_owner(&self) {
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    /// Nothing is asked when there is nothing in them.
-    pub(super) async fn set(&self, attributes: FileAttributes) -> Result<(), Fault> {
-        let FileAttributes {
-            uid,
-            permissions,
-            mtime,
-            ..
-        } = attributes;
-        if uid.or(permissions).or(mtime).is_none() {
-            return Ok(());
-        }
-        let set = self.session.sftp.fsetstat(self.handle.clone(), attributes);
-        set.await.map(drop).map_err(fault)
+    pub(super) fn is_open(&self) -> bool {
+        !self.is_closed.load(Ordering::Relaxed)
     }
 
     /// Some servers say only now that a file could not be written.

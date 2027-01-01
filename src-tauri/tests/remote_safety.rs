@@ -762,6 +762,17 @@ fn sleep_a_moment() {
     thread::sleep(Duration::from_millis(600));
 }
 
+/// Calls `look` from now on whenever something is asked, before that is done.
+fn at_every_request(
+    server: &ssh_server::Shared,
+    look: impl Fn(&ssh_server::Shared) + Send + 'static,
+) {
+    server.when("", 1, move |server| {
+        look(server);
+        at_every_request(server, look);
+    });
+}
+
 /// Everything in a folder, without what changes in the folders themselves when
 /// something in them does.
 fn all_in(server: &ssh_server::Shared, folder: &str) -> Vec<(String, Inode)> {
@@ -816,33 +827,60 @@ async fn nothing_goes_where_a_folder_leads_that_has_become_a_link_meanwhile() {
         let changed = [("a.txt", RemoteChanged), ("deep", RemoteChanged)];
         assert_eq!(done.problems(), changed, "{is_there}");
         assert_eq!(server.names("/data"), ["keep.txt"], "{is_there}");
-        assert_eq!(count(&server, "write "), 0, "{is_there}");
+        // It could not be removed any more when the connection ends.
+        assert_eq!(count(&server, "open "), 0, "{is_there}");
     }
 }
 
 /// It would have to be looked for where nobody has put it.
 #[tokio::test]
 async fn a_link_does_not_go_where_a_folder_leads_that_has_become_a_link_meanwhile() {
-    let server = server(Login::Open);
-    server.link("/srv/site/latest", "a");
-    let mut sources = vec![on("web/srv/site")];
-    for n in 0..10 {
-        server.make_folder(&format!("/srv/{n}"));
-        sources.push(on(&format!("web/srv/{n}")));
+    // The first link only tries something out. Nobody can notice what comes
+    // right before that, but it goes again.
+    for (moment, number, links) in [("mkdir /backup/", 9, 0), ("symlink /backup/site/", 1, 1)] {
+        let server = server(Login::Open);
+        server.link("/srv/site/latest", "a");
+        let mut sources = vec![on("web/srv/site")];
+        for n in 0..10 {
+            server.make_folder(&format!("/srv/{n}"));
+            sources.push(on(&format!("web/srv/{n}")));
+        }
+        server.make_folder("/backup");
+        write(&server, "/data/keep.txt", "theirs");
+        let app = App::new([("web", &server)]);
+        let target = on("web/backup");
+        server.when(moment, number, |server| {
+            becomes_a_link(server, "/backup/site");
+        });
+
+        let request = TransferRequest::ServerCopy { sources, target };
+        let done = app.run(request, Overwrite).await;
+
+        assert_eq!(done.problems(), [("latest", RemoteChanged)], "{moment}");
+        assert_eq!(server.names("/data"), ["keep.txt"], "{moment}");
+        assert_eq!(count(&server, "symlink "), links, "{moment}");
     }
-    server.make_folder("/backup");
-    write(&server, "/data/keep.txt", "theirs");
+}
+
+/// Before a link takes the place of another one, more is asked about it. The
+/// first one only tries something out after that.
+#[tokio::test]
+async fn no_link_is_tried_out_where_a_folder_leads_that_has_just_become_a_link() {
+    let server = server(Login::Open);
+    server.link("/srv/latest", "a");
+    for folder in ["/backup/site", "/data"] {
+        server.link(&format!("{folder}/latest"), "b");
+    }
     let app = App::new([("web", &server)]);
-    let target = on("web/backup");
-    server.when("mkdir /backup/", 9, |server| {
+    server.when("realpath /srv/latest", 1, |server| {
         becomes_a_link(server, "/backup/site");
     });
 
-    let request = TransferRequest::ServerCopy { sources, target };
-    let done = app.run(request, Overwrite).await;
+    let done = app.copy(["web/srv/latest"], "web/backup/site", Overwrite);
 
-    assert_eq!(done.problems(), [("latest", RemoteChanged)]);
-    assert_eq!(server.names("/data"), ["keep.txt"]);
+    assert_eq!(done.await.problems(), [("latest", RemoteChanged)]);
+    assert_eq!(server.names("/data"), ["latest"]);
+    assert_eq!(count(&server, "symlink "), 0);
 }
 
 /// Somebody puts a link in the place of a folder that files go into, at each
@@ -1188,6 +1226,24 @@ async fn a_file_is_not_replaced_when_nobody_tells_its_size_or_its_time() {
         assert_eq!(server.read("/srv/a.txt"), b"old");
         assert_eq!(server.names("/srv"), ["a.txt"]);
     }
+}
+
+#[tokio::test]
+async fn a_link_does_not_replace_a_file_when_nobody_tells_its_size_or_its_time() {
+    let server = TestServer::start(TestServerOptions {
+        hides: &["size", "time"],
+        ..Default::default()
+    });
+    write(&server, "/data/real.txt", "where it leads");
+    server.link("/srv/a.txt", "/data/real.txt");
+    write(&server, "/backup/a.txt", "old");
+    let app = App::new([("web", &server)]);
+
+    let done = app.copy(["web/srv/a.txt"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.problems(), [("a.txt", UnsupportedProvider)]);
+    assert_eq!(server.read("/backup/a.txt"), b"old");
+    assert_eq!(server.names("/backup"), ["a.txt"]);
 }
 
 /// Only the list of its folder has told it.
@@ -1698,6 +1754,38 @@ async fn a_file_that_changes_while_it_is_compared_is_left_alone() {
     assert_eq!(server.read("/srv/a.txt"), b"of somebody else");
 }
 
+/// Somebody files the old one away meanwhile, and leaves a link to it where it
+/// was. So what is found there has the same size and time.
+#[tokio::test]
+async fn nothing_goes_through_a_link_that_comes_while_a_file_is_compared() {
+    // The last piece that is compared, and the moment when it is opened to be
+    // written.
+    for (moment, number, is_same) in [
+        ("read /srv/a.bin", 4, false),
+        ("read /srv/a.bin", 4, true),
+        ("open /srv/a.bin", 2, false),
+    ] {
+        let server = that_writes_in_place();
+        let old = vec![1; LARGE];
+        write(&server, "/srv/a.bin", &old);
+        let app = App::new([("web", &server)]);
+        let mut new = old.clone();
+        new[LARGE - 1] = if is_same { 1 } else { 2 };
+        let file = app.file("a.bin", new);
+        set_time(&file, BEFORE.into());
+        server.when(moment, number, |server| {
+            server.put_a_link("/srv/a.bin", "/srv/a.bin.old");
+        });
+
+        let done = app.upload([file], "/srv", Overwrite).await;
+
+        let what = format!("{moment} {is_same}");
+        assert!(server.read("/srv/a.bin.old") == old, "{what}");
+        assert_eq!(done.problems(), [("a.bin", RemoteChanged)], "{what}");
+        assert_eq!(count(&server, "write "), 0, "{what}");
+    }
+}
+
 #[tokio::test]
 async fn a_file_that_can_be_empty_by_now_is_told_as_partial() {
     let server = that_writes_in_place();
@@ -2180,6 +2268,83 @@ async fn a_file_that_is_closed_to_others_meanwhile_is_not_replaced() {
     }
 }
 
+/// It has been given the permissions of the old one before anybody has looked
+/// at that again.
+#[tokio::test]
+async fn a_new_content_is_never_open_to_those_who_may_not_see_the_old_one_any_more() {
+    for content in [b"new".to_vec(), large()] {
+        let server = server(Login::Open);
+        write(&server, "/srv/a.txt", "old");
+        server.change("/srv/a.txt", |file| file.mode = 0o100_664);
+        let app = App::new([("web", &server)]);
+        let open = Arc::<Mutex<Vec<String>>>::default();
+        let seen = open.clone();
+        server.when("write /srv/.projectpane-", 1, move |server| {
+            server.change("/srv/a.txt", |file| file.mode = 0o100_600);
+            sleep_a_moment();
+            at_every_request(server, move |server| {
+                let parts = all_in(server, "/srv/.projectpane-");
+                if parts.iter().any(|(_, part)| part.mode & 0o077 != 0) {
+                    let request = server.requests().pop().unwrap();
+                    seen.lock().unwrap().push(request);
+                }
+            });
+        });
+
+        let done = app.upload([app.file("a.txt", &content)], "/srv", Overwrite);
+
+        assert_eq!(done.await.problems(), [("a.txt", RemoteChanged)]);
+        assert_eq!(server.read("/srv/a.txt"), b"old");
+        assert_eq!(*open.lock().unwrap(), [""; 0]);
+    }
+}
+
+/// Whoever it belongs to can read it. That is right once it is whole, and only
+/// when it takes the place of a file that still belongs to them.
+#[tokio::test]
+async fn a_new_content_is_given_to_another_account_as_late_as_it_can_be() {
+    for is_theirs in [true, false] {
+        let server = server(Login::Open);
+        server.disk().is_root = true;
+        write(&server, "/etc/app.conf", "old");
+        server.change("/etc/app.conf", |file| {
+            (file.mode, file.uid, file.gid) = (0o100_640, OTHER, OTHER);
+        });
+        let app = App::new([("web", &server)]);
+        let sizes = Arc::<Mutex<BTreeSet<usize>>>::default();
+        let seen = sizes.clone();
+        at_every_request(&server, move |server| {
+            let parts = all_in(server, "/etc/.projectpane-").into_iter();
+            let theirs = parts.filter(|(_, part)| part.uid == OTHER);
+            let sizes = theirs.map(|(_, part)| part.data.len());
+            seen.lock().unwrap().extend(sizes.filter(|size| *size > 0));
+        });
+        if !is_theirs {
+            server.when("write /etc/.projectpane-", 2, |server| {
+                server.change("/etc/app.conf", |file| file.uid = OTHER + 1);
+                sleep_a_moment();
+            });
+        }
+
+        let done = app.upload([app.file("app.conf", large())], "/etc", Overwrite);
+        let done = done.await;
+
+        let file = server.inode("/etc/app.conf").unwrap();
+        let sizes = Vec::from_iter(sizes.lock().unwrap().iter().copied());
+        if is_theirs {
+            assert_eq!((done.problems(), done.notes()), (vec![], vec![]));
+            assert!(file.data == large());
+            assert_eq!((file.mode, file.uid, file.gid), (0o100_640, OTHER, OTHER));
+            assert_eq!(sizes, [LARGE]);
+        } else {
+            assert_eq!(done.problems(), [("app.conf", RemoteChanged)]);
+            assert_eq!(file.data, b"old");
+            assert_eq!(sizes, [0; 0]);
+        }
+        assert_eq!(server.names("/etc"), ["app.conf"]);
+    }
+}
+
 #[tokio::test]
 async fn a_time_that_nobody_tells_is_not_made_up() {
     let server = TestServer::start(TestServerOptions {
@@ -2490,15 +2655,16 @@ fn different<T: PartialEq>(one: &BTreeMap<String, T>, other: &BTreeMap<String, T
         .collect()
 }
 
-/// Whether a request changes something that is not only a part file of the app.
+/// Whether a request changes something, except that it takes away what the app
+/// itself has left.
 fn changes_something(request: &str) -> bool {
     let (kind, paths) = request.split_once(' ').unwrap_or((request, ""));
     match kind {
-        "rename" | "posix-rename" => !paths.split(' ').all(is_part),
-        // Another name for a file, or more of what is in it.
-        "hardlink" | "copy-data" => !paths.rsplit(' ').next().is_some_and(is_part),
-        "write" | "truncate" | "mkdir" | "symlink" | "setstat" | "fsetstat" | "lsetstat"
-        | "remove" | "rmdir" => !is_part(paths),
+        "remove" => !is_part(paths),
+        // These are only opened to be made.
+        "open" => is_part(paths),
+        "write" | "truncate" | "copy-data" | "rename" | "posix-rename" | "hardlink" | "symlink"
+        | "mkdir" | "rmdir" | "setstat" | "fsetstat" | "lsetstat" => true,
         _ => false,
     }
 }

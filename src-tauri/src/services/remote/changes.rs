@@ -6,7 +6,7 @@ use super::{
     logins::Session,
     names::Unheard,
     paths::ServerPath,
-    sftp::{Opened, about_name, fault, is_refusal},
+    sftp::{COPY_DATA, Opened, about_name, fault, is_refusal},
     turns::Stop,
 };
 use crate::domain::{Fault, FaultCode};
@@ -161,6 +161,75 @@ async fn open(
     Opened::when(server.clone(), path.into(), open).await
 }
 
+/// Writes into a file. Something of it can be there also when this fails, see
+/// `Opened::is_changed`.
+pub(super) async fn write(file: &Opened, at: u64, data: Vec<u8>, stop: &Stop) -> Result<(), Fault> {
+    let write = async {
+        if !data.is_empty() {
+            file.begins_to_change();
+        }
+        file.session.sftp.write(file.handle(), at, data).await
+    };
+    let written = ask(stop, write, fault).await;
+    written.map(drop).map_err(|error| error.fault)
+}
+
+/// The server itself writes `length` bytes of `from`, from `at` on, to the same
+/// place in `to`. That it has worked does not say that all of them are there.
+pub(super) async fn copy(
+    from: &Opened,
+    to: &Opened,
+    at: u64,
+    length: u64,
+    stop: &Stop,
+) -> Result<(), Fault> {
+    let mut request = Vec::new();
+    for (file, numbers) in [(from, &[at, length][..]), (to, &[at])] {
+        let handle = file.handle();
+        request.extend((handle.as_ref().len() as u32).to_be_bytes());
+        request.extend(handle.as_ref());
+        request.extend(numbers.iter().flat_map(|number| number.to_be_bytes()));
+    }
+    let copy = async {
+        to.begins_to_change();
+        done(from.session.sftp.extended(COPY_DATA, request).await?)
+    };
+    let say = |error| match &error {
+        // It has become shorter.
+        Error::Status(status) if status.status_code == StatusCode::Eof => {
+            Fault::new(FaultCode::RemoteChanged)
+        }
+        _ => fault(error),
+    };
+    ask(stop, copy, say).await.map_err(|error| error.fault)
+}
+
+/// Gives a file another owner, other permissions or another time. Nothing is
+/// asked when there is nothing in `attributes`.
+pub(super) async fn set(
+    file: &Opened,
+    attributes: FileAttributes,
+    stop: &Stop,
+) -> Result<(), Fault> {
+    let FileAttributes {
+        uid,
+        permissions,
+        mtime,
+        ..
+    } = attributes;
+    if uid.or(permissions).or(mtime).is_none() {
+        return Ok(());
+    }
+    let set = async {
+        if uid.is_some() {
+            file.forget_owner();
+        }
+        file.session.sftp.fsetstat(file.handle(), attributes).await
+    };
+    let set = ask(stop, set, fault).await;
+    set.map(drop).map_err(|error| error.fault)
+}
+
 /// Gives a file a second name, which must be free.
 pub(super) async fn add_name(
     server: &Session,
@@ -248,14 +317,17 @@ pub(super) async fn set_own_mode(
     let mut request = (path.len() as u32).to_be_bytes().to_vec();
     request.extend_from_slice(path);
     request.extend_from_slice(&attributes);
-    let set = async {
-        match server.sftp.extended(LSETSTAT, request).await? {
-            Packet::Status(status) if status.status_code == StatusCode::Ok => Ok(()),
-            Packet::Status(status) => Err(status.into()),
-            _ => Err(Error::UnexpectedPacket),
-        }
-    };
+    let set = async { done(server.sftp.extended(LSETSTAT, request).await?) };
     ask(stop, set, fault).await
+}
+
+/// What the answer to one of the extensions here means.
+fn done(answer: Packet) -> Result<(), Error> {
+    match answer {
+        Packet::Status(status) if status.status_code == StatusCode::Ok => Ok(()),
+        Packet::Status(status) => Err(status.into()),
+        _ => Err(Error::UnexpectedPacket),
+    }
 }
 
 #[cfg(test)]
@@ -273,7 +345,10 @@ mod tests {
             ".hardlink(",
             ".posix_rename(",
             ".setstat(",
+            ".fsetstat(",
             ".extended(LSETSTAT",
+            ".extended(COPY_DATA",
+            "sftp.write(",
             "sftp.open(",
             "sftp.remove(",
             "sftp.rename(",
