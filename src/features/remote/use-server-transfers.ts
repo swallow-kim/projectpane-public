@@ -14,7 +14,7 @@ import { transferKind } from './transfer-plan';
 /** What was chosen in a pane: entries in a folder of this PC, or items on a server. */
 export type PaneItems = OperationSelection | ServerItems;
 /** The folder they are in; of a folder of this PC only that it is one. */
-const folderOf = (items: PaneItems) => 'folder' in items ? items.folder : '';
+export const folderOf = (items: PaneItems) => 'folder' in items ? items.folder : '';
 
 /** A copy that can begin. */
 export interface PlannedTransfer {
@@ -27,7 +27,7 @@ export interface PlannedTransfer {
 /** What a dialog asks about files on a server. */
 export type ServerAction =
   | { readonly ask: 'conflicts'; readonly planned: PlannedTransfer }
-  | { readonly ask: 'move'; readonly items: ServerItems; readonly target: string }
+  | { readonly ask: 'move'; readonly items: ServerItems; readonly target: string; readonly isAnother: () => boolean }
   | { readonly ask: 'delete'; readonly items: ServerItems }
   /** The permissions of each item, null where they are not known. */
   | { readonly ask: 'mode'; readonly items: ServerItems; readonly modes: readonly (number | null)[]; readonly folders: boolean; readonly links: boolean }
@@ -93,8 +93,8 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
     }
     return id;
   };
-  /** Begins at once, or asks once about the names that are taken. */
-  const copy = async (items: TransferItems, target: string, count: number) => {
+  /** Begins at once, or asks once about the names that are taken. Nothing is sent when `isAnother` says that one of the servers is not the one that was meant. */
+  const copy = async (items: TransferItems, target: string, count: number, isAnother: () => boolean) => {
     const kind = 'capture' in items ? 'upload' : isRemotePath(target) ? 'server_copy' : 'download';
     const id = crypto.randomUUID(), epoch = generation.current, use = watchUse();
     const names = ['folder' in items ? items.folder : '', target].map(path => parseRemotePath(path)?.server);
@@ -102,6 +102,7 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
     const stopListening = onServerChange(server => { isStale ||= names.includes(server); });
     setStage(PLANNING); planning.current = id;
     try {
+      if (isAnother()) throw new IpcFault('server_changed');
       const plan = await planTransfer(id, items, target);
       while (plan.conflictCount > 0 && epoch === generation.current && !isStale && use.isInUse()) await new Promise(done => setTimeout(done, WAIT_MS));
       if (epoch !== generation.current) return;
@@ -115,7 +116,11 @@ export function useServerTransfers({ generation, ask, setStage, tellError, tellN
   };
   return {
     copy, start, giveUp,
-    move: (items: ServerItems, target: string, left?: AbortSignal) => job('server_move', items, id => moveOnServer(id, items, target), left),
+    /** `isAnother` as for `copy`. */
+    move: (items: ServerItems, target: string, isAnother: () => boolean, left?: AbortSignal) => job('server_move', items, async id => {
+      if (isAnother()) throw new IpcFault('server_changed');
+      await moveOnServer(id, items, target);
+    }, left),
     remove: (items: ServerItems, left: AbortSignal) => job('server_delete', items, id => deleteOnServer(id, items), left),
     setMode: (items: ServerItems, change: ModeChange, inside: boolean, left: AbortSignal) => job('server_mode', items, id => setServerMode(id, items, change, inside), left),
     create: async (folder: string, name: string, kind: 'file' | 'folder') => {

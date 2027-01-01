@@ -71,10 +71,10 @@ export async function stageCopy(source: OperationSelection | readonly string[], 
   } catch (error) { await discardCopyCapture(capture.id).catch(() => {}); throw error; }
 }
 /**
- * Captures the files on the Windows clipboard as long as it has the number `sequence`: something else there since then
- * is not what the person has seen. A cut is taken only when `acceptCut` says this app asked for it.
+ * Captures the files on the Windows clipboard, with a `sequence` only as long as it has that number.
+ * A cut is taken only when `acceptCut` says this app asked for it.
  */
-export async function captureCopyClipboard(sequence: number, acceptCut = false) {
+export async function captureCopyClipboard(sequence: number | null, acceptCut = false) {
   const capture = checked(await invoke('capture_copy_clipboard', { acceptCut, sequence }), captureSchema);
   if (!capture.sealed || !capture.count) throw new IpcFault('protocol_error');
   return capture;

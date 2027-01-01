@@ -19,7 +19,7 @@ afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
 
 describe('server fault messages', () => {
   const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'server_changed', 'source_grew', 'not_all_kept', 'part_left', 'partly_written',
-    'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data'] as const;
+    'outcome_unknown', 'size_unknown', 'mode_not_restored', 'already_so', 'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data'] as const;
 
   it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
     expect(nativeFaultSchema.parse({ code })).toEqual({ code });
@@ -88,17 +88,33 @@ describe('messages for files on servers', () => {
     for (const code of ownWords) expect(serverFileFaultMessage(code), code).not.toMatch(/listing|[가-힣]/);
   });
 
-  it('tell what is left on the server when a file was not finished', () => {
+  it('tell what is left when a file was not finished, on a server or on this PC', () => {
     // Another transfer can be writing a file with such a name just now, so it is only about the one that is shown.
-    expect(serverFileFaultMessage('part_left')).toBe('쓰다 만 임시 파일을 지우지 못해 위 경로에 남아 있습니다. 그곳에 쓰고 있는 다른 전송이 없으면 이 파일만 지워도 됩니다.');
+    expect(serverFileFaultMessage('part_left')).toBe('쓰다 만 임시 파일이 위 경로에 남아 있을 수 있습니다. 그곳에 쓰고 있는 다른 전송이 없으면 이 파일만 지워도 됩니다.');
     expect(serverFileFaultMessage('partly_written')).toContain('덜 써진 채');
     setLanguage('en');
-    expect(serverFileFaultMessage('part_left')).toMatch(/at the path above.*this one file if no other transfer/);
+    expect(serverFileFaultMessage('part_left')).toMatch(/may still be at the path above.*no other transfer is writing there.*this one file/);
   });
 
   it('say what a copy is short of when it was made all the same', () => {
-    expect(serverFileFaultMessage('source_grew')).toBe('복사하는 동안 원본이 커졌습니다. 사본에는 처음 본 크기까지만 있습니다.');
+    expect(serverFileFaultMessage('source_grew')).toBe('복사하는 동안 원본이 바뀌었습니다. 사본에는 처음 본 크기까지만 있습니다.');
     expect(serverFileFaultMessage('not_all_kept')).toBe('내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다.');
+  });
+
+  it('do not take silence for a refusal when a folder was to be made or something was to get another name', () => {
+    for (const message of [serverFileFaultMessage, serverNameFaultMessage]) expect(message('outcome_unknown')).toBe('서버의 답을 받지 못해 됐는지 알 수 없습니다. 폴더를 새로 고쳐 확인하세요.');
+    setLanguage('en');
+    expect(serverNameFaultMessage('outcome_unknown')).toBe('No answer came from the server, so it is not known whether this was done. Refresh the folder and check.');
+  });
+
+  it('tell what was left as it is, and what is not as it was', () => {
+    expect(serverFileFaultMessage('size_unknown')).toBe('원본의 크기를 알 수 없어 복사하지 않았습니다.');
+    expect(serverFileFaultMessage('mode_not_restored')).toBe('읽기 전용 표시를 풀고 지우려 했지만 끝내지 못했습니다. 파일이 남아 있다면 읽기 전용 표시가 풀려 있을 수 있습니다.');
+    expect(serverFileFaultMessage('already_so')).toBe('이미 이 권한이라 바꾼 것이 없습니다.');
+    setLanguage('en');
+    expect(serverFileFaultMessage('size_unknown')).toBe('The size of the original is not known, so it was not copied.');
+    expect(serverFileFaultMessage('mode_not_restored')).toBe('Deleting this was not finished after its read-only mark was taken off. If the file is still there, it may not be marked as read-only any more.');
+    expect(serverFileFaultMessage('already_so')).toBe('It has these permissions already, so nothing was changed.');
   });
 
   it('speak of the name when one was typed', () => {

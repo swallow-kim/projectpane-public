@@ -447,12 +447,15 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     try { return { identity: listing.operationIdentity(tab.id, location.path), entryIds: selected }; }
     catch { setTabNotice(["선택 항목을 확인하지 못했습니다. 목록을 새로 고친 뒤 다시 선택하세요.", "Could not verify the selection. Refresh the list and select the items again."]); return null; }
   };
+  /** The rows that are kept, by the ids of their entries. Of a long list these are only some. */
+  const keptEntries = () => new Map(listing.cache.entries().flatMap(([, entries]) => entries.map(entry => [entry.id, entry] as const)));
   /** What is chosen here, for copying and moving: on a server it goes by name, and not every name can be part of a path. */
   const chosenItems = (draggedId?: string): PaneItems | 'unnamable' | null => {
     if (!server) return captureSelection(draggedId);
     const { selected } = location.position;
     if (!itemsReady || composition.current || !(selected.size || draggedId)) return null;
-    return serverItems(location.path, draggedId && !selected.has(draggedId) ? [draggedId] : [...selected]) ?? 'unnamable';
+    const kept = keptEntries();
+    return serverItems(location.path, draggedId && !selected.has(draggedId) ? [draggedId] : [...selected], id => kept.get(id)) ?? 'unnamable';
   };
   const tellUnnamable = () => setTabNotice(["경로로 쓸 수 없는 이름이 있어 실행하지 않았습니다. 그 항목을 빼고 다시 시도하세요.", "Nothing was done, because one of the names cannot be part of a path. Leave that item out and try again."]);
   const chosenOnServer = (): ServerItems | null => {
@@ -703,10 +706,9 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     if (!items) return;
     if (kind === 'delete') { onFileAction?.({ ask: 'delete', items }); return; }
     if (kind === 'permissions') {
-      const read = new Map(listing.cache.entries().flatMap(([, entries]) => entries.map(entry => [entry.id, entry] as const)));
-      const entries = [...location.position.selected].map(id => read.get(id));
+      const kept = keptEntries(), entries = [...location.position.selected].map(id => kept.get(id));
       onFileAction?.({ ask: 'mode', items, modes: entries.map(entry => entry?.remote && !entry.remote.link ? entry.remote.mode : null),
-        // Only some of the rows are kept: any other one can be a folder or a link.
+        // A row that is not kept can be a folder or a link.
         folders: entries.some(entry => !entry || entry.kind === 'folder'), links: entries.some(entry => !entry || entry.remote?.link) });
       return;
     }

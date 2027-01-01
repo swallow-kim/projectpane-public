@@ -11,6 +11,15 @@ test('readClipboardState accepts a well-formed state', async () => {
   invokeReturns({ sequence: 5, marker: '0f8fad5b-d9cb-469f-a165-70867728950e', files: true, intent: 'copy' });
   await expect(readClipboardState()).resolves.toEqual({ sequence: 5, marker: '0f8fad5b-d9cb-469f-a165-70867728950e', files: true, intent: 'copy' });
 });
+test('the state is that of a certain number only when files are to go to a server', async () => {
+  const state = { sequence: 5, marker: null, files: true, intent: 'copy' };
+  invokeReturns(state);
+  await readClipboardState();
+  expect(lastInvoke()).toEqual(['clipboard_state', {}]);
+  invokeReturns(state);
+  await expect(readClipboardState(4)).resolves.toEqual(state);
+  expect(lastInvoke()).toEqual(['clipboard_state', { sequence: 4 }]);
+});
 test('readClipboardState rejects a zero sequence and unknown intents', async () => {
   invokeReturns({ sequence: 0, marker: null, files: true, intent: 'copy' });
   await expect(readClipboardState()).rejects.toMatchObject({ code: 'protocol_error' });

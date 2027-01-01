@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
 import { installProjects } from './p3-project-fixture';
 import { answerNext, callsOf, changeJobs, endJobs, goOn, holdAnswers, holdReadings, installRemote, jobOutcomes, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, remoteReads, type RemoteWorld } from './remote-fixture';
-import { openJobs } from './v2-ui-fixture';
+import { moreButton, openJobs } from './v2-ui-fixture';
 
 // Jobs with servers are listed, watched and cancelled together with the copies and deletes of this PC.
 const FOLDER = 'sftp://test-server/srv';
@@ -77,6 +77,39 @@ test('a transfer can be cancelled, and tells why something was not copied', asyn
   expect(await callsOf(page, 'read_transfer_outcomes')).toEqual([{ id: 'upload-1', offset: 0, limit: 16, filter: 'all' }, { id: 'upload-1', offset: 0, limit: 16, filter: 'problems' }]);
 });
 
+test('a transfer that waits for another one says so, and can be cancelled meanwhile', async ({ page }) => {
+  const waiting = '같은 서버에 쓰는 앞 작업을 기다리는 중';
+  await installProjects(page);
+  await installRemote(page, { ...WORLD, jobs: [{ ...UPLOAD, waits: true }] });
+  await page.goto('/');
+  await showServer(page);
+  await expect(running(page)).toContainText(`올리는 중 · test-server · 선택 항목 8개 중 3개 · ${waiting}`);
+  const list = await openList(page), upload = list.getByRole('listitem');
+  await expect(upload).toContainText(`복사한 크기 0 B / 전체 8 MiB · ${waiting}`);
+  await changeJobs(page, { waits: false, bytesCopied: MIB });
+  await expect(upload).toContainText('복사한 크기 1 MiB / 전체 8 MiB');
+  await expect(upload).not.toContainText(waiting);
+  await expect(running(page)).not.toContainText(waiting);
+  await changeJobs(page, { waits: true });
+  await expect(upload).toContainText(waiting);
+  await upload.getByRole('button', { name: '올리기 취소', exact: true }).click();
+  await expect(upload).toContainText('취소됨');
+  await expect(upload).not.toContainText(waiting);
+  expect(await callsOf(page, 'cancel_transfer')).toEqual([{ id: 'upload-1' }]);
+});
+
+test('permissions that were so already are not said to have been changed', async ({ page }) => {
+  await installProjects(page);
+  await installRemote(page, { ...WORLD, jobs: [{ id: 'mode-1', kind: 'server_mode', status: 'succeeded', rootsTotal: 2, rootsCompleted: 2, outcomeCount: 2, counts: { changed: 0, skipped: 2, failed: 0, unknown: 0 } }] });
+  await page.goto('/');
+  await showServer(page);
+  const list = await openList(page), job = list.getByRole('listitem');
+  await expect(job).toContainText('바꾼 권한이 없습니다');
+  await jobOutcomes(page, 'mode-1', ['site', 'notes.txt'].map(name => ({ source: `${FOLDER}/${name}`, destination: null, status: 'skipped' as const, reason: 'already_so' as const })));
+  await job.getByRole('button', { name: '권한 바꾸기 결과 보기', exact: true }).click();
+  await expect(list.getByRole('region', { name: '결과 페이지' }).getByRole('listitem')).toHaveText(['site', 'notes.txt'].map(name => `건너뜀: ${FOLDER}/${name}이미 이 권한이라 바꾼 것이 없습니다.`));
+});
+
 test('copies that are short of something, and those nobody knows about, are among the problems', async ({ page }) => {
   await installProjects(page);
   await installRemote(page, { ...WORLD, jobs: [{ ...UPLOAD, status: 'failed', rootsCompleted: 8, counts: { changed: 3, skipped: 0, failed: 1, unknown: 1 } }] });
@@ -95,10 +128,10 @@ test('copies that are short of something, and those nobody knows about, are amon
   await expect(items).toHaveCount(5);
   await results.getByRole('button', { name: '문제 항목만', exact: true }).click();
   await expect(items).toHaveText([
-    `올림: C:\\Alpha\\log.txt→ ${FOLDER}/log.txt복사하는 동안 원본이 커졌습니다. 사본에는 처음 본 크기까지만 있습니다.`,
+    `올림: C:\\Alpha\\log.txt→ ${FOLDER}/log.txt복사하는 동안 원본이 바뀌었습니다. 사본에는 처음 본 크기까지만 있습니다.`,
     `올림: C:\\Alpha\\run.sh→ ${FOLDER}/run.sh내용은 복사했지만 권한이나 수정 시각을 그대로 옮기지 못했습니다.`,
     `확인 필요: C:\\Alpha\\b.txt→ ${FOLDER}/b.txt서버와 연결이 끊어졌습니다.`,
-    `실패: ${FOLDER}/.projectpane-0123.part쓰다 만 임시 파일을 지우지 못해 위 경로에 남아 있습니다. 그곳에 쓰고 있는 다른 전송이 없으면 이 파일만 지워도 됩니다.`,
+    `실패: ${FOLDER}/.projectpane-0123.part쓰다 만 임시 파일이 위 경로에 남아 있을 수 있습니다. 그곳에 쓰고 있는 다른 전송이 없으면 이 파일만 지워도 됩니다.`,
   ]);
 });
 
@@ -216,29 +249,125 @@ test('nobody asks for jobs with servers before a folder on one is shown', async 
   expect(await listed()).toBeGreaterThan(0);
 });
 
+const UNSEEN = '덜 써진 파일이나 결과를 알 수 없는 항목 있음';
+/** The pages that the core was told of as being on the screen. */
+const shown = async (page: Page) => (await callsOf(page, 'read_transfer_outcomes')).filter(args => args?.shown !== undefined);
+/** 17 files that were not uploaded, and after them one that is not whole. */
+const NOT_WHOLE = [
+  ...Array.from({ length: 17 }, (_, index) => ({ source: `C:\\Alpha\\${index}.txt`, destination: null, status: 'failed' as const, reason: 'access_denied' as const })),
+  { source: 'C:\\Alpha\\big.iso', destination: `${FOLDER}/big.iso`, status: 'failed' as const, reason: 'partly_written' as const },
+];
+test('a job with a file that is not whole asks for a look until that file was on the screen', async ({ page }) => {
+  await installProjects(page);
+  await installRemote(page, { ...WORLD, jobs: [
+    { ...UPLOAD, status: 'failed', rootsCompleted: 8, unseen: true, counts: { changed: 0, skipped: 0, failed: 18, unknown: 0 } },
+    { ...UPLOAD, id: 'upload-2', status: 'failed', rootsCompleted: 8, counts: { changed: 0, skipped: 0, failed: 1, unknown: 0 } },
+  ] });
+  await page.goto('/');
+  await showServer(page);
+  await jobOutcomes(page, 'upload-1', NOT_WHOLE);
+  await expect(moreButton(page).locator('.attention-dot')).toBeVisible();
+  await expect(moreButton(page)).toHaveAccessibleDescription('진행 중이거나 확인이 필요한 작업이 있습니다.');
+  const list = await openList(page), summary = tray(page).locator('> button'), results = list.getByRole('region', { name: '결과 페이지' });
+  await expect(summary).toContainText(`복사·삭제 작업 2개 · 진행 0 · ${UNSEEN}`);
+  // Only the one with the file says so.
+  const jobs = list.getByRole('listitem').filter({ hasText: '올리기 · test-server' });
+  await expect(jobs.last()).toContainText('덜 써진 파일이나 결과를 알 수 없는 항목이 있습니다. 결과를 확인하세요.');
+  await expect(jobs.first()).not.toContainText('덜 써진 파일');
+  // To see the list is not to see the file.
+  await nothingComes(page);
+  expect(await shown(page)).toEqual([]);
+
+  // Nobody has to look for it among the others.
+  await jobs.last().getByRole('button', { name: '올리기 결과 보기', exact: true }).click();
+  await expect(results.getByRole('listitem')).toHaveCount(2);
+  await expect(results.getByRole('listitem').last()).toContainText('big.iso');
+  await expect(results.getByRole('button', { name: '문제 항목만', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => shown(page)).toEqual([{ id: 'upload-1', offset: 16, limit: 16, filter: 'problems', shown: true }]);
+  await expect(list).not.toContainText('결과를 확인하세요');
+  await expect(summary).not.toContainText(UNSEEN);
+  await expect(moreButton(page).locator('.attention-dot')).toHaveCount(0);
+  // It is known now, and its job is like any other.
+  await jobs.last().getByRole('button', { name: '올리기 결과 보기', exact: true }).click();
+  await expect(results.getByRole('listitem')).toHaveCount(16);
+  await results.getByRole('button', { name: '다음 결과', exact: true }).click();
+  await expect(results.getByRole('listitem').last()).toContainText('big.iso');
+  expect(await shown(page)).toHaveLength(1);
+});
+
+test('a page without the file that is not whole is no look at it', async ({ page }) => {
+  await installProjects(page);
+  await installRemote(page, { ...WORLD, jobs: [UPLOAD] });
+  await page.goto('/');
+  await showServer(page);
+  await jobOutcomes(page, 'upload-1', NOT_WHOLE);
+  const list = await openList(page), summary = tray(page).locator('> button'), results = list.getByRole('region', { name: '결과 페이지' });
+  await list.getByRole('button', { name: '올리기 결과 보기', exact: true }).click();
+  await expect(results.getByRole('listitem')).toHaveCount(16);
+  await endJobs(page, { status: 'failed', unseen: true });
+  await expect(summary).toContainText(UNSEEN);
+  await nothingComes(page);
+  expect(await shown(page)).toEqual([]);
+  await results.getByRole('button', { name: '다음 결과', exact: true }).click();
+  await expect.poll(() => shown(page)).toEqual([{ id: 'upload-1', offset: 16, limit: 16, filter: 'all', shown: true }]);
+  await expect(summary).not.toContainText(UNSEEN);
+});
+
+test('a file that is on the screen already when its job ends has been seen', async ({ page }) => {
+  await installProjects(page);
+  await installRemote(page, { ...WORLD, jobs: [UPLOAD] });
+  await page.goto('/');
+  await showServer(page);
+  await jobOutcomes(page, 'upload-1', NOT_WHOLE.slice(-1));
+  const list = await openList(page), file = list.getByRole('region', { name: '결과 페이지' }).getByRole('listitem');
+  await list.getByRole('button', { name: '올리기 결과 보기', exact: true }).click();
+  await expect(file).toContainText('big.iso');
+  await nothingComes(page);
+  expect(await shown(page)).toEqual([]);
+  await endJobs(page, { status: 'failed', unseen: true });
+  await expect.poll(() => shown(page)).toHaveLength(1);
+  await expect(list).toContainText('일부 완료 · 실패');
+  await expect(tray(page).locator('> button')).not.toContainText(UNSEEN);
+});
+
+test('a page that could not be told of is not told of again and again', async ({ page }) => {
+  await installProjects(page);
+  await installRemote(page, { ...WORLD, jobs: [{ ...UPLOAD, status: 'failed', rootsCompleted: 8, unseen: true, counts: { changed: 0, skipped: 0, failed: 1, unknown: 0 } }] });
+  await page.goto('/');
+  await showServer(page);
+  await jobOutcomes(page, 'upload-1', NOT_WHOLE.slice(-1));
+  await page.evaluate(() => Object.defineProperty(Reflect.get(window, 'remote').jobs[0], 'unseen', { enumerable: true, get: () => true, set: () => { /* It stays so. */ } }));
+  const list = await openList(page);
+  await list.getByRole('button', { name: '올리기 결과 보기', exact: true }).click();
+  await expect.poll(() => shown(page)).toHaveLength(1);
+  await page.evaluate(() => { for (let times = 0; times < 3; times++) Reflect.get(window, 'p3Emit')('projectpane-copy-jobs', null); });
+  await page.waitForTimeout(1000);
+  expect(await shown(page)).toHaveLength(1);
+  await expect(tray(page).locator('> button')).toContainText(UNSEEN);
+});
+
 const closing = (page: Page) => page.getByRole('dialog', { name: '파일 작업을 마친 뒤 닫기', exact: true });
 const choices = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p3Calls') as { command: string; args: { choice: string } }[]).filter(({ command }) => command === 'operation_close_choice').map(({ args }) => args.choice));
 /** The app was to close, and what it cancelled for that has left a file on the server that is not whole. */
 async function closeUnclear(page: Page) {
   await installProjects(page);
+  await page.addInitScript(() => Reflect.set(window, 'p3Push', { watch: true, operations: true, copyJobs: true }));
   const ended = { ...UPLOAD, status: 'cancelled', rootsCompleted: 8 } as const;
   await installRemote(page, { ...WORLD, jobs: [
-    { ...ended, id: 'upload-0', counts: { changed: 0, skipped: 0, failed: 1, unknown: 0 } }, { ...ended, counts: { changed: 1, skipped: 0, failed: 18, unknown: 0 } }, { ...ended, id: 'upload-2', status: 'succeeded', counts: { changed: 1, skipped: 0, failed: 0, unknown: 0 } },
+    { ...ended, id: 'upload-0', counts: { changed: 0, skipped: 0, failed: 1, unknown: 0 } }, { ...ended, unseen: true, counts: { changed: 1, skipped: 0, failed: 18, unknown: 0 } }, { ...ended, id: 'upload-2', status: 'succeeded', counts: { changed: 1, skipped: 0, failed: 0, unknown: 0 } },
   ] });
   await page.goto('/');
   await showServer(page);
   await jobOutcomes(page, 'upload-0', [{ source: 'C:\\Alpha\\old.txt', destination: null, status: 'failed', reason: 'access_denied' }]);
-  await jobOutcomes(page, 'upload-1', [
-    { source: 'C:\\Alpha\\a.txt', destination: `${FOLDER}/a.txt`, status: 'changed', reason: null },
-    ...Array.from({ length: 17 }, (_, index) => ({ source: `C:\\Alpha\\${index}.txt`, destination: null, status: 'failed' as const, reason: 'access_denied' as const })),
-    { source: 'C:\\Alpha\\big.iso', destination: `${FOLDER}/big.iso`, status: 'failed', reason: 'partly_written' },
-  ]);
+  await jobOutcomes(page, 'upload-1', [{ source: 'C:\\Alpha\\a.txt', destination: `${FOLDER}/a.txt`, status: 'changed', reason: null }, ...NOT_WHOLE]);
   await page.evaluate(() => Reflect.get(window, 'p3OperationClose')('servers_unclear'));
-  await expect(closing(page)).toContainText('서버에 덜 써진 파일이 남았거나 어떻게 되었는지 알 수 없는 항목이 있습니다. 어느 것인지는 작업 결과에 나오며, 앱을 닫으면 볼 수 없습니다.');
+  await expect(closing(page).getByText('덜 써진 파일이 남았거나 어떻게 되었는지 알 수 없는 항목이 있습니다. 어느 것인지는 작업 결과에 나오며, 앱을 닫으면 볼 수 없습니다.', { exact: true })).toBeVisible();
   await expect(closing(page).getByRole('button')).toHaveText(['그대로 닫기', '결과 보기']);
 }
 
 test('closing waits while a file on a server is not whole, and shows which one it is', async ({ page }) => {
+  // The window can be this small.
+  await page.setViewportSize({ width: 800, height: 560 });
   await closeUnclear(page);
   await expect(closing(page).getByRole('button', { name: '결과 보기', exact: true })).toBeFocused();
   await closing(page).getByRole('button', { name: '결과 보기', exact: true }).click();
@@ -247,17 +376,70 @@ test('closing waits while a file on a server is not whole, and shows which one i
   const list = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true }), results = list.getByRole('region', { name: '결과 페이지' });
   await expect(results.getByRole('listitem').last()).toHaveText(`실패: C:\\Alpha\\big.iso→ ${FOLDER}/big.iso원래 파일에 직접 쓰다가 멈춰 서버의 파일이 덜 써진 채 남았습니다. 다시 올려 덮어쓰세요.`);
   await expect(results.getByRole('button', { name: '문제 항목만', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  // Only now the core is told that the file was shown.
+  await expect.poll(async () => (await shown(page)).map(args => [args!.id, args!.filter, args!.shown])).toEqual([['upload-1', 'problems', true]]);
+  expect((await callsOf(page, 'read_transfer_outcomes')).at(-1)).toMatchObject({ shown: true });
   await results.getByRole('button', { name: '처음 결과', exact: true }).click();
   await expect(results.getByRole('listitem')).toHaveCount(16);
   await expect(results.getByRole('listitem').first()).toContainText('C:\\Alpha\\0.txt');
   // It can be asked once more, also when the window hears that it stays open before the choice is answered.
   await list.getByRole('button', { name: '닫기', exact: true }).click();
   await expect(list).toHaveCount(0);
-  await page.evaluate(() => { Reflect.get(window, 'p3HoldCloseReply')(); Reflect.get(window, 'p3OperationClose')('servers_unclear'); });
+  await jobOutcomes(page, 'upload-0', [...NOT_WHOLE.slice(0, 15), { source: `${FOLDER}/.projectpane-0123.part`, destination: null, status: 'failed', reason: 'part_left' }]);
+  await page.evaluate(() => { Reflect.get(window, 'remote').jobs[0].unseen = true; Reflect.get(window, 'p3HoldCloseReply')(); Reflect.get(window, 'p3OperationClose')('servers_unclear'); });
   await closing(page).getByRole('button', { name: '결과 보기', exact: true }).click();
   await expect.poll(() => choices(page)).toEqual(['continue', 'continue']);
   await page.evaluate(() => { Reflect.get(window, 'p3OperationClose')('open'); Reflect.get(window, 'p3ReleaseCloseReply')(); });
+  await expect(results.getByRole('listitem').last()).toContainText('.projectpane-0123.part');
+  // It is the last one of its page, and in sight all the same.
+  await expect(results.getByRole('listitem').last()).toBeInViewport();
+  await expect.poll(async () => (await shown(page)).map(args => args!.id)).toEqual(['upload-1', 'upload-0']);
+});
+
+for (const { held, button, meanwhile } of [
+  { held: 'read_transfer_outcomes', button: '올리기 결과 보기', meanwhile: 'other results are read' },
+  { held: 'cancel_transfer', button: '삭제 취소', meanwhile: 'a job is being cancelled' },
+]) test(`the file that is not whole is shown although ${meanwhile}`, async ({ page }) => {
+  await closeUnclear(page);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    const { jobs } = Reflect.get(window, 'remote');
+    jobs.push({ ...jobs[2], id: 'delete-1', kind: 'server_delete', status: 'running', rootsCompleted: 0 });
+    Reflect.get(window, 'p3Emit')('projectpane-copy-jobs', null);
+  });
+  const list = await openList(page), results = list.getByRole('region', { name: '결과 페이지' });
+  await expect(list.getByRole('button', { name: '삭제 취소', exact: true })).toBeVisible();
+  await holdAnswers(page, held);
+  await list.getByRole('button', { name: button, exact: true }).last().click();
+  await page.evaluate(() => Reflect.get(window, 'p3OperationClose')('servers_unclear'));
+  await closing(page).getByRole('button', { name: '결과 보기', exact: true }).click();
+  await expect(closing(page)).toHaveCount(0);
+  await nothingComes(page);
+  // What is asked for next can be held back as well.
+  while (await page.evaluate(() => Reflect.get(window, 'heldBack')() > 0)) { await answerNext(page); await nothingComes(page); }
   await expect(results.getByRole('listitem').last()).toContainText('big.iso');
+});
+
+for (const some of [true, false]) test(`results that are not kept any more are said to be gone (${some ? 'there are other jobs' : 'there is no job'})`, async ({ page }) => {
+  await closeUnclear(page);
+  await page.evaluate(some => {
+    const { jobs } = Reflect.get(window, 'remote');
+    if (some) jobs.splice(1, 1); else jobs.length = 0;
+    Reflect.get(window, 'p3Emit')('projectpane-copy-jobs', null);
+  }, some);
+  await closing(page).getByRole('button', { name: '결과 보기', exact: true }).click();
+  const list = page.getByRole('dialog', { name: '작업 진행과 결과', exact: true });
+  const gone = list.getByText('이전 작업의 결과는 더 이상 보관하지 않아 볼 수 없습니다. 서버의 폴더를 열어 덜 써진 파일이 있는지 확인하세요.', { exact: true });
+  await expect(gone).toBeVisible();
+  await expect(list.getByRole('region', { name: '결과 페이지' })).toHaveCount(0);
+  expect(await shown(page)).toEqual([]);
+  await list.getByRole('button', { name: '닫기', exact: true }).click();
+  await expect(list).toHaveCount(0);
+  if (!some) { await expect(tray(page)).toHaveCount(0); return; }
+  // It was the answer to that question only.
+  await openList(page);
+  await expect(list.getByRole('listitem')).toHaveCount(2);
+  await expect(gone).toHaveCount(0);
 });
 
 test('the app closes all the same, or stays open without the results, when somebody wants that', async ({ page }) => {

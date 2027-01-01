@@ -43,6 +43,8 @@ test('a second paste while the move starts does not move twice', async ({ page }
   await list(page).press('Control+v');
   await expect.poll(() => calls(page, 'prepare_transfer')).toHaveLength(1);
   await expect(status(page)).toContainText('이동 작업 시작');
+  // Only a move on a server can have to wait, and be cancelled meanwhile.
+  await expect(page.getByRole('button', { name: '항목 수집 취소', exact: true })).toHaveCount(0);
   await list(page).press('Control+v');
   await page.evaluate(() => Reflect.get(window, 'p4Release')());
   await expect.poll(() => calls(page, 'execute_operation')).toHaveLength(1);

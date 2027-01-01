@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installOperations } from './p4-operation-fixture';
-import { answerNext, callsOf, endJobs, endPlanning, holdAnswers, holdPlanning, installRemote, nothingComes, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, takenNames, type RemoteWorld } from './remote-fixture';
+import { answerNext, callsOf, endJobs, endPlanning, goOn, holdAnswers, holdPlanning, holdReadings, installRemote, nothingComes, nothingRefused, remoteCalls, remoteFault, remoteFile, remoteFolder, takenNames, type RemoteWorld } from './remote-fixture';
 
 // Copying and moving to, from and between servers. The core is a mock: nothing is copied.
 const SRV = 'sftp://test-server/srv', WWW = 'sftp://test-server/www', OTHER = 'sftp://other-server/srv', FILES = 'C:\\Files';
@@ -106,6 +106,144 @@ test('files that take the place of others on the clipboard while a paste begins 
   await expect(told(page)).toContainText('올리기 작업 1개 시작.');
 });
 
+test('files that come to the clipboard right after the keys were pressed are not uploaded', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await inExplorer(page, 'copy');
+  await holdAnswers(page, 'clipboard_state');
+  await paste(page);
+  await expect(told(page)).toContainText('Windows 클립보드 읽기');
+  await page.evaluate(() => Reflect.set(window, 'p4ClipboardSequence', 41));
+  await answerNext(page);
+  await expect(page.getByRole('alert')).toContainText(CHANGED);
+  expect(await asked(page)).toEqual([]);
+  expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([]);
+});
+
+const CHANGED = 'Windows 클립보드가 바뀌어 붙여넣지 않았습니다. 다시 붙여넣으세요.';
+const waits = (page: Page) => page.getByRole('region', { name: '패널 2', exact: true }).locator('footer').getByText('실행 대기 중: 붙여넣기', { exact: true });
+/** Pane 2 is read again, which takes until `goOn`. */
+async function readAgain(page: Page) {
+  await holdReadings(page);
+  await page.getByRole('region', { name: '패널 2', exact: true }).getByRole('button', { name: '새로 고침', exact: true }).click();
+  await expect(list(page, 2)).toHaveAttribute('aria-busy', 'true');
+}
+for (const key of ['Control+v', 'Control+Shift+v']) test(`a paste that has to wait for its folder uploads what was on the clipboard when it was pressed, or nothing (${key})`, async ({ page }) => {
+  await start(page, FILES, SRV);
+  await inExplorer(page, 'copy');
+  await readAgain(page);
+  await list(page, 2).press(key);
+  await expect(waits(page)).toBeVisible();
+  // It is asked at once, not when its turn has come.
+  await expect.poll(() => pcCalls(page, 'clipboard_state')).toEqual([{ sequence: 40 }]);
+  await page.evaluate(() => Reflect.set(window, 'p4ClipboardSequence', 41));
+  await goOn(page);
+  await expect(page.getByRole('alert')).toContainText(CHANGED);
+  expect(await asked(page)).toEqual([]);
+  expect(await captured(page)).toBe(0);
+
+  await readAgain(page);
+  await list(page, 2).press(key);
+  await expect(waits(page)).toBeVisible();
+  await goOn(page);
+  await expect(told(page)).toContainText('올리기 작업 1개 시작.');
+  expect(await pcCalls(page, 'clipboard_state')).toEqual([{ sequence: 40 }, { sequence: 41 }]);
+  expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([{ acceptCut: false, sequence: 40 }, { acceptCut: false, sequence: 41 }]);
+});
+
+test('a paste that has to wait takes what was copied or cut in the app when it was pressed', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await take(page, '한글.txt', 'c');
+  await readAgain(page);
+  await paste(page);
+  await expect(waits(page)).toBeVisible();
+  await expect.poll(() => pcCalls(page, 'clipboard_state')).toHaveLength(1);
+  await inExplorer(page, 'copy', 3);
+  await goOn(page);
+  await expect(told(page)).toContainText('올리기 작업 1개 시작.');
+
+  await go(page, SRV);
+  await go(page, WWW, 2);
+  await take(page, 'notes.txt', 'x');
+  await readAgain(page);
+  await paste(page);
+  await expect(waits(page)).toBeVisible();
+  expect(await callsOf(page, 'remote_move')).toEqual([]);
+  await goOn(page);
+  await expect.poll(() => callsOf(page, 'remote_move')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['notes.txt'], kinds: ['file'] }, target: WWW }]);
+  expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([]);
+});
+
+test('files that another program only lists once they are asked for are uploaded all the same', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await inExplorer(page, 'copy');
+  await page.evaluate(() => Reflect.set(window, 'p4ListMadeLate', true));
+  await paste(page);
+  await expect(told(page)).toContainText('올리기 작업 1개 시작.');
+  expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([{ acceptCut: false, sequence: 41 }]);
+});
+
+test('a copy that Windows did not take is uploaded, and not what another program has listed since then', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await inExplorer(page, 'copy', 3);
+  await page.evaluate(() => Object.assign(window, { p4PublishError: 'io_error', p4ListMadeLate: true }));
+  await take(page, '한글.txt', 'c');
+  await paste(page);
+  await expect(told(page)).toContainText('올리기 작업 1개 시작.');
+  expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([]);
+});
+
+for (const { fault, text } of [
+  { fault: 'stale_request', text: CHANGED },
+  { fault: 'busy', text: 'Windows 클립보드를 읽을 수 없어 붙여넣지 않았습니다. 잠시 후 다시 시도하세요.' },
+]) test(`nothing is uploaded when the clipboard changes or does not come to rest while it is looked at (${fault})`, async ({ page }) => {
+  await start(page, FILES, SRV);
+  await inExplorer(page, 'copy');
+  await page.evaluate(fault => Reflect.set(window, 'p4ListFault', fault), fault);
+  await paste(page);
+  await expect(page.getByRole('alert')).toContainText(text);
+  expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([]);
+  expect(await asked(page)).toEqual([]);
+});
+
+test('a paste that waits for a copy of the app uploads that copy, or nothing', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await inExplorer(page, 'copy');
+  for (const isReplaced of [false, true]) {
+    await page.evaluate(() => Reflect.set(window, 'p4HoldCopyCapture', true));
+    await row(page, '한글.txt').click();
+    await list(page).press('Control+c');
+    await expect.poll(() => pcCalls(page, 'seal_copy_capture')).toHaveLength(isReplaced ? 2 : 1);
+    await readAgain(page);
+    await paste(page);
+    await expect(waits(page)).toBeVisible();
+    await nothingComes(page);
+    // What raises the number of the clipboard would end the copy that it waits for.
+    expect(await pcCalls(page, 'clipboard_state')).toHaveLength(isReplaced ? 1 : 0);
+    await page.evaluate(() => { Reflect.set(window, 'p4HoldCopyCapture', false); Reflect.get(window, 'p4Release')(); });
+    await expect.poll(() => pcCalls(page, 'publish_copy_capture')).toHaveLength(isReplaced ? 2 : 1);
+    if (isReplaced) await inExplorer(page, 'copy');
+    await goOn(page);
+    if (isReplaced) await expect(page.getByRole('alert')).toContainText(CHANGED);
+    else await expect(told(page)).toContainText('올리기 작업 1개 시작.');
+  }
+  expect(await callsOf(page, 'plan_transfer')).toHaveLength(1);
+  expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([]);
+});
+
+test('reading the clipboard for a server can be cancelled', async ({ page }) => {
+  await start(page, FILES, SRV);
+  await inExplorer(page, 'copy');
+  await holdAnswers(page, 'clipboard_state');
+  await paste(page);
+  await expect(told(page)).toContainText('Windows 클립보드 읽기');
+  await page.getByRole('button', { name: '항목 수집 취소', exact: true }).click();
+  await answerNext(page);
+  await nothingComes(page);
+  expect(await pcCalls(page, 'capture_copy_clipboard')).toEqual([]);
+  expect(await asked(page)).toEqual([]);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 for (const { to, name, where } of [
   { to: FILES, name: '내려받기', where: 'to this PC' }, { to: WWW, name: '복사', where: 'within the server' }, { to: OTHER, name: '복사', where: 'to another server' },
 ]) test(`files on a server are copied ${where}`, async ({ page }) => {
@@ -121,7 +259,7 @@ for (const { to, name, where } of [
   await paste(page);
   await expect(told(page)).toContainText(`${name} 작업 2개 시작.`);
   const [plan] = await callsOf(page, 'plan_transfer');
-  expect(plan).toEqual({ id: expect.any(String), items: { folder: SRV, names: ['site', 'notes.txt'] }, target: to });
+  expect(plan).toEqual({ id: expect.any(String), items: { folder: SRV, names: ['site', 'notes.txt'], kinds: ['folder', 'file'] }, target: to });
   expect(await callsOf(page, 'start_transfer')).toEqual([{ id: plan!.id, choice: 'skip', language: 'ko' }]);
   await expect(told(page)).toContainText('복사 2개');
 });
@@ -142,7 +280,7 @@ test('cut items move at once within their server, and only once', async ({ page 
   await expect(told(page)).toContainText('이동 작업 1개 시작.');
   await expect(told(page)).not.toContainText('잘라내기 1개');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await callsOf(page, 'remote_move')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['site'] }, target: WWW }]);
+  expect(await callsOf(page, 'remote_move')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['site'], kinds: ['folder'] }, target: WWW }]);
   await endJobs(page);
   await expect(row(page, 'site')).toHaveCount(0);
   await expect(row(page, 'site', 2)).toBeVisible();
@@ -483,7 +621,7 @@ test('dragging copies to and from a server', async ({ page }) => {
   await expect.poll(() => captured(page)).toBe(0);
   await drag(page, row(page, 'notes.txt', 2), list(page));
   await expect(told(page)).toContainText('내려받기 작업 1개 시작.');
-  expect(await callsOf(page, 'plan_transfer')).toMatchObject([{ target: SRV }, { items: { folder: SRV, names: ['notes.txt'] }, target: FILES }]);
+  expect(await callsOf(page, 'plan_transfer')).toMatchObject([{ target: SRV }, { items: { folder: SRV, names: ['notes.txt'], kinds: ['file'] }, target: FILES }]);
 });
 
 test('with Shift items move within their server once that is confirmed', async ({ page }) => {
@@ -504,7 +642,7 @@ test('with Shift items move within their server once that is confirmed', async (
   await dialog.getByRole('button', { name: '이동', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(told(page)).toContainText('이동 작업 1개 시작.');
-  expect((await callsOf(page, 'remote_move')).at(-1)).toMatchObject({ items: { folder: SRV, names: ['site'] }, target: WWW });
+  expect((await callsOf(page, 'remote_move')).at(-1)).toMatchObject({ items: { folder: SRV, names: ['site'], kinds: ['folder'] }, target: WWW });
 });
 
 for (const { from, name, to, where } of [
@@ -534,6 +672,41 @@ test('a move that waits for the server does not begin any more once it is cancel
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(told(page)).not.toContainText('시작');
   await expect(row(page, 'site')).toBeVisible();
+});
+
+test('a pasted move that waits for the server can be cancelled, and its items stay cut', async ({ page }) => {
+  await start(page, SRV, WWW);
+  await take(page, 'site', 'x');
+  await holdAnswers(page, 'remote_move');
+  await paste(page);
+  await expect(told(page)).toContainText('이동 작업 시작');
+  await page.getByRole('button', { name: '항목 수집 취소', exact: true }).click();
+  await expect.poll(() => callsOf(page, 'cancel_transfer')).toHaveLength(1);
+  await answerNext(page);
+  await expect(told(page)).toHaveText('잘라내기 1개 · ProjectPane 안에서 Ctrl+V (탐색기에는 붙여넣을 수 없음)');
+  expect(await callsOf(page, 'cancel_transfer')).toEqual((await callsOf(page, 'remote_move')).map(args => ({ id: args!.id })));
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '항목 수집 취소', exact: true })).toHaveCount(0);
+  // It is a new one when it is pasted again.
+  await paste(page);
+  await answerNext(page);
+  await expect(told(page)).toContainText('이동 작업 1개 시작.');
+  expect(new Set((await callsOf(page, 'remote_move')).map(args => args!.id)).size).toBe(2);
+});
+
+test('a pasted move that had begun before it was cancelled says so', async ({ page }) => {
+  await start(page, SRV, WWW);
+  await take(page, 'site', 'x');
+  await holdAnswers(page, 'remote_move');
+  await remoteFault(page, 'cancel_transfer', 'io_error');
+  await paste(page);
+  await page.getByRole('button', { name: '항목 수집 취소', exact: true }).click();
+  await answerNext(page);
+  await expect(told(page)).toHaveText('이동: 취소하기 전에 이미 시작되었습니다. 복사·삭제 작업에서 결과를 확인하세요.');
+  // They are not cut any more.
+  await paste(page);
+  await expect(page.getByRole('alert')).toContainText('잘라낸 항목을 아직 옮기는 중입니다.');
+  expect(await callsOf(page, 'remote_move')).toHaveLength(1);
 });
 
 test('items dropped where they are stay as they are', async ({ page }) => {

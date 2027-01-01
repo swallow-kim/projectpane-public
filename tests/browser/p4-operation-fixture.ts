@@ -139,6 +139,13 @@ export async function installOperations(page: Page, entryCount = 1) {
       }
       if (command === 'clipboard_state') {
         if (Reflect.get(window, 'p4ClipboardUnreadable')) throw { code: 'access_denied' };
+        // As the core: for a server it is about the files that were there with a number, and has their list made. A program that only makes it then raises the number.
+        const chosen = (args as { sequence?: number } | undefined)?.sequence;
+        if (chosen !== undefined) {
+          if (Reflect.get(window, 'p4ListFault')) throw { code: Reflect.get(window, 'p4ListFault') };
+          if (chosen !== (Reflect.get(window, 'p4ClipboardSequence') ?? 1)) throw { code: 'stale_request' };
+          if (Reflect.get(window, 'p4ListMadeLate')) { Reflect.set(window, 'p4ListMadeLate', false); Reflect.set(window, 'p4ClipboardSequence', (Reflect.get(window, 'p4ClipboardSequence') ?? 1) + 1); }
+        }
         const sequence: number = Reflect.get(window, 'p4ClipboardSequence') ?? 1;
         // Another program is quick: what the window is told is old right away, once.
         if (Reflect.get(window, 'p4ClipboardReplaced')) { Reflect.set(window, 'p4ClipboardReplaced', false); Reflect.set(window, 'p4ClipboardSequence', sequence + 1); }

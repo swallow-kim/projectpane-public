@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => tauri);
 import replies from '../../../tests/fixtures/remote-replies.json';
 import { resetClientLogForTest } from '../../shared/client-log';
 import { IpcFault } from '../../shared/fault';
-import { findUnclear, listServerJobs, readServerOutcomes, serverJobKinds, type ServerOutcomePage } from './server-job-client';
+import { findUnclear, isUnclear, listServerJobs, readServerOutcomes, serverJobKinds, tellShown, type ServerOutcomePage } from './server-job-client';
 
 beforeEach(() => { tauri.invoke.mockReset(); resetClientLogForTest(); });
 afterEach(() => vi.clearAllMocks());
@@ -31,13 +31,20 @@ describe('the jobs with servers', () => {
     ]);
   });
 
-  describe('that have left a file on a server which is not whole, or which nobody knows about', () => {
+  it('tells that a page is on the screen only when it is asked to', async () => {
+    tauri.invoke.mockResolvedValue(replies.outcomes);
+    await tellShown('job-1', 32, 'problems');
+    // It is the page that is shown, so its results are the same.
+    expect(tauri.invoke.mock.calls).toEqual([['read_transfer_outcomes', { id: 'job-1', offset: 32, limit: 16, filter: 'problems', shown: true }]]);
+  });
+
+  describe('that have left something behind which is not whole, or which nobody knows about', () => {
     type Item = ServerOutcomePage['items'][number];
     const item = (source: string, reason: Item['reason'], status: Item['status'] = 'failed'): Item => ({ source, destination: null, status, reason });
     const denied = (count: number) => Array.from({ length: count }, (_, index) => item(`${index}`, 'access_denied'));
-    /** Answers as the core does. */
-    const core = (jobs: Readonly<Record<string, { readonly status?: string; readonly items: readonly Item[] }>>) => tauri.invoke.mockImplementation(async (command: string, args?: { id: string; offset: number; limit: number }) => {
-      if (command === 'list_transfers' || !args) return Object.entries(jobs).map(([id, { status = 'cancelled', items }]) => ({ ...replies.jobs[1], id, status, counts: { changed: 0, skipped: 0, failed: items.length, unknown: 0 }, outcomeCount: items.length }));
+    /** Answers as the core does. Nobody has seen the results yet unless it says so. */
+    const core = (jobs: Readonly<Record<string, { readonly status?: string; readonly seen?: boolean; readonly items: readonly Item[] }>>) => tauri.invoke.mockImplementation(async (command: string, args?: { id: string; offset: number; limit: number }) => {
+      if (command === 'list_transfers' || !args) return Object.entries(jobs).map(([id, { status = 'cancelled', seen = false, items }]) => ({ ...replies.jobs[1], id, status, unseen: status !== 'running' && !seen && items.some(isUnclear), counts: { changed: 0, skipped: 0, failed: items.length, unknown: 0 }, outcomeCount: items.length }));
       const { id, offset, limit } = args, { items } = jobs[id]!, nextOffset = Math.min(offset + limit, items.length);
       return { items: items.slice(offset, nextOffset), nextOffset, done: nextOffset === items.length };
     });
@@ -47,7 +54,18 @@ describe('the jobs with servers', () => {
     ])('are found by %s', async (_, left) => {
       core({ before: { items: denied(1) }, it: { items: [...denied(2), left] }, after: { items: denied(3) }, whole: { items: [] } });
       expect(await findUnclear()).toMatchObject({ job: { id: 'it' }, offset: 0, value: { items: [...denied(2), left], done: true } });
-      expect(tauri.invoke.mock.calls.filter(([, args]) => (args as { id?: string } | undefined)?.id === 'whole')).toEqual([]);
+      const read = tauri.invoke.mock.calls.flatMap(([, args]) => args === undefined ? [] : [args as { id: string }]);
+      expect(new Set(read.map(({ id }) => id))).toEqual(new Set(['it']));
+      // To look for them is not to show them.
+      for (const args of read) expect(args).not.toHaveProperty('shown');
+    });
+
+    it('are passed over once somebody has seen them', async () => {
+      const left = item('part', 'part_left');
+      core({ first: { items: [left] }, last: { items: [left], seen: true } });
+      expect(await findUnclear()).toMatchObject({ job: { id: 'first' } });
+      core({ first: { items: [left], seen: true }, last: { items: [left], seen: true } });
+      expect(await findUnclear()).toBeNull();
     });
 
     it('are shown from the page on that tells of it, the last job first', async () => {

@@ -39,11 +39,16 @@ export const jobTexts = (kind: JobKind): JobTexts => texts[kind]();
 
 const number = (value: number) => value.toLocaleString(locale());
 
+/** Why a job with a server does not get on just now. */
+const waitingText = (job: Job) => 'server' in job && job.waits && copyJobActive(job) ? t('같은 서버에 쓰는 앞 작업을 기다리는 중', 'Waiting for another job that writes to the same server') : null;
+
 /** For the status bar. `rate` is in bytes per second, and only shown for a server. */
 export function runningText(job: Job, rate: number): string {
   const chosen = t('선택 항목 {total}개 중 {done}개', '{done} of {total} selected items', { done: number(job.rootsCompleted), total: number(job.rootsTotal) });
   const { running } = jobTexts(job.kind);
-  return ('server' in job ? [running, job.server, chosen, ...rate > 0 ? [`${formatSize(Math.round(rate))}/s`] : []] : [running, chosen]).join(' · ');
+  if (!('server' in job)) return [running, chosen].join(' · ');
+  const pace = waitingText(job) ?? (rate > 0 ? `${formatSize(Math.round(rate))}/s` : null);
+  return [running, job.server, chosen, ...pace ? [pace] : []].join(' · ');
 }
 
 const copiesData = (job: Job) => job.kind === 'copy' || job.kind === 'upload' || job.kind === 'download' || job.kind === 'server_copy';
@@ -52,8 +57,15 @@ export function jobProgress(job: Job): { readonly value: number; readonly max: n
   return copiesData(job) && job.scanComplete ? { value: Math.min(job.bytesCopied, job.bytesFound), max: Math.max(1, job.bytesFound) } : { value: job.rootsCompleted, max: Math.max(1, job.rootsTotal) };
 }
 
-/** How much it has copied, removed or changed, as far as the numbers of chosen items do not tell. */
+/** What there is to say about a job beside the numbers of chosen items. */
 export function jobDetail(job: Job, samples: readonly RateSample[]): string | null {
+  const waiting = waitingText(job);
+  // How fast it was says nothing while it waits.
+  return waiting ? [amountText(job, []), waiting].filter(Boolean).join(' · ') : amountText(job, samples);
+}
+
+/** How much it has copied, removed or changed. */
+function amountText(job: Job, samples: readonly RateSample[]): string | null {
   if (copiesData(job)) return copyJobActive(job) ? byteProgressText(job, samples) : null;
   // After an interruption the stored count is not reliable; the results list stays the evidence.
   if (job.status === 'interrupted_unknown') return null;
@@ -61,14 +73,17 @@ export function jobDetail(job: Job, samples: readonly RateSample[]): string | nu
     case 'recycle': return t('휴지통으로 보낸 항목 {count}개', 'Sent to the Recycle Bin: {count}', { count: number(job.counts.changed) });
     case 'delete':
     case 'server_delete': return t('지운 항목 {count}개', 'Items removed: {count}', { count: number(job.entriesRemoved) });
-    case 'server_mode': return t('권한을 바꾼 항목 {count}개', 'Items with new permissions: {count}', { count: number(job.entriesRemoved) });
+    case 'server_mode': return job.entriesRemoved === 0 && job.counts.unknown === 0 && !copyJobActive(job) ? t('바꾼 권한이 없습니다', 'No permissions were changed')
+      : t('권한을 바꾼 항목 {count}개', 'Items with new permissions: {count}', { count: number(job.entriesRemoved) });
     default: return null;
   }
 }
 
 function byteProgressText(job: Job, samples: readonly RateSample[]): string {
   const rate = transferRate(samples);
-  const parts = [t('복사한 크기 {copied}', 'Copied {copied}', { copied: formatSize(job.bytesCopied) }) + (job.scanComplete ? t(' / 전체 {total}', ' of {total}', { total: formatSize(job.bytesFound) }) : '')];
+  // What a job with a server had to begin again counts twice.
+  const copied = 'server' in job && job.scanComplete ? Math.min(job.bytesCopied, job.bytesFound) : job.bytesCopied;
+  const parts = [t('복사한 크기 {copied}', 'Copied {copied}', { copied: formatSize(copied) }) + (job.scanComplete ? t(' / 전체 {total}', ' of {total}', { total: formatSize(job.bytesFound) }) : '')];
   if (rate > 0) parts.push(t('속도 {rate}/s', 'Rate {rate}/s', { rate: formatSize(Math.round(rate)) }));
   const remaining = job.scanComplete ? remainingSeconds(job.bytesFound, job.bytesCopied, rate) : null;
   if (remaining !== null) parts.push(formatRemaining(remaining));
@@ -87,7 +102,11 @@ export const outcomeTarget = (item: JobOutcome, kind: JobKind): string | null =>
 
 /** Why an item is not done, or what else there is to say about it. */
 export function outcomeReason(item: JobOutcome, kind: JobKind): string | null {
-  if ('reason' in item) return item.reason && serverFileFaultMessage(item.reason);
+  if ('reason' in item) {
+    // Nothing was copied there, so it is only about the permissions.
+    if (kind === 'server_mode' && item.reason === 'not_all_kept') return t('권한은 바꿨지만 서버가 setuid나 setgid 같은 특별한 권한은 그대로 두지 않았습니다.', 'The permissions were changed, but the server has not kept special ones such as setuid or setgid.');
+    return item.reason && serverFileFaultMessage(item.reason);
+  }
   if (item.status === 'changed') return null;
   if (item.status === 'skipped' && kind === 'copy') return t('기존 항목을 보존하고 건너뛰었습니다.', 'Skipped; the existing item was preserved.');
   return nativeResultReason(item.hresult, kind === 'recycle' || kind === 'delete' ? kind : 'copy');

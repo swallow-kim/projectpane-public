@@ -25,11 +25,12 @@ describe('bounded large copy packets', () => {
 });
 
 describe('the files on the Windows clipboard', () => {
-  it('are taken only from the clipboard that the window has looked at', async () => {
+  it('are taken as they are then, unless only those with a certain number are meant', async () => {
     vi.mocked(invoke).mockResolvedValue({ id: 'capture', count: 2, sealed: true });
-    await expect(captureCopyClipboard(7)).resolves.toMatchObject({ id: 'capture', count: 2 });
-    await captureCopyClipboard(8, true);
-    expect(vi.mocked(invoke).mock.calls).toEqual([['capture_copy_clipboard', { acceptCut: false, sequence: 7 }], ['capture_copy_clipboard', { acceptCut: true, sequence: 8 }]]);
+    await expect(captureCopyClipboard(null)).resolves.toMatchObject({ id: 'capture', count: 2 });
+    await captureCopyClipboard(null, true);
+    await captureCopyClipboard(7);
+    expect(vi.mocked(invoke).mock.calls.map(([, args]) => args)).toEqual([{ acceptCut: false, sequence: null }, { acceptCut: true, sequence: null }, { acceptCut: false, sequence: 7 }]);
   });
 });
 

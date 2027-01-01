@@ -28,18 +28,29 @@ test('paste reads Windows after another program changed the clipboard', async ({
   await expect.poll(async () => calls(page, 'capture_copy_clipboard')).toHaveLength(1);
   await expect(page.locator('.transfer-status')).not.toContainText('복사 1개');
 });
-for (const intent of ['copy', 'move'] as const) test(`files that take the place of others while a paste begins are not pasted (${intent})`, async ({ page }) => {
+/** What was asked of the core, without what is asked again and again while jobs go on. */
+const asked = (page: Page) => page.evaluate(() => (Reflect.get(window, 'p4Calls') as { command: string; args: unknown }[])
+  .filter(({ command }) => !['list_copy_jobs', 'get_operation_state'].includes(command)).map(({ command, args }) => [command, args]));
+// The list of files is only read once. A program that makes it late would have to do so twice, and a number would be out of date then.
+for (const intent of ['copy', 'move'] as const) test(`a paste on this PC reads the files of another program once and takes those that are there (${intent})`, async ({ page }) => {
   await page.evaluate(intent => { Reflect.set(window, 'p4ClipboardIntent', intent); Reflect.set(window, 'p4ClipboardReplaced', true); }, intent);
+  const before = (await asked(page)).length;
   await list(page).press('Control+v');
-  await expect(page.getByRole('alert')).toContainText('Windows 클립보드가 바뀌어 붙여넣지 않았습니다. 다시 붙여넣으세요.');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await calls(page, 'begin_copy_job')).toHaveLength(0);
-  expect(await page.evaluate(() => Reflect.get(window, 'p4CopyCaptures').size)).toBe(0);
-  // The next paste is about what is there now.
+  const reading = [['clipboard_state', {}], ['capture_copy_clipboard', { acceptCut: intent === 'move', sequence: null }]];
+  if (intent === 'move') {
+    await expect(page.getByRole('dialog')).toContainText('다른 프로그램에서 잘라낸 항목입니다');
+    await expect.poll(async () => (await asked(page)).slice(before)).toEqual([...reading, ['describe_copy_capture', { request: { id: 'capture-1' } }]]);
+    return;
+  }
+  await expect(page.locator('.transfer-status')).toContainText('복사 작업 1개 시작.');
+  await expect.poll(async () => (await asked(page)).slice(before)).toEqual([...reading,
+    ['begin_copy_job', { request: { captureId: 'capture-1', destination: 'C:\\Temporary', projectId: null, conflictPolicy: 'fail' }, newNames: { scope: 'own_folder', language: 'ko' } }],
+    ['discard_copy_capture', { request: { id: 'capture-1' } }]]);
+});
+test('files that cannot be read from the clipboard any more are not pasted, in the words of before', async ({ page }) => {
+  await page.evaluate(() => Reflect.set(window, 'p4RejectExternal', true));
   await list(page).press('Control+v');
-  await expect.poll(async () => (await calls(page, 'capture_copy_clipboard')).map(call => call.args)).toEqual([{ acceptCut: intent === 'move', sequence: 1 }, { acceptCut: intent === 'move', sequence: 2 }]);
-  if (intent === 'copy') await expect.poll(async () => calls(page, 'begin_copy_job')).toHaveLength(1);
-  else await expect(page.getByRole('dialog')).toContainText('다른 프로그램에서 잘라낸 항목입니다');
+  await expect(page.getByRole('alert')).toHaveText('Windows 클립보드가 바뀌어 붙여넣지 않았습니다. 다시 시도하세요.');
 });
 test('a cut puts only a marker on Windows and pastes as a move inside the app', async ({ page }) => {
   await list(page).press('Control+x');

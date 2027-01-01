@@ -18,8 +18,8 @@
   ],
   "plan": { "id": "plan-1", "files": 3, "folders": 1, "bytes": 4096, "conflictCount": 2, "conflicts": [{ "name": "site", "folder": true }, { "name": "site/index.html", "folder": false }], "skippedCount": 1 },
   "jobs": [
-    { "id": "job-1", "projectId": null, "status": "running", "counts": { "changed": 1, "skipped": 0, "failed": 0, "unknown": 0 }, "rootsTotal": 2, "rootsCompleted": 1, "outcomeCount": 1, "journalSaved": true, "bytesCopied": 1024, "bytesFound": 4096, "scanComplete": true, "kind": "upload", "server": "test-server" },
-    { "id": "job-2", "projectId": null, "status": "failed", "counts": { "changed": 0, "skipped": 1, "failed": 1, "unknown": 0 }, "rootsTotal": 2, "rootsCompleted": 2, "outcomeCount": 2, "journalSaved": true, "failure": { "code": "remote_disconnected" }, "bytesCopied": 0, "bytesFound": 0, "scanComplete": true, "kind": "server_delete", "entriesRemoved": 7, "server": "test-server" }
+    { "id": "job-1", "projectId": null, "status": "running", "counts": { "changed": 1, "skipped": 0, "failed": 0, "unknown": 0 }, "rootsTotal": 2, "rootsCompleted": 1, "outcomeCount": 1, "journalSaved": true, "bytesCopied": 1024, "bytesFound": 4096, "scanComplete": true, "kind": "upload", "server": "test-server", "unseen": false, "waits": true },
+    { "id": "job-2", "projectId": null, "status": "failed", "counts": { "changed": 0, "skipped": 1, "failed": 1, "unknown": 0 }, "rootsTotal": 2, "rootsCompleted": 2, "outcomeCount": 2, "journalSaved": true, "failure": { "code": "remote_disconnected" }, "bytesCopied": 0, "bytesFound": 0, "scanComplete": true, "kind": "server_delete", "entriesRemoved": 7, "server": "test-server", "unseen": true, "waits": false }
   ],
   "kinds": ["upload", "download", "server_copy", "server_move", "server_delete", "server_mode"],
   "outcomes": {

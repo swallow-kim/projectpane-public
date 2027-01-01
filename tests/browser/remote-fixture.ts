@@ -56,7 +56,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const copied: string[] = [];
     const open: Open[] = [];
     const rows: Row[] = list.map(row => ({ saved: null, state: 'idle', fault: null, savedLogin: false, ...row }));
-    const newJob = (job: Pick<ServerJob, 'id' | 'kind'> & Partial<ServerJob>): Job => ({ projectId: null, status: 'running', counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: true, entriesRemoved: 0, server: 'test-server', ...job });
+    const newJob = (job: Pick<ServerJob, 'id' | 'kind'> & Partial<ServerJob>): Job => ({ projectId: null, status: 'running', counts: { changed: 0, skipped: 0, failed: 0, unknown: 0 }, rootsTotal: 1, rootsCompleted: 0, outcomeCount: 0, journalSaved: true, bytesCopied: 0, bytesFound: 0, scanComplete: true, entriesRemoved: 0, server: 'test-server', unseen: false, waits: false, ...job });
     const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: {} as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
       rows, folders: { ...folders }, favorites: [...favorites], starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed(), showList: () => { /* Not held. */ },
       reading: undefined as Promise<void> | undefined,
@@ -178,9 +178,11 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
           return null;
         case 'list_transfers': return structuredClone(state.jobs);
         case 'read_transfer_outcomes': {
-          const { offset, limit, filter } = args as { offset: number; limit: number; filter: string }, all = state.outcomes[id!] ?? [];
+          const { offset, limit, filter, shown } = args as { offset: number; limit: number; filter: string; shown?: boolean }, all = state.outcomes[id!] ?? [];
           const kept = all.slice(offset).filter(({ status, reason }) => filter === 'all' || status !== 'changed' || reason !== null).slice(0, limit);
           const nextOffset = kept.length === limit ? all.indexOf(kept[limit - 1]!) + 1 : all.length;
+          const job = state.jobs.find(job => job.id === id);
+          if (shown && job?.unseen && kept.some(({ status, reason }) => status === 'unknown' || reason === 'partly_written' || reason === 'part_left')) { job.unseen = false; tellJobs(); }
           return { items: kept, nextOffset, done: nextOffset >= all.length };
         }
         case 'remote_create': {
@@ -320,7 +322,7 @@ export const endJobs = (page: Page, more: Partial<ServerJob> = {}) => page.evalu
 export const holdAnswers = (page: Page, command: string) => page.evaluate(held => {
   const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args?: unknown) => Promise<unknown> }, { invoke } = bridge;
   const waiting: (() => void)[] = [];
-  Reflect.set(window, 'answerNext', () => waiting.shift()!());
+  Object.assign(window, { answerNext: () => waiting.shift()!(), heldBack: () => waiting.length });
   bridge.invoke = async (command, args) => {
     if (command === held) await new Promise<void>(answer => waiting.push(answer));
     return invoke(command, args);

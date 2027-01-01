@@ -10,7 +10,7 @@ export function ServerNameDialog({ action, servers, close }: { readonly action: 
   useLanguage();
   const { folder, kind } = action, renames = action.ask === 'rename', isFile = kind === 'file';
   const [name, setName] = useState(() => renames ? action.name : isFile ? t('새 텍스트 문서.txt', 'New Text Document.txt') : '');
-  const id = useId(), dialog = useServerDialog(close, serverNameFaultMessage);
+  const id = useId(), dialog = useServerDialog(close, { folder, message: serverNameFaultMessage });
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     input.current?.focus();

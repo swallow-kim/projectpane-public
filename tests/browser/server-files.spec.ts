@@ -134,7 +134,7 @@ test('items are downloaded to the pane beside or to a folder that is picked', as
   await pickedFolder(page, 'D:\\받은 파일');
   await fromMenu(page, 'site', '다른 폴더로 내려받기…');
   await expect.poll(async () => (await callsOf(page, 'plan_transfer')).map(args => args!.target)).toEqual([FILES, 'D:\\받은 파일']);
-  expect(await callsOf(page, 'plan_transfer')).toMatchObject([{ items: { folder: SRV, names: ['site'] } }, { items: { folder: SRV, names: ['site'] } }]);
+  expect(await callsOf(page, 'plan_transfer')).toMatchObject([{ items: { folder: SRV, names: ['site'], kinds: ['folder'] } }, { items: { folder: SRV, names: ['site'], kinds: ['folder'] } }]);
   await remoteFault(page, 'pick_folder', 'io_error');
   await fromMenu(page, 'site', '다른 폴더로 내려받기…');
   await expect(page.getByRole('alert')).toContainText('폴더 선택 창을 열지 못했습니다.');
@@ -331,7 +331,19 @@ test('deleting on a server always asks first', async ({ page }) => {
   await endJobs(page);
   await expect(row(page, 'site')).toHaveCount(0);
   await expect(row(page, 'notes.txt')).toHaveCount(0);
-  expect((await callsOf(page, 'remote_delete')).at(-1)).toEqual({ id: expect.any(String), items: { folder: SRV, names: ['site', 'notes.txt'] } });
+  expect((await callsOf(page, 'remote_delete')).at(-1)).toEqual({ id: expect.any(String), items: { folder: SRV, names: ['site', 'notes.txt'], kinds: ['folder', 'file'] } });
+});
+
+test('what is to be deleted is what the list showed when it was asked about', async ({ page }) => {
+  await start(page, SRV, FILES, { [SRV]: [remoteFolder('current', 0o777, { link: true }), remoteFolder('site'), remoteFile('latest', 0o777, { link: true }), remoteFile('notes.txt')] });
+  await list(page).press('Control+a');
+  await list(page).press('Delete');
+  const remove = dialog(page, '서버에서 영구 삭제');
+  await expect(remove).toContainText('선택한 4개 항목');
+  // Meanwhile a link takes the place of the folder. The core can only notice that when it is told what was shown.
+  await changeFolder(page, SRV, ['current', 'site', 'latest', 'notes.txt'].map(name => remoteFolder(name, 0o777, { link: true })));
+  await remove.getByRole('button', { name: '영구 삭제', exact: true }).click();
+  await expect.poll(() => callsOf(page, 'remote_delete')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['current', 'site', 'latest', 'notes.txt'], kinds: ['link', 'folder', 'link', 'file'] } }]);
 });
 
 test('Del asks for the same while the folder is still read', async ({ page }) => {
@@ -373,7 +385,7 @@ test('permissions that differ stay as they are unless somebody changes them', as
   await change(page).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(told(page)).toContainText('권한 바꾸기 작업 2개 시작.');
-  expect(await callsOf(page, 'remote_set_mode')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['notes.txt', 'secret.key'] }, change: { set: 0o100, clear: 0 }, recursive: false }]);
+  expect(await callsOf(page, 'remote_set_mode')).toEqual([{ id: expect.any(String), items: { folder: SRV, names: ['notes.txt', 'secret.key'], kinds: ['file', 'file'] }, change: { set: 0o100, clear: 0 }, recursive: false }]);
   await endJobs(page);
   await expect(row(page, 'notes.txt')).toContainText('rwxr--r--');
   await expect(row(page, 'secret.key')).toContainText('rwx------');
@@ -489,6 +501,10 @@ test('a link is warned about also when it is far away from what is on the screen
   await fromMenu(page, '896.txt', '권한 바꾸기…');
   await expect(dialog(page, '권한 바꾸기')).toContainText('000 외 1개');
   await expect(dialog(page, '권한 바꾸기')).toContainText('링크를 고르면 링크가 가리키는 항목의 권한을 바꿉니다.');
+  // The core is not told that a row is something that nobody knows here any more.
+  await box(page, '그 외', '쓰기').click();
+  await change(page).click();
+  await expect.poll(() => callsOf(page, 'remote_set_mode')).toMatchObject([{ items: { names: ['000', '896.txt'], kinds: ['unknown', 'file'] } }]);
 });
 
 test('permissions can be changed for everything in the folders', async ({ page }) => {
@@ -553,18 +569,25 @@ test('what is asked goes away with the project, and what changed meanwhile is se
   expect(await asked(page)).toEqual([]);
 });
 
-test('an answer that comes late leaves the next dialog alone', async ({ page }) => {
+for (const began of [false, true]) test(`a deletion that ${began ? 'had begun already is told of' : 'waits for the server is given up'} when another project takes its dialog away, and the next dialog is left alone`, async ({ page }) => {
   await start(page);
   await holdAnswers(page, 'remote_delete');
+  // The core cannot stop any more what it has begun.
+  if (began) await remoteFault(page, 'cancel_transfer', 'io_error');
   await choose(page, 'notes.txt');
   await page.keyboard.press('Delete');
   await dialog(page, '서버에서 영구 삭제').getByRole('button', { name: '영구 삭제', exact: true }).click();
   await page.evaluate(() => (document.querySelector('.project-tabs [role="tab"][aria-selected="false"]') as HTMLElement).click());
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(() => callsOf(page, 'cancel_transfer')).toHaveLength(1);
   await go(page, SRV);
   await button(page, '패널 1 새 폴더').click();
   await expect(dialog(page, '새 폴더')).toBeVisible();
   await answerNext(page);
-  await expect(told(page)).toContainText('영구 삭제 작업 1개 시작.');
+  if (began) await expect(told(page)).toContainText('영구 삭제: 취소하기 전에 이미 시작되었습니다. 복사·삭제 작업에서 결과를 확인하세요.');
+  await nothingComes(page);
+  expect(await callsOf(page, 'cancel_transfer')).toEqual((await callsOf(page, 'remote_delete')).map(args => ({ id: args!.id })));
+  await expect(told(page)).not.toContainText('영구 삭제 작업 1개 시작.');
+  await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(dialog(page, '새 폴더')).toBeVisible();
 });

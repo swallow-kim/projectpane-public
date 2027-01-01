@@ -11,7 +11,7 @@ import type { ServerAction, ServerTransfers } from './use-server-transfers';
 export function ServerActionDialog({ action, servers, close }: { readonly action: ServerAction; readonly servers: ServerTransfers; readonly close: () => void }) {
   switch (action.ask) {
     case 'conflicts': return <TransferConflictDialog planned={action.planned} servers={servers} close={close} />;
-    case 'move': return <MoveDialog items={action.items} target={action.target} servers={servers} close={close} />;
+    case 'move': return <MoveDialog action={action} servers={servers} close={close} />;
     case 'delete': return <DeleteDialog items={action.items} servers={servers} close={close} />;
     case 'mode': return <ModeDialog action={action} servers={servers} close={close} />;
     case 'create': case 'rename': return <ServerNameDialog action={action} servers={servers} close={close} />;
@@ -28,7 +28,7 @@ function ItemNames({ names }: { readonly names: readonly string[] }) {
 }
 
 /** Asks before items that were dragged move within their server. */
-function MoveDialog({ items, target, servers, close }: { readonly items: ServerItems; readonly target: string; readonly servers: ServerTransfers; readonly close: () => void }) {
+function MoveDialog({ action: { items, target, isAnother }, servers, close }: { readonly action: ServerAction & { readonly ask: 'move' }; readonly servers: ServerTransfers; readonly close: () => void }) {
   useLanguage();
   const id = useId(), dialog = useServerDialog(close);
   const move = useRef<HTMLButtonElement>(null);
@@ -39,7 +39,7 @@ function MoveDialog({ items, target, servers, close }: { readonly items: ServerI
     <dl className="operation-paths" tabIndex={0}><ItemNames names={items.names} /><dt>{t('대상', 'Destination')}</dt><dd>{target}</dd></dl>
     {dialog.alert}
     <div className="operation-dialog__actions">
-      <button type="button" ref={move} aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.runJob(left => servers.move(items, target, left))}>{t('이동', 'Move')}</button>
+      <button type="button" ref={move} aria-disabled={dialog.isBusy || undefined} onClick={() => dialog.runJob(left => servers.move(items, target, isAnother, left))}>{t('이동', 'Move')}</button>
       <button type="button" onClick={dialog.leave}>{t('취소', 'Cancel')}</button>
     </div>
   </dialog>;
@@ -48,7 +48,7 @@ function MoveDialog({ items, target, servers, close }: { readonly items: ServerI
 /** Always asks, as a server has no Recycle Bin. */
 function DeleteDialog({ items, servers, close }: { readonly items: ServerItems; readonly servers: ServerTransfers; readonly close: () => void }) {
   useLanguage();
-  const id = useId(), dialog = useServerDialog(close);
+  const id = useId(), dialog = useServerDialog(close, items);
   const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => cancel.current?.focus(), []);
   return <dialog {...dialog.props} aria-labelledby={`${id}-title`} aria-describedby={`${id}-body`}>

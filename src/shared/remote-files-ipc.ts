@@ -1,12 +1,16 @@
 import { z } from 'zod';
+import type { Entry } from './contracts';
 import { getLanguage } from './i18n';
 import { call, run } from './remote-ipc';
 
 // The commands for files on servers over SSH. What takes long goes on as a job
 // under the id it was started with, see `features/operations/server-job-client.ts`.
 
-/** Some of the items in a folder on a server. */
-export interface ServerItems { readonly folder: string; readonly names: readonly string[] }
+/**
+ * Some of the items in a folder on a server. `kinds` is what the row of each one showed: `link` for any link, also
+ * for one that leads to a folder. Nothing is deleted, and no permissions change, when it is something else by then.
+ */
+export interface ServerItems { readonly folder: string; readonly names: readonly string[]; readonly kinds?: readonly Entry['kind'][] }
 /** What is copied: items on a server, or those of this PC in a sealed capture. */
 export type TransferItems = ServerItems | { readonly capture: string };
 /** What to do with names that are taken. `skip` leaves out what they are of, a folder with everything in it. Folders only become one with `overwrite`, which there is not on this PC. */

@@ -20,7 +20,7 @@ export function ModeDialog({ action: { items, modes, folders, links }, servers, 
   const [isTold, setTold] = useState(false);
   const [asNumber, setAsNumber] = useState(false);
   const [inside, setInside] = useState(false);
-  const id = useId(), dialog = useServerDialog(close);
+  const id = useId(), dialog = useServerDialog(close, items);
   const start = useRef<HTMLInputElement>(null);
   useEffect(() => start.current?.focus(), []);
   const change = modeChange(asNumber ? UNKNOWN : first, boxes);

@@ -6,7 +6,7 @@ import { closeNoticeSchema, parseOperationState, type CloseChoice, type Operatio
 
 const afterChoice = { wait: 'waiting', cancel: 'waiting', continue: 'open', exit_without_results: 'stopping' } as const satisfies Record<CloseChoice, OperationCloseState>;
 
-export function OperationCloseDialog({ updating = false, showResults }: { readonly updating?: boolean; /** Shows which files on servers are not whole. The window stays open for that. */ readonly showResults: () => void }) {
+export function OperationCloseDialog({ updating = false, showResults }: { readonly updating?: boolean; /** Shows which files are not whole after a transfer. The window stays open for that. */ readonly showResults: () => void }) {
   useLanguage();
   const [state, setState] = useState<OperationCloseState>('open');
   const [busy, setBusy] = useState(false);
@@ -56,7 +56,7 @@ export function OperationCloseDialog({ updating = false, showResults }: { readon
     <p id={`${id}-hint`}>{state === 'blocked'
       ? t("파일 작업 종료 또는 결과 저장을 확인하지 못했습니다. 창을 유지하고 작업 결과와 저장 상태를 확인하세요.", "Operation completion or result storage could not be confirmed. Keep the window open and check the results and storage status.")
       : state === 'results_unsaved' ? t("실행 중인 파일 작업은 없습니다. 결과 일부를 저장하지 못했습니다. 기록 없이 닫으면 다음 실행에서 실제 변경 여부를 확인해야 합니다. 남은 작업은 자동으로 실행하지 않습니다.", "No file operations are running, but some results could not be saved. If you close without records, check the actual changes next time you open the app. Remaining operations will not run automatically.")
-      : unclear ? t('서버에 덜 써진 파일이 남았거나 어떻게 되었는지 알 수 없는 항목이 있습니다. 어느 것인지는 작업 결과에 나오며, 앱을 닫으면 볼 수 없습니다.', 'Files on a server are not whole, or it is not known what became of some items. The job results tell which ones, and they cannot be viewed any more once the app is closed.')
+      : unclear ? t('덜 써진 파일이 남았거나 어떻게 되었는지 알 수 없는 항목이 있습니다. 어느 것인지는 작업 결과에 나오며, 앱을 닫으면 볼 수 없습니다.', 'Some files are not whole, or it is not known what became of some items. The job results tell which ones, and they cannot be viewed any more once the app is closed.')
       : deciding ? t("접수된 파일 작업이 남아 있습니다. 어떻게 진행할까요?", "Accepted file operations are still pending. How would you like to proceed?")
       : t("작업 종료를 기다리고 있습니다. 취소 요청 후에도 확인이 끝날 때까지 창을 유지합니다.", "Waiting for operations to stop. The window stays open until this is confirmed, even after a cancellation request.")}</p>
     {error && <p role="alert">{t("종료 선택을 적용하지 못했습니다. 작업 상태를 확인한 뒤 다시 시도하세요.", "Your close option could not be applied. Check the operation status and try again.")}</p>}
