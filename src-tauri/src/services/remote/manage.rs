@@ -127,14 +127,16 @@ impl RemoteFiles {
     ) -> Result<RemotePath, Fault> {
         let (from, to) = (folder.join(old)?, named(folder, new)?);
         if from != to {
-            let (from, to) = (ServerPath::from(&from), ServerPath::from(&to));
             let rename = |session: Arc<Session>| async move {
-                for path in [&from, &to] {
-                    can_stand_for(&session, path.name())?;
+                for name in [old, new] {
+                    can_stand_for(&session, name.as_bytes())?;
                 }
-                // Nobody knows by what the folder could be known again.
-                let places = Places::default();
-                put_at(&session, &from, &to, places, &Stop::never()).await
+                // It waits for jobs that write to one of these names. The path of the
+                // folder can lead to another one after that.
+                let folder = RealFolder::at(&session, folder).await?;
+                let [from, to] = [old, new].map(|name| folder.path.inside(name.as_bytes()));
+                let places = Places::one(&Arc::new(folder.watched()));
+                put_at(&session, &from?, &to?, places, &Stop::never()).await
             };
             self.hub.once(folder.server(), rename).await?;
         }

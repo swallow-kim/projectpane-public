@@ -44,8 +44,8 @@ use projectpane_core::{
     },
 };
 use remote_app::{
-    App, Done, LARGE, count, delete, junction, large, move_into, name, names, on, saved, set_mode,
-    set_time, swap_for_junction,
+    App, Done, LARGE, code, count, delete, junction, large, move_into, name, names, on, saved,
+    set_mode, set_time, swap_for_junction,
 };
 use ssh_client::{both_that_rename, server, until};
 use ssh_server::{
@@ -421,6 +421,43 @@ async fn a_move_that_does_not_work_takes_away_only_its_own_new_name() {
         } else {
             assert_eq!(server.names("/backup"), [""; 0]);
             assert_eq!(done.sources(ItemStatus::Failed).len(), 1);
+        }
+    }
+}
+
+/// What is there looks the same, so looking at the file does not tell it.
+#[tokio::test]
+async fn a_move_takes_no_name_away_where_a_folder_leads_by_then() {
+    for is_back in [false, true] {
+        let server = that_moves_by_two_names();
+        write(&server, "/in/report", "like theirs");
+        write(&server, "/data/report", "like theirs");
+        server.make_folder("/out");
+        let app = App::new([("web", &server)]);
+        let theirs = all_in(&server, "/data");
+        if is_back {
+            // It cannot lose its old name, so it loses the new one again.
+            server.when("remove /in/report", 1, |server| {
+                server.change("/in", |folder| folder.mode = 0o040_555);
+                becomes_a_link(server, "/out");
+            });
+        } else {
+            server.when("lstat /in/report", 2, |server| {
+                becomes_a_link(server, "/in");
+            });
+        }
+
+        let done = move_into(&app, ["web/in/report"], "web/out").await;
+        let done = done.unwrap();
+
+        assert_eq!(all_in(&server, "/data"), theirs, "{is_back}");
+        assert_eq!(done.sources(ItemStatus::Unknown).len(), 1, "{is_back}");
+        let left = match is_back {
+            true => ["/in/report", "/out.old/report"],
+            false => ["/in.old/report", "/out/report"],
+        };
+        for path in left {
+            assert_eq!(server.read(path), b"like theirs", "{path}");
         }
     }
 }
@@ -1055,6 +1092,44 @@ async fn nothing_moves_out_of_or_into_a_folder_that_has_become_a_link() {
             assert_eq!(all_in(&server, "/data"), theirs, "{folder}");
         }
     }
+}
+
+/// Waits until nobody asks for anything for a while.
+async fn nothing_more_is_asked(server: &TestServer) {
+    let mut before = usize::MAX;
+    while server.requests().len() != before {
+        before = server.requests().len();
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// That can be for hours.
+#[tokio::test]
+async fn a_rename_that_waits_for_a_job_does_not_go_where_its_folder_leads_by_then() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/site/a.bin", "old");
+    write(&server, "/data/a.bin", "theirs");
+    let app = App::new([("web", &server)]);
+    let theirs = all_in(&server, "/data");
+    let (go_on, held) = mpsc::channel();
+    server.when("write /srv/site/a.bin", 2, move |_| {
+        let _ = held.recv_timeout(Duration::from_secs(20));
+    });
+    let upload = app.up([app.file("a.bin", large())], "/srv/site");
+    let plan = app.plan(upload).await.unwrap();
+    app.begin(&plan, Overwrite).unwrap();
+    until(|| count(&server, "write /srv/site/a.bin") > 1).await;
+
+    let old = on("web/srv/site/a.bin");
+    let (renamed, ()) = join!(app.rename(&old, "b.bin"), async {
+        nothing_more_is_asked(&server).await;
+        server.put_a_link("/srv/site", "/data");
+        go_on.send(()).unwrap();
+    });
+
+    assert_eq!(all_in(&server, "/data"), theirs);
+    assert_eq!(code(renamed), RemoteChanged);
+    app.end(&plan.id).await;
 }
 
 /// Whoever may write to the folder sees the file there while it is sent.

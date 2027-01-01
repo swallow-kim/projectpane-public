@@ -271,7 +271,7 @@ impl Free {
 
 /// The folders that something goes from and to, as far as anybody can know them
 /// again.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Places {
     from: Option<Arc<Watched>>,
     to: Option<Arc<Watched>>,
@@ -283,7 +283,7 @@ impl Places {
         Self { from, to }
     }
 
-    fn one(place: &Arc<Watched>) -> Self {
+    pub(super) fn one(place: &Arc<Watched>) -> Self {
         let (from, to) = (None, Some(place.clone()));
         Self { from, to }
     }
@@ -330,7 +330,7 @@ pub(super) async fn rename_new(
     places.look(server).await?;
     if what != What::Other && renames_by_link(server) {
         match changes::add_name(server, from, to, stop).await {
-            Ok(()) => return forget_name(server, from, to, what).await,
+            Ok(()) => return forget_name(server, (from, to), places, what).await,
             // Not every disk has files with two names. The other way could
             // replace what has the name, so that must certainly be nothing.
             Err(error) if may_be_taken(&error) => {
@@ -351,15 +351,21 @@ pub(super) async fn rename_new(
 /// Takes away the old name of a file that has a new one by now. It belongs to
 /// giving it that, so it is done also after a cancel.
 async fn forget_name(
-    server: &Session,
-    old: &ServerPath,
-    new: &ServerPath,
+    server: &Arc<Session>,
+    (old, new): (&ServerPath, &ServerPath),
+    places: &Places,
     what: What,
 ) -> Result<bool, WriteError> {
     let never = Stop::never();
+    // One of the folders can be another one by now, with two such names in it.
+    let has_both = async || {
+        let both = has_both(server, old, new);
+        let (has_both, ()) = then_look(both, || places.look(server)).await?;
+        Ok::<_, Fault>(has_both)
+    };
     if what != What::Part {
         // Somebody else can have put another file there.
-        match has_both(server, old, new).await {
+        match has_both().await {
             Ok(Some(true)) => {}
             Ok(None) => return Ok(true),
             Ok(Some(false)) => {
@@ -383,7 +389,7 @@ async fn forget_name(
         return Ok(true);
     }
     // Then it stays where it was.
-    let is_back = matches!(has_both(server, old, new).await, Ok(Some(true)))
+    let is_back = matches!(has_both().await, Ok(Some(true)))
         && changes::remove(server, new, &never).await.is_ok();
     match is_back {
         true => Err(refused),
@@ -448,7 +454,7 @@ pub(super) async fn put_at(
     }
     // Windows and macOS find a file also by its name in other letters. Then it
     // is this one, and has the name already for the usual way to rename it.
-    if folded(from, true) != folded(to, true) || !ignores_case(server, from, to).await? {
+    if !differs_only_in_case(from, to) || !ignores_case(server, from, to).await? {
         return Err(Fault::new(FaultCode::DestinationExists).into());
     }
     places.look(server).await?;
@@ -456,6 +462,12 @@ pub(super) async fn put_at(
         true => changes::swap(server, from, to, stop).await,
         false => changes::rename(server, from, to, stop).await,
     }
+}
+
+/// Whether both are in one folder, and their names are the same for somebody who
+/// does not tell upper and lower case apart.
+fn differs_only_in_case(old: &ServerPath, new: &ServerPath) -> bool {
+    old.above() == new.above() && folded(old.name(), true) == folded(new.name(), true)
 }
 
 /// Whether what is found by the name `new` can only be what is called `old`, as
@@ -500,4 +512,27 @@ fn other_letters(name: &[u8]) -> impl Iterator<Item = Vec<u8>> {
         other[at] ^= 0x20;
         other
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::remote::{RemotePath, ServerName};
+
+    fn at(path: &str) -> ServerPath {
+        let server = ServerName::parse("web").unwrap();
+        ServerPath::from(&RemotePath::new(server, path).unwrap())
+    }
+
+    #[test]
+    fn only_a_name_in_the_same_folder_can_be_the_same_one_in_other_letters() {
+        let is_one = |old: &str, new: &str| differs_only_in_case(&at(old), &at(new));
+        assert!(is_one("/srv/a.txt", "/srv/A.TXT"));
+        assert!(is_one("/srv/\u{e9}", "/srv/\u{c9}"));
+        assert!(!is_one("/srv/a.txt", "/srv/b.txt"));
+        // Nothing says that these are one folder, and one of them can be more
+        // exact than the other.
+        assert!(!is_one("/srv/In/a.txt", "/srv/in/a.txt"));
+        assert!(!is_one("/srv/In/a.txt", "/srv/in/A.txt"));
+    }
 }
