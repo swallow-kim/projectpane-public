@@ -106,6 +106,10 @@ impl Junctions {
         is_certain.copied()
     }
 
+    pub(super) fn can_be_told(self) -> bool {
+        self.folder.is_some()
+    }
+
     /// `None` when nobody can tell.
     pub(super) async fn is_one(
         self,

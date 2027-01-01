@@ -355,7 +355,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const openPalette = (mode: PaletteMode = 'go') => {
     if (!projects.ready || projects.busy || closing || composing.current || document.querySelector('dialog[open]')) return;
     const now = panes.current.map(pane => pane?.snapshot()), activeNow = Math.min(active.current ?? 0, layout - 1);
-    const findRoot = projectsShown && projects.rootPath ? searchRoot(uiRoot, panes.current[activeNow]?.folder?.() ?? '', projects.rootPath) : null;
+    const findRoot = desktop ? searchRoot(uiRoot, panes.current[activeNow]?.folder?.() ?? '', projectsShown ? projects.rootPath : undefined) : null;
     setPalette({ mode, findRoot, items: onServers => paletteItems(projects.toolbar.projects, now, [...favorites.here, ...onServers], activeNow, layout,
       { on: compare !== null, available: layout >= 2 }, desktop ? { on: treeShown } : undefined, desktop && REMOTE_SERVERS) });
   };

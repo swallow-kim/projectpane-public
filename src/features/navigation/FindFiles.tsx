@@ -67,7 +67,7 @@ function statusText(state: NameSearchState, waiting: Waiting | null): string {
 export function FindFiles({ id, place, query, changeQuery, input, keys, close, notStored, api = searchTransport }: {
   /** The palette's id; the results and their rows derive theirs from it. */
   readonly id: string;
-  /** It stays the same as long as this is shown; null when no project is open. */
+  /** It stays the same as long as this is shown; null when no project is open and no folder on a server is shown. */
   readonly place: SearchRoot | null;
   readonly query: string;
   readonly changeQuery: (query: string) => void;

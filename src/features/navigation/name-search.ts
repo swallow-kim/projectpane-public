@@ -15,11 +15,12 @@ export type SearchRoot = { readonly path: string; readonly isProject: boolean };
 /**
  * The folder of the project, or the one that is `shown` if only that is on a
  * server. A project without a folder of its own (`root`) has the drive that is
- * shown, or the one that its file names.
+ * shown, or the one that its file names (`fileRoot`). Without a project, so
+ * without both, there is nowhere else to search.
  */
-export function searchRoot(root: string | undefined, shown: string, fileRoot: string): SearchRoot {
+export function searchRoot(root: string | undefined, shown: string, fileRoot: string | undefined): SearchRoot | null {
   if (isRemotePath(shown) && !(root && isRemotePath(root))) return { path: shown, isProject: false };
-  return { path: root ?? volumeRoot(shown) ?? fileRoot, isProject: true };
+  return fileRoot ? { path: root ?? volumeRoot(shown) ?? fileRoot, isProject: true } : null;
 }
 
 /** The query a typed text searches for: at least two characters, or one with a wildcard; null when it is too short. */
@@ -110,8 +111,9 @@ export class NameSearch {
     if (query !== null && query === this.state.query && this.state.phase !== 'cancelled') return;
     this.token++;
     this.timers.clear(this.timer);
+    // Nobody reads it any more, and it would go on until typing rests.
+    this.release();
     if (query === null) {
-      this.release();
       this.set({ phase: text.trim() ? 'short' : 'idle', ...EMPTY });
       return;
     }

@@ -132,6 +132,16 @@ describe('a search field', () => {
     second.starts[1]!.answer(batch(0, 1, 1, 'complete')); await flush();
     expect(second.changed.mock.calls.length).toBe(calls);
   });
+  it('ends a search as soon as its text changes, and not only when the next one begins', async () => {
+    const { search, starts, cancels, elapse } = harness();
+    search.setQuery('reports'); await elapse(SEARCH_DEBOUNCE_MS);
+    starts[0]!.answer(batch(0, 1, 1)); await flush();
+    search.setQuery('report');
+    expect(cancels).toEqual([starts[0]!.identity]);
+    search.setQuery('repo'); await elapse(SEARCH_DEBOUNCE_MS);
+    expect(starts).toHaveLength(2);
+    expect(cancels).toHaveLength(1);
+  });
   it('tries again at once what has failed, and nothing else', async () => {
     const { search, starts, elapse } = harness();
     search.retry(true);

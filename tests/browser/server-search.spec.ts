@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installProjects } from './p3-project-fixture';
-import { callsOf, endLogin, installRemote, loseServer, nextLogin, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, searches, serverIsBack, type RemoteWorld } from './remote-fixture';
+import { callsOf, endLogin, endSearch, goOn, holdReadings, installRemote, loseServer, nextLogin, nothingComes, nothingRefused, remoteFault, remoteFile, remoteFolder, searches, serverIsBack, type RemoteWorld } from './remote-fixture';
 import { installFeatures } from './v2-feature-fixture';
 
 // "Find files" while a tab shows a folder on a server.
@@ -10,8 +10,8 @@ const WORLD: RemoteWorld = { list: [{ name: 'test-server' }], folders: {
   [SITE]: [remoteFolder('reports'), remoteFile('index.html')], [`${SITE}/reports`]: [remoteFile('a\\report.pdf')],
 } };
 
-async function start(page: Page, world: RemoteWorld = {}, folder = SRV) {
-  await installProjects(page);
+async function start(page: Page, { isTemporary = false, ...world }: RemoteWorld & { readonly isTemporary?: boolean } = {}, folder = SRV) {
+  await installProjects(page, isTemporary);
   await installFeatures(page, { folders: { 'C:\\Alpha': [{ name: 'report.md' }] } });
   await installRemote(page, { ...WORLD, ...world });
   await page.goto('/');
@@ -91,6 +91,25 @@ test('with a tab on this PC the folder of the project is searched as before', as
   expect(await searches(page)).toEqual([]);
 });
 
+test('a folder on a server can be searched without a project', async ({ page }) => {
+  await start(page, { isTemporary: true });
+  await expect(row(page, 'report.txt')).toBeVisible();
+  await page.keyboard.press('Control+Shift+F');
+  await expect(field(page)).toHaveAttribute('placeholder', '지금 보는 서버 폴더에서 찾을 파일 이름');
+  await field(page).fill('report');
+  await expect(status(page)).toHaveText('3개 찾음');
+  expect(await searches(page)).toEqual([[SRV, 'report']]);
+  await found(page).nth(1).click();
+  await expect(address(page)).toHaveValue(SITE);
+  await expect(row(page, 'reports')).toHaveAttribute('aria-selected', 'true');
+  // For a folder of this PC there is still no place to search in.
+  await address(page).fill('C:\\Alpha'); await address(page).press('Enter');
+  await expect(address(page)).toHaveValue('C:\\Alpha');
+  await page.keyboard.press('Control+Shift+F');
+  await expect(field(page)).toBeDisabled();
+  await expect(palette(page)).toContainText('열린 프로젝트가 없어');
+});
+
 test('a server that waits for the person can be connected from the search, which goes on then', async ({ page }) => {
   await start(page, { silent: { 'test-server': 'login_needed' } });
   await expect(pane(page).getByRole('button', { name: '연결', exact: true })).toBeVisible();
@@ -144,4 +163,64 @@ test('a search at which the server was stuck begins again only when somebody ask
   await again.click();
   await expect(status(page)).toHaveText('1개 찾음');
   expect(await searches(page)).toHaveLength(2);
+});
+
+test('matches come in while the search goes on, and a folder that could not be read is told at its end', async ({ page }) => {
+  await start(page, { searchStep: 1 });
+  await expect(row(page, 'report.txt')).toBeVisible();
+  await find(page, 're');
+  await expect(status(page)).toHaveText(/^찾는 중… \d+개 확인 · [1-3]개 찾음$/);
+  await expect(found(page)).toHaveCount(3);
+  await expect(status(page)).toHaveText(/^찾는 중…/);
+  await endSearch(page, { skippedDirectories: 1 });
+  await expect(status(page)).toHaveText('3개 찾음 · 읽지 못한 폴더 1개');
+  expect(await found(page).locator('.find-name').allTextContents()).toEqual(['report.txt', 'reports', 'a\\report.pdf']);
+});
+
+test('what was found stays when the server is lost, and the search begins anew once it is back', async ({ page }) => {
+  await start(page, { searchStep: 2 });
+  await expect(row(page, 'report.txt')).toBeVisible();
+  await find(page, 'report');
+  await expect(found(page)).toHaveCount(3);
+  await loseServer(page, 'test-server', 'login_needed');
+  await endSearch(page, { status: 'error', fault: 'remote_disconnected' });
+  await expect(status(page)).toContainText('3개 찾음');
+  await expect(palette(page).getByRole('alert')).toBeVisible();
+  await expect(connect(page)).toBeVisible();
+  await found(page).first().hover();
+  await connect(page).click();
+  await expect.poll(async () => (await searches(page)).length).toBe(2);
+  await expect(found(page)).toHaveCount(3);
+  await endSearch(page);
+  await expect(status(page)).toHaveText('3개 찾음');
+});
+
+test('a search that begins late does not show what was asked before', async ({ page }) => {
+  await start(page);
+  await expect(row(page, 'report.txt')).toBeVisible();
+  await holdReadings(page);
+  await find(page, 'report');
+  await expect.poll(async () => (await searches(page)).length).toBe(1);
+  await field(page).fill('index');
+  await expect.poll(async () => (await searches(page)).length).toBe(2);
+  await expect(status(page)).toHaveText('찾는 중…');
+  await goOn(page);
+  await expect(status(page)).toHaveText('1개 찾음');
+  await nothingComes(page);
+  expect(await found(page).locator('.find-name').allTextContents()).toEqual(['index.html']);
+});
+
+test('a search ends with its text, and with the palette', async ({ page }) => {
+  await start(page, { searchStep: 1 });
+  await expect(row(page, 'report.txt')).toBeVisible();
+  await find(page, 'report');
+  await expect(found(page)).toHaveCount(3);
+  expect(await callsOf(page, 'cancel_name_search')).toEqual([]);
+  await field(page).fill('r');
+  await expect.poll(async () => (await callsOf(page, 'cancel_name_search')).length).toBe(1);
+  await expect(found(page)).toHaveCount(0);
+  await field(page).fill('site');
+  await expect(found(page)).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect.poll(async () => (await callsOf(page, 'cancel_name_search')).length).toBe(2);
 });

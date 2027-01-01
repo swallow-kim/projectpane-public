@@ -73,6 +73,9 @@ use tokio::{
 pub const IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
 /// How long a server may take for the easiest question.
 const QUICK_ANSWER: Duration = Duration::from_secs(5);
+/// As long as a tree waits for a server that says nothing at all, and a search
+/// over the connection that the panes use.
+const ANSWER: Duration = Duration::from_secs(8);
 
 /// What needs the connection to a server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

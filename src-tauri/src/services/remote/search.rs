@@ -6,8 +6,10 @@ use super::{
     RemoteHub,
     links::{Host, Links, Route},
     logins::Session,
+    names::look,
     paths::ServerPath,
     sftp::{Names, Opened, Told, is_about_all, stat},
+    windows::Junctions,
 };
 use crate::{
     domain::{remote::RemotePath, *},
@@ -15,14 +17,17 @@ use crate::{
 };
 use std::{
     collections::{HashMap, VecDeque},
+    mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use tokio::{sync::oneshot, task::JoinSet};
+use tokio::{join, sync::oneshot, task::JoinSet, try_join};
 
-/// How many folders are read at once, and how many times at once each of them is
-/// asked for more names.
-const FOLDERS: usize = 32;
+/// How many times at once a folder is asked for more names.
 const AT_ONCE: usize = 4;
+/// How many folders can wait for their turn, and how many names can be in them. So
+/// one that takes long hardly holds up the others.
+const FOLDERS_AHEAD: usize = 1_024;
+const NAMES_AHEAD: usize = 4 * MAX_SEARCH_VISITED;
 
 pub struct RemoteSearch {
     hub: RemoteHub,
@@ -34,12 +39,14 @@ struct State {
     /// Of the newest search, also of one on this PC.
     generation: u64,
     current: Option<Current>,
+    /// Somebody has given this one up already, and it has not begun yet.
+    given_up: Option<SearchIdentity>,
 }
 
 struct Current {
     identity: SearchIdentity,
     results: Arc<Results>,
-    /// The folder is there.
+    /// The folder is there, or nobody waits for it any more.
     is_open: bool,
     /// One task. The search ends when this is dropped.
     searching: JoinSet<()>,
@@ -53,7 +60,10 @@ impl State {
         }
         self.generation = identity.generation;
         self.current = None;
-        Ok(())
+        match self.given_up.take_if(|given_up| given_up == identity) {
+            Some(_) => Err(Fault::new(FaultCode::Cancelled)),
+            None => Ok(()),
+        }
     }
 
     fn search(&mut self, identity: &SearchIdentity) -> Result<&mut Current, Fault> {
@@ -98,6 +108,7 @@ impl RemoteSearch {
                 root,
                 query: Arc::new(Query::new(&query, &exclude)),
                 results: results.clone(),
+                counts: Arc::default(),
             };
             let mut searching = JoinSet::new();
             searching.spawn(search.run(tell));
@@ -151,11 +162,15 @@ impl RemoteSearch {
     }
 
     /// Ends the search of `identity` if it is the current one. What it has found
-    /// can still be read.
+    /// can still be read. One that only comes after this does not begin.
     pub fn cancel(&self, identity: &SearchIdentity) {
-        if let Ok(search) = self.lock().search(identity) {
+        let mut state = self.lock();
+        if let Ok(search) = state.search(identity) {
             search.searching = JoinSet::new();
             search.results.end(End::Cancelled);
+            search.is_open = true;
+        } else if identity.generation > state.generation {
+            state.given_up = Some(identity.clone());
         }
     }
 
@@ -175,11 +190,12 @@ struct Search {
     root: RemotePath,
     query: Arc<Query>,
     results: Arc<Results>,
+    counts: Arc<Counts>,
 }
 
 impl Search {
     async fn run(self, is_open: oneshot::Sender<Result<(), Fault>>) {
-        let (mut links, top) = match self.open().await {
+        let (mut links, reader, top) = match self.open().await {
             Ok(opened) => opened,
             Err(fault) => {
                 let _ = is_open.send(Err(fault));
@@ -187,31 +203,37 @@ impl Search {
             }
         };
         let _ = is_open.send(Ok(()));
-        let end = links.answer(&self.hub, self.walk(top)).await;
+        let end = links.answer(&self.hub, self.walk(reader, top)).await;
         // Some of the folders can still be under way.
         links.leave();
         let end = end.unwrap_or_else(|fault| End::Failed(fault.code));
-        self.results.end(end);
+        self.results.end_after(self.counts.taken(), end);
     }
 
-    async fn open(&self) -> Result<(Links, Opened), Fault> {
+    async fn open(&self) -> Result<(Links, Reader, Opened), Fault> {
         let route = Route::only(Host::new(self.root.server()));
-        let mut links = Links::to_work(&self.hub, &route).await?;
-        let top = Opened::folder(links.to()?.clone(), self.root.path());
-        let top = links.answer(&self.hub, top).await?;
-        Ok((links, top))
+        let mut links = Links::to_look(&self.hub, &route).await?;
+        let session = links.to()?.clone();
+        let top = Opened::folder(session.clone(), self.root.path());
+        let top = async { try_join!(top, Junctions::of(&session)) };
+        let top = links.answer(&self.hub, session.patiently(top));
+        let (top, junctions) = top.await?;
+        let reader = Reader {
+            session,
+            junctions,
+            query: self.query.clone(),
+            results: self.results.clone(),
+            counts: self.counts.clone(),
+        };
+        Ok((links, reader, top))
     }
 
     /// Breadth first, as on this PC: everything in a folder comes before what is
     /// in the folders inside it. Many of them are read at once, but each waits
     /// for its turn, so the same names are found every time.
-    async fn walk(&self, top: Opened) -> Result<End, Fault> {
-        let reader = Reader {
-            session: top.session.clone(),
-            query: self.query.clone(),
-            results: self.results.clone(),
-            counts: Arc::default(),
-        };
+    async fn walk(&self, reader: Reader, top: Opened) -> Result<End, Fault> {
+        let counts = &*self.counts;
+        let at_once = reader.session.budget.folders_at_once();
         let first = Folder {
             path: ServerPath::from(&self.root),
             shown: String::new(),
@@ -219,25 +241,26 @@ impl Search {
         let mut waiting = VecDeque::new();
         let mut reading = JoinSet::new();
         reading.spawn(reader.clone().read(0, first, Some(top)));
+        let mut begun = 1;
         // Those that were read, by their numbers, until it is their turn.
         let mut read = HashMap::new();
-        let (mut begun, mut next, mut visited) = (1, 0, 0);
         loop {
-            while let Some(inside) = read.remove(&next) {
-                next += 1;
-                let inside: Inside = match inside {
-                    Ok(inside) => inside,
-                    Err(fault) if next == 1 || is_about_all(&fault) => return Err(fault),
-                    Err(_) => {
-                        self.results.skip();
-                        reader.counts.take(0);
-                        continue;
-                    }
-                };
-                reader.counts.take(inside.count);
-                let room = MAX_SEARCH_VISITED - visited;
-                let is_full = inside.is_cut || inside.count > room;
-                visited += inside.count.min(room);
+            while let Some(Read {
+                folder,
+                inside,
+                is_cut,
+                fault,
+            }) = read.remove(&counts.next())
+            {
+                let (number, room) = (counts.next(), counts.room());
+                let is_full = inside.count > room;
+                if is_cut && !is_full {
+                    // There was no room for more at that time.
+                    counts.forget(number);
+                    reading.spawn(reader.clone().read(number, folder, None));
+                    break;
+                }
+                counts.take();
                 (0..inside.closed).for_each(|_| self.results.skip());
                 for (place, found) in inside.matches {
                     if place < room
@@ -249,17 +272,23 @@ impl Search {
                 if is_full {
                     return Ok(End::Capped(SearchCapReason::VisitedLimit));
                 }
+                match fault {
+                    Some(fault) if is_about_all(&fault) => return Err(fault),
+                    Some(fault) if number == 0 && inside.count == 0 => return Err(fault),
+                    Some(_) => self.results.skip(),
+                    None => {}
+                }
                 waiting.extend(inside.folders.into_iter().map(|(_, folder)| folder));
             }
-            while reading.len() < FOLDERS
-                && reader.counts.all() <= MAX_SEARCH_VISITED
+            while reading.len() < at_once
+                && counts.has_room_for(begun)
                 && let Some(folder) = waiting.pop_front()
             {
                 reading.spawn(reader.clone().read(begun, folder, None));
                 begun += 1;
             }
             match reading.join_next().await {
-                Some(Ok((number, inside))) => read.insert(number, inside),
+                Some(Ok((number, folder))) => read.insert(number, folder),
                 Some(Err(_)) => return Err(Fault::new(FaultCode::IoError)),
                 None => return Ok(End::Complete),
             };
@@ -284,8 +313,6 @@ struct Inside {
     /// How many folders nobody can enter.
     closed: usize,
     count: usize,
-    /// The search ends here at the latest, so the rest was not read.
-    is_cut: bool,
 }
 
 impl Inside {
@@ -321,10 +348,22 @@ impl Inside {
     }
 }
 
+/// A folder that was read, as far as that was possible.
+struct Read {
+    folder: Folder,
+    inside: Inside,
+    /// Nobody has asked for the rest, as there was no room for it.
+    is_cut: bool,
+    /// Why the rest is missing.
+    fault: Option<Fault>,
+}
+
 /// What it takes to read the folders of a search.
 #[derive(Clone)]
 struct Reader {
     session: Arc<Session>,
+    /// On a server with Windows.
+    junctions: Option<Junctions>,
     query: Arc<Query>,
     results: Arc<Results>,
     counts: Arc<Counts>,
@@ -333,82 +372,135 @@ struct Reader {
 impl Reader {
     /// Reads the folder with this number, and gives the number back. It can be
     /// `opened` already.
-    async fn read(
-        self,
-        number: usize,
-        folder: Folder,
-        opened: Option<Opened>,
-    ) -> (usize, Result<Inside, Fault>) {
-        let inside = self.inside(number, &folder, opened);
-        (number, self.session.budget.read(inside).await)
+    async fn read(self, number: usize, folder: Folder, opened: Option<Opened>) -> (usize, Read) {
+        let mut read = Read {
+            folder,
+            inside: Inside::default(),
+            is_cut: false,
+            fault: None,
+        };
+        let names = self.names(number, &mut read, opened);
+        read.fault = self.session.budget.read(names).await.err();
+        read.inside.sort();
+        (number, read)
     }
 
-    async fn inside(
+    async fn names(
         &self,
         number: usize,
-        folder: &Folder,
+        read: &mut Read,
         opened: Option<Opened>,
-    ) -> Result<Inside, Fault> {
+    ) -> Result<(), Fault> {
         let opened = match opened {
             Some(opened) => opened,
-            None => Opened::folder(self.session.clone(), &folder.path).await?,
+            None => match self.session.patiently(self.open(&read.folder)).await? {
+                Some(opened) => opened,
+                None => return Ok(()),
+            },
         };
-        let mut names = Names::of(opened, AT_ONCE);
-        let (mut inside, mut scratch) = (Inside::default(), String::new());
-        while !inside.is_cut
-            && let Some(told) = names.next().await?
-        {
-            let Told::Names(rows) = told else {
-                self.counts.forget(number);
-                inside = Inside::default();
-                continue;
-            };
-            inside.is_cut = self.counts.add(number, rows.len());
-            // Before it is their turn, so that somebody sees it go on.
-            let all = self.counts.all().min(MAX_SEARCH_VISITED);
-            self.results.visit(all);
-            for row in rows {
-                inside.add(row, folder, &self.query, &mut scratch);
-            }
+        let told = self.all_names(number, read, opened).await;
+        if read.folder.path.show() == "/" {
+            self.leave_out_made_up(&mut read.inside).await?;
         }
-        if folder.path.show() == "/" {
-            let mut real = Vec::new();
-            for (name, inner) in inside.folders {
-                if !self.is_made_up(&name).await {
-                    real.push((name, inner));
-                }
-            }
-            inside.folders = real;
-        }
-        inside.sort();
-        Ok(inside)
+        told
     }
 
-    /// Whether a folder at the top of the server is one that Linux makes up. No
-    /// file of anybody is in there, and it hardly has an end.
-    async fn is_made_up(&self, name: &str) -> bool {
+    /// `None` for a junction. What is behind it belongs to another folder, or to
+    /// one that the search came from.
+    async fn open(&self, folder: &Folder) -> Result<Option<Opened>, Fault> {
+        let opened = Opened::folder(self.session.clone(), &folder.path);
+        match self.junctions {
+            None => opened.await.map(Some),
+            Some(junctions) if junctions.can_be_told() => {
+                let is_one = junctions.is_one(&self.session, &folder.path);
+                let (opened, is_one) = join!(biased; opened, is_one);
+                match is_one? {
+                    Some(true) => Ok(None),
+                    _ => opened.map(Some),
+                }
+            }
+            Some(_) => Err(Fault::new(FaultCode::UnsupportedProvider)),
+        }
+    }
+
+    async fn all_names(&self, number: usize, read: &mut Read, opened: Opened) -> Result<(), Fault> {
+        let mut names = Names::of(opened, AT_ONCE);
+        // What was told before all came once more.
+        let mut before = Inside::default();
+        let mut scratch = String::new();
+        while !read.is_cut {
+            let told = match self.session.patiently(names.next()).await {
+                Ok(told) => told,
+                Err(fault) => {
+                    if before.count > read.inside.count {
+                        self.counts.forget(number);
+                        self.counts.add(number, before.count);
+                        read.inside = before;
+                    }
+                    return Err(fault);
+                }
+            };
+            match told {
+                None => break,
+                Some(Told::Again) => {
+                    self.counts.forget(number);
+                    before = mem::take(&mut read.inside);
+                }
+                Some(Told::Names(rows)) => {
+                    read.is_cut = self.counts.add(number, rows.len());
+                    // Before it is their turn, so that somebody sees it go on.
+                    self.results
+                        .visit(self.counts.all().min(MAX_SEARCH_VISITED));
+                    for row in rows {
+                        let Read { folder, inside, .. } = read;
+                        inside.add(row, folder, &self.query, &mut scratch);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Folders at the top of the server that Linux makes up. No file of anybody is
+    /// in there, and they hardly have an end.
+    async fn leave_out_made_up(&self, inside: &mut Inside) -> Result<(), Fault> {
+        for (name, folder) in mem::take(&mut inside.folders) {
+            match self.session.patiently(self.is_made_up(&name)).await {
+                Ok(true) => {}
+                Ok(false) => inside.folders.push((name, folder)),
+                Err(fault) if is_about_all(&fault) => return Err(fault),
+                // It may be one.
+                Err(_) => inside.closed += 1,
+            }
+        }
+        Ok(())
+    }
+
+    async fn is_made_up(&self, name: &str) -> Result<bool, Fault> {
         let (sign, kind) = match name {
-            "proc" => ("/proc/self", EntryKind::Link),
-            "sys" => ("/sys/kernel", EntryKind::Folder),
-            "dev" => ("/dev/null", EntryKind::Unknown),
-            _ => return false,
+            "proc" => ("self", EntryKind::Link),
+            "sys" => ("kernel", EntryKind::Folder),
+            "dev" => ("null", EntryKind::Unknown),
+            _ => return Ok(false),
         };
-        let told = self.session.sftp.lstat(sign).await;
-        told.is_ok_and(|told| stat(&told.attrs).kind == kind)
+        let sign = ServerPath::top().inside(name)?.inside(sign)?;
+        let there = look(&self.session, &sign).await?;
+        Ok(there.is_some_and(|there| stat(&there).kind == kind))
     }
 }
 
-/// How many names were read so far. Many folders are read at once, but they count
-/// one after the other.
+/// Which folder has its turn, and how many names were told. Many folders are read
+/// at once, but they count one after the other. All limits are here, except for
+/// the one on results.
 #[derive(Default)]
 struct Counts(Mutex<Window>);
 
 #[derive(Default)]
 struct Window {
-    /// In all folders that had their turn.
+    /// How many names were in the folders that had their turn.
     taken: usize,
-    /// The number of the next one, and what was read so far in that and in those
-    /// after it.
+    /// The number of the next one, and how many names were told so far in that
+    /// and in those after it.
     next: usize,
     ahead: VecDeque<usize>,
 }
@@ -428,13 +520,15 @@ impl Counts {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds some to a folder. Tells whether the search ends there at the latest,
-    /// as it does not get beyond so many.
+    /// More names of a folder were told. Tells whether there is no room for the
+    /// rest: the search seems to end there, or too many wait for their turn.
     fn add(&self, number: usize, count: usize) -> bool {
         let mut window = self.lock();
         *window.of(number) += count;
-        let until = window.ahead.iter().take(number - window.next + 1);
-        window.taken + until.sum::<usize>() > MAX_SEARCH_VISITED
+        let place = number - window.next;
+        let until: usize = window.ahead.iter().take(place + 1).sum();
+        let all: usize = window.ahead.iter().sum();
+        window.taken + until > MAX_SEARCH_VISITED || (place > 0 && all > NAMES_AHEAD)
     }
 
     /// The names of a folder come once more.
@@ -442,17 +536,38 @@ impl Counts {
         *self.lock().of(number) = 0;
     }
 
-    /// The next folder had its turn, and so many names were in it.
-    fn take(&self, count: usize) {
+    /// The number of the folder whose turn it is.
+    fn next(&self) -> usize {
+        self.lock().next
+    }
+
+    /// How many names the search still looks at from there on.
+    fn room(&self) -> usize {
+        MAX_SEARCH_VISITED - self.taken()
+    }
+
+    /// The folder has had its turn.
+    fn take(&self) {
         let mut window = self.lock();
-        window.ahead.pop_front();
-        window.taken += count;
+        window.taken += window.ahead.pop_front().unwrap_or_default();
         window.next += 1;
     }
 
+    /// How many names the search has looked at.
+    fn taken(&self) -> usize {
+        self.lock().taken.min(MAX_SEARCH_VISITED)
+    }
+
+    /// The same with those in folders that wait for their turn.
     fn all(&self) -> usize {
         let window = self.lock();
         window.taken + window.ahead.iter().sum::<usize>()
+    }
+
+    /// Whether the folder with this number may be read by now.
+    fn has_room_for(&self, number: usize) -> bool {
+        let is_near = number < self.next() + FOLDERS_AHEAD;
+        is_near && self.all() <= MAX_SEARCH_VISITED
     }
 }
 
@@ -463,6 +578,8 @@ mod tests {
         domain::remote::ServerName,
         services::remote::in_memory::{Slow, hub},
     };
+    use std::time::Duration;
+    use tokio::time::{Instant, sleep};
 
     #[tokio::test]
     async fn a_search_that_has_broken_off_is_not_said_to_go_on() {
@@ -495,6 +612,84 @@ mod tests {
         assert_eq!(batch.fault, Some(FaultCode::InvalidState));
     }
 
+    fn search_id(generation: u64) -> SearchIdentity {
+        SearchIdentity {
+            search_id: "search".into(),
+            generation,
+        }
+    }
+
+    async fn start(search: &RemoteSearch, query: &str) {
+        let started = search.start(StartNameSearch {
+            identity: search_id(1),
+            root: "sftp://web/srv".into(),
+            query: query.into(),
+            exclude: Vec::new(),
+        });
+        started.await.unwrap();
+    }
+
+    fn read(search: &RemoteSearch) -> SearchBatch {
+        let request = ReadNameSearch {
+            identity: search_id(1),
+            offset: 0,
+        };
+        search.read(request).unwrap().batch
+    }
+
+    /// There is only one connection, as for everybody who has typed a password.
+    #[tokio::test(start_paused = true)]
+    async fn a_search_lets_go_of_a_silent_connection_that_panes_need() {
+        let server = ServerName::parse("web").unwrap();
+        let files = Slow {
+            entries: 30,
+            mode: 0o100_644,
+            names: (10, Duration::from_millis(100)),
+            silent_from: Some(3),
+            ..Slow::default()
+        };
+        let (hub, _data) = hub(&server, files).await;
+        let search = RemoteSearch::new(hub.clone());
+        let began = Instant::now();
+        start(&search, "entry").await;
+
+        while read(&search).status == SearchStatus::Running {
+            sleep(Duration::from_millis(100)).await;
+        }
+
+        assert!(began.elapsed() < Duration::from_secs(9));
+        let end = read(&search);
+        assert_eq!(end.fault, Some(FaultCode::Timeout));
+        // All that was told stays.
+        assert_eq!((end.total, end.visited), (20, 20));
+        sleep(Duration::from_secs(11)).await;
+        assert!(hub.connected(&server).is_none());
+    }
+
+    /// They want to read a folder too, and the search has very many.
+    #[tokio::test(start_paused = true)]
+    async fn others_only_wait_for_the_folders_that_are_being_read() {
+        let server = ServerName::parse("web").unwrap();
+        let folders = Slow {
+            entries: 10,
+            mode: 0o040_755,
+            names: (10, Duration::from_millis(100)),
+            ..Slow::default()
+        };
+        let (hub, _data) = hub(&server, folders).await;
+        let search = RemoteSearch::new(hub.clone());
+        start(&search, "nothing").await;
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(read(&search).status, SearchStatus::Running);
+
+        let session = hub.connected(&server).unwrap();
+        let began = Instant::now();
+        session.budget.read(async {}).await;
+
+        let waited = began.elapsed();
+        assert!(waited <= Duration::from_millis(200), "{waited:?}");
+    }
+
     #[test]
     fn a_folder_is_cut_when_those_before_it_have_as_many_names_as_are_looked_at() {
         let counts = Counts::default();
@@ -508,13 +703,46 @@ mod tests {
         assert!(counts.add(1, 1));
         assert_eq!(counts.all(), 2 * half + 2);
 
-        // The first one has failed, or is told once more.
-        counts.take(0);
+        // The first one is told once more, and then it has fewer.
+        counts.forget(0);
+        counts.take();
         assert!(!counts.add(1, 0));
         counts.forget(2);
-        assert_eq!(counts.all(), half + 1);
-        counts.take(half + 1);
+        assert_eq!((counts.taken(), counts.all()), (0, half + 1));
+        counts.take();
+        assert_eq!((counts.taken(), counts.room()), (half + 1, half - 1));
         assert!(!counts.add(2, half - 1));
         assert!(counts.add(3, 1));
+    }
+
+    #[test]
+    fn no_more_folders_are_read_ahead_while_one_takes_long() {
+        let counts = Counts::default();
+        assert!(counts.has_room_for(FOLDERS_AHEAD - 1));
+        assert!(!counts.has_room_for(FOLDERS_AHEAD));
+        counts.take();
+        assert!(counts.has_room_for(FOLDERS_AHEAD));
+
+        counts.add(5, MAX_SEARCH_VISITED);
+        assert!(counts.has_room_for(6));
+        counts.add(1, 1);
+        assert!(!counts.has_room_for(6));
+    }
+
+    /// Those at the end do not know how many names are before them, so each of
+    /// them could be told as many as the whole search looks at.
+    #[test]
+    fn no_more_names_are_told_ahead_while_one_folder_takes_long() {
+        let counts = Counts::default();
+        let mut told = 0;
+        for number in (1..32).rev() {
+            while !counts.add(number, 100) {
+                told += 100;
+            }
+        }
+        assert!(told <= NAMES_AHEAD, "{told}");
+        // The one whose turn it is has all the room that there is.
+        assert!(!counts.add(0, MAX_SEARCH_VISITED));
+        assert!(counts.add(0, 1));
     }
 }

@@ -481,7 +481,12 @@ impl Shared {
     /// is about. Whoever goes on asking gets those after them. It does so only
     /// once, or `always` when somebody opens a folder.
     pub fn leave_out_names(&self, number: usize, always: bool) {
-        *self.left_out_names.lock().unwrap() = Some((number, always));
+        *self.left_out_names.lock().unwrap() = Some((None, number, always));
+    }
+
+    /// The same for one folder.
+    pub fn leave_out_names_in(&self, folder: &str, number: usize, always: bool) {
+        *self.left_out_names.lock().unwrap() = Some((Some(folder.to_owned()), number, always));
     }
 
     /// Fails when it is asked for more names after it has said that a folder
@@ -560,7 +565,7 @@ pub struct Shared {
     /// How many requests to copy come until one is cut.
     cut_copy: AtomicUsize,
     /// How many requests for names come until one fails.
-    left_out_names: Mutex<Option<(usize, bool)>>,
+    left_out_names: Mutex<Option<(Option<String>, usize, bool)>>,
     waits: Mutex<Vec<Wait>>,
     hangs_at: Mutex<String>,
     unclear: Mutex<Vec<String>>,
@@ -1502,8 +1507,13 @@ impl russh_sftp::server::Handler for Sftp {
         let files: Vec<File> = names.take(NAMES_PER_REPLY).collect();
         folder.asked += 1;
         let mut left_out = self.shared.left_out_names.lock().unwrap();
-        if let Some((_, always)) = left_out.filter(|(number, _)| *number == folder.asked) {
-            *left_out = left_out.filter(|_| always);
+        if let Some((only, number, always)) = &*left_out
+            && only.as_ref().is_none_or(|only| *only == folder.path)
+            && *number == folder.asked
+        {
+            if !always {
+                *left_out = None;
+            }
             return Err(StatusCode::Failure);
         }
         drop(left_out);

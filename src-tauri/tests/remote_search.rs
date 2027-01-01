@@ -23,15 +23,22 @@ use projectpane_core::{
         *,
     },
     persistence::servers::ServerStore,
+    platform::credentials::Secret,
     services::{
         NameSearch, Searches,
-        remote::{RemoteHub, listing::RemoteListings, search::RemoteSearch},
+        remote::{
+            ConnectHow, RemoteHub, listing::RemoteListings, logins::LoginAnswer,
+            search::RemoteSearch,
+        },
     },
 };
-use ssh_client::{HELPER, SOON, home, host, server, until};
+use ssh_client::{HELPER, SOON, home, host, server, time_goes_by, until};
 use ssh_server::{Login, Shown, TestServer, TestServerOptions};
 use tempfile::TempDir;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    join,
+    time::{sleep, timeout},
+};
 
 const FILE: u32 = 0o100_644;
 const FOLDER: u32 = 0o040_755;
@@ -224,6 +231,78 @@ async fn a_folder_with_more_names_than_are_looked_at_is_not_read_to_its_end() {
     assert!(asked < MAX_SEARCH_VISITED / 100 + 20, "{asked}");
 }
 
+/// Many folders are read at once, and nobody knows how many names are in one of
+/// them until all are told.
+#[tokio::test]
+async fn a_folder_that_had_no_room_is_read_again_when_fewer_names_are_before_it_in_the_end() {
+    let server = server(Login::Open);
+    fill(&server, "/many/a", files(30_000));
+    let mut names = files(40_000);
+    names.push(Shown::new("the last one", FILE));
+    fill(&server, "/many/b", names);
+    // Somebody removes most of it, and then something goes wrong.
+    server.leave_out_names_in("/many/a", 295, false);
+    server.when("close /many/a", 1, |server| {
+        server.show("/many/a", files(10))
+    });
+    let app = App::new(&server);
+
+    let found = app
+        .search(request(1, "sftp://web/many", "the last one", &[]))
+        .await;
+
+    assert_eq!(paths(&found.items), ["b/the last one"]);
+    assert_eq!(found.batch.status, SearchStatus::Complete);
+    assert_eq!(found.batch.visited, 2 + 10 + 40_001);
+    assert_eq!(found.batch.skipped_directories, 0);
+}
+
+#[tokio::test]
+async fn what_was_told_of_a_folder_stays_when_the_rest_cannot_be_read() {
+    for folder in ["/srv", "/srv/a"] {
+        let server = server(Login::Open);
+        server.write(&format!("{folder}/deep/note"), "");
+        server.write("/srv/b/note", "");
+        let notes = (0..250).map(|n| Shown::new(format!("note {n}"), FILE));
+        server.show(folder, notes.collect());
+        // Those that come after them are told at first.
+        server.leave_out_names_in(folder, 2, true);
+        let app = App::new(&server);
+
+        let found = app.search(request(1, "sftp://web/srv", "note", &[])).await;
+
+        assert_eq!(found.batch.status, SearchStatus::Complete, "{folder}");
+        assert_eq!(found.batch.skipped_directories, 1, "{folder}");
+        let all = paths(&found.items);
+        let each: HashSet<_> = all.iter().collect();
+        assert_eq!(each.len(), all.len(), "{folder}");
+        let inside = all.iter().filter(|path| path.contains("note ")).count();
+        assert!((140..160).contains(&inside), "{folder} {inside}");
+        let shown = folder.strip_prefix("/srv").unwrap().trim_start_matches('/');
+        let deep = [shown, "deep/note"].join("/");
+        let deep = deep.trim_start_matches('/');
+        assert!(all.contains(&deep) && all.contains(&"b/note"), "{folder}");
+    }
+}
+
+/// Some servers fail when they are asked for more names than there are.
+#[tokio::test]
+async fn what_is_told_a_second_time_is_found_once() {
+    let server = server(Login::Open);
+    let notes = (0..250).map(|n| Shown::new(format!("note {n}"), FILE));
+    fill(&server, "/srv/a", notes.collect());
+    server.leave_out_names_in("/srv/a", 2, false);
+    let app = App::new(&server);
+
+    let found = app.search(request(1, "sftp://web/srv", "note", &[])).await;
+
+    let all: HashSet<_> = found.items.iter().map(|item| &*item.path).collect();
+    assert_eq!((all.len(), found.items.len()), (250, 250));
+    assert_eq!(count(&server, "opendir /srv/a"), 2);
+    assert_eq!(found.batch.skipped_directories, 0);
+    assert_eq!(found.batch.visited, 251);
+}
+
 #[tokio::test]
 async fn links_to_folders_are_reported_but_not_entered() {
     let server = server(Login::Open);
@@ -249,6 +328,73 @@ async fn links_to_folders_are_reported_but_not_entered() {
         ]
     );
     assert_eq!(found.batch.skipped_directories, 0);
+}
+
+/// A server with Windows tells them like folders, and one can lead back to where
+/// it is.
+#[tokio::test]
+async fn junctions_are_reported_but_not_entered() {
+    let server = windows(TestServerOptions::default());
+    server.write("/C:/srv/real/note", "");
+    server.junction("/C:/srv/note-junction", "/C:/srv/real");
+    server.junction("/C:/srv/real/note-up", "/C:/srv");
+    let app = App::new(&server);
+
+    let found = app
+        .search(request(1, "sftp://web/C:/srv", "note", &[]))
+        .await;
+    assert_eq!(
+        paths(&found.items),
+        ["note-junction", "real/note", "real/note-up"]
+    );
+    assert_eq!(found.batch.status, SearchStatus::Complete);
+    assert_eq!(found.batch.skipped_directories, 0);
+
+    // Somebody has chosen this one.
+    let chosen = "sftp://web/C:/srv/note-junction";
+    let found = app.search(request(2, chosen, "note", &[])).await;
+    assert_eq!(paths(&found.items), ["note", "note-up"]);
+}
+
+#[tokio::test]
+async fn a_folder_that_can_be_a_junction_is_not_entered_but_counted() {
+    let server = windows(TestServerOptions {
+        no_readlink: true,
+        ..Default::default()
+    });
+    server.write("/C:/srv/note", "");
+    server.write("/C:/srv/in/note", "");
+    let app = App::new(&server);
+
+    let found = app
+        .search(request(1, "sftp://web/C:/srv", "note", &[]))
+        .await;
+
+    assert_eq!(paths(&found.items), ["note"]);
+    assert_eq!(found.batch.status, SearchStatus::Complete);
+    assert_eq!(found.batch.skipped_directories, 1);
+    assert_eq!(count(&server, "opendir /C:/srv/in"), 0);
+}
+
+/// It would take longer.
+#[tokio::test]
+async fn nobody_asks_for_junctions_where_there_are_none() {
+    let server = server(Login::Open);
+    for folder in 0..40 {
+        server.write(&format!("/srv/{folder}/in/note"), "");
+    }
+    let app = App::new(&server);
+
+    let found = app.search(request(1, "sftp://web/srv", "note", &[])).await;
+
+    assert_eq!(found.items.len(), 40);
+    let asked = server.requests().into_iter();
+    let asked = asked.filter(|asked| {
+        let asked = asked.split(' ').next().unwrap();
+        !["opendir", "readdir", "close", "realpath"].contains(&asked)
+    });
+    assert_eq!(asked.collect::<Vec<_>>(), [""; 0]);
+    assert_eq!(count(&server, "opendir "), 81);
 }
 
 #[tokio::test]
@@ -313,7 +459,7 @@ async fn what_is_found_has_the_id_that_a_list_of_its_folder_gives_it() {
 
     let found = found.items.into_iter();
     let found: HashSet<_> = found.map(|item| (item.name, item.entry_id)).collect();
-    let listed = app.list("sftp://web/srv/in").await.into_iter();
+    let listed = app.list("sftp://web/srv/in").await.unwrap().into_iter();
     let listed: HashSet<_> = listed.map(|entry| (entry.name, Some(entry.id))).collect();
     assert_eq!(found, listed);
     let look_alike = found.iter().filter(|(name, _)| name == r"a\x0Ab");
@@ -356,6 +502,23 @@ async fn folders_that_are_only_called_like_those_are_searched() {
     assert_eq!(paths(&found.items), ["dev/note", "proc/note", "sys/note"]);
 }
 
+/// Then it can have no end.
+#[tokio::test]
+async fn a_folder_that_linux_may_have_made_up_is_not_entered_but_counted() {
+    let server = server(Login::Open);
+    for folder in ["proc", "sys", "dev", "srv"] {
+        server.write(&format!("/{folder}/note"), "");
+    }
+    server.fail_to_tell("/proc/self");
+    let app = App::new(&server);
+
+    let found = app.search(request(1, "sftp://web/", "note", &[])).await;
+
+    assert_eq!(paths(&found.items), ["dev/note", "srv/note", "sys/note"]);
+    assert_eq!(found.batch.skipped_directories, 1);
+    assert_eq!(count(&server, "opendir /proc"), 0);
+}
+
 // ---------------------------------------------------------------- how it ends
 
 #[tokio::test]
@@ -389,26 +552,75 @@ async fn a_new_query_stops_the_old_requests() {
 async fn a_search_that_is_given_up_keeps_what_it_has_found() {
     let server = distant_server();
     show_many(&server);
+    // All that it finds is in the first folder, so no match can end it.
+    let notes = (0..10).map(|n| Shown::new(format!("note {n}"), FILE));
+    server.show("/many", notes.collect());
     let app = App::new(&server);
-    app.start(request(1, "sftp://web/many", "file", &[]))
+    app.start(request(1, "sftp://web/many", "note", &[]))
         .await
         .unwrap();
-    let counts = loop {
-        let batch = app.read(1, 0).unwrap();
-        if batch.visited > 500 {
-            break batch;
-        }
-        sleep(Duration::from_millis(5)).await;
-    };
+    let before = app.has_found(1, 10).await;
 
     app.remote.cancel(&identity(1));
 
     let asked = opened(&server, "/many/");
-    let batch = app.read(1, 0).unwrap();
-    assert_eq!(batch.status, SearchStatus::Cancelled);
-    assert!(batch.visited >= counts.visited && batch.total >= counts.total);
-    sleep(Duration::from_millis(500)).await;
+    let end = app.read(1, 0).unwrap();
+    assert_eq!(end.status, SearchStatus::Cancelled);
+    assert!(end.visited >= before.visited);
+    assert_eq!(end.items, before.items);
+    sleep(Duration::from_secs(1)).await;
     assert!(opened(&server, "/many/") <= asked + 32);
+    assert_eq!(app.read(1, 0).unwrap(), end);
+}
+
+/// Nobody waits for the folder any more, whether it opens or not.
+#[tokio::test]
+async fn a_search_that_is_given_up_while_its_folder_opens_is_over() {
+    let server = server(Login::Open);
+    server.make_folder("/mnt/nas");
+    server.hang_at("/mnt/nas");
+    let app = App::new(&server);
+
+    let start = app.start(request(1, "sftp://web/mnt/nas", "note", &[]));
+    let give_up = async {
+        until(|| count(&server, "opendir /mnt/nas") == 1).await;
+        app.remote.cancel(&identity(1));
+        app.read(1, 0)
+    };
+    let (start, read) = join!(start, give_up);
+
+    assert_eq!(start.unwrap_err().code, FaultCode::Cancelled);
+    assert_eq!(read.unwrap().status, SearchStatus::Cancelled);
+}
+
+/// The one before it has to end on this PC first.
+#[tokio::test]
+async fn a_search_that_is_given_up_before_it_begins_does_not_begin() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = server(Login::Open);
+    server.write("/srv/note", "");
+    let app = App::new(&server);
+    let local = NameSearch::new(HELPER.into(), Duration::from_secs(8));
+    let searches = Searches {
+        local: &local,
+        remote: Some(&app.remote),
+    };
+    let here = folder.path().to_str().unwrap();
+    let there = |generation| request(generation, "sftp://web/srv", "note", &[]);
+    searches.start(request(1, here, "note", &[])).await.unwrap();
+
+    let give_up = searches.cancel(CancelNameSearch {
+        identity: identity(2),
+    });
+    let (start, given_up) = join!(biased; searches.start(there(2)), give_up);
+
+    given_up.unwrap();
+    assert_eq!(start.unwrap_err().code, FaultCode::Cancelled);
+    assert_eq!(server.visits(), 0);
+    // That was only about this one.
+    searches.start(there(3)).await.unwrap();
+    assert_eq!(paths(&app.end(3).await.items), ["note"]);
+    local.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -454,7 +666,7 @@ async fn a_search_whose_server_goes_away_says_so() {
     app.start(request(1, "sftp://web/many", "file", &[]))
         .await
         .unwrap();
-    until(|| opened(&server, "/many/") > 0).await;
+    let before = app.has_found(1, 10).await;
 
     server.go_away();
 
@@ -462,7 +674,13 @@ async fn a_search_whose_server_goes_away_says_so() {
     assert_eq!(end.batch.status, SearchStatus::Error);
     assert_eq!(end.batch.fault, Some(FaultCode::RemoteDisconnected));
     // What it had found by then stays.
-    assert_eq!(end.items.len(), end.batch.total);
+    assert_eq!(end.items[..10], before.items[..10]);
+    sleep(Duration::from_millis(200)).await;
+    let again = app.read(1, end.items.len()).unwrap();
+    assert_eq!(
+        (again.total, again.visited),
+        (end.batch.total, end.batch.visited)
+    );
 }
 
 // ---------------------------------------------------- beside everything else
@@ -473,39 +691,95 @@ async fn fifty_thousand_entries_take_under_ten_seconds_at_30ms() {
         latency: Duration::from_millis(30),
         ..Default::default()
     });
-    for top in 0..50 {
-        for folder in 0..20 {
-            fill(&server, &format!("/many/{top:02}/{folder:02}"), files(48));
-        }
+    for folder in 0..1_000 {
+        let path = format!("/deep/{:02}/{:02}", folder / 20, folder % 20);
+        fill(&server, &path, files(if folder < 50 { 48 } else { 49 }));
     }
+    for folder in 0..2_500 {
+        fill(&server, &format!("/wide/{folder:04}"), files(19));
+    }
+    // The others wait for their turn until all of it is told.
+    fill(&server, "/first/0000", files(25_000));
+    for folder in 1..1_000 {
+        fill(&server, &format!("/first/{folder:04}"), files(24));
+    }
+    fill(&server, "/one", files(MAX_SEARCH_VISITED));
     let app = App::new(&server);
     app.connect().await;
-    let began = Instant::now();
 
-    let found = app
-        .search(request(1, "sftp://web/many", "file 47", &[]))
-        .await;
+    for (generation, (root, visited, matches)) in (1..).zip([
+        ("deep", MAX_SEARCH_VISITED, 1_000),
+        ("wide", MAX_SEARCH_VISITED, 0),
+        ("first", 1_000 + 25_000 + 999 * 24, 1),
+        ("one", MAX_SEARCH_VISITED, 1),
+    ]) {
+        let began = Instant::now();
+        let root = format!("sftp://web/{root}");
+        let found = app.search(request(generation, &root, "file 47", &[])).await;
+        let took = began.elapsed();
 
-    assert_eq!(found.batch.status, SearchStatus::Complete);
-    assert_eq!(found.batch.visited, 50 + 50 * 20 + 50 * 20 * 48);
-    assert_eq!(found.items.len(), 1_000);
-    let took = began.elapsed();
-    assert!(took < Duration::from_secs(10), "{took:?}");
+        assert_eq!(found.batch.status, SearchStatus::Complete, "{root}");
+        assert_eq!(found.batch.visited, visited, "{root}");
+        let found = found.items.iter().filter(|item| item.name == "file 47");
+        assert_eq!(found.count(), matches, "{root}");
+        assert!(took < Duration::from_secs(10), "{root} {took:?}");
+    }
 }
 
 /// Panes go on over their own connection meanwhile.
 #[tokio::test]
-async fn a_search_has_another_connection_than_the_panes() {
-    let server = distant_server();
-    show_many(&server);
+async fn nobody_waits_for_a_search_that_is_stuck_when_it_has_its_own_connection() {
+    let server = server(Login::Open);
+    server.write("/srv/a", "");
+    server.make_folder("/srv/nas");
+    server.write("/few/note", "");
+    server.hang_at("/srv/nas");
     let app = App::new(&server);
     app.connect().await;
-
-    app.start(request(1, "sftp://web/many", "file", &[]))
+    app.start(request(1, "sftp://web/srv", "a", &[]))
         .await
         .unwrap();
+    until(|| count(&server, "opendir /srv/nas") == 1).await;
 
-    assert_eq!(server.visits(), 2);
+    let listed = timeout(Duration::from_secs(5), app.list("sftp://web/few"));
+
+    assert_eq!(listed.await.expect("at once").unwrap()[0].name, "note");
+    // A large folder can take a while, and it bothers nobody.
+    time_goes_by(Duration::from_secs(30)).await;
+    let batch = app.read(1, 0).unwrap();
+    assert_eq!(batch.status, SearchStatus::Running);
+    assert_eq!(batch.items[0].name, "a");
+}
+
+/// Somebody has typed the password, so there is no second connection.
+#[tokio::test]
+async fn a_search_that_is_stuck_gives_the_connection_back_soon_when_panes_need_it() {
+    let server = server(Login::Password("right"));
+    server.write("/srv/a", "");
+    server.make_folder("/srv/nas");
+    server.write("/few/note", "");
+    server.hang_at("/srv/nas");
+    let app = App::new(&server);
+    app.log_in("right").await;
+    app.start(request(1, "sftp://web/srv", "a", &[]))
+        .await
+        .unwrap();
+    until(|| count(&server, "opendir /srv/nas") == 1).await;
+
+    let time = async {
+        time_goes_by(Duration::from_secs(9)).await;
+        let batch = app.read(1, 0).unwrap();
+        assert_eq!(batch.status, SearchStatus::Error);
+        assert_eq!(batch.fault, Some(FaultCode::Timeout));
+        assert_eq!(batch.items[0].name, "a");
+        time_goes_by(Duration::from_secs(11)).await;
+    };
+    let (listed, ()) = join!(timeout(SOON, app.list("sftp://web/few")), time);
+
+    // Somebody can log in again now.
+    let listed = listed.expect("it has ended");
+    assert_eq!(listed.unwrap_err().code, FaultCode::LoginNeeded);
+    until(|| server.connections() == 0).await;
 }
 
 #[tokio::test]
@@ -550,6 +824,24 @@ async fn a_search_on_this_pc_ends_the_one_on_a_server_and_the_other_way_round() 
                 .is_ok()
         );
     }
+    // The first one still goes on here.
+    show_many(&server);
+    server.hang_at("/many/100");
+    searches
+        .start(request(4, "sftp://web/many", "file", &[]))
+        .await
+        .unwrap();
+    assert_eq!(local.worker_pid(), None);
+    until(|| count(&server, "opendir /many/100") == 1).await;
+    let running = app.read(4, 0).unwrap();
+    assert_eq!(running.status, SearchStatus::Running);
+
+    searches.start(request(5, here, "note", &[])).await.unwrap();
+
+    assert!(!app.remote.has(&identity(4)));
+    // Somebody looks at the connection that nobody waits for any more.
+    time_goes_by(Duration::from_secs(6)).await;
+    until(|| server.connections() == 1).await;
     local.shutdown().await.unwrap();
 }
 
@@ -596,6 +888,22 @@ impl App {
         self.hub.browse(&name).await.unwrap();
     }
 
+    /// As when somebody types the password. Nothing connects again without them.
+    async fn log_in(&self, password: &str) {
+        let name = ServerName::parse("web").unwrap();
+        let answer = async {
+            until(|| !self.hub.prompts().is_empty()).await;
+            let answer = LoginAnswer {
+                secret: Secret::new(password),
+                save: false,
+            };
+            let id = self.hub.prompts().remove(0).id;
+            self.hub.answer(&id, Some(answer)).unwrap();
+        };
+        let (connected, ()) = join!(self.hub.connect(&name, ConnectHow::Ask), answer);
+        connected.unwrap();
+    }
+
     async fn start(&self, request: StartNameSearch) -> Result<SearchReply, Fault> {
         let identity = request.identity.clone();
         let reply = timeout(SOON, self.remote.start(request))
@@ -603,6 +911,20 @@ impl App {
             .expect("it starts soon")?;
         assert_eq!(reply.identity, identity);
         Ok(reply)
+    }
+
+    /// Waits until it has found so many.
+    async fn has_found(&self, generation: u64, count: usize) -> SearchBatch {
+        let began = Instant::now();
+        loop {
+            let batch = self.read(generation, 0).unwrap();
+            if batch.total >= count {
+                assert_eq!(batch.status, SearchStatus::Running);
+                return batch;
+            }
+            assert!(began.elapsed() < SOON, "{batch:?}");
+            sleep(Duration::from_millis(5)).await;
+        }
     }
 
     async fn search(&self, request: StartNameSearch) -> Ended {
@@ -620,7 +942,7 @@ impl App {
     }
 
     /// A folder as a pane shows it.
-    async fn list(&self, folder: &str) -> Vec<Entry> {
+    async fn list(&self, folder: &str) -> Result<Vec<Entry>, Fault> {
         let listings = RemoteListings::new(self.hub.clone());
         let identity = Identity {
             pane: 0,
@@ -631,13 +953,13 @@ impl App {
         let folder = RemotePath::parse(folder).unwrap().unwrap();
         let view = ListingView::default();
         let start = listings.start(identity.clone(), folder, view, false);
-        let mut batch = start.await.unwrap().batch;
+        let mut batch = start.await?.batch;
         while !batch.complete {
-            batch = listings.read(identity.clone(), None).await.unwrap().batch;
+            batch = listings.read(identity.clone(), None).await?.batch;
         }
-        let page = listings.read(identity, Some(0)).await.unwrap().batch;
+        let page = listings.read(identity, Some(0)).await?.batch;
         assert_eq!(page.entries.len(), page.total);
-        page.entries
+        Ok(page.entries)
     }
 
     /// Reads what is found until nothing more comes.
@@ -725,6 +1047,26 @@ fn paths(items: &[SearchItem]) -> Vec<&str> {
     let mut paths: Vec<_> = items.iter().map(|item| &*item.path).collect();
     paths.sort();
     paths
+}
+
+/// A server with Windows. Its drives are folders at the top.
+fn windows(options: TestServerOptions) -> TestServer {
+    let server = TestServer::start(TestServerOptions {
+        home: b"/C:/Users/tester",
+        ..options
+    });
+    server.disk().has_windows = true;
+    server.make_folder("/C:/Users/tester");
+    server
+}
+
+/// How many requests like this have come.
+fn count(server: &TestServer, request: &str) -> usize {
+    let requests = server.requests();
+    requests
+        .iter()
+        .filter(|asked| asked.starts_with(request))
+        .count()
 }
 
 /// How many folders whose paths begin like this were opened.

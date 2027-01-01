@@ -76,8 +76,10 @@ pub(super) struct Budget {
     is_shared: bool,
     /// Questions about single files and folders before a job.
     looks: Gate,
-    /// Folders that are read before a job or for a search.
+    /// Folders that are read before a job or for a search, and how many there can
+    /// be.
     folders: Semaphore,
+    folders_at_once: usize,
     /// Files and folders that jobs are about, and how many there can be.
     work: Arc<Semaphore>,
     at_once: usize,
@@ -99,16 +101,27 @@ impl Budget {
             true => (AT_ONCE / 8, 4, 64, Duration::from_secs(1)),
             false => (AT_ONCE, 32, 256, Duration::from_secs(2)),
         };
-        let at_once = within(most, 4);
+        let (at_once, folders_at_once) = (within(most, 4), within(folders, 8));
         Self {
             is_shared,
             looks: Gate::new(8, 4..=looks, soon),
-            folders: Semaphore::new(within(folders, 8)),
+            folders: Semaphore::new(folders_at_once),
+            folders_at_once,
             work: Arc::new(Semaphore::new(at_once)),
             at_once,
             large: Arc::new(Semaphore::new(within(LARGE, 8))),
             pieces: Arc::new(Semaphore::new(most)),
         }
+    }
+
+    pub(super) fn is_shared(&self) -> bool {
+        self.is_shared
+    }
+
+    /// How many folders are read at once. Whoever asks for more keeps others
+    /// waiting who only want to read one.
+    pub(super) fn folders_at_once(&self) -> usize {
+        self.folders_at_once
     }
 
     /// Asks something about one file or folder before a job.
@@ -248,6 +261,7 @@ mod tests {
             assert_eq!(budget.work.available_permits(), at_once);
             assert_eq!(budget.large.available_permits(), large);
             assert_eq!(budget.folders.available_permits(), folders);
+            assert_eq!(budget.folders_at_once(), folders);
             let all = 2 * (at_once + large) + folders;
             assert!(handles.is_none_or(|handles| handles < 8 || all < handles as usize));
         }

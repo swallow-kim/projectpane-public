@@ -224,7 +224,14 @@ pub(crate) enum End {
 #[derive(Default)]
 struct Gathered {
     results: Vec<Found>,
-    end: Option<End>,
+    end: Option<Ended>,
+}
+
+/// How a walk ended, and what it had counted by then.
+struct Ended {
+    end: End,
+    visited: usize,
+    skipped: usize,
 }
 
 /// What a walk has found, and how far it has come. It is read while the walk
@@ -256,6 +263,9 @@ impl Results {
     /// Adds one match. `Some` when that reached the limit or could not be done.
     pub(crate) fn add(&self, found: Found, limit: usize) -> Option<End> {
         let mut gathered = self.gathered();
+        if let Some(ended) = &gathered.end {
+            return Some(ended.end);
+        }
         if gathered.results.try_reserve(1).is_err() {
             return Some(End::Failed(FaultCode::ResourceLimit));
         }
@@ -263,9 +273,19 @@ impl Results {
         (gathered.results.len() >= limit).then_some(End::Capped(SearchCapReason::ResultLimit))
     }
 
-    /// The first end counts.
+    /// The first end counts. Whoever still works on it changes nothing any more.
     pub(crate) fn end(&self, end: End) {
-        self.gathered().end.get_or_insert(end);
+        self.end_after(self.visited.load(Ordering::Acquire), end);
+    }
+
+    /// The same for a walk in which only so many of the entries count.
+    pub(crate) fn end_after(&self, visited: usize, end: End) {
+        let skipped = self.skipped.load(Ordering::Acquire);
+        self.gathered().end.get_or_insert(Ended {
+            end,
+            visited,
+            skipped,
+        });
     }
 
     /// The matches from `offset` on, as many as one reply holds, and how far
@@ -293,7 +313,15 @@ impl Results {
             bytes += size;
             items.push(item);
         }
-        let (status, cap_reason, fault) = match gathered.end {
+        let (end, visited, skipped_directories) = match &gathered.end {
+            Some(ended) => (Some(ended.end), ended.visited, ended.skipped),
+            None => (
+                None,
+                self.visited.load(Ordering::Acquire),
+                self.skipped.load(Ordering::Acquire),
+            ),
+        };
+        let (status, cap_reason, fault) = match end {
             None => (SearchStatus::Running, None, None),
             Some(End::Complete) => (SearchStatus::Complete, None, None),
             Some(End::Capped(reason)) => (SearchStatus::Capped, Some(reason), None),
@@ -304,9 +332,8 @@ impl Results {
             offset,
             items,
             total,
-            // Read after the end state: a finished walk no longer counts.
-            visited: self.visited.load(Ordering::Acquire),
-            skipped_directories: self.skipped.load(Ordering::Acquire),
+            visited,
+            skipped_directories,
             status,
             cap_reason,
             fault,

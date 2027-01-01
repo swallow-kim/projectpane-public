@@ -17,6 +17,9 @@ it('searches the project, but the folder that is shown when that one is on a ser
   expect(searchRoot('C:\\Work', 'D:\\Other', 'C:\\Work')).toEqual({ path: 'C:\\Work', isProject: true });
   expect(searchRoot(undefined, 'D:\\Other\\docs', 'C:\\')).toEqual({ path: 'D:\\', isProject: true });
   expect(searchRoot(undefined, '', 'C:\\')).toEqual({ path: 'C:\\', isProject: true });
+  // Without a project there is only the server that is shown.
+  expect(searchRoot(undefined, 'sftp://db/var', undefined)).toEqual({ path: 'sftp://db/var', isProject: false });
+  for (const shown of ['D:\\Other', '']) expect(searchRoot(undefined, shown, undefined)).toBeNull();
 });
 
 it('opens the folder of what was found with it selected, or a found folder itself', () => {

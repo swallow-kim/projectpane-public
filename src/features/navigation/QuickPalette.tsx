@@ -17,7 +17,7 @@ export function QuickPalette({ items, mode: openedIn = 'go', findRoot = null, di
   readonly items: (onServers: readonly Favorite[]) => readonly PaletteItem[];
   /** The mode the palette opens in; the switch at its top and both shortcuts change it. */
   readonly mode?: PaletteMode;
-  /** Searched by the "Find files" mode; null when no project is open. */
+  /** Searched by the "Find files" mode; null when there is nowhere to search. */
   readonly findRoot?: SearchRoot | null;
   readonly dismiss: () => void; readonly run: (action: PaletteAction) => void;
   /** Windows did not keep the password of a server that was connected from here. */
