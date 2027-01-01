@@ -19,7 +19,7 @@ afterEach(() => { setLanguage('ko'); vi.unstubAllGlobals(); });
 
 describe('server fault messages', () => {
   const codes = ['ssh_missing', 'ssh_outdated', 'ssh_config_invalid', 'login_needed', 'auth_failed', 'key_file_missing', 'key_file_exposed', 'host_key_changed', 'host_key_rejected', 'host_not_found', 'host_unreachable', 'host_unsupported', 'sftp_unavailable', 'remote_noise', 'remote_disconnected', 'remote_changed', 'server_changed', 'source_grew', 'not_all_kept', 'part_left', 'partly_written',
-    'outcome_unknown', 'size_unknown', 'mode_not_restored', 'already_so', 'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data', 'too_large_to_edit', 'program_not_opened'] as const;
+    'outcome_unknown', 'size_unknown', 'mode_not_restored', 'already_so', 'other_disk', 'link_skipped', 'name_not_allowed', 'name_case_conflict', 'name_not_text', 'link_loop', 'special_file', 'same_file', 'into_itself', 'protected_folder', 'folder_kept', 'newer_data', 'too_large_to_edit', 'program_not_opened'] as const;
 
   it.each(codes)('takes %s from the core and says something of its own in both languages', code => {
     expect(nativeFaultSchema.parse({ code })).toEqual({ code });
@@ -115,10 +115,12 @@ describe('messages for files on servers', () => {
     expect(serverFileFaultMessage('size_unknown')).toBe('원본의 크기를 알 수 없어 복사하지 않았습니다.');
     expect(serverFileFaultMessage('mode_not_restored')).toBe('읽기 전용 표시를 풀고 지우려 했지만 끝내지 못했습니다. 파일이 남아 있다면 읽기 전용 표시가 풀려 있을 수 있습니다.');
     expect(serverFileFaultMessage('already_so')).toBe('이미 이 권한이라 바꾼 것이 없습니다.');
+    expect(serverFileFaultMessage('other_disk')).toBe('서버의 다른 디스크에 있는 폴더로는 옮길 수 없습니다. 복사한 뒤 원래 항목을 지우세요.');
     setLanguage('en');
     expect(serverFileFaultMessage('size_unknown')).toBe('The size of the original is not known, so it was not copied.');
     expect(serverFileFaultMessage('mode_not_restored')).toBe('Deleting this was not finished after its read-only mark was taken off. If the file is still there, it may not be marked as read-only any more.');
     expect(serverFileFaultMessage('already_so')).toBe('It has these permissions already, so nothing was changed.');
+    expect(serverFileFaultMessage('other_disk')).toBe('This cannot be moved to a folder on another disk of the server. Copy it, and then delete the original.');
   });
 
   it('speak of the name when one was typed', () => {

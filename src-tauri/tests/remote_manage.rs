@@ -394,6 +394,54 @@ async fn a_folder_cannot_move_into_itself() {
     assert_eq!(server.names("/srv/site/deep"), ["a.txt"]);
 }
 
+/// A server only says that it has not worked.
+#[tokio::test]
+async fn what_cannot_go_to_another_disk_of_the_server_is_told_so() {
+    for (no_openssh, reason) in [(false, OtherDisk), (true, IoError)] {
+        let server = TestServer::start(TestServerOptions {
+            disks: &["/data"],
+            no_openssh,
+            ..Default::default()
+        });
+        for path in ["/srv/a.txt", "/srv/site/b.txt", "/data/c.txt"] {
+            server.write(path, path);
+        }
+        server.make_folder("/data/backup");
+        let app = App::new([("web", &server)]);
+
+        let sources = ["web/srv/a.txt", "web/srv/site"];
+        let done = move_into(&app, sources, "web/data/backup").await.unwrap();
+        assert_eq!(done.problems(), [("a.txt", reason), ("site", reason)]);
+        assert_eq!(server.names("/srv"), ["a.txt", "site"]);
+        assert_eq!(server.names("/data/backup"), [""; 0]);
+
+        // That one begins a disk, and the folder that it is in is on this one.
+        let done = move_into(&app, ["web/data"], "web/srv").await.unwrap();
+        assert_eq!(done.problems(), [("data", IoError)]);
+        let done = move_into(&app, ["web/data/c.txt"], "web/data/backup").await;
+        assert_eq!(done.unwrap().job.status, CopyStatus::Succeeded);
+    }
+}
+
+/// To copy it would not work either.
+#[tokio::test]
+async fn what_is_gone_is_not_said_to_be_for_another_disk() {
+    let server = TestServer::start(TestServerOptions {
+        disks: &["/data"],
+        ..Default::default()
+    });
+    server.write("/srv/a.txt", "x");
+    server.make_folder("/data");
+    let app = App::new([("web", &server)]);
+    server.when("rename /srv/a.txt", 1, |server| {
+        server.disk().remove(b"/srv/a.txt", false).unwrap();
+    });
+
+    let done = move_into(&app, ["web/srv/a.txt"], "web/data").await;
+
+    assert_eq!(done.unwrap().problems(), [("a.txt", NotFound)]);
+}
+
 #[tokio::test]
 async fn a_move_stays_on_its_server() {
     let (web, db) = (server(Login::Open), server(Login::Open));

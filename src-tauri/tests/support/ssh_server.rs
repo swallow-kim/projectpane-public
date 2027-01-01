@@ -113,6 +113,8 @@ pub struct TestServerOptions {
     pub handles: u64,
     /// On Windows nobody can tell a junction from a folder.
     pub junctions_look_like_folders: bool,
+    /// The folders that other disks begin with.
+    pub disks: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +159,7 @@ impl Default for TestServerOptions {
             makes_files_open: false,
             handles: MAX_HANDLES,
             junctions_look_like_folders: false,
+            disks: &[],
         }
     }
 }
@@ -1141,7 +1144,26 @@ impl Sftp {
         if self.unstored.values().any(|path| **path == said(from)) {
             return Err(StatusCode::NoSuchFile);
         }
+        self.are_on_one_disk(from, to)?;
         self.shared.disk().rename(from, to, replaces)
+    }
+
+    /// The number of the disk that something is on.
+    fn disk_of(&self, path: &[u8]) -> u64 {
+        let path = said(path);
+        let begins = |disk: &&str| path == *disk || path.starts_with(&format!("{disk}/"));
+        let mut disks = self.shared.options.disks.iter();
+        disks.rposition(begins).map_or(7, |place| 8 + place as u64)
+    }
+
+    /// Nothing goes from one to another by another name alone. Whether it is there
+    /// at all is looked at before.
+    fn are_on_one_disk(&self, from: &[u8], to: &[u8]) -> Result<(), StatusCode> {
+        if self.disk_of(from) == self.disk_of(to) {
+            return Ok(());
+        }
+        self.shared.disk().find(from, false)?;
+        Err(StatusCode::Failure)
     }
 
     /// The answer to a request that has worked.
@@ -1322,8 +1344,19 @@ impl russh_sftp::server::Handler for Sftp {
                 let to = fields.bytes().ok_or(StatusCode::BadMessage)?;
                 let paths = format!("{} {}", said(from), said(to));
                 self.shared.log("hardlink", &paths);
+                self.are_on_one_disk(from, to)?;
                 self.shared.disk().give_another_name(from, to)?;
                 Ok(self.done(id, &format!("hardlink {paths}")))
+            }
+            "statvfs@openssh.com" if options.is_openssh() => {
+                let path = Fields(&data).bytes().ok_or(StatusCode::BadMessage)?;
+                self.disk("statvfs", path).find(path, true)?;
+                // The ninth is the number of the disk.
+                let mut told = [1; 11];
+                told[8] = self.disk_of(path);
+                let data = told.iter().flat_map(|number: &u64| number.to_be_bytes());
+                let data = data.collect();
+                Ok(Packet::ExtendedReply(ExtendedReply { id, data }))
             }
             // Never about what a link leads to.
             "lsetstat@openssh.com" if options.is_openssh() => {
