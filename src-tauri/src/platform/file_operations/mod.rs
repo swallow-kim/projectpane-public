@@ -39,7 +39,7 @@ mod zip_directory;
 pub use folder_recycle::FolderRecycleSnapshot;
 pub use identity::{capture_source, is_fixed_local};
 pub use lane::NativeFileOperationLane;
-pub(crate) use planned::{FolderEntry, PlannedPath};
+pub(crate) use planned::{FolderEntry, NewFile, PlannedPath};
 pub use preflight::check_plan;
 pub use progress::{NativeProgress, NativeProgressSnapshot};
 

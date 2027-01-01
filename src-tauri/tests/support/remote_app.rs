@@ -319,7 +319,7 @@ pub async fn move_into<const N: usize>(
 
 pub async fn delete(app: &App, paths: impl IntoIterator<Item = &str>) -> Result<Done, Fault> {
     let id = app.new_id();
-    let paths = paths.into_iter().map(on).collect();
+    let paths: Vec<_> = paths.into_iter().map(on).collect();
     app.files.delete(id.clone(), paths).await?;
     Ok(app.end(&id).await)
 }
@@ -333,7 +333,7 @@ pub async fn set_mode<const N: usize>(
 ) -> Result<Done, Fault> {
     let id = app.new_id();
     let change = ModeChange { set, clear };
-    let paths = paths.map(on).into();
+    let paths = Vec::from(paths.map(on));
     app.files
         .set_mode(id.clone(), paths, change, recursive)
         .await?;

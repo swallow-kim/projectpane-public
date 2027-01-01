@@ -1,12 +1,15 @@
 //! What is different on servers with Windows. They tell a junction as a folder
 //! like any other, although all that is in it belongs to another one.
-use super::{logins::Session, paths::ServerPath, sftp::fault};
+use super::{logins::Session, paths::ServerPath, sftp::fault, watched::changed};
 use crate::domain::{Fault, FaultCode, remote::drive};
 use russh_sftp::{
     client::{RawSftpSession, error::Error},
     protocol::StatusCode,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use tokio::{join, task::JoinSet};
 
 /// Whether a server has Windows. There a backslash stands between two folders,
@@ -41,12 +44,17 @@ pub(super) async fn has_windows(sftp: &RawSftpSession) -> Result<bool, Error> {
 }
 
 /// Tells junctions from folders. Only for a server with Windows.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Junctions {
     /// What the server says when it is asked where a folder leads that is
     /// certainly none. Without that nobody can tell them.
     folder: Option<StatusCode>,
 }
+
+/// A folder that is one. Nobody is told where it leads, but when it was made,
+/// as far as the server is known to tell that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Junction(Option<u32>);
 
 impl Junctions {
     /// `None` when the server does not have Windows.
@@ -54,11 +62,19 @@ impl Junctions {
         if !session.has_windows {
             return Ok(None);
         }
-        let folder = where_to(session, &ServerPath::top()).await?;
-        // These say nothing about what it is.
-        let says_nothing = [StatusCode::OpUnsupported, StatusCode::PermissionDenied];
-        let folder = folder.filter(|status| !says_nothing.contains(status));
-        Ok(Some(Self { folder }))
+        let ask = async || {
+            let folder = where_to(session, &ServerPath::top()).await?;
+            // These say nothing about what it is.
+            let says_nothing = [StatusCode::OpUnsupported, StatusCode::PermissionDenied];
+            let folder = folder.filter(|status| !says_nothing.contains(status));
+            Ok(Self { folder })
+        };
+        session
+            .junctions
+            .get_or_try_init(ask)
+            .await
+            .copied()
+            .map(Some)
     }
 
     /// `None` when nobody can tell.
@@ -73,43 +89,131 @@ impl Junctions {
         }
     }
 
-    /// Those of the folders that are junctions, or `None` when nobody can tell.
-    pub(super) async fn among(
+    /// The junction at `path`. It is `None` for another folder, and also when
+    /// nobody can tell.
+    pub(super) async fn at(
         self,
+        session: &Session,
+        path: &ServerPath,
+    ) -> Result<Option<Junction>, Fault> {
+        let (is_one, told) = join!(biased; self.is_one(session, path), session.sftp.lstat(path));
+        if is_one? != Some(true) {
+            return Ok(None);
+        }
+        let told = told.map_err(fault)?.attrs;
+        // Another program could tell the time of the folder that it leads to.
+        Ok(Some(Junction(
+            told.mtime.filter(|_| session.answers_in_order()),
+        )))
+    }
+}
+
+/// Which of the folders that somebody has chosen something in are junctions, and
+/// which of those above them.
+pub(super) struct Known {
+    junctions: Junctions,
+    /// `None` when nobody can tell.
+    found: Option<HashMap<ServerPath, Junction>>,
+}
+
+impl Known {
+    /// `None` when the server does not have Windows.
+    pub(super) async fn of(
         session: &Arc<Session>,
-        folders: HashSet<ServerPath>,
-    ) -> Result<Option<HashSet<ServerPath>>, Fault> {
+        folders: impl Iterator<Item = &ServerPath>,
+    ) -> Result<Option<Self>, Fault> {
+        let Some(junctions) = Junctions::of(session).await? else {
+            return Ok(None);
+        };
+        if junctions.folder.is_none() {
+            let found = None;
+            return Ok(Some(Self { junctions, found }));
+        }
         let mut asked = JoinSet::new();
-        for folder in folders {
+        for folder in folders.flat_map(ServerPath::way).collect::<HashSet<_>>() {
             let session = session.clone();
             asked.spawn(async move {
-                let is_one = self.is_one(&session, &folder).await;
-                is_one.map(|is_one| (folder, is_one))
+                let junction = junctions.at(&session, &folder);
+                let junction = session.budget.look(junction).await;
+                junction.map(|junction| (folder, junction))
             });
         }
-        let mut found = self.folder.map(|_| HashSet::new());
+        let mut found = HashMap::new();
         while let Some(answer) = asked.join_next().await {
-            let (folder, is_one) = answer.map_err(|_| Fault::new(FaultCode::IoError))??;
-            if let Some(found) = found.as_mut().filter(|_| is_one == Some(true)) {
-                found.insert(folder);
-            }
+            let (folder, junction) = answer.map_err(|_| Fault::new(FaultCode::IoError))??;
+            found.extend(junction.map(|junction| (folder, junction)));
         }
-        Ok(found)
+        let found = Some(found);
+        Ok(Some(Self { junctions, found }))
     }
 
-    /// Whether at least one of these folders is one. Fails when nobody can tell.
-    pub(super) async fn are_there(
-        self,
-        session: &Arc<Session>,
-        folders: &[ServerPath],
-    ) -> Result<bool, Fault> {
-        if folders.is_empty() {
-            return Ok(false);
+    /// Whether at least one of them is one, or can be.
+    pub(super) fn may_have_some(&self) -> bool {
+        self.found.as_ref().is_none_or(|found| !found.is_empty())
+    }
+
+    /// All folders down to this one, which is one of them. There are none when
+    /// nobody can tell.
+    pub(super) fn way(&self, folder: &ServerPath) -> Way {
+        let folders = self.found.iter().flat_map(|found| {
+            let way = folder.way().into_iter();
+            way.map(|folder| {
+                let junction = found.get(&folder).copied();
+                (folder, junction)
+            })
+        });
+        Way {
+            junctions: self.junctions,
+            folders: folders.collect(),
         }
-        let found = self.among(session, folders.iter().cloned().collect());
-        let found = found.await?;
-        let found = found.ok_or_else(|| Fault::new(FaultCode::UnsupportedProvider));
-        found.map(|found| !found.is_empty())
+    }
+
+    /// The same for what goes on also when nobody can tell.
+    pub(super) fn way_if_told(&self, folder: &ServerPath) -> Option<Way> {
+        self.found.as_ref().map(|_| self.way(folder))
+    }
+}
+
+/// The folders down to something on a server with Windows, as they were when
+/// somebody has chosen it. The server does not say that it is not the same when
+/// one of them has become a junction, or another one.
+#[derive(Clone, Debug)]
+pub(super) struct Way {
+    junctions: Junctions,
+    folders: Vec<(ServerPath, Option<Junction>)>,
+}
+
+impl Way {
+    /// The next folder on the way.
+    pub(super) fn push(&mut self, folder: ServerPath, junction: Option<Junction>) {
+        self.folders.push((folder, junction));
+    }
+
+    /// Fails when one of them is not the same any more, or when nobody can tell.
+    pub(super) async fn look(&self, session: &Arc<Session>) -> Result<(), Fault> {
+        let junctions = self.junctions;
+        if junctions.folder.is_none() && !self.folders.is_empty() {
+            return Err(Fault::new(FaultCode::UnsupportedProvider));
+        }
+        let mut asked = JoinSet::new();
+        for (folder, before) in self.folders.clone() {
+            let session = session.clone();
+            asked.spawn(async move {
+                let is_same = async {
+                    Ok::<_, Fault>(match before {
+                        // Nothing more is asked about most of them.
+                        None => junctions.is_one(&session, &folder).await? == Some(false),
+                        before => junctions.at(&session, &folder).await? == before,
+                    })
+                };
+                let is_same = session.budget.look(is_same).await?;
+                is_same.then_some(()).ok_or_else(changed)
+            });
+        }
+        while let Some(answer) = asked.join_next().await {
+            answer.map_err(|_| Fault::new(FaultCode::IoError))??;
+        }
+        Ok(())
     }
 }
 

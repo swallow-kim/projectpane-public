@@ -42,6 +42,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream},
     net::{TcpListener, TcpStream},
     sync::{Semaphore, mpsc, oneshot, watch},
+    task::block_in_place,
 };
 use windows_sys::Win32::Media::timeBeginPeriod;
 
@@ -108,6 +109,10 @@ pub struct TestServerOptions {
     pub no_readlink: bool,
     /// Everybody may read a new file, whatever it is asked for.
     pub makes_files_open: bool,
+    /// How many files and folders a connection can have open.
+    pub handles: u64,
+    /// On Windows nobody can tell a junction from a folder.
+    pub junctions_look_like_folders: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +155,8 @@ impl Default for TestServerOptions {
             closed_top: false,
             no_readlink: false,
             makes_files_open: false,
+            handles: MAX_HANDLES,
+            junctions_look_like_folders: false,
         }
     }
 }
@@ -233,7 +240,7 @@ impl TestServer {
             strays: Mutex::default(),
             copies_short: AtomicBool::new(false),
             cut_copy: AtomicUsize::new(0),
-            left_out_names: AtomicUsize::new(0),
+            left_out_names: Mutex::default(),
             waits: Mutex::default(),
             hangs_at: Mutex::default(),
             unclear: Mutex::default(),
@@ -445,10 +452,11 @@ impl Shared {
         strange.iter().any(|strange| request.starts_with(strange))
     }
 
-    /// Fails to tell the names that the `number`th request from now on is
-    /// about. Whoever goes on asking gets those after them.
-    pub fn leave_out_names(&self, number: usize) {
-        self.left_out_names.store(number, Ordering::SeqCst);
+    /// Fails to tell the names that the `number`th request for those of a folder
+    /// is about. Whoever goes on asking gets those after them. It does so only
+    /// once, or `always` when somebody opens a folder.
+    pub fn leave_out_names(&self, number: usize, always: bool) {
+        *self.left_out_names.lock().unwrap() = Some((number, always));
     }
 
     /// Fails when it is asked for more names after it has said that a folder
@@ -526,7 +534,7 @@ pub struct Shared {
     /// How many requests to copy come until one is cut.
     cut_copy: AtomicUsize,
     /// How many requests for names come until one fails.
-    left_out_names: AtomicUsize,
+    left_out_names: Mutex<Option<(usize, bool)>>,
     waits: Mutex<Vec<Wait>>,
     hangs_at: Mutex<String>,
     unclear: Mutex<Vec<String>>,
@@ -574,7 +582,8 @@ impl Shared {
         drop(waits);
         self.requests.lock().unwrap().push(request);
         for wait in due {
-            (wait.act)(self);
+            // What was answered before is on its way, however long this takes.
+            block_in_place(|| (wait.act)(self));
         }
     }
 
@@ -990,8 +999,9 @@ struct Sftp {
     unstored: HashMap<Vec<u8>, String>,
     /// How much of the open files can only be read.
     stored: HashMap<Vec<u8>, u64>,
-    /// `None` in place of the names when it must not be asked for more.
-    folders: HashMap<Vec<u8>, (String, Option<vec::IntoIter<File>>)>,
+    /// `None` in place of the names when it must not be asked for more, and how
+    /// many times it was asked.
+    folders: HashMap<Vec<u8>, (String, Option<vec::IntoIter<File>>, usize)>,
 }
 
 impl Sftp {
@@ -1058,9 +1068,13 @@ impl Sftp {
         StatusCode::Failure
     }
 
-    fn handle(&mut self) -> Vec<u8> {
+    fn handle(&mut self) -> Result<Vec<u8>, StatusCode> {
+        let open = self.files.len() + self.folders.len();
+        if open as u64 >= self.shared.options.handles {
+            return Err(StatusCode::Failure);
+        }
         self.handles += 1;
-        self.handles.to_be_bytes().to_vec()
+        Ok(self.handles.to_be_bytes().to_vec())
     }
 
     fn file(&self, operation: &str, handle: &[u8]) -> Result<Node, StatusCode> {
@@ -1222,6 +1236,7 @@ impl russh_sftp::server::Handler for Sftp {
             // Only by OpenSSH, and its way to rename files is another one.
             ("fsync@openssh.com", options.is_openssh()),
             ("lsetstat@openssh.com", options.is_openssh()),
+            ("statvfs@openssh.com", options.is_openssh()),
         ];
         for (name, _) in offers.into_iter().filter(|(_, is_offered)| *is_offered) {
             version.extensions.insert(name.into(), "1".into());
@@ -1238,7 +1253,7 @@ impl russh_sftp::server::Handler for Sftp {
         let options = &self.shared.options;
         match request.as_str() {
             "limits@openssh.com" => {
-                let limits = [MAX_PACKET, MAX_DATA, MAX_DATA, MAX_HANDLES];
+                let limits = [MAX_PACKET, MAX_DATA, MAX_DATA, options.handles];
                 let data = limits
                     .iter()
                     .flat_map(|limit| limit.to_be_bytes())
@@ -1387,9 +1402,9 @@ impl russh_sftp::server::Handler for Sftp {
         for shown in shown.iter().flat_map(|shown| shown.iter()) {
             files.push(File::new(shown.name.clone(), with_mode(shown.mode)));
         }
-        let handle = self.handle();
-        self.folders
-            .insert(handle.clone(), (said, Some(files.into_iter())));
+        let handle = self.handle()?;
+        let files = Some(files.into_iter());
+        self.folders.insert(handle.clone(), (said, files, 0));
         Ok(Handle {
             id,
             handle: handle.into(),
@@ -1397,15 +1412,19 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusCode> {
-        let Some((path, folder)) = self.folders.get_mut(handle.as_bytes()) else {
+        let Some((path, folder, asked)) = self.folders.get_mut(handle.as_bytes()) else {
             return Err(self.stray("readdir"));
         };
         self.shared.log("readdir", path);
         let names = folder.as_mut().ok_or(StatusCode::Failure)?;
         let files: Vec<File> = names.take(NAMES_PER_REPLY).collect();
-        if is_due(&self.shared.left_out_names) {
+        *asked += 1;
+        let mut left_out = self.shared.left_out_names.lock().unwrap();
+        if let Some((_, always)) = left_out.filter(|(number, _)| number == asked) {
+            *left_out = left_out.filter(|_| always);
             return Err(StatusCode::Failure);
         }
+        drop(left_out);
         if !files.is_empty() {
             return Ok(Name { id, files });
         }
@@ -1432,7 +1451,7 @@ impl russh_sftp::server::Handler for Sftp {
                 return Err(StatusCode::Ok);
             }
         }
-        let handle = self.handle();
+        let handle = self.handle()?;
         if self.shared.options.stores_at_close {
             if flags.contains(OpenFlags::EXCLUDE) {
                 self.unstored.insert(handle.clone(), said(&path));
@@ -1452,7 +1471,7 @@ impl russh_sftp::server::Handler for Sftp {
         self.unstored.remove(handle);
         self.stored.remove(handle);
         let file = self.files.remove(handle).map(|(path, _)| path);
-        let folder = self.folders.remove(handle).map(|(path, _)| path);
+        let folder = self.folders.remove(handle).map(|(path, ..)| path);
         let path = file.or(folder).ok_or_else(|| self.stray("close"))?;
         self.shared.log("close", &path);
         Ok(done(id))
@@ -1528,10 +1547,14 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
         let target = self.disk("readlink", &path).target(&path);
-        if self.shared.options.no_readlink {
+        let options = &self.shared.options;
+        if options.no_readlink {
             return Err(StatusCode::OpUnsupported);
         }
-        let target = target?;
+        let target = target.map_err(|status| match status {
+            StatusCode::BadMessage if options.junctions_look_like_folders => StatusCode::Failure,
+            status => status,
+        })?;
         Ok(Name {
             id,
             files: vec![File::dummy(target)],

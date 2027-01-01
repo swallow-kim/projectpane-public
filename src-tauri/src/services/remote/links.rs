@@ -289,6 +289,24 @@ where
         self.tasks.spawn(async move { (None, (about, task.await)) });
     }
 
+    /// Begins something with a large file, which has it open for long. It says
+    /// nothing either about how fast the server is with others. All jobs with the
+    /// same servers share the turns for these.
+    pub(super) fn begin_large(
+        &mut self,
+        about: A,
+        task: impl Future<Output = Result<T, E>> + Send + 'static,
+    ) {
+        let (budgets, stop) = (self.budgets.clone(), self.stop.clone());
+        self.tasks.spawn(async move {
+            let done = match budgets.large(&stop).await {
+                Ok(_turns) => task.await,
+                Err(fault) => Err(fault.into()),
+            };
+            (None, (about, done))
+        });
+    }
+
     /// As many are under way as are done soon if the server does one after the
     /// other. The time of those that do several at once is shorter.
     fn keep_pace(&mut self, took: &Took) {

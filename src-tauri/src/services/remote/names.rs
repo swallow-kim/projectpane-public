@@ -12,7 +12,7 @@ use super::{
         room, text,
     },
     turns::{Key, Stop, Turn},
-    watched::then_look,
+    watched::{Watched, then_look},
 };
 use crate::domain::{Fault, FaultCode};
 use russh_sftp::protocol::{FileAttributes, SftpString};
@@ -64,6 +64,14 @@ pub(super) enum Ours {
     Whole(Box<FileAttributes>),
     /// A link that says this.
     Link(SftpString),
+}
+
+/// Something of ours that has no name yet, as far as anybody knows.
+#[derive(Clone)]
+pub(super) struct Nameless {
+    pub(super) ours: Ours,
+    /// The folder that it was put in.
+    pub(super) place: Arc<Watched>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,26 +141,31 @@ pub(super) enum Removal {
 
 /// Removes something of ours that has no name yet.
 pub(super) async fn remove_ours(
-    server: &Session,
+    server: &Arc<Session>,
     path: &ServerPath,
-    ours: &Ours,
+    Nameless { ours, place }: &Nameless,
 ) -> Result<Removal, Fault> {
-    let found = ours.at(server, path).await?;
-    remove_found(server, path, found).await
+    let (is_there, found) = join!(biased; place.look(server), ours.at(server, path));
+    remove_found(server, path, found?, is_there).await
 }
 
-/// The same right after a look.
+/// The same right after a look at the path, and at the folder that it should be
+/// in. When that is another one by now, it can still be in the one that was
+/// there before. So nothing says that it is gone.
 pub(super) async fn remove_found(
     server: &Session,
     path: &ServerPath,
     found: Found,
+    is_there: Result<(), Fault>,
 ) -> Result<Removal, Fault> {
     match found {
-        Found::Nothing => Ok(Removal::Gone),
+        Found::Nothing => is_there.map(|()| Removal::Gone),
         Found::Other => Ok(Removal::Other),
         Found::Ours | Found::Unsure => match changes::remove(server, path, &Stop::never()).await {
             Ok(()) => Ok(Removal::Done),
-            Err(error) if error.fault.code == FaultCode::NotFound => Ok(Removal::Gone),
+            Err(error) if error.fault.code == FaultCode::NotFound => {
+                is_there.map(|()| Removal::Gone)
+            }
             Err(error) => Err(error.fault),
         },
     }
@@ -166,7 +179,7 @@ pub(super) struct Unheard {
     pub(super) name: ServerPath,
     /// Nothing had the name before.
     pub(super) is_new: bool,
-    pub(super) ours: Ours,
+    pub(super) itself: Nameless,
     /// What is amiss with it.
     pub(super) note: Option<FaultCode>,
 }
@@ -176,10 +189,12 @@ impl Unheard {
     /// is removed first: the old connection could still give it the name then.
     pub(super) async fn settle(
         &self,
-        server: &Session,
+        server: &Arc<Session>,
         flow: &Flow,
     ) -> Result<Option<bool>, Fault> {
-        let removal = remove_ours(server, &self.part, &self.ours).await?;
+        // Otherwise both names are about another folder.
+        self.itself.place.look(server).await?;
+        let removal = remove_ours(server, &self.part, &self.itself).await?;
         if removal != Removal::Other {
             flow.parts().remove(&self.part);
         }
@@ -190,7 +205,7 @@ impl Unheard {
         }
         // Many servers give a file its new name before they take away the old
         // one, so it can have had both.
-        Ok(match self.ours.at(server, &self.name).await? {
+        Ok(match self.itself.ours.at(server, &self.name).await? {
             Found::Ours => Some(true),
             Found::Nothing => Some(false),
             Found::Other if was_there => Some(false),
@@ -220,24 +235,67 @@ fn may_be_taken(error: &WriteError) -> bool {
 /// there as long as this lives.
 pub(super) struct Free {
     path: ServerPath,
+    /// The folders that have to be the same when something gets this path.
+    places: Places,
     _turn: Turn,
 }
 
 impl Free {
-    /// Looks at `path` after `others` are done.
+    /// Looks at `path` in the folder `place` after `others` are done.
     pub(super) async fn after<T>(
         others: impl Future<Output = Result<T, Fault>>,
-        server: &Session,
+        server: &Arc<Session>,
+        place: &Arc<Watched>,
         path: &ServerPath,
         stop: &Stop,
     ) -> Result<(T, Self), Fault> {
+        let places = Places::one(place);
         let _turn = server.turns.take([Key::path(path)], stop).await?;
-        let (others, there) = then_look(others, || look(server, path)).await?;
+        let (others, there) = then_look(others, || async {
+            let (are_there, there) = join!(biased; places.look(server), look(server, path));
+            are_there.and(there)
+        })
+        .await?;
         if there.is_some() {
             return Err(Fault::new(FaultCode::DestinationExists));
         }
         let path = path.clone();
-        Ok((others, Self { path, _turn }))
+        let free = Self {
+            path,
+            places,
+            _turn,
+        };
+        Ok((others, free))
+    }
+}
+
+/// The folders that something goes from and to, as far as anybody can know them
+/// again.
+#[derive(Clone, Default)]
+pub(super) struct Places {
+    from: Option<Arc<Watched>>,
+    to: Option<Arc<Watched>>,
+}
+
+impl Places {
+    pub(super) fn both(from: Arc<Watched>, to: Arc<Watched>) -> Self {
+        let (from, to) = (Some(from), Some(to));
+        Self { from, to }
+    }
+
+    fn one(place: &Arc<Watched>) -> Self {
+        let (from, to) = (None, Some(place.clone()));
+        Self { from, to }
+    }
+
+    /// Fails when one of them is another folder by now.
+    async fn look(&self, server: &Arc<Session>) -> Result<(), Fault> {
+        let look = async |place: &Option<Arc<Watched>>| match place {
+            Some(place) => place.look(server).await,
+            None => Ok(()),
+        };
+        let (from, to) = join!(biased; look(&self.from), look(&self.to));
+        from.and(to)
     }
 }
 
@@ -262,13 +320,14 @@ pub(super) enum What {
 /// would replace what has the name by then, if there is another. Tells whether
 /// it has lost the old name. A part can keep it.
 pub(super) async fn rename_new(
-    server: &Session,
+    server: &Arc<Session>,
     from: &ServerPath,
     to: &Free,
     what: What,
     stop: &Stop,
 ) -> Result<bool, WriteError> {
-    let to = &to.path;
+    let (to, places) = (&to.path, &to.places);
+    places.look(server).await?;
     if what != What::Other && renames_by_link(server) {
         match changes::add_name(server, from, to, stop).await {
             Ok(()) => return forget_name(server, from, to, what).await,
@@ -278,6 +337,7 @@ pub(super) async fn rename_new(
                 if look(server, to).await?.is_some() {
                     return Err(Fault::new(FaultCode::DestinationExists).into());
                 }
+                places.look(server).await?;
             }
             Err(error) => return Err(error),
         }
@@ -310,13 +370,17 @@ async fn forget_name(
         }
     }
     let refused = match changes::remove(server, old, &never).await {
+        Ok(()) => return Ok(true),
         Err(error) if error.is_unclear() => return Err(error),
-        Err(error) if error.fault.code != FaultCode::NotFound => error,
-        _ => return Ok(true),
+        Err(error) => error,
     };
     if what == What::Part {
-        // It is where it should be, and whoever cleans up tries it again.
+        // It is where it should be, and whoever cleans up tries it again. Also
+        // when it was not found, as it was there.
         return Ok(false);
+    }
+    if refused.fault.code == FaultCode::NotFound {
+        return Ok(true);
     }
     // Then it stays where it was.
     let is_back = matches!(has_both(server, old, new).await, Ok(Some(true)))
@@ -355,6 +419,7 @@ pub(super) async fn put_at(
     server: &Arc<Session>,
     from: &ServerPath,
     to: &ServerPath,
+    places: Places,
     stop: &Stop,
 ) -> Result<(), WriteError> {
     // Nothing of ours comes to the old place either before this is done.
@@ -365,7 +430,8 @@ pub(super) async fn put_at(
             false => Ok(None),
         }
     };
-    let (old, there) = join!(biased; old, look(server, to));
+    let (are_there, old, there) = join!(biased; places.look(server), old, look(server, to));
+    are_there?;
     if there?.is_none() {
         // Afterwards one has to know whether something else is at the old place.
         let can_be_told = |file: &FileAttributes| is_file(file) && is_one(file, file).is_some();
@@ -375,6 +441,7 @@ pub(super) async fn put_at(
         };
         let to = Free {
             path: to.clone(),
+            places,
             _turn: turn,
         };
         return rename_new(server, from, &to, what, stop).await.map(drop);
@@ -384,6 +451,7 @@ pub(super) async fn put_at(
     if folded(from, true) != folded(to, true) || !ignores_case(server, from, to).await? {
         return Err(Fault::new(FaultCode::DestinationExists).into());
     }
+    places.look(server).await?;
     match server.extensions.contains_key(POSIX_RENAME) {
         true => changes::swap(server, from, to, stop).await,
         false => changes::rename(server, from, to, stop).await,

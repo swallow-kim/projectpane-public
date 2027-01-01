@@ -9,7 +9,7 @@ mod ssh_client;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashSet, fs, path::Path, sync::Arc, time::Duration};
 
 use credentials::MemoryCredentials;
 use projectpane_core::{
@@ -733,6 +733,31 @@ async fn a_server_that_fails_after_the_last_name_has_said_it_all() {
     let rows = app.list(1, "sftp://web/", ListingView::default()).await;
 
     assert_eq!(rows.len(), 250);
+}
+
+/// The rows that are there already stay, and there is none twice.
+#[tokio::test]
+async fn names_that_a_server_has_failed_to_tell_are_asked_for_again() {
+    for always in [false, true] {
+        let server = server(Login::Open);
+        server.show("/", files(5_000));
+        server.leave_out_names(2, always);
+        let app = App::new(&server);
+
+        if always {
+            let id = identity(0, 1);
+            let end = match app.start(&id, "sftp://web/").await {
+                Ok(_) => app.end(&id).await,
+                Err(fault) => Err(fault),
+            };
+            assert_eq!(end.unwrap_err().code, FaultCode::IoError);
+            continue;
+        }
+        let rows = app.list(1, "sftp://web/", ListingView::default()).await;
+        let names: HashSet<_> = rows.iter().map(|row| &row.name).collect();
+        assert_eq!((rows.len(), names.len()), (5_000, 5_000));
+        assert_eq!(count(&server, "opendir /"), 2);
+    }
 }
 
 #[tokio::test]

@@ -7,13 +7,13 @@ use super::{
     links::{self, Crew, Host, Links, Route},
     logins::Session,
     modes::Permissions,
-    names::{put_at, refusal},
+    names::{Places, put_at, refusal},
     paths::{ServerPath, show_all},
-    scan::{Lies, find_itself, folded, is_in, name_refusal, real_folder, real_folders},
+    scan::{Lies, RealFolder, find_itself, folded, is_in, name_refusal, real_folders},
     sftp::{Opened, all_names, fault, is_about_all, room, stat},
     turns::Stop,
     watched::Watched,
-    windows::{HiddenHome, Junctions},
+    windows::{HiddenHome, Known},
 };
 use crate::{
     domain::{
@@ -59,6 +59,20 @@ impl ModeChange {
 
     fn of(self, mode: u32) -> u32 {
         mode & 0o7_777 & !self.clear | self.set
+    }
+}
+
+/// Files and folders that somebody has selected.
+pub struct Selected {
+    pub paths: Vec<RemotePath>,
+    /// What each of them was on the screen, as far as that is known. A link
+    /// counts as one there wherever it leads.
+    pub kinds: Option<Vec<EntryKind>>,
+}
+
+impl From<Vec<RemotePath>> for Selected {
+    fn from(paths: Vec<RemotePath>) -> Self {
+        Self { paths, kinds: None }
     }
 }
 
@@ -116,7 +130,9 @@ impl RemoteFiles {
                 for path in [&from, &to] {
                     can_stand_for(&session, path.name())?;
                 }
-                put_at(&session, &from, &to, &Stop::never()).await
+                // Nobody knows by what the folder could be known again.
+                let places = Places::default();
+                put_at(&session, &from, &to, places, &Stop::never()).await
             };
             self.hub.once(folder.server(), rename).await?;
         }
@@ -149,17 +165,24 @@ impl RemoteFiles {
         let session = links.to()?.clone();
         // Nothing goes over a link that somebody could change meanwhile.
         let find = async {
-            let real = real_folder(&session, &target).await?;
-            let lies = find_itself(&session, &sources, &real).await?;
-            Ok((real, lies))
+            let real = RealFolder::at(&session, &target).await?;
+            let lies = find_itself(&session, &sources, &real.path).await?;
+            let folders: HashSet<_> = lies.iter().map(|(path, _)| path.above()).collect();
+            let known = Known::of(&session, folders.iter()).await?;
+            let watched = |folder: ServerPath| {
+                let way = known.as_ref().and_then(|known| known.way_if_told(&folder));
+                (folder.clone(), Arc::new(Watched::chosen(folder, way)))
+            };
+            let folders: HashMap<_, _> = folders.into_iter().map(watched).collect();
+            Ok((real, lies, folders))
         };
-        let (real, lies) = links.answer(&self.hub, find).await?;
+        let (real, lies, folders) = links.answer(&self.hub, find).await?;
         let target = Some(target);
         let paths = sources;
         let (_, work) = self.begin(id, JobKind::ServerMove, Chosen { paths, target })?;
         let crew = Crew::new(links, work.stop());
         tokio::spawn(async move {
-            let failure = move_all(crew, lies, &real, &work).await.err();
+            let failure = move_all(crew, lies, folders, &real, &work).await.err();
             work.end(failure);
         });
         Ok(())
@@ -167,9 +190,11 @@ impl RemoteFiles {
 
     /// Removes files and folders for good, with everything in them. Of a link
     /// it is only the link.
-    pub async fn delete(&self, id: String, paths: Vec<RemotePath>) -> Result<(), Fault> {
+    pub async fn delete(&self, id: String, items: impl Into<Selected>) -> Result<(), Fault> {
         let asked = self.jobs.ask(&id)?;
-        asked.wait(self.begin_to_delete(id, paths)).await
+        asked
+            .wait(self.begin_to_delete(id, items.into().paths))
+            .await
     }
 
     async fn begin_to_delete(&self, id: String, paths: Vec<RemotePath>) -> Result<(), Fault> {
@@ -198,20 +223,14 @@ impl RemoteFiles {
             if real.iter().any(|path| is_in(&fold(&home), &fold(path))) {
                 return Err(protected());
             }
-            let Some(junctions) = Junctions::of(&session).await? else {
+            // The home folder has another path too when a junction is on the way
+            // to it or to the chosen ones.
+            let Some(known) = Known::of(&session, above.iter().chain([&home])).await? else {
                 return Ok((real, None));
             };
-            // The home folder has another path too when one is on the way to it
-            // or to the chosen ones.
-            let ways = above.iter().chain([&home]).flat_map(ServerPath::way);
-            let known = junctions.among(&session, ways.collect()).await?;
-            let is_hidden = known.as_ref().is_none_or(|known| !known.is_empty());
-            let windows = Windows {
-                junctions,
-                known,
-                home: is_hidden.then(|| Arc::new(HiddenHome(home))),
-            };
-            Ok((real, Some(windows)))
+            let is_hidden = known.may_have_some();
+            let home = is_hidden.then(|| Arc::new(HiddenHome(home)));
+            Ok((real, Some(Windows { known, home })))
         };
         let (real, windows) = links.answer(&self.hub, find).await?;
         let task = Task::Remove { real, windows };
@@ -224,12 +243,13 @@ impl RemoteFiles {
     pub async fn set_mode(
         &self,
         id: String,
-        paths: Vec<RemotePath>,
+        items: impl Into<Selected>,
         change: ModeChange,
         recursive: bool,
     ) -> Result<(), Fault> {
         let asked = self.jobs.ask(&id)?;
         let task = Task::SetMode { change, recursive };
+        let paths = items.into().paths;
         asked.wait(self.begin_to_set_mode(id, paths, task)).await
     }
 
@@ -361,14 +381,17 @@ impl Items for Chosen {
     }
 }
 
-/// Moves the chosen ones, each with its own path, into the folder `target`.
+/// Moves the chosen ones, each with its own path, out of their `folders` into
+/// the folder `target`.
 async fn move_all(
     mut crew: Crew<u32, (), WriteError>,
     lies: Vec<(ServerPath, Lies)>,
-    target: &ServerPath,
+    folders: HashMap<ServerPath, Arc<Watched>>,
+    target: &RealFolder,
     work: &Work,
 ) -> Result<(), Fault> {
     let (session, stop) = (crew.links.to()?.clone(), work.stop());
+    let place = Arc::new(target.watched());
     let mut items = (0..).zip(lies);
     let tell = |item, status, reason| {
         work.record(About::Item(item), status, reason);
@@ -383,10 +406,11 @@ async fn move_all(
                 Lies::Around => tell(item, ItemStatus::Failed, Some(FaultCode::IntoItself)),
                 Lies::Elsewhere => {
                     let (session, stop) = (session.clone(), stop.clone());
-                    let to = target.inside(from.name());
+                    let to = target.path.inside(from.name());
+                    let places = Places::both(folders[&from.above()].clone(), place.clone());
                     crew.begin(links::Work::Change, item, async move {
                         can_stand_for(&session, from.name())?;
-                        put_at(&session, &from, &to?, &stop).await
+                        put_at(&session, &from, &to?, places, &stop).await
                     });
                 }
             }
@@ -435,9 +459,8 @@ enum Task {
 
 /// What has to be known to remove something on a server with Windows.
 struct Windows {
-    junctions: Junctions,
-    /// Those on the way to the chosen ones, if anybody can tell them.
-    known: Option<HashSet<ServerPath>>,
+    /// The junctions on the way to the chosen ones.
+    known: Known,
     home: Option<Arc<HiddenHome>>,
 }
 
@@ -676,15 +699,7 @@ impl Walk<'_> {
         };
         let folder = path.above();
         let place = self.above.entry(folder.clone()).or_insert_with(|| {
-            let way = windows.map(|windows| {
-                // Those have been there when it was chosen.
-                let mut way = windows
-                    .known
-                    .as_ref()
-                    .map_or_else(Vec::new, |_| folder.way());
-                way.retain(|folder| !windows.known.iter().any(|known| known.contains(folder)));
-                (windows.junctions, way)
-            });
+            let way = windows.map(|windows| windows.known.way(&folder));
             Arc::new(Watched::chosen(folder, way))
         });
         Some(place.clone())
@@ -795,8 +810,10 @@ impl Walk<'_> {
             self.steps.push(Step::File(entry));
             return;
         }
-        let may_be_link = self.may_be_link(above);
-        let itself = entry.place.inside(entry.path.clone(), may_be_link);
+        let itself = match self.may_be_link(above) {
+            true => entry.place.chosen_inside(entry.path.clone()),
+            false => entry.place.inside(entry.path.clone(), None),
+        };
         self.count += 1;
         self.folders.insert(
             self.count,

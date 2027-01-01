@@ -12,6 +12,8 @@ mod ssh_client;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
+use std::{fs, thread, time::Duration};
+
 use FaultCode::*;
 use projectpane_core::{
     domain::{Fault, FaultCode, operations::ItemStatus},
@@ -19,13 +21,17 @@ use projectpane_core::{
         copy_jobs::CopyStatus,
         remote::{
             manage::{ModeChange, NewKind},
-            transfer::Choice::{Overwrite, Skip},
+            transfer::{
+                Choice::{Overwrite, Skip},
+                TransferRequest,
+            },
         },
     },
 };
-use remote_app::{App, LARGE, count, delete, on};
-use ssh_client::server;
+use remote_app::{App, LARGE, count, delete, move_into, on};
+use ssh_client::{server, until};
 use ssh_server::{Login, TestServer, TestServerOptions, disk::OTHER};
+use tokio::{join, time::sleep};
 
 fn windows() -> TestServer {
     let server = windows_at(b"/C:/Users/tester");
@@ -485,6 +491,200 @@ async fn a_junction_is_left_out_of_a_copy_there() {
 
     assert_eq!(done.problems(), [("loop", LinkSkipped)]);
     assert_eq!(server.names("/D:/backup/site"), ["index.html"]);
+}
+
+/// Somebody puts a junction to `/D:/data` in the place of a folder. That takes
+/// longer than anybody goes by what was there before, also on a busy PC.
+fn becomes_a_junction(server: &ssh_server::Shared, folder: &str) {
+    let old = format!("{folder}.old");
+    let mut disk = server.disk();
+    disk.rename(folder.as_bytes(), old.as_bytes(), false)
+        .unwrap();
+    drop(disk);
+    server.junction(folder, "/D:/data");
+    thread::sleep(Duration::from_millis(600));
+}
+
+/// It looks like the folder that was there, and what goes into it belongs
+/// somewhere else.
+#[tokio::test]
+async fn nothing_goes_into_a_folder_that_has_become_a_junction_since_the_question() {
+    for folder in ["/D:/srv/drop/site", "/D:/srv/drop", "/D:/srv"] {
+        let server = windows();
+        server.make_folder("/D:/srv/drop/site");
+        let app = App::new([("web", &server)]);
+        app.file("site/a.txt", "mine");
+        fs::create_dir(app.pc("site/deep")).unwrap();
+        let plan = app.plan(app.up([app.pc("site")], "/D:/srv/drop"));
+        let plan = plan.await.unwrap();
+        for there in ["/D:/data/drop/site", "/D:/data/site"] {
+            server.make_folder(there);
+        }
+        becomes_a_junction(&server, folder);
+
+        let done = app.start(&plan, Overwrite).await;
+
+        assert_eq!(done.job.status, CopyStatus::Failed, "{folder}");
+        for there in ["/D:/data/drop/site", "/D:/data/site"] {
+            assert_eq!(server.names(there), [""; 0], "{folder}");
+        }
+        assert_eq!(count(&server, "write "), 0, "{folder}");
+        assert_eq!(count(&server, "mkdir "), 0, "{folder}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_goes_into_a_folder_that_becomes_a_junction_while_a_job_goes_on() {
+    for folder in ["/D:/srv/site", "/D:/srv"] {
+        let server = windows();
+        server.make_folder("/D:/srv");
+        server.make_folder("/D:/data/site");
+        let app = App::new([("web", &server)]);
+        app.file("site/a.txt", "mine");
+        fs::create_dir(app.pc("site/deep")).unwrap();
+        // They are made after the first one, and nothing goes into that yet.
+        let mut sources = vec![app.pc("site")];
+        for n in 0..10 {
+            fs::create_dir(app.pc(&n.to_string())).unwrap();
+            sources.push(app.pc(&n.to_string()));
+        }
+        server.when("mkdir /D:/srv/", 9, move |server| {
+            becomes_a_junction(server, folder);
+        });
+        let target = on("web/D:/srv");
+
+        let request = TransferRequest::Upload { sources, target };
+        let done = app.run(request, Overwrite).await;
+
+        let problems = done.problems();
+        for name in ["a.txt", "deep"] {
+            assert!(problems.contains(&(name, RemoteChanged)), "{problems:?}");
+        }
+        assert_eq!(server.names("/D:/data/site"), [""; 0], "{folder}");
+        assert_eq!(count(&server, "write "), 0, "{folder}");
+    }
+}
+
+/// Whoever looks at the folder sees what is in the other one, and wants it there.
+#[tokio::test]
+async fn nothing_goes_through_a_junction_that_leads_elsewhere_since_the_question() {
+    let server = windows();
+    for release in ["/D:/releases/1", "/D:/releases/2"] {
+        server.write(&format!("{release}/site/b.txt"), "theirs");
+    }
+    server.junction("/D:/current", "/D:/releases/1");
+    server.change("/D:/current", |junction| junction.time = 1_600_000_000);
+    let app = App::new([("web", &server)]);
+    app.file("site/a.txt", "mine");
+    // The target itself, a folder in it, and the one above it.
+    for (target, source) in [
+        ("/D:/current", "site/a.txt"),
+        ("/D:/current", "site"),
+        ("/D:/current/site", "site/a.txt"),
+    ] {
+        let request = app.up([app.pc(source)], target);
+        let plan = app.plan(request).await.unwrap();
+        server.junction("/D:/current", "/D:/releases/2");
+
+        let done = app.start(&plan, Overwrite).await;
+
+        assert_eq!(done.job.status, CopyStatus::Failed, "{source} to {target}");
+        assert_eq!(server.names("/D:/releases/2"), ["site"]);
+        assert_eq!(server.names("/D:/releases/2/site"), ["b.txt"]);
+        server.junction("/D:/current", "/D:/releases/1");
+        server.change("/D:/current", |junction| junction.time = 1_600_000_000);
+    }
+}
+
+/// What a folder on the screen asks for has to wait for all that.
+#[tokio::test]
+async fn a_server_is_not_asked_about_all_folders_above_at_once() {
+    let server = windows();
+    let folder = format!("/D:{}", "/deep".repeat(100));
+    server.write(&format!("{folder}/a.txt"), "x");
+    let app = App::new([("web", &server)]);
+    server.when("readlink /D:/deep", 1, |server| server.stall());
+
+    let (id, path) = (app.new_id(), on(&format!("web{folder}/a.txt")));
+    let begin = app.files.delete(id.clone(), vec![path]);
+    let asked = async {
+        until(|| count(&server, "readlink /D:/deep") > 0).await;
+        sleep(Duration::from_millis(300)).await;
+        let asked = count(&server, "readlink ");
+        server.go_on();
+        asked
+    };
+    let (begun, asked) = join!(begin, asked);
+    begun.unwrap();
+    let done = app.end(&id).await;
+
+    assert_eq!(done.problems(), []);
+    assert!(asked <= 20, "{asked}");
+}
+
+#[tokio::test]
+async fn files_go_into_a_junction_that_was_there_at_the_question() {
+    for target in ["/D:/srv", "/D:/srv/site"] {
+        let server = windows();
+        server.junction("/D:/srv/site", "/D:/data");
+        let app = App::new([("web", &server)]);
+        let source = match target {
+            "/D:/srv" => "site",
+            _ => "deep",
+        };
+        app.file(&format!("{source}/a.txt"), "mine");
+
+        let done = app.upload([app.pc(source)], target, Overwrite).await;
+
+        assert_eq!(done.problems(), [], "{target}");
+        let there = match target {
+            "/D:/srv" => "/D:/data/a.txt",
+            _ => "/D:/data/deep/a.txt",
+        };
+        assert_eq!(server.read(there), b"mine");
+    }
+}
+
+/// Then it can only be hoped for, as with every other program.
+#[tokio::test]
+async fn files_go_to_a_server_where_nobody_can_tell_junctions() {
+    let server = windows_with(TestServerOptions {
+        home: b"/C:/Users/tester",
+        no_readlink: true,
+        ..Default::default()
+    });
+    server.make_folder("/C:/Users/tester");
+    server.make_folder("/D:/srv/site");
+    let app = App::new([("web", &server)]);
+    app.file("site/deep/a.txt", "mine");
+
+    let done = app.upload([app.pc("site")], "/D:/srv", Overwrite).await;
+
+    assert_eq!(done.problems(), []);
+    assert_eq!(server.read("/D:/srv/site/deep/a.txt"), b"mine");
+}
+
+#[tokio::test]
+async fn nothing_moves_out_of_or_into_a_folder_that_has_become_a_junction() {
+    for folder in ["/D:/srv/in", "/D:/srv/out"] {
+        let server = windows();
+        server.make_folder("/D:/srv/out");
+        server.write("/D:/srv/in/a.txt", "mine");
+        if folder == "/D:/srv/in" {
+            server.write("/D:/data/a.txt", "theirs");
+        }
+        let app = App::new([("web", &server)]);
+        let theirs = server.names("/D:/data");
+        server.when("lstat /D:/srv/out/", 1, move |server| {
+            becomes_a_junction(server, folder);
+        });
+
+        let moved = move_into(&app, ["web/D:/srv/in/a.txt"], "web/D:/srv/out");
+        let done = moved.await.unwrap();
+
+        assert_eq!(done.problems(), [("a.txt", RemoteChanged)], "{folder}");
+        assert_eq!(server.names("/D:/data"), theirs, "{folder}");
+    }
 }
 
 #[tokio::test]

@@ -18,6 +18,8 @@ use tokio::{
 /// pieces of files are on their way. A far server is as fast as with `sftp.exe`
 /// when there are this many.
 const AT_ONCE: usize = 64;
+/// How many of those files are large ones, which are open for long.
+const LARGE: usize = 8;
 
 /// Lets so many through at once that each of them gets its answer soon. A server
 /// that seems to say nothing is taken for gone.
@@ -79,29 +81,32 @@ pub(super) struct Budget {
     /// Files and folders that jobs are about, and how many there can be.
     work: Arc<Semaphore>,
     at_once: usize,
+    /// Large files, besides the others.
+    large: Arc<Semaphore>,
     /// Pieces of files.
     pieces: Arc<Semaphore>,
 }
 
 impl Budget {
     /// The server has so many `handles` for open files and folders, also for
-    /// others.
+    /// those on the screen. A copy from it to itself needs two for each file.
     pub(super) fn new(is_shared: bool, handles: Option<u64>) -> Self {
-        let within = |most: usize| {
-            let quarter = handles.map_or(u64::MAX, |handles| handles / 4);
-            usize::try_from(quarter).map_or(most, |quarter| quarter.clamp(1, most))
+        let within = |most: usize, parts: u64| {
+            let part = handles.map_or(u64::MAX, |handles| handles / parts);
+            usize::try_from(part).map_or(most, |part| part.clamp(1, most))
         };
         let (most, folders, looks, soon) = match is_shared {
             true => (AT_ONCE / 8, 4, 64, Duration::from_secs(1)),
             false => (AT_ONCE, 16, 256, Duration::from_secs(2)),
         };
-        let at_once = within(most);
+        let at_once = within(most, 4);
         Self {
             is_shared,
             looks: Gate::new(8, 4..=looks, soon),
-            folders: Semaphore::new(within(folders)),
+            folders: Semaphore::new(within(folders, 8)),
             work: Arc::new(Semaphore::new(at_once)),
             at_once,
+            large: Arc::new(Semaphore::new(within(LARGE, 8))),
             pieces: Arc::new(Semaphore::new(most)),
         }
     }
@@ -157,6 +162,11 @@ impl Budgets {
     /// For something with one file or folder.
     pub(super) async fn work(&self, stop: &Stop) -> Result<Turns, Fault> {
         self.turns(|budget| &budget.work, stop).await
+    }
+
+    /// For something with one large file.
+    pub(super) async fn large(&self, stop: &Stop) -> Result<Turns, Fault> {
+        self.turns(|budget| &budget.large, stop).await
     }
 
     /// For one piece of a file. Whoever has this does not wait for more.
@@ -224,18 +234,22 @@ mod tests {
 
     #[test]
     fn a_server_with_few_handles_gets_less_to_do_at_once() {
-        for (is_shared, handles, at_once, folders) in [
-            (false, None, 64, 16),
-            (false, Some(1_019), 64, 16),
-            (false, Some(100), 25, 16),
-            (false, Some(3), 1, 1),
-            (true, None, 8, 4),
-            (true, Some(100), 8, 4),
+        for (is_shared, handles, at_once, large, folders) in [
+            (false, None, 64, 8, 16),
+            (false, Some(1_019), 64, 8, 16),
+            (false, Some(100), 25, 8, 12),
+            (false, Some(24), 6, 3, 3),
+            (false, Some(3), 1, 1, 1),
+            (true, None, 8, 8, 4),
+            (true, Some(24), 6, 3, 3),
         ] {
             let budget = Budget::new(is_shared, handles);
             assert_eq!(budget.at_once, at_once);
             assert_eq!(budget.work.available_permits(), at_once);
+            assert_eq!(budget.large.available_permits(), large);
             assert_eq!(budget.folders.available_permits(), folders);
+            let all = 2 * (at_once + large) + folders;
+            assert!(handles.is_none_or(|handles| handles < 8 || all < handles as usize));
         }
     }
 }

@@ -95,6 +95,38 @@ async fn jobs_over_one_connection_have_little_under_way_together() {
     }
 }
 
+/// A large file is open as long as it is on its way, besides the small ones.
+#[tokio::test]
+async fn jobs_together_do_not_open_more_than_a_server_allows() {
+    let server = TestServer::start(TestServerOptions {
+        handles: 12,
+        // Each of them goes over this PC, so it is open twice.
+        no_copy_data: true,
+        latency: Duration::from_millis(20),
+        ..TestServerOptions::default()
+    });
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    let mut jobs = Vec::new();
+    for job in 0..4 {
+        server.write(&format!("/srv/{job}/large"), vec![7; 3 * LARGE]);
+        for file in 0..30 {
+            server.write(&format!("/srv/{job}/{file}"), [7; 10]);
+        }
+        let request = app.over([&*format!("web/srv/{job}")], "web/backup");
+        jobs.push(app.plan(request).await.unwrap());
+    }
+
+    for job in &jobs {
+        app.begin(job, Skip).unwrap();
+    }
+    for job in &jobs {
+        let done = app.end(&job.id).await;
+        assert_eq!(done.problems(), []);
+        assert_eq!(done.job.counts.changed, 32);
+    }
+}
+
 /// Each of them needs something of both.
 #[tokio::test]
 async fn copies_between_two_servers_in_both_directions_do_not_wait_for_each_other() {

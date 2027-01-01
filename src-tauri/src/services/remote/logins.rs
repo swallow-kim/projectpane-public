@@ -6,7 +6,11 @@
 //! that does. It stays in Windows, as a server can also mean the code behind it.
 //! Everything else that ssh.exe asks is shown to the person: new host keys,
 //! codes and the passwords of jump hosts.
-use super::{budget::Budget, turns::Turns, windows::has_windows};
+use super::{
+    budget::Budget,
+    turns::Turns,
+    windows::{Junctions, has_windows},
+};
 use crate::{
     domain::{
         Fault, FaultCode,
@@ -141,6 +145,8 @@ pub struct Session {
     /// Whether it takes what a new link says before the path of that, as OpenSSH
     /// does, once somebody has made one.
     pub(super) says_first: OnceCell<bool>,
+    /// How it tells junctions, once somebody had to know it.
+    pub(super) junctions: OnceCell<Junctions>,
     /// Who has logged in where. The name in the list can be given to another
     /// server while this one is still connected.
     pub(super) address: String,
@@ -201,6 +207,7 @@ impl Session {
             has_windows: false,
             is_old: AtomicBool::new(false),
             says_first: OnceCell::new(),
+            junctions: OnceCell::new(),
             address: String::new(),
             machine: String::new(),
             turns: Arc::default(),
@@ -539,6 +546,7 @@ impl Login<'_> {
                 has_windows,
                 is_old: AtomicBool::new(false),
                 says_first: OnceCell::new(),
+                junctions: OnceCell::new(),
                 address: self.target.identity(),
                 machine: self.target.machine(),
                 turns: self.logins.turns.clone(),

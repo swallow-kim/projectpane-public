@@ -347,7 +347,10 @@ impl Disk {
             return Err(StatusCode::PermissionDenied);
         }
         if let Some(mode) = attributes.permissions {
-            inode.mode = inode.mode & TYPE | mode & 0o7_777;
+            // Linux takes the mark for the group away from whoever is not in it.
+            let may_keep = self.is_root || self.has_windows || self.is_in(inode.gid);
+            let kept = if may_keep { 0o7_777 } else { 0o5_777 };
+            inode.mode = inode.mode & TYPE | mode & kept;
         }
         if let Some(time) = attributes.mtime {
             inode.time = time;

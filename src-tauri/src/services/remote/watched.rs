@@ -1,4 +1,4 @@
-//! Folders on servers in which something is about to change for good.
+//! Folders on servers in which something is about to change.
 //!
 //! A server only knows what is in them by its path. Something else can put a
 //! link in the place of such a folder, or of one above it, and nobody has chosen
@@ -7,9 +7,9 @@
 use super::{
     logins::Session,
     paths::ServerPath,
-    scan::folded,
-    sftp::{fault, stat},
-    windows::Junctions,
+    scan::{Leads, folded, says},
+    sftp::{fault, is_about_all, stat},
+    windows::Way,
 };
 use crate::domain::{EntryKind, Fault, FaultCode};
 use std::{sync::Arc, time::Duration};
@@ -24,44 +24,85 @@ const A_MOMENT: Duration = Duration::from_millis(200);
 pub(super) struct Watched {
     /// Without links, as far as the server tells that.
     path: ServerPath,
-    /// Not every server tells where a link leads that was chosen.
+    /// Not every server tells where a link leads that was chosen. Then it can be
+    /// one all the same.
     may_be_link: bool,
-    /// Only for Windows, where nobody is told that one leads elsewhere: folders
-    /// on the way that must not be junctions.
-    way: Option<(Junctions, Vec<ServerPath>)>,
-    seen: Mutex<Seen>,
+    /// Only for Windows, where nobody is told that one leads elsewhere.
+    way: Option<Way>,
+    /// What is done in it cannot be undone.
+    is_for_good: bool,
+    /// What it was at the last look and how long that holds, or why nothing more
+    /// is done in it.
+    seen: Mutex<Result<(Option<Itself>, Option<Instant>), Fault>>,
 }
 
-enum Seen {
-    Nothing,
-    /// What it was, and how long that holds.
-    There(EntryKind, Instant),
-    Lost(Fault),
+#[derive(Clone, PartialEq, Eq)]
+enum Itself {
+    Folder,
+    /// Some servers do not tell what it is.
+    Unknown,
+    /// With what it says.
+    Link(Box<[u8]>),
 }
 
 impl Watched {
-    /// The folder of something that was chosen.
-    pub(super) fn chosen(path: ServerPath, way: Option<(Junctions, Vec<ServerPath>)>) -> Self {
-        Self::new(path, true, way)
+    /// The folder of something that was chosen, whatever it is.
+    pub(super) fn chosen(path: ServerPath, way: Option<Way>) -> Self {
+        let first = None;
+        Self {
+            may_be_link: true,
+            is_for_good: true,
+            ..Self::new(path, way, first)
+        }
+    }
+
+    /// A folder that files go into. At the plan it was this, or a folder that
+    /// does not lead elsewhere.
+    pub(super) fn planned(path: ServerPath, leads: Option<&Leads>, way: Option<Way>) -> Self {
+        let first = match leads {
+            Some(Leads::Says(says)) => Some(Itself::Link(says.clone())),
+            _ => None,
+        };
+        Self::new(path, way, first)
+    }
+
+    fn new(path: ServerPath, way: Option<Way>, first: Option<Itself>) -> Self {
+        Self {
+            path,
+            may_be_link: false,
+            way,
+            is_for_good: false,
+            seen: Mutex::new(Ok((first, None))),
+        }
     }
 
     /// One that is in this one.
-    pub(super) fn inside(&self, path: ServerPath, may_be_link: bool) -> Self {
+    pub(super) fn inside(&self, path: ServerPath, leads: Option<&Leads>) -> Self {
         let mut way = self.way.clone();
-        if let Some((_, way)) = &mut way {
-            way.push(path.clone());
+        if let Some(way) = &mut way {
+            let junction = match leads {
+                Some(Leads::Somewhere(junction)) => Some(*junction),
+                _ => None,
+            };
+            way.push(path.clone(), junction);
         }
-        Self::new(path, may_be_link, way)
+        Self {
+            is_for_good: self.is_for_good,
+            ..Self::planned(path, leads, way)
+        }
     }
 
-    fn new(path: ServerPath, may_be_link: bool, way: Option<(Junctions, Vec<ServerPath>)>) -> Self {
-        let seen = Mutex::new(Seen::Nothing);
+    /// The same when it was chosen itself, whatever it is.
+    pub(super) fn chosen_inside(&self, path: ServerPath) -> Self {
         Self {
-            path,
-            may_be_link,
-            way,
-            seen,
+            may_be_link: true,
+            ..self.inside(path, None)
         }
+    }
+
+    /// We have just made it. So it is a folder, and needs no look for a moment.
+    pub(super) async fn is_made(&self) {
+        *self.seen.lock().await = Ok((None, Some(Instant::now() + A_MOMENT)));
     }
 
     /// Fails when its path does not lead to it any more. Those that ask at the
@@ -69,59 +110,64 @@ impl Watched {
     pub(super) async fn look(&self, session: &Arc<Session>) -> Result<(), Fault> {
         let mut seen = self.seen.lock().await;
         let before = match &*seen {
-            Seen::Lost(fault) => return Err(fault.clone()),
-            Seen::There(_, end) if Instant::now() < *end => return Ok(()),
-            Seen::There(kind, _) => Some(*kind),
-            Seen::Nothing => None,
+            Err(fault) => return Err(fault.clone()),
+            Ok((_, Some(end))) if Instant::now() < *end => return Ok(()),
+            Ok((before, _)) => before.clone(),
         };
         let start = Instant::now();
-        let kind = self.kind(session).await.and_then(|kind| {
-            let is_same = match before {
-                Some(before) => kind == before,
-                None => match kind {
-                    EntryKind::File => false,
-                    EntryKind::Link => self.may_be_link,
-                    // Some servers do not tell what it is.
-                    EntryKind::Folder | EntryKind::Unknown => true,
-                },
+        let now = self.itself(session).await.and_then(|now| {
+            let is_right = match &before {
+                Some(before) => now == *before,
+                None => self.may_be_link || !matches!(now, Itself::Link(_)),
             };
-            is_same.then_some(kind).ok_or_else(changed)
+            is_right.then_some(now).ok_or_else(changed)
         });
-        match kind {
-            Ok(kind) => {
-                let holds = (start.elapsed() * HOLDS).min(A_MOMENT);
-                *seen = Seen::There(kind, Instant::now() + holds);
+        match now {
+            Ok(now) => {
+                let holds = match self.is_for_good {
+                    true => (start.elapsed() * HOLDS).min(A_MOMENT),
+                    false => A_MOMENT,
+                };
+                *seen = Ok((Some(now), Some(Instant::now() + holds)));
                 Ok(())
             }
             Err(fault) => {
-                *seen = Seen::Lost(fault.clone());
+                // Another connection can still tell it.
+                if !is_about_all(&fault) {
+                    *seen = Err(fault.clone());
+                }
                 Err(fault)
             }
         }
     }
 
     /// What is there now, unless that is somewhere else.
-    async fn kind(&self, session: &Arc<Session>) -> Result<EntryKind, Fault> {
+    async fn itself(&self, session: &Arc<Session>) -> Result<Itself, Fault> {
         let (sftp, path) = (&session.sftp, &self.path);
-        let junctions = async {
+        let way = async {
             match &self.way {
-                Some((junctions, way)) => junctions.are_there(session, way).await,
-                None => Ok(false),
+                Some(way) => way.look(session).await,
+                None => Ok(()),
             }
         };
-        let (told, real, are_junctions) =
-            join!(biased; sftp.lstat(path), sftp.realpath(path), junctions);
+        let (told, real, way) = join!(biased; sftp.lstat(path), sftp.realpath(path), way);
         let told = stat(&told.map_err(fault)?.attrs);
         let real = ServerPath::told(real.map_err(fault)?)?;
+        way?;
         let fold = |path: &ServerPath| folded(path.trimmed(), session.has_windows);
-        match fold(&real) == fold(path) && !are_junctions? {
-            true => Ok(told.kind),
-            false => Err(changed()),
+        if fold(&real) != fold(path) {
+            return Err(changed());
+        }
+        match told.kind {
+            EntryKind::Folder => Ok(Itself::Folder),
+            EntryKind::Unknown => Ok(Itself::Unknown),
+            EntryKind::Link => says(session, path).await.map(Itself::Link),
+            EntryKind::File => Err(changed()),
         }
     }
 }
 
-fn changed() -> Fault {
+pub(super) fn changed() -> Fault {
     Fault::new(FaultCode::RemoteChanged)
 }
 

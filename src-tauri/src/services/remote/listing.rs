@@ -5,7 +5,7 @@ use super::{
     Awaited, ConnectHow, QUICK_ANSWER, RemoteHub,
     logins::Session,
     paths::ServerPath,
-    sftp::{self, IN_VAIN, Names, Opened, stat},
+    sftp::{self, IN_VAIN, Names, Opened, Told, stat},
 };
 use crate::{
     domain::{remote::RemotePath, *},
@@ -408,14 +408,24 @@ async fn read_names(
     progress: &watch::Sender<Progress>,
 ) -> Result<(), Fault> {
     let mut names = Names::of(folder, AT_ONCE);
+    // How many names have come, and how many of them come once more.
+    let (mut count, mut again) = (0_usize, 0_usize);
     let mut in_vain = 0;
-    while let Some(new) = names.next().await? {
+    while let Some(told) = names.next().await? {
+        let Told::Names(new) = told else {
+            again = count;
+            continue;
+        };
+        let is_known = !new.is_empty() && again > 0;
+        count += new.len();
+        again = again.saturating_sub(new.len());
         match rows.lock().await.push_remote(new)? {
             Pushed::Full => return Ok(()),
             Pushed::New => {
                 in_vain = 0;
                 progress.send_if_modified(|now| !mem::replace(&mut now.has_rows, true));
             }
+            Pushed::Nothing if is_known => {}
             Pushed::Nothing if in_vain == IN_VAIN => {
                 return Err(Fault::new(FaultCode::ProtocolError));
             }

@@ -2,7 +2,7 @@
 use super::{
     budget::{Budgets, Gate, Turns},
     logins::Session,
-    names::Ours,
+    names::Nameless,
     paths::ServerPath,
     sftp::{FSYNC, Opened},
     source::{Content, copies_itself},
@@ -13,6 +13,7 @@ use std::{
     collections::HashMap,
     fs::File,
     os::windows::fs::FileExt,
+    path::PathBuf,
     pin::pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -45,7 +46,9 @@ pub(super) struct Flow {
     stop: Stop,
     /// The files on the server that have another name until they are whole, and
     /// the links that wait to take the place of another.
-    parts: Mutex<HashMap<ServerPath, Ours>>,
+    parts: Mutex<HashMap<ServerPath, Nameless>>,
+    /// Those on this PC that could not be removed.
+    left_here: Mutex<Vec<PathBuf>>,
 }
 
 /// What a piece has as long as it is on its way. It must be given back as a
@@ -69,6 +72,7 @@ impl Flow {
             copied: AtomicU64::default(),
             stop,
             parts: Mutex::default(),
+            left_here: Mutex::default(),
         }
     }
 
@@ -82,8 +86,14 @@ impl Flow {
     }
 
     /// Those that have been begun and neither finished nor removed.
-    pub(super) fn parts(&self) -> MutexGuard<'_, HashMap<ServerPath, Ours>> {
+    pub(super) fn parts(&self) -> MutexGuard<'_, HashMap<ServerPath, Nameless>> {
         self.parts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Files on this PC that are not whole, and that nobody was able to remove.
+    pub(super) fn left_here(&self) -> MutexGuard<'_, Vec<PathBuf>> {
+        let left = self.left_here.lock();
+        left.unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits until one more piece may be on its way, for this job and for all
@@ -486,6 +496,7 @@ mod tests {
                 path: path.clone(),
                 size: Some(says),
                 mode: None,
+                stays: false,
             };
             let mut content = source.open(&flow, Some(session)).await.unwrap();
             let file = changes::make_file(session, &path, None, flow.stop()).await;

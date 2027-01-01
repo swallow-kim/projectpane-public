@@ -9,15 +9,15 @@ use super::{
     files::{End, Flow},
     logins::Session,
     names::{
-        Found, Free, Ours, Removal, Unheard, What, look, refusal, remove_found, remove_ours,
-        rename_new,
+        Found, Free, Nameless, Ours, Removal, Unheard, What, look, refusal, remove_found,
+        remove_ours, rename_new,
     },
     paths::ServerPath,
     scan::{Leads, There, folded, there_at},
     sftp::{Opened, POSIX_RENAME, fault, is_about_all, is_file, text},
     source::{Content, Source, note},
     turns::{Key, Stop},
-    watched::then_look,
+    watched::{Watched, changed, then_look},
 };
 use crate::{
     domain::{Fault, FaultCode},
@@ -94,28 +94,31 @@ pub(super) enum Put {
     Later,
 }
 
-/// Puts the content of `source` at `target`, where only `there` may be. A file
-/// that is replaced keeps its owner and permissions, and a link to it stays a
-/// link. Nothing is written into a file that is there unless this is `in_place`.
-/// Then nobody else in this app may do so on the same machine.
+/// Puts the content of `source` at `target` in the folder `place`, where only
+/// `there` may be. A file that is replaced keeps its owner and permissions, and
+/// a link to it stays a link. Nothing is written into a file that is there
+/// unless this is `in_place`. Then nobody else in this app may do so on the same
+/// machine.
 pub(super) async fn put(
     flow: &Arc<Flow>,
     source: &Source,
     server: &Arc<Session>,
     target: &ServerPath,
+    place: &Arc<Watched>,
     there: &There,
     in_place: bool,
 ) -> Result<Put, WriteError> {
     let open = source.open(flow, Some(server));
     let There::File(stamp, leads) = there else {
         let gets_mode = source.gives_mode(server);
-        let make = Part::make(flow, server, target, gets_mode);
+        let make = Part::make(flow, server, target, place, gets_mode);
         let (content, part) = join!(biased; open, make);
         let goal = Goal::Free { gets_mode };
         return part?.fill(content, target, goal).await;
     };
     let old = Old {
         target,
+        place,
         stamp: *stamp,
         leads: leads.as_deref(),
     };
@@ -136,6 +139,8 @@ pub(super) async fn put(
 /// A file that is to be replaced, as the person was asked about it.
 struct Old<'a> {
     target: &'a ServerPath,
+    /// The folder that it is in.
+    place: &'a Arc<Watched>,
     stamp: RemoteStamp,
     /// When there is a link at `target`.
     leads: Option<&'a Leads>,
@@ -180,7 +185,12 @@ impl Old<'_> {
         let Some(rights) = Rights::of(&there.about) else {
             return Ok(None);
         };
-        let part = match Part::make(flow, server, &there.path, true).await {
+        // No link is on the way to the file itself either.
+        let place = match self.leads {
+            Some(Leads::To(real)) => &Arc::new(Watched::planned(real.above(), None, None)),
+            _ => self.place,
+        };
+        let part = match Part::make(flow, server, &there.path, place, true).await {
             Ok(part) => part,
             // The folder takes no new files.
             Err(fault) if fault.code == FaultCode::AccessDenied => return Ok(None),
@@ -195,16 +205,21 @@ impl Old<'_> {
 
     /// Fails when it is another file than the one that the person was asked
     /// about, also when that is because a link leads somewhere else.
-    async fn find(&self, server: &Session) -> Result<Now, Fault> {
+    async fn find(&self, server: &Arc<Session>) -> Result<Now, Fault> {
+        let (is_there, now) = join!(biased; self.place.look(server), self.itself(server));
+        is_there.and(now)
+    }
+
+    async fn itself(&self, server: &Session) -> Result<Now, Fault> {
         if self.stamp == RemoteStamp::default() {
             // Nobody could tell.
             return Err(Fault::new(FaultCode::UnsupportedProvider));
         }
         let sftp = &server.sftp;
         let (path, leads, about) = match self.leads {
-            None => {
+            None | Some(Leads::Somewhere(_)) => {
                 let about = sftp.lstat(self.target).await;
-                (self.target, Ok(None), about)
+                (self.target, Ok(self.leads.cloned()), about)
             }
             Some(Leads::To(real)) => {
                 let leads = Leads::of(server, self.target);
@@ -220,13 +235,13 @@ impl Old<'_> {
         let leads = match leads {
             Err(fault) if is_about_all(&fault) => return Err(fault),
             // It is no link any more.
-            Err(_) => return Err(Fault::new(FaultCode::RemoteChanged)),
+            Err(_) => return Err(changed()),
             Ok(leads) => leads,
         };
         let about = about.map_err(fault).map_err(gone)?.attrs;
         let is_same = is_file(&about) && RemoteStamp::from(&about) == self.stamp;
         if !is_same || leads.as_ref() != self.leads {
-            return Err(Fault::new(FaultCode::RemoteChanged));
+            return Err(changed());
         }
         let path = path.clone();
         Ok(Now { path, about })
@@ -282,7 +297,7 @@ impl Old<'_> {
             }
             if stays_empty && !is_same {
                 // There is more in it than anybody was told.
-                return Err(Fault::new(FaultCode::RemoteChanged).into());
+                return Err(changed().into());
             }
             // That can have taken long.
             is_seen = false;
@@ -309,6 +324,7 @@ impl Old<'_> {
                 if !is_seen {
                     then_look(content.stays(), look).await?;
                 }
+                self.place.look(server).await?;
                 let empty = changes::write_anew(server, path, stop).await;
                 empty.map_err(|WriteError { fault, left }| WriteError {
                     fault: gone(fault),
@@ -350,11 +366,17 @@ impl Old<'_> {
         path: &ServerPath,
         stop: &Stop,
     ) -> Result<Opened, Fault> {
+        self.place.look(server).await?;
         let file = changes::write_into(server, path, stop).await?;
         stop.check()?;
-        // On Windows even this can give it a new time.
-        let (told, written) = join!(biased; file.stat(), file.write(0, Vec::new()));
-        written?;
+        // On Windows even to write nothing can give it a new time.
+        let (is_there, told, written) = join!(
+            biased;
+            self.place.look(server),
+            file.stat(),
+            file.write(0, Vec::new()),
+        );
+        is_there.and(written)?;
         match self.stamp.fits(&told?) {
             true => Ok(file),
             false => Err(Fault::new(FaultCode::UnsupportedProvider)),
@@ -409,7 +431,7 @@ async fn finish(
     };
     // Somebody has put something else in its place.
     if !is_file(&there) || itself.is_ok_and(|itself| is_other(&itself)) {
-        return Err(Fault::new(FaultCode::RemoteChanged));
+        return Err(changed());
     }
     if there.size.is_some_and(|size| size != written) {
         return Err(Fault::new(FaultCode::IoError));
@@ -439,35 +461,51 @@ struct Part {
     flow: Arc<Flow>,
     file: Arc<Opened>,
     path: ServerPath,
+    /// The folder that it is in.
+    place: Arc<Watched>,
 }
 
 impl Part {
-    /// Nobody else may read it when it `is_private`.
+    /// Makes it in the folder `place`, beside the file whose name it gets.
+    /// Nobody else may read it when it `is_private`. Nothing goes into it before
+    /// the folder is known to be the right one.
     async fn make(
         flow: &Arc<Flow>,
         server: &Arc<Session>,
         beside: &ServerPath,
+        place: &Arc<Watched>,
         is_private: bool,
     ) -> Result<Self, Fault> {
         let path = beside.beside(part_name()?)?;
         // Whoever cleans up has to know it also when no answer comes.
         let (owner, size) = (None, 0);
-        flow.parts()
-            .insert(path.clone(), Ours::Begun { owner, size });
+        let itself = Nameless {
+            ours: Ours::Begun { owner, size },
+            place: place.clone(),
+        };
+        flow.parts().insert(path.clone(), itself);
         let mode = is_private.then_some(PRIVATE);
-        match changes::make_file(server, &path, mode, flow.stop()).await {
-            Ok(file) => Ok(Self {
+        let make = changes::make_file(server, &path, mode, flow.stop());
+        let (is_there, made) = join!(biased; place.look(server), make);
+        let part = match made {
+            Ok(file) => Self {
                 flow: flow.clone(),
                 file: Arc::new(file),
                 path,
-            }),
+                place: place.clone(),
+            },
             Err(error) => {
                 if !error.is_unclear() {
                     flow.parts().remove(&path);
                 }
-                Err(error.fault)
+                return Err(is_there.err().unwrap_or(error.fault));
             }
+        };
+        if let Err(fault) = is_there {
+            part.remove().await;
+            return Err(fault);
         }
+        Ok(part)
     }
 
     /// Gives it the owner of the file that it will replace, and finds out whether
@@ -552,7 +590,7 @@ impl Part {
         let (old, rights) = match goal {
             Goal::Old(old, rights) => (old, rights),
             Goal::Free { gets_mode } => {
-                let free = Free::after(finish, server, path, stop).await?;
+                let free = Free::after(finish, server, &self.place, path, stop).await?;
                 let ((is_kept, seen, has_grown), free) = free;
                 let note = note(has_grown, is_kept && *gets_mode == mode.is_some());
                 let named = rename_new(server, &self.path, &free, What::Part, stop).await;
@@ -572,12 +610,13 @@ impl Part {
         }
         // Somebody can have closed it to others meanwhile.
         if Rights::of(&now.about).as_ref() != Some(rights) {
-            return Err(Fault::new(FaultCode::RemoteChanged).into());
+            return Err(changed().into());
         }
         if Rights::of(&seen).as_ref() != Some(rights) {
             return Ok(Put::Later);
         }
         let note = note(false, is_kept);
+        old.place.look(server).await?;
         let swapped = changes::swap(server, &self.path, path, stop).await;
         swapped.map_err(|error| error.about(|| self.unheard(path, false, seen, note)))?;
         self.flow.parts().remove(&self.path);
@@ -587,8 +626,13 @@ impl Part {
     /// It never has more than so much in it.
     fn is_ours_with(&self, size: u64) {
         let owner = self.file.owner();
-        let ours = Ours::Begun { owner, size };
-        self.flow.parts().insert(self.path.clone(), ours);
+        let itself = self.itself(Ours::Begun { owner, size });
+        self.flow.parts().insert(self.path.clone(), itself);
+    }
+
+    fn itself(&self, ours: Ours) -> Nameless {
+        let place = self.place.clone();
+        Nameless { ours, place }
     }
 
     fn unheard(
@@ -602,7 +646,7 @@ impl Part {
             part: self.path.clone(),
             name: name.clone(),
             is_new,
-            ours: Ours::Whole(Box::new(seen)),
+            itself: self.itself(Ours::Whole(Box::new(seen))),
             note,
         }
     }
@@ -616,19 +660,20 @@ impl Part {
                 let _ = join!(biased; self.file.stat(), self.file.close());
             }
         };
-        let ((), there) = join!(biased; close, look(server, &self.path));
-        let Some(mut ours) = self.flow.parts().get(&self.path).cloned() else {
+        let look = look(server, &self.path);
+        let ((), is_there, there) = join!(biased; close, self.place.look(server), look);
+        let Some(mut itself) = self.flow.parts().get(&self.path).cloned() else {
             return;
         };
-        if let Ours::Begun { owner, .. } = &mut ours {
+        if let Ours::Begun { owner, .. } = &mut itself.ours {
             *owner = self.file.owner();
         }
-        self.flow.parts().insert(self.path.clone(), ours.clone());
+        self.flow.parts().insert(self.path.clone(), itself.clone());
         let Ok(there) = there else {
             return;
         };
-        let found = ours.found(there.as_ref());
-        let removed = remove_found(server, &self.path, found).await;
+        let found = itself.ours.found(there.as_ref());
+        let removed = remove_found(server, &self.path, found, is_there).await;
         if removed.is_ok_and(|removal| removal != Removal::Other) {
             self.flow.parts().remove(&self.path);
         }
@@ -643,18 +688,22 @@ pub(super) fn part_name() -> Result<String, Fault> {
 
 // ---------------------------------------------------------------- the links
 
-/// Copies the link at `source` itself to `target`, where only `there` may be.
+/// Copies the link at `source` itself to `target` in the folder `place`, where
+/// only `there` may be.
 pub(super) async fn put_link(
     flow: &Flow,
-    server: &Session,
+    server: &Arc<Session>,
     source: &ServerPath,
     target: &ServerPath,
+    place: &Arc<Watched>,
     there: &There,
 ) -> Result<(), WriteError> {
     let stop = flow.stop();
-    let says = text(server.sftp.readlink(source).await.map_err(fault)?)?;
+    let (is_there, says) = join!(biased; place.look(server), server.sftp.readlink(source));
+    is_there?;
+    let says = text(says.map_err(fault)?)?;
     if *there == There::Nothing {
-        return make_link(flow, server, &says, target).await;
+        return make_link(flow, server, &says, target, place).await;
     }
     let (now, would_end) = join!(
         biased;
@@ -662,7 +711,7 @@ pub(super) async fn put_link(
         leads_back(server, source, &says, target, there),
     );
     if now? != *there {
-        return Err(Fault::new(FaultCode::RemoteChanged).into());
+        return Err(changed().into());
     }
     if *there == There::Link(says.as_bytes().into()) {
         return Ok(());
@@ -677,22 +726,29 @@ pub(super) async fn put_link(
         return Err(Fault::new(FaultCode::DestinationExists).into());
     }
     let part = target.beside(part_name()?)?;
-    let ours = Ours::Link(says.clone());
-    flow.parts().insert(part.clone(), ours.clone());
+    let itself = Nameless {
+        ours: Ours::Link(says.clone()),
+        place: place.clone(),
+    };
+    flow.parts().insert(part.clone(), itself.clone());
     let put = async {
-        let made = make_link(flow, server, &says, &part).await;
+        let made = make_link(flow, server, &says, &part, place).await;
         made.map_err(|error| error.fault)?;
         let _turn = server.turns.take([Key::path(target)], stop).await?;
-        if there_at(server, target, true).await? != *there {
-            return Err(Fault::new(FaultCode::RemoteChanged).into());
+        let now = there_at(server, target, true);
+        let (is_there, now) = join!(biased; place.look(server), now);
+        is_there?;
+        if now? != *there {
+            return Err(changed().into());
         }
+        place.look(server).await?;
         let swapped = changes::swap(server, &part, target, stop).await;
         swapped.map_err(|error| {
             error.about(|| Unheard {
                 part: part.clone(),
                 name: target.clone(),
                 is_new: false,
-                ours: ours.clone(),
+                itself: itself.clone(),
                 note: None,
             })
         })
@@ -702,7 +758,7 @@ pub(super) async fn put_link(
         Ok(()) => true,
         Err(error) if error.is_unclear() => false,
         Err(_) => {
-            let removed = remove_ours(server, &part, &ours).await;
+            let removed = remove_ours(server, &part, &itself).await;
             removed.is_ok_and(|removal| removal != Removal::Other)
         }
     };
@@ -755,26 +811,28 @@ async fn leads_back(
     Ok(is_told.then_some(false))
 }
 
-/// Makes a link that says `says`, where nothing is.
+/// Makes a link that says `says` in the folder `place`, where nothing is.
 async fn make_link(
     flow: &Flow,
-    server: &Session,
+    server: &Arc<Session>,
     says: &SftpString,
     at: &ServerPath,
+    place: &Arc<Watched>,
 ) -> Result<(), WriteError> {
     let says_first = server
         .says_first
-        .get_or_try_init(|| says_first(flow, server, at));
+        .get_or_try_init(|| says_first(flow, server, at, place));
     if !*says_first.await? {
         return Err(Fault::new(FaultCode::UnsupportedProvider).into());
     }
+    place.look(server).await?;
     if let Err(error) = changes::make_link(server, says, at, flow.stop()).await {
         return Err(refusal(server, at, error).await);
     }
     match Ours::Link(says.clone()).at(server, at).await {
         Ok(Found::Ours) => Ok(()),
         // Somebody else can have put something there.
-        Ok(_) => Err(WriteError::unclear(Fault::new(FaultCode::RemoteChanged))),
+        Ok(_) => Err(WriteError::unclear(changed())),
         Err(fault) => Err(WriteError::unclear(fault)),
     }
 }
@@ -782,10 +840,18 @@ async fn make_link(
 /// Finds out in which order the server takes what a link says and the path of
 /// it. In the wrong order it would be where it should lead. So this is done
 /// with two names that nobody else has.
-async fn says_first(flow: &Flow, server: &Session, beside: &ServerPath) -> Result<bool, Fault> {
+async fn says_first(
+    flow: &Flow,
+    server: &Arc<Session>,
+    beside: &ServerPath,
+    place: &Arc<Watched>,
+) -> Result<bool, Fault> {
     let one = beside.beside(part_name()?)?;
     let other = beside.beside(part_name()?)?;
-    let says = |path: &ServerPath| Ours::Link(path.into());
+    let says = |path: &ServerPath| Nameless {
+        ours: Ours::Link(path.into()),
+        place: place.clone(),
+    };
     let both = [(&other, &one), (&one, &other)];
     for (path, there) in both {
         flow.parts().insert(path.clone(), says(there));
@@ -799,9 +865,13 @@ async fn says_first(flow: &Flow, server: &Session, beside: &ServerPath) -> Resul
         return Err(error.fault);
     }
     for (path, there) in both {
-        if says(there).at(server, path).await? == Found::Ours {
+        if says(there).ours.at(server, path).await? == Found::Ours {
             flow.parts().remove(there);
-            if remove_found(server, path, Found::Ours).await.is_ok() {
+            let is_there = place.look(server).await;
+            if remove_found(server, path, Found::Ours, is_there)
+                .await
+                .is_ok()
+            {
                 flow.parts().remove(path);
             }
             return Ok(*path == other);

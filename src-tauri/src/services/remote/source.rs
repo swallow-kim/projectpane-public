@@ -6,10 +6,11 @@ use super::{
     files::{End, Flow, on_disk},
     logins::Session,
     paths::ServerPath,
-    sftp::{COPY_DATA, Opened},
+    sftp::{COPY_DATA, Opened, fault, stat},
+    watched::changed,
 };
 use crate::{
-    domain::{Fault, FaultCode},
+    domain::{EntryKind, Fault, FaultCode},
     platform::file_operations::PlannedPath,
 };
 use russh_sftp::protocol::FileAttributes;
@@ -28,6 +29,9 @@ pub(super) enum Source {
         /// As they were in the list of its folder, when that has told them.
         size: Option<u64>,
         mode: Option<u32>,
+        /// Its copy is on the same server. Then links are copied themselves, so
+        /// it was none.
+        stays: bool,
     },
 }
 
@@ -81,7 +85,7 @@ impl Source {
         to: Option<&Arc<Session>>,
     ) -> Result<Content, Fault> {
         let piece = to.map_or(u64::MAX, |to| to.piece());
-        let (session, path, size) = match self {
+        let (session, path, size, stays) = match self {
             Self::Pc(path) => {
                 let path = path.clone();
                 let open = move || -> Result<_, Fault> {
@@ -98,8 +102,9 @@ impl Source {
                 session,
                 path,
                 size,
+                stays,
                 ..
-            } => (session, path, *size),
+            } => (session, path, *size, *stays),
         };
         let seen = |told: &FileAttributes| {
             let mut seen = Seen::on_server(told);
@@ -112,10 +117,17 @@ impl Source {
             told.or(self.mode())
         };
         let piece = piece.min(session.piece());
-        let stays = to.is_some_and(|to| copies_itself(session, to));
-        let most = if stays { 0 } else { piece };
-        let file = Opened::file(session.clone(), path).await?;
-        let file = Arc::new(file);
+        let copies_itself = to.is_some_and(|to| copies_itself(session, to));
+        let most = if copies_itself { 0 } else { piece };
+        let itself = async {
+            if stays && is_link(session, path).await? {
+                return Err(changed());
+            }
+            Ok(())
+        };
+        let (is_same, file) = join!(biased; itself, Opened::file(session.clone(), path));
+        is_same?;
+        let file = Arc::new(file?);
         if size.is_some_and(|size| size > most) || !session.answers_in_order() {
             let told = file.stat().await?;
             let mut content = Content::new(End::Server(file), seen(&told), mode(&told));
@@ -156,6 +168,11 @@ impl Source {
             Self::Server { session, .. } => !session.has_windows && !to.has_windows,
         }
     }
+}
+
+async fn is_link(session: &Session, path: &ServerPath) -> Result<bool, Fault> {
+    let told = session.sftp.lstat(path).await.map_err(fault)?;
+    Ok(stat(&told.attrs).kind == EntryKind::Link)
 }
 
 /// Whether a server can copy files by itself from the one to the other.

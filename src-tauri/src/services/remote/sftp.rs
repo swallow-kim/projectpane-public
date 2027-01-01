@@ -11,14 +11,11 @@ use russh_sftp::{
     },
 };
 use std::{
-    future::poll_fn,
     mem,
-    pin::pin,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    task::Poll,
 };
 use tokio::{
     runtime,
@@ -210,7 +207,7 @@ impl Opened {
 
     /// The next names in a folder, in no order, or `None` at the end. Some
     /// servers tell that by an answer without any.
-    async fn names(&self) -> SomeNames {
+    async fn names(&self) -> Result<Option<Vec<File>>, Fault> {
         match self.session.sftp.readdir(self.handle.clone()).await {
             Ok(names) => Ok(Some(names.files).filter(|files| !files.is_empty())),
             Err(error) if is_end(&error) => Ok(None),
@@ -345,7 +342,11 @@ pub(super) async fn all_names(
     let mut names = Names::of(folder, at_once);
     let (mut rows, mut taken) = (Vec::new(), take(0)?);
     let mut in_vain = 0;
-    while let Some(new) = names.next().await? {
+    while let Some(told) = names.next().await? {
+        let Told::Names(new) = told else {
+            (rows, taken, in_vain) = (Vec::new(), take(0)?, 0);
+            continue;
+        };
         in_vain = if new.is_empty() { in_vain + 1 } else { 0 };
         if in_vain > IN_VAIN {
             return Err(Fault::new(FaultCode::ProtocolError));
@@ -357,22 +358,24 @@ pub(super) async fn all_names(
     Ok((rows, taken))
 }
 
-/// The names that a server tells at once, or `None` at the end.
-type SomeNames = Result<Option<Vec<File>>, Fault>;
+pub(super) enum Told {
+    Names(Vec<RemoteRow>),
+    /// Some can have been missing. All of them are told once more from here on.
+    Again,
+}
 
 /// Reads the names in a folder. The server is asked for more of them several
 /// times at once.
 pub(super) struct Names {
     folder: Arc<Opened>,
-    asked: JoinSet<(usize, SomeNames)>,
-    /// How many times it has been asked. The answers are about one after the
-    /// other in this order, however they come.
-    count: Arc<Mutex<usize>>,
+    /// Gives `None` at the end.
+    asked: JoinSet<Result<Option<Vec<File>>, Fault>>,
     /// Nothing was told yet, not even the folder itself.
     is_first: bool,
-    /// The first question behind the end, and the first one that has failed.
-    end: Option<usize>,
-    failure: Option<(usize, Fault)>,
+    has_ended: bool,
+    failure: Option<Fault>,
+    /// It is asked for one after the other.
+    is_again: bool,
 }
 
 impl Names {
@@ -380,10 +383,10 @@ impl Names {
         let mut names = Self {
             folder: Arc::new(folder),
             asked: JoinSet::new(),
-            count: Arc::default(),
             is_first: true,
-            end: None,
+            has_ended: false,
             failure: None,
+            is_again: false,
         };
         for _ in 0..at_once {
             names.ask();
@@ -392,70 +395,66 @@ impl Names {
     }
 
     fn ask(&mut self) {
-        let (folder, count) = (self.folder.clone(), self.count.clone());
-        self.asked.spawn(async move {
-            let mut names = pin!(folder.names());
-            let mut number = 0;
-            // Nobody else asks until this question is on its way.
-            let asked = poll_fn(|context| {
-                let mut count = count.lock().unwrap_or_else(PoisonError::into_inner);
-                number = *count;
-                *count += 1;
-                Poll::Ready(names.as_mut().poll(context))
-            });
-            let names = match asked.await {
-                Poll::Ready(names) => names,
-                Poll::Pending => names.await,
-            };
-            (number, names)
-        });
+        let folder = self.folder.clone();
+        self.asked.spawn(async move { folder.names().await });
     }
 
     /// The next names, in no order, or `None` at the end.
-    pub(super) async fn next(&mut self) -> Result<Option<Vec<RemoteRow>>, Fault> {
+    pub(super) async fn next(&mut self) -> Result<Option<Told>, Fault> {
         while let Some(answer) = self.asked.join_next().await {
-            let (number, names) = answer.map_err(|_| Fault::new(FaultCode::IoError))?;
-            let files = match names {
+            let files = match answer.map_err(|_| Fault::new(FaultCode::IoError))? {
                 Ok(Some(files)) => files,
                 Ok(None) => {
-                    self.end = Some(self.end.map_or(number, |end| end.min(number)));
+                    self.has_ended = true;
                     continue;
                 }
                 Err(fault) if is_about_all(&fault) => return Err(fault),
                 Err(fault) => {
-                    if self
-                        .failure
-                        .as_ref()
-                        .is_none_or(|(first, _)| number < *first)
-                    {
-                        self.failure = Some((number, fault));
-                    }
+                    self.failure.get_or_insert(fault);
                     continue;
                 }
             };
             // The first names are followed by the answer whether there are more,
             // so it is not asked for these again: a small folder is read by then.
-            let goes_on = self.end.is_none() && self.failure.is_none();
-            if !mem::take(&mut self.is_first) && goes_on {
+            let is_first = mem::take(&mut self.is_first) && !self.is_again;
+            if !is_first && !self.has_ended && self.failure.is_none() {
                 self.ask();
             }
             // The folder itself and the one above are in the list too.
             let files = files.into_iter();
             let files =
                 files.filter(|file| !matches!(file.filename.as_bytes(), b"" | b"." | b".."));
-            return Ok(Some(files.map(row).collect()));
+            return Ok(Some(Told::Names(files.map(row).collect())));
         }
-        // Some servers fail when they are asked again after the end. Before that
-        // the names would be missing.
-        if let Some((number, fault)) = self.failure.take()
-            && self.end.is_none_or(|end| number < end)
-        {
-            return Err(fault);
+        if let Some(fault) = self.failure.take() {
+            return match self.is_again {
+                true => Err(fault),
+                false => self.begin_again().await.map(Some),
+            };
         }
         if self.is_first {
             self.folder.may_enter().await?;
         }
         Ok(None)
+    }
+
+    /// Some servers fail when they are asked again after the end, and some do it
+    /// in another order. So nobody knows whether names are missing. That is
+    /// clear when only one question is under way.
+    async fn begin_again(&mut self) -> Result<Told, Fault> {
+        // The server can give the same handle to the next one.
+        if let Err(fault) = self.folder.close().await
+            && is_about_all(&fault)
+        {
+            return Err(fault);
+        }
+        let Opened { session, path, .. } = &*self.folder;
+        self.folder = Arc::new(Opened::folder(session.clone(), path).await?);
+        self.is_first = true;
+        self.has_ended = false;
+        self.is_again = true;
+        self.ask();
+        Ok(Told::Again)
     }
 }
 
@@ -469,7 +468,7 @@ mod tests {
     use std::time::Duration;
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _, duplex},
-        time::Instant,
+        time::{Instant, timeout},
     };
 
     async fn open(server: Slow) -> Opened {
@@ -515,32 +514,53 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(30));
     }
 
-    /// Asks for the names three times at once. The server answers with a name and
-    /// with these two codes, and the last one comes first. Tells how many names
-    /// the folder seems to have.
-    async fn last_answer_first(second: u8, third: u8) -> Result<usize, Fault> {
+    const END: u8 = 1;
+    const FAILURE: u8 = 4;
+
+    /// Asks for the names three times at once. The server answers `first`, and
+    /// the last one comes first. When the folder is opened again it answers
+    /// `second`, as long as only one answer is waited for. Each answer is a
+    /// letter for a name or else a code. Tells the names.
+    async fn answers(first: [u8; 3], second: &'static [u8]) -> Result<Vec<u8>, Fault> {
         let (ours, mut its) = duplex(1 << 10);
         tokio::spawn(async move {
             let mut questions = Vec::new();
+            let mut opened = 0;
             while let Ok(length) = its.read_u32().await {
                 let mut packet = vec![0; length as usize];
                 its.read_exact(&mut packet).await.unwrap();
                 let id = packet[1..5].to_vec();
-                let status = |id: &[u8], code| [&[101], id, &[0, 0, 0, code], &[0; 8]].concat();
+                let answer = |id: &[u8], told: u8| match told {
+                    b'a'.. => {
+                        let name = [0, 0, 0, 1, 0, 0, 0, 1, told];
+                        [&[104], id, &name, &[0; 8]].concat()
+                    }
+                    code => [&[101], id, &[0, 0, 0, code], &[0; 8]].concat(),
+                };
                 let answers = match packet[0] {
                     1 => vec![vec![2, 0, 0, 0, 3]],
-                    11 => vec![[&[102], &id[..], &[0, 0, 0, 1, b'h']].concat()],
-                    12 if questions.len() < 2 => {
+                    11 => {
+                        opened += 1;
+                        questions.clear();
+                        vec![[&[102], &id[..], &[0, 0, 0, 1, b'h']].concat()]
+                    }
+                    12 if opened == 1 => {
                         questions.push(id);
-                        continue;
+                        if questions.len() < first.len() {
+                            continue;
+                        }
+                        let all = questions.iter().zip(first).rev();
+                        all.map(|(id, told)| answer(id, told)).collect()
                     }
                     12 => {
-                        let name = [&[0, 0, 0, 1, 0, 0, 0, 1, b'a'][..], &[0; 8]].concat();
-                        let first = [&[104], &questions[0][..], &name].concat();
-                        let second = status(&questions[1], second);
-                        vec![status(&id, third), second, first]
+                        questions.push(id.clone());
+                        let told = second[questions.len() - 1];
+                        // Nothing else is asked until the answer is there.
+                        let other = timeout(Duration::from_millis(50), its.read_u8());
+                        assert!(other.await.is_err());
+                        vec![answer(&id, told)]
                     }
-                    _ => vec![status(&id, 0)],
+                    _ => vec![answer(&id, 0)],
                 };
                 for answer in answers {
                     its.write_u32(answer.len() as u32).await.unwrap();
@@ -550,17 +570,24 @@ mod tests {
         });
         let session = Arc::new(Session::over(ours).await);
         let folder = Opened::folder(session, "/").await?;
-        let names = all_names(folder, 3, &room()).await;
-        names.map(|(names, _)| names.len())
+        let (names, _) = all_names(folder, 3, &room()).await?;
+        let mut names: Vec<_> = names.iter().map(|row| row.name[0]).collect();
+        names.sort_unstable();
+        Ok(names)
     }
 
-    /// What a server says behind the end does not matter, but before the end some
-    /// names are missing.
+    /// A server can do them in another order than it was asked. So nobody knows
+    /// whether it has failed behind the end, or some names are missing.
     #[tokio::test]
-    async fn a_failure_counts_by_when_was_asked_and_not_by_when_it_comes() {
-        let (end, failure) = (1, 4);
-        assert_eq!(last_answer_first(end, failure).await, Ok(1));
-        let missing = Fault::new(FaultCode::IoError);
-        assert_eq!(last_answer_first(failure, end).await, Err(missing));
+    async fn a_folder_is_read_again_one_after_the_other_when_an_answer_is_a_failure() {
+        for first in [[b'a', END, FAILURE], [b'a', FAILURE, END], [FAILURE; 3]] {
+            let names = answers(first, &[b'a', b'b', END]).await;
+            assert_eq!(names, Ok(vec![b'a', b'b']), "{first:?}");
+            let names = answers(first, &[b'a', FAILURE]).await;
+            let missing = Fault::new(FaultCode::IoError);
+            assert_eq!(names, Err(missing), "{first:?}");
+        }
+        let names = answers([b'a', b'b', END], &[]).await;
+        assert_eq!(names, Ok(vec![b'a', b'b']));
     }
 }

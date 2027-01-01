@@ -24,6 +24,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE,
         STATUS_ACCESS_DENIED, STATUS_DELETE_PENDING, STATUS_FILE_LOCK_CONFLICT,
         STATUS_SHARING_VIOLATION,
     },
@@ -204,7 +205,7 @@ impl PlannedPath {
             file: guarded_io::create_movable(&folder, part)?,
             folder,
             name: name.encode_utf16().collect(),
-            is_whole: false,
+            is_over: false,
         })
     }
 }
@@ -215,7 +216,8 @@ pub(crate) struct NewFile {
     file: File,
     folder: File,
     name: Vec<u16>,
-    is_whole: bool,
+    /// It has its name, or is gone.
+    is_over: bool,
 }
 
 impl NewFile {
@@ -224,34 +226,72 @@ impl NewFile {
         Ok(self.file.try_clone()?)
     }
 
-    /// Gives it its name. Fails when something has that.
-    pub(crate) fn end(mut self) -> Result<(), Fault> {
-        let mut attempt = 0;
-        loop {
-            let Err(status) = guarded_io::rename(&self.file, &self.folder, &self.name) else {
-                self.is_whole = true;
-                return Ok(());
-            };
-            attempt += 1;
-            match status {
-                // A virus scanner can be in the way for a moment.
-                STATUS_ACCESS_DENIED
-                | STATUS_DELETE_PENDING
-                | STATUS_FILE_LOCK_CONFLICT
-                | STATUS_SHARING_VIOLATION
-                    if attempt < 4 =>
-                {
-                    thread::sleep(Duration::from_millis(15 * attempt));
-                }
-                status => return Err(guarded_io::status_fault(status.cast_unsigned())),
+    /// Gives it its name, as long as `go_on` allows it. Fails when something has
+    /// that.
+    pub(crate) fn end(&mut self, go_on: impl Fn() -> Result<(), Fault>) -> Result<(), Fault> {
+        insist(go_on, || {
+            let renamed = guarded_io::rename(&self.file, &self.folder, &self.name);
+            renamed.map_err(|status| {
+                let may_pass = matches!(
+                    status,
+                    STATUS_ACCESS_DENIED
+                        | STATUS_DELETE_PENDING
+                        | STATUS_FILE_LOCK_CONFLICT
+                        | STATUS_SHARING_VIOLATION
+                );
+                (guarded_io::status_fault(status.cast_unsigned()), may_pass)
+            })
+        })?;
+        self.is_over = true;
+        Ok(())
+    }
+
+    /// Removes it. Whoever only drops this does not hear that it is still there.
+    pub(crate) fn remove(mut self) -> Result<(), Fault> {
+        let go_on = || Ok(());
+        insist(go_on, || {
+            let removed = delete_tree::remove(&self.file, 0);
+            removed.map_err(|hresult| {
+                let code = hresult.cast_unsigned() & 0xffff;
+                let may_pass = matches!(
+                    code,
+                    ERROR_ACCESS_DENIED
+                        | ERROR_LOCK_VIOLATION
+                        | ERROR_SHARING_VIOLATION
+                        | ERROR_USER_MAPPED_FILE
+                );
+                let error = io::Error::from_raw_os_error(code.cast_signed());
+                (error.into(), may_pass)
+            })
+        })?;
+        self.is_over = true;
+        Ok(())
+    }
+}
+
+/// Tries something again that has failed, when that may be over in a moment. A
+/// virus scanner can be in the way. `go_on` is asked before each time.
+fn insist(
+    go_on: impl Fn() -> Result<(), Fault>,
+    mut attempt: impl FnMut() -> Result<(), (Fault, bool)>,
+) -> Result<(), Fault> {
+    let mut number = 1;
+    loop {
+        go_on()?;
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err((_, true)) if number < 4 => {
+                thread::sleep(Duration::from_millis(15 * number));
+                number += 1;
             }
+            Err((fault, _)) => return Err(fault),
         }
     }
 }
 
 impl Drop for NewFile {
     fn drop(&mut self) {
-        if !self.is_whole {
+        if !self.is_over {
             let _ = delete_tree::remove(&self.file, 0);
         }
     }
@@ -313,7 +353,7 @@ fn final_path(file: &File, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::windows::ffi::OsStrExt, process::Command};
+    use std::{cell::Cell, os::windows::ffi::OsStrExt, process::Command};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
     /// A new folder, and its path without links.
@@ -444,20 +484,41 @@ mod tests {
         fs::create_dir(top.join("folder")).unwrap();
         let folder = PlannedPath::folder(&top).unwrap();
         for name in ["taken.txt", "folder"] {
-            let file = folder.clone().inside(name).unwrap().begin("part").unwrap();
+            let mut file = folder.clone().inside(name).unwrap().begin("part").unwrap();
             assert!(top.join("part").exists());
 
-            let fault = file.end().unwrap_err();
+            let fault = file.end(|| Ok(())).unwrap_err();
 
             assert_eq!(fault.code, FaultCode::DestinationExists);
+            file.remove().unwrap();
             assert_eq!(names(&folder), ["folder", "taken.txt"]);
         }
         assert_eq!(fs::read(top.join("taken.txt")).unwrap(), b"mine");
         drop(folder.clone().inside("a.txt").unwrap().begin("part"));
         assert_eq!(names(&folder), ["folder", "taken.txt"]);
         let file = folder.clone().inside("a.txt").unwrap().begin("part");
-        file.unwrap().end().unwrap();
+        file.unwrap().end(|| Ok(())).unwrap();
         assert_eq!(names(&folder), ["a.txt", "folder", "taken.txt"]);
+    }
+
+    #[test]
+    fn nothing_is_tried_again_after_a_cancel() {
+        let tried = Cell::new(0);
+        let busy = || {
+            tried.set(tried.get() + 1);
+            Err((Fault::new(FaultCode::Busy), true))
+        };
+        let go_on = || match tried.get() {
+            0 | 1 => Ok(()),
+            _ => Err(Fault::new(FaultCode::Cancelled)),
+        };
+
+        let given_up = insist(|| Ok(()), busy);
+        assert_eq!(given_up, Err(Fault::new(FaultCode::Busy)));
+        assert_eq!(tried.take(), 4);
+        let cancelled = insist(go_on, busy);
+        assert_eq!(cancelled, Err(Fault::new(FaultCode::Cancelled)));
+        assert_eq!(tried.get(), 2);
     }
 
     #[test]

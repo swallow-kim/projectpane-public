@@ -15,7 +15,8 @@ mod ssh_server;
 use std::{
     fs,
     io::Write as _,
-    path::PathBuf,
+    os::windows::io::AsRawHandle,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -39,8 +40,8 @@ use projectpane_core::{
     },
 };
 use remote_app::{
-    App, Done, LARGE, count, delete, junction, large, move_into, on, saved, set_mode, set_time,
-    swap_for_junction,
+    App, Done, LARGE, count, delete, junction, large, move_into, names, on, saved, set_mode,
+    set_time, swap_for_junction,
 };
 use ssh_client::{both_that_rename, server, until};
 use ssh_server::{
@@ -48,6 +49,13 @@ use ssh_server::{
     disk::{Inode, OTHER},
 };
 use tokio::{join, time::sleep};
+use windows::Win32::{
+    Foundation::{CloseHandle, HANDLE},
+    System::Memory::{
+        CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+        PAGE_READONLY, UnmapViewOfFile,
+    },
+};
 
 /// Long ago, so that everything that is written now has another time.
 const BEFORE: u32 = 1_600_000_000;
@@ -682,6 +690,278 @@ async fn a_link_that_changes_while_a_job_goes_on_does_not_lead_it_elsewhere() {
         if !has_changed.load(SeqCst) {
             assert!(number > 5);
             break;
+        }
+    }
+}
+
+// ------------------------------------ folders that change while a job goes on
+
+/// Somebody puts a link to `/data` in the place of a folder. That takes longer
+/// than anybody goes by what was there before.
+fn becomes_a_link(server: &ssh_server::Shared, folder: &str) {
+    server.put_a_link(folder, "/data");
+    sleep_a_moment();
+}
+
+/// The app shares what it has just seen for 200 ms. When it is busy an answer
+/// can get there later.
+fn sleep_a_moment() {
+    thread::sleep(Duration::from_millis(600));
+}
+
+/// Everything in a folder, without what changes in the folders themselves when
+/// something in them does.
+fn all_in(server: &ssh_server::Shared, folder: &str) -> Vec<(String, Inode)> {
+    let mut all = Vec::new();
+    for (path, _, mut inode) in server.disk().all() {
+        if inode.is_folder() {
+            inode.time = 0;
+        }
+        if path.starts_with(folder) {
+            all.push((path, inode));
+        }
+    }
+    all
+}
+
+/// Empty folders that are chosen after another one. By the ninth of them that
+/// is there, and nothing goes into it yet.
+fn and_others(app: &App, first: &str) -> Vec<PathBuf> {
+    let others = (0..10).map(|n| {
+        let folder = app.pc(&n.to_string());
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    });
+    [app.pc(first)].into_iter().chain(others).collect()
+}
+
+/// An upload can go on for hours after it has made its folders, or has found
+/// them there.
+#[tokio::test]
+async fn nothing_goes_where_a_folder_leads_that_has_become_a_link_meanwhile() {
+    for is_there in [false, true] {
+        let server = server(Login::Open);
+        server.make_folder("/srv");
+        write(&server, "/data/keep.txt", "theirs");
+        if is_there {
+            server.make_folder("/srv/site");
+        }
+        let app = App::new([("web", &server)]);
+        app.file("site/a.txt", "mine");
+        fs::create_dir(app.pc("site/deep")).unwrap();
+        let request = TransferRequest::Upload {
+            sources: and_others(&app, "site"),
+            target: on("web/srv"),
+        };
+        server.when("mkdir /srv/", 9, |server| {
+            becomes_a_link(server, "/srv/site");
+        });
+
+        let done = app.run(request, Overwrite).await;
+
+        assert!(server.inode("/srv/site.old").is_some());
+        let changed = [("a.txt", RemoteChanged), ("deep", RemoteChanged)];
+        assert_eq!(done.problems(), changed, "{is_there}");
+        assert_eq!(server.names("/data"), ["keep.txt"], "{is_there}");
+        assert_eq!(count(&server, "write "), 0, "{is_there}");
+    }
+}
+
+/// It would have to be looked for where nobody has put it.
+#[tokio::test]
+async fn a_link_does_not_go_where_a_folder_leads_that_has_become_a_link_meanwhile() {
+    let server = server(Login::Open);
+    server.link("/srv/site/latest", "a");
+    let mut sources = vec![on("web/srv/site")];
+    for n in 0..10 {
+        server.make_folder(&format!("/srv/{n}"));
+        sources.push(on(&format!("web/srv/{n}")));
+    }
+    server.make_folder("/backup");
+    write(&server, "/data/keep.txt", "theirs");
+    let app = App::new([("web", &server)]);
+    let target = on("web/backup");
+    server.when("mkdir /backup/", 9, |server| {
+        becomes_a_link(server, "/backup/site");
+    });
+
+    let request = TransferRequest::ServerCopy { sources, target };
+    let done = app.run(request, Overwrite).await;
+
+    assert_eq!(done.problems(), [("latest", RemoteChanged)]);
+    assert_eq!(server.names("/data"), ["keep.txt"]);
+}
+
+/// Somebody puts a link in the place of a folder that files go into, at each
+/// moment once. What it leads to looks like what was there before, as a new
+/// version often does.
+async fn a_folder_becomes_a_link_at_each_moment(start: fn() -> TestServer) {
+    for is_upload in [true, false] {
+        for number in (1..).step_by(4) {
+            let at = |number| a_folder_becomes_a_link_at(number, start(), is_upload);
+            let (one, two, three, four) =
+                join!(at(number), at(number + 1), at(number + 2), at(number + 3));
+            if !(one && two && three && four) {
+                assert!(number > 20);
+                break;
+            }
+        }
+    }
+}
+
+/// Tells whether there was this moment at all.
+async fn a_folder_becomes_a_link_at(number: usize, server: TestServer, is_upload: bool) -> bool {
+    for folder in ["/srv/site", "/data"] {
+        write(&server, &format!("{folder}/a.txt"), "old");
+    }
+    write(&server, "/data/deep/keep.txt", "theirs");
+    server.change("/data/deep", |folder| folder.mode = 0o040_700);
+    let app = App::new([("web", &server)]);
+    app.file("site/a.txt", "new");
+    app.file("site/deep/b.txt", "new");
+    for file in ["a.txt", "deep/b.txt"] {
+        server.write(&format!("/from/site/{file}"), "new");
+    }
+    let request = match is_upload {
+        true => app.up([app.pc("site")], "/srv"),
+        false => app.over(["web/from/site"], "web/srv"),
+    };
+    let plan = app.plan(request).await.unwrap();
+    let theirs = all_in(&server, "/data");
+    let changed = Arc::<Mutex<Option<bool>>>::default();
+    let has_changed = changed.clone();
+    server.when("", number, move |server| {
+        // This one would be about the other folder by itself. Nobody can notice
+        // what comes between a look and the next request.
+        let request = server.requests().pop().unwrap();
+        let changes = ["mkdir ", "truncate ", "lsetstat ", "setstat "];
+        let is_change = changes.iter().any(|it| request.starts_with(it));
+        if !is_change {
+            becomes_a_link(server, "/srv/site");
+        }
+        *has_changed.lock().unwrap() = Some(!is_change);
+    });
+
+    let done = app.start(&plan, Overwrite).await;
+
+    let what = format!("{number}, {is_upload}: {:?}", done.outcomes);
+    assert_eq!(all_in(&server, "/data"), theirs, "{what}");
+    let changed = *changed.lock().unwrap();
+    let folder = match changed {
+        Some(true) => "/srv/site.old",
+        _ => "/srv/site",
+    };
+    for source in done.sources(ItemStatus::Changed) {
+        let source = source.replace('\\', "/");
+        let (_, file) = source.split_once("site").unwrap();
+        if file.ends_with(".txt") {
+            let file = server.read(&format!("{folder}{file}"));
+            assert_eq!(file, b"new", "{what}");
+        }
+    }
+    for (path, _) in all_in(&server, "/srv/") {
+        let name = path.rsplit('/').next().unwrap();
+        let is_told = done.problems().contains(&(name, PartLeft));
+        assert!(!name.starts_with(".projectpane-") || is_told, "{what}");
+    }
+    changed.is_some()
+}
+
+#[tokio::test]
+async fn nothing_changes_behind_a_link_that_takes_the_place_of_a_folder() {
+    let server = || server(Login::Open);
+    a_folder_becomes_a_link_at_each_moment(server).await;
+}
+
+#[tokio::test]
+async fn nothing_changes_behind_such_a_link_where_files_are_written_in_place() {
+    a_folder_becomes_a_link_at_each_moment(that_writes_in_place).await;
+}
+
+#[tokio::test]
+async fn nothing_changes_behind_such_a_link_where_files_get_their_names_by_links() {
+    a_folder_becomes_a_link_at_each_moment(that_moves_by_two_names).await;
+}
+
+/// Some servers only look at the text of a path. There only the link itself says
+/// where the files go.
+#[tokio::test]
+async fn a_link_to_the_target_that_changes_is_noticed_where_nobody_tells_where_it_leads() {
+    for is_begun in [false, true] {
+        let server = server(Login::Open);
+        server.disk().real_is_text = true;
+        for release in ["1", "2"] {
+            server.make_folder(&format!("/releases/{release}"));
+        }
+        server.link("/srv/current", "/releases/1");
+        let app = App::new([("web", &server)]);
+        let files = [app.file("a.txt", "new"), app.file("b.txt", "new")];
+        let plan = app.plan(app.up(files, "/srv/current")).await.unwrap();
+        let change = |server: &ssh_server::Shared| {
+            server.link("/srv/current", "/releases/2");
+            sleep_a_moment();
+        };
+        match is_begun {
+            false => change(&server),
+            true => server.when("open /srv/current/", 1, change),
+        }
+
+        let done = app.start(&plan, Overwrite).await;
+
+        assert_eq!(done.job.status, CopyStatus::Failed, "{is_begun}");
+        assert_eq!(done.sources(ItemStatus::Changed), [""; 0], "{is_begun}");
+        assert_eq!(server.names("/releases/2"), [""; 0], "{is_begun}");
+    }
+}
+
+/// Such a copy leaves links as they are, so nobody has been asked about what one
+/// leads to.
+#[tokio::test]
+async fn a_file_that_has_become_a_link_is_not_followed_by_a_copy_on_its_server() {
+    for no_copy_data in [false, true] {
+        let server = TestServer::start(TestServerOptions {
+            no_copy_data,
+            ..Default::default()
+        });
+        server.write("/srv/a.txt", "mine");
+        server.write("/private/key", "secret");
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+        let plan = app.plan(app.over(["web/srv/a.txt"], "web/backup"));
+        let plan = plan.await.unwrap();
+        server.put_a_link("/srv/a.txt", "/private/key");
+
+        let done = app.start(&plan, Overwrite).await;
+
+        assert_eq!(done.problems(), [("a.txt", RemoteChanged)]);
+        assert_eq!(server.names("/backup"), [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn nothing_moves_out_of_or_into_a_folder_that_has_become_a_link() {
+    for folder in ["/srv/in", "/srv/out"] {
+        for server in both_that_rename() {
+            server.make_folder("/srv/out");
+            for name in ["0", "1", "2"] {
+                write(&server, &format!("/srv/in/{name}"), "mine");
+                if folder == "/srv/in" {
+                    write(&server, &format!("/data/{name}"), "theirs");
+                }
+            }
+            write(&server, "/data/keep.txt", "theirs");
+            let app = App::new([("web", &server)]);
+            let theirs = all_in(&server, "/data");
+            server.when("lstat /srv/out/", 1, move |server| {
+                becomes_a_link(server, folder);
+            });
+
+            let sources = ["web/srv/in/0", "web/srv/in/1", "web/srv/in/2"];
+            let done = move_into(&app, sources, "web/srv/out").await.unwrap();
+
+            let changed = ["0", "1", "2"].map(|name| (name, RemoteChanged));
+            assert_eq!(done.problems(), changed, "{folder}");
+            assert_eq!(all_in(&server, "/data"), theirs, "{folder}");
         }
     }
 }
@@ -1563,6 +1843,35 @@ async fn a_file_that_is_shorter_once_it_is_closed_replaces_nothing() {
     assert_eq!(server.names("/srv"), ["a.txt"]);
 }
 
+/// It can have been asked for too much at once.
+#[tokio::test]
+async fn a_folder_is_whole_when_the_server_tells_its_names_at_the_second_time() {
+    let server = server(Login::Open);
+    for n in 0..250 {
+        write(&server, &format!("/srv/site/{n}"), "x");
+    }
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+
+    server.leave_out_names(2, false);
+    let copied = app.copy(["web/srv/site"], "web/backup", Overwrite).await;
+    server.leave_out_names(2, false);
+    let fetched = app.download(["/srv/site"], "down", Skip).await;
+    server.leave_out_names(2, false);
+    let changed = set_mode(&app, ["web/srv/site"], 0o020, 0, true).await;
+    let changed = changed.unwrap();
+    server.leave_out_names(2, false);
+    let deleted = delete(&app, ["web/srv/site"]).await.unwrap();
+
+    for done in [&copied, &fetched, &changed, &deleted] {
+        assert_eq!(done.problems(), []);
+        assert!(is_whole(done));
+    }
+    assert_eq!(server.names("/backup/site").len(), 250);
+    assert_eq!(app.names("down/site").len(), 250);
+    assert_eq!(server.names("/srv"), [""; 0]);
+}
+
 /// The names before that and after it are there.
 #[tokio::test]
 async fn a_folder_is_not_whole_when_the_server_fails_to_tell_some_of_its_names() {
@@ -1577,13 +1886,10 @@ async fn a_folder_is_not_whole_when_the_server_fails_to_tell_some_of_its_names()
     let app = App::new([("web", &server)]);
     let why = [("site", IoError)];
 
-    server.leave_out_names(2);
+    server.leave_out_names(2, true);
     let copied = app.copy(["web/srv/site"], "web/backup", Overwrite).await;
-    server.leave_out_names(2);
     let fetched = app.download(["/srv/site"], "down", Skip).await;
-    server.leave_out_names(2);
     let changed = set_mode(&app, ["web/srv/site"], 0o020, 0, true).await;
-    server.leave_out_names(2);
     let deleted = delete(&app, ["web/srv/site"]).await;
 
     assert_eq!(copied.problems(), why);
@@ -1668,6 +1974,44 @@ async fn a_new_folder_that_becomes_a_link_does_not_open_the_one_it_leads_to() {
         assert_eq!(done.notes(), [("site", NotAllKept)], "{last}");
         let private = server.inode("/home/private").unwrap();
         assert_eq!(private.mode, 0o040_700, "{last}");
+    }
+}
+
+/// Until then its owner can do more in it than in the one it is a copy of.
+#[tokio::test]
+async fn a_folder_that_has_not_got_its_permissions_is_not_a_whole_copy() {
+    for (is_lost, status, missing) in [
+        (false, CopyStatus::Cancelled, &["site"][..]),
+        (true, CopyStatus::Failed, &["inner", "site"]),
+    ] {
+        let server = server(Login::Open);
+        write(&server, "/srv/site/inner/a.txt", "x");
+        for folder in ["/srv/site/inner", "/srv/site"] {
+            server.change(folder, |folder| folder.mode = 0o040_555);
+        }
+        server.make_folder("/backup");
+        let app = App::new([("web", &server)]);
+        let request = app.over(["web/srv/site"], "web/backup");
+        let plan = app.plan(request).await.unwrap();
+        // The files are done, and the folder inside comes first.
+        let (jobs, id) = (app.jobs.clone(), plan.id.clone());
+        server.when(
+            "lsetstat /backup/site/inner",
+            1,
+            move |server| match is_lost {
+                true => server.drop_connections(),
+                false => drop(jobs.cancel(&id)),
+            },
+        );
+
+        let done = app.start(&plan, Overwrite).await;
+
+        assert_eq!(server.read("/backup/site/inner/a.txt"), b"x");
+        assert_eq!(done.job.status, status);
+        assert_eq!(done.job.roots_completed, 0);
+        let missing = missing.iter().map(|name| (*name, NotAllKept));
+        assert_eq!(done.notes(), Vec::from_iter(missing), "{status:?}");
+        assert_eq!(done.problems(), []);
     }
 }
 
@@ -1980,6 +2324,75 @@ async fn nobody_can_put_something_else_in_the_place_of_a_file_that_is_still_comi
     assert!(is_whole(&done));
     assert_eq!(app.names("down"), ["large.bin"]);
     assert!(app.read("down/large.bin") == large());
+}
+
+/// Something looks into a file, and as long as it does Windows removes that from
+/// nowhere.
+struct Look(MEMORY_MAPPED_VIEW_ADDRESS);
+
+// SAFETY: the address is only given back.
+unsafe impl Send for Look {}
+
+impl Look {
+    fn into(path: &Path) -> Self {
+        let file = fs::File::open(path).unwrap();
+        // SAFETY: the handle belongs to a live file, and the system keeps what a
+        // view needs when the mapping is closed.
+        let view = unsafe {
+            let file = HANDLE(file.as_raw_handle());
+            let all = CreateFileMappingW(file, None, PAGE_READONLY, 0, 0, None).unwrap();
+            let view = MapViewOfFile(all, FILE_MAP_READ, 0, 0, 0);
+            CloseHandle(all).unwrap();
+            view
+        };
+        assert!(!view.Value.is_null());
+        Self(view)
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        // SAFETY: nobody has read there.
+        let _ = unsafe { UnmapViewOfFile(self.0) };
+    }
+}
+
+/// Nobody else would ever tell where it is.
+#[tokio::test]
+async fn a_part_file_that_cannot_be_removed_from_this_pc_is_told() {
+    for (is_lost, status) in [(false, CopyStatus::Cancelled), (true, CopyStatus::Failed)] {
+        let server = server(Login::Open);
+        server.write("/srv/large.bin", large());
+        let app = App::new([("web", &server)]);
+        let plan = app.plan(app.down(["/srv/large.bin"], "down"));
+        let plan = plan.await.unwrap();
+        let look = Arc::<Mutex<Option<Look>>>::default();
+        let (jobs, id) = (app.jobs.clone(), plan.id.clone());
+        let (folder, looks) = (app.pc("down"), look.clone());
+        // Something of it has arrived by then.
+        server.when("read /srv/large.bin", 3, move |server| {
+            let part = folder.join(names(&folder).remove(0));
+            hold_until(|| fs::metadata(&part).is_ok_and(|part| part.len() > 0));
+            *looks.lock().unwrap() = Some(Look::into(&part));
+            match is_lost {
+                true => server.drop_connections(),
+                false => drop(jobs.cancel(&id)),
+            }
+        });
+
+        let done = app.start(&plan, Skip).await;
+
+        assert_eq!(done.job.status, status);
+        let part = app.names("down").remove(0);
+        assert!(part.starts_with(".projectpane-"));
+        let part = app.pc("down").join(part);
+        let told = done.outcomes.iter().find(|it| it.3 == Some(PartLeft));
+        let told = told.expect("where it is");
+        assert_eq!((Path::new(&told.0), told.2), (&*part, ItemStatus::Failed));
+        // The person can do it after that.
+        look.lock().unwrap().take();
+        fs::remove_file(part).unwrap();
+    }
 }
 
 // ---------------------------------------------------------- after a cancel
