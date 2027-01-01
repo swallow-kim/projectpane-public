@@ -75,7 +75,8 @@ pub enum FaultCode {
     SameFile,
     /// A folder should go into itself.
     IntoItself,
-    /// Nothing can be moved to another disk of a server.
+    /// A server has refused to move something to a folder on another disk. That
+    /// can be the reason.
     OtherDisk,
     /// The top of a server, or the folder that a login begins in.
     ProtectedFolder,

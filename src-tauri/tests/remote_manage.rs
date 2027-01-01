@@ -412,6 +412,13 @@ async fn what_cannot_go_to_another_disk_of_the_server_is_told_so() {
         let sources = ["web/srv/a.txt", "web/srv/site"];
         let done = move_into(&app, sources, "web/data/backup").await.unwrap();
         assert_eq!(done.problems(), [("a.txt", reason), ("site", reason)]);
+        // Only the server knows what it can move, so it is asked for that first.
+        let requests = server.requests();
+        let first = requests.iter().find(|request| {
+            let kinds = ["rename ", "hardlink ", "statvfs "];
+            kinds.iter().any(|kind| request.starts_with(kind))
+        });
+        assert!(!first.unwrap().starts_with("statvfs "));
         assert_eq!(server.names("/srv"), ["a.txt", "site"]);
         assert_eq!(server.names("/data/backup"), [""; 0]);
 
@@ -440,6 +447,26 @@ async fn what_is_gone_is_not_said_to_be_for_another_disk() {
     let done = move_into(&app, ["web/srv/a.txt"], "web/data").await;
 
     assert_eq!(done.unwrap().problems(), [("a.txt", NotFound)]);
+}
+
+/// Then nobody has asked for the move yet.
+#[tokio::test]
+async fn a_look_that_fails_before_a_move_is_not_said_to_be_about_another_disk() {
+    let server = TestServer::start(TestServerOptions {
+        disks: &["/data"],
+        ..Default::default()
+    });
+    server.write("/srv/a.txt", "x");
+    server.make_folder("/data");
+    server.fail_to_tell("/data/a.txt");
+    let app = App::new([("web", &server)]);
+
+    let done = move_into(&app, ["web/srv/a.txt"], "web/data").await;
+
+    assert_eq!(done.unwrap().problems(), [("a.txt", IoError)]);
+    for request in ["rename ", "hardlink "] {
+        assert_eq!(count(&server, request), 0, "{request}");
+    }
 }
 
 #[tokio::test]

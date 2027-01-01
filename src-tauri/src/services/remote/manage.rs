@@ -14,7 +14,7 @@ use super::{
         Leads, Lies, RealFolder, find_itself, folded, folders_of, is_in, name_refusal,
         real_folders, says,
     },
-    sftp::{Opened, STATVFS, all_names, fault, is_about_all, room, stat},
+    sftp::{Opened, all_names, fault, is_about_all, room, stat},
     turns::Stop,
     watched::{Watched, changed},
     windows::{HiddenHome, Known},
@@ -430,17 +430,7 @@ async fn move_all(
                     let places = Places::both(folders[&from.above()].clone(), place.clone());
                     crew.begin(links::Work::Change, item, async move {
                         can_stand_for(&session, from.name())?;
-                        let to = to?;
-                        let moved = put_at(&session, &from, &to, places, &stop).await;
-                        let Err(error) = moved else {
-                            return moved;
-                        };
-                        let is_refused =
-                            !error.is_unclear() && error.fault.code == FaultCode::IoError;
-                        match is_refused && are_on_other_disks(&session, &from, &to).await {
-                            true => Err(Fault::new(FaultCode::OtherDisk).into()),
-                            false => Err(error),
-                        }
+                        put_at(&session, &from, &to?, places, &stop).await
                     });
                 }
             }
@@ -464,17 +454,6 @@ async fn move_all(
             work.root_done();
         }
     }
-}
-
-/// Whether the folders of two paths are on different disks, if the server tells
-/// it. It does not say that this is why it refuses to move something.
-async fn are_on_other_disks(session: &Session, one: &ServerPath, other: &ServerPath) -> bool {
-    if !session.extensions.contains_key(STATVFS) {
-        return false;
-    }
-    let (one, other) = (one.above(), other.above());
-    let disks = join!(session.sftp.statvfs(&one), session.sftp.statvfs(&other));
-    matches!(disks, (Ok(one), Ok(other)) if one.fs_id != other.fs_id)
 }
 
 // ------------------------------------------------- everything in the folders

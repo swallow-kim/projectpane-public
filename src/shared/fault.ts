@@ -60,7 +60,7 @@ const messages = (): Readonly<Record<FaultCode, string>> => ({
   size_unknown: t('원본의 크기를 알 수 없어 복사하지 않았습니다.', 'The size of the original is not known, so it was not copied.'),
   mode_not_restored: t('읽기 전용 표시를 풀고 지우려 했지만 끝내지 못했습니다. 파일이 남아 있다면 읽기 전용 표시가 풀려 있을 수 있습니다.', 'Deleting this was not finished after its read-only mark was taken off. If the file is still there, it may not be marked as read-only any more.'),
   already_so: t('이미 이 권한이라 바꾼 것이 없습니다.', 'It has these permissions already, so nothing was changed.'),
-  other_disk: t('서버의 다른 디스크에 있는 폴더로는 옮길 수 없습니다. 복사한 뒤 원래 항목을 지우세요.', 'This cannot be moved to a folder on another disk of the server. Copy it, and then delete the original.'),
+  other_disk: t('서버가 옮기지 못했습니다. 대상 폴더가 다른 디스크에 있어서일 수 있습니다. 그러면 복사한 뒤 원래 항목을 지우세요.', 'The server did not move this. The folder may be on another disk there. If so, copy it, and then delete the original.'),
   link_skipped: t('링크라서 복사하지 않았습니다. 링크가 가리키는 원본을 직접 선택하세요.', 'This is a link, so it was not copied. Select what it leads to instead.'),
   name_not_allowed: t('쓸 수 없는 이름이라 처리하지 않았습니다. 이름이 너무 길거나 Windows에서 쓸 수 없는 이름입니다. Windows에서는 ‘:’ 같은 글자, CON 같은 예약된 이름, 끝의 점이나 공백을 쓸 수 없습니다.', 'This was not done because of the name. It is too long, or Windows cannot use it: on Windows a name cannot have characters such as ‘:’, be a reserved one such as CON, or end with a dot or a space.'),
   name_case_conflict: t('대소문자만 다른 이름이 함께 있어 하나만 복사했습니다. Windows는 두 이름을 같은 것으로 봅니다.', 'Another item has the same name except for upper and lower case, so only one of them was copied. To Windows the two names are the same.'),

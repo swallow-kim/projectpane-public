@@ -115,12 +115,12 @@ describe('messages for files on servers', () => {
     expect(serverFileFaultMessage('size_unknown')).toBe('원본의 크기를 알 수 없어 복사하지 않았습니다.');
     expect(serverFileFaultMessage('mode_not_restored')).toBe('읽기 전용 표시를 풀고 지우려 했지만 끝내지 못했습니다. 파일이 남아 있다면 읽기 전용 표시가 풀려 있을 수 있습니다.');
     expect(serverFileFaultMessage('already_so')).toBe('이미 이 권한이라 바꾼 것이 없습니다.');
-    expect(serverFileFaultMessage('other_disk')).toBe('서버의 다른 디스크에 있는 폴더로는 옮길 수 없습니다. 복사한 뒤 원래 항목을 지우세요.');
+    expect(serverFileFaultMessage('other_disk')).toBe('서버가 옮기지 못했습니다. 대상 폴더가 다른 디스크에 있어서일 수 있습니다. 그러면 복사한 뒤 원래 항목을 지우세요.');
     setLanguage('en');
     expect(serverFileFaultMessage('size_unknown')).toBe('The size of the original is not known, so it was not copied.');
     expect(serverFileFaultMessage('mode_not_restored')).toBe('Deleting this was not finished after its read-only mark was taken off. If the file is still there, it may not be marked as read-only any more.');
     expect(serverFileFaultMessage('already_so')).toBe('It has these permissions already, so nothing was changed.');
-    expect(serverFileFaultMessage('other_disk')).toBe('This cannot be moved to a folder on another disk of the server. Copy it, and then delete the original.');
+    expect(serverFileFaultMessage('other_disk')).toBe('The server did not move this. The folder may be on another disk there. If so, copy it, and then delete the original.');
   });
 
   it('speak of the name when one was typed', () => {
