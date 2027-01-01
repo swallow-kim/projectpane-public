@@ -1067,7 +1067,7 @@ impl<'a> Copying<'a> {
     }
 
     /// It is not worth a failure when a folder does not get its permissions, but
-    /// it is told.
+    /// it is told. It is one when the folder is gone.
     fn mode_set(&mut self, (item, done): Done) {
         let fault = done.err().map(|error| error.fault);
         if let Some(fault) = &fault {
@@ -1078,8 +1078,12 @@ impl<'a> Copying<'a> {
             }
         }
         if let Some(made) = self.made[item as usize].take() {
-            if fault.is_some() {
-                self.work.note(made, FaultCode::NotAllKept);
+            match fault.map(|fault| fault.code) {
+                None => {}
+                Some(code @ (FaultCode::NotFound | FaultCode::RemoteChanged)) => {
+                    self.work.lost(made, code);
+                }
+                Some(_) => self.work.note(made, FaultCode::NotAllKept),
             }
             self.finish(item);
         }

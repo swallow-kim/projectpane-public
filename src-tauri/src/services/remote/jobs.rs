@@ -530,6 +530,20 @@ impl Work {
         });
     }
 
+    /// What has changed is not there any more, as it turns out afterwards.
+    pub(super) fn lost(&self, number: usize, reason: FaultCode) {
+        self.change(|job| {
+            if let Some(outcome) = job.outcomes.get_mut(number)
+                && outcome.status == ItemStatus::Changed
+            {
+                let counts = &mut job.shown.job.counts;
+                counts.changed -= 1;
+                counts.add(ItemStatus::Failed);
+                (outcome.status, outcome.reason) = (ItemStatus::Failed, Some(reason));
+            }
+        });
+    }
+
     /// Whether it has to wait for another job on the same server.
     pub(super) fn waits(&self, waits: bool) {
         self.change(|job| job.shown.waits = waits);

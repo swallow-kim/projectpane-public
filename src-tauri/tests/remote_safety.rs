@@ -893,7 +893,9 @@ async fn a_link_does_not_go_where_a_folder_leads_that_has_become_a_link_meanwhil
         let request = TransferRequest::ServerCopy { sources, target };
         let done = app.run(request, Overwrite).await;
 
-        assert_eq!(done.problems(), [("latest", RemoteChanged)], "{moment}");
+        // The folder itself is not where it was put either.
+        let gone = [("latest", RemoteChanged), ("site", RemoteChanged)];
+        assert_eq!(done.problems(), gone, "{moment}");
         assert_eq!(server.names("/data"), ["keep.txt"], "{moment}");
         assert_eq!(count(&server, "symlink "), links, "{moment}");
     }
@@ -2343,10 +2345,33 @@ async fn a_new_folder_that_becomes_a_link_does_not_open_the_one_it_leads_to() {
 
         let done = app.start(&plan, Overwrite).await;
 
-        assert_eq!(done.notes(), [("site", NotAllKept)], "{last}");
+        // Nobody finds the copy there.
+        assert_eq!(done.problems(), [("site", RemoteChanged)], "{last}");
+        assert_eq!((done.notes(), is_whole(&done)), (vec![], false), "{last}");
+        let counts = done.job.counts;
+        assert_eq!((counts.changed, counts.failed), (1, 1), "{last}");
         let private = server.inode("/home/private").unwrap();
         assert_eq!(private.mode, 0o040_700, "{last}");
     }
+}
+
+#[tokio::test]
+async fn a_new_folder_that_is_gone_at_the_end_is_not_told_as_copied() {
+    let server = server(Login::Open);
+    server.make_folder("/srv/site");
+    server.change("/srv/site", |folder| folder.mode = 0o040_777);
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    let request = app.over(["web/srv/site"], "web/backup");
+    let plan = app.plan(request).await.unwrap();
+    server.when("lsetstat /backup/site", 1, |server| {
+        server.disk().remove(b"/backup/site", true).unwrap();
+    });
+
+    let done = app.start(&plan, Overwrite).await;
+
+    assert_eq!(done.problems(), [("site", NotFound)]);
+    assert!(!is_whole(&done));
 }
 
 /// Until then its owner can do more in it than in the one it is a copy of.
