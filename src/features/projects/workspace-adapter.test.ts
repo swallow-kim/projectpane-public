@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPane, currentLocation, navigateTab, rememberPosition, type PaneState } from '../explorer/navigation';
+import { placeId } from '../places/places';
 import { captureWorkspace, restoreWorkspace } from './workspace-adapter';
 import { workspaceSchema } from '../../shared/projects-schema';
 
@@ -39,6 +40,16 @@ it('keeps the same row when an older 30px session has a now-too-large intra-row 
   const position = currentLocation(restored.panes[0].tabs[0]).position;
   expect(position.scrollIndex).toBe(4);
   expect(position.scrollTop).toBe(4 * 26 + 25);
+});
+it('names no server in the document when one was chosen in This PC', () => {
+  const tab = createPane('').tabs[1];
+  const scroll = (focusedId: string) => {
+    const chosen = rememberPosition(tab, { ...currentLocation(tab).position, focusedId });
+    return captureWorkspace('C:\\Root', geometry, [handle({ tabs: [chosen], activeId: tab.id }), ...[0, 1, 2].map(() => handle(createPane()))])?.workspace.panes[0].tabs[0].scroll;
+  };
+  expect(scroll(placeId('sftp://test-server/'))).toEqual({ entryId: null, index: 0, intraRowOffset: 0 });
+  // A drive is chosen again.
+  expect(scroll(placeId('D:\\'))).toMatchObject({ focusId: placeId('D:\\') });
 });
 describe('a tab on a server', () => {
   const shown = 'sftp://test-server/var/www';

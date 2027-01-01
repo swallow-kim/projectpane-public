@@ -11,6 +11,8 @@ export type WorkspaceInput = {
   readonly activePane: number; readonly tallSide?: TallSide; readonly panes: readonly PaneState[];
 };
 export type SnapshotWarning = 'synthetic_tabs_omitted' | 'empty_pane_replaced' | 'active_tab_reset';
+/** The row that is focused in "This PC" can be a server's, whose name has no place in the document either. */
+const focusId = (id: string | null) => id && !isRemotePath(id.replace(/^place:/, '')) ? { focusId: id } : {};
 /** The document has no place for a folder on a server: such a tab is empty in it, and `remoteTabs` holds the path by the tab's id. */
 export function snapshotWorkspace(root: string, input: WorkspaceInput): {
   readonly workspace: Workspace; readonly warnings: readonly SnapshotWarning[]; readonly remoteTabs: Readonly<Record<string, string>>;
@@ -30,7 +32,7 @@ export function snapshotWorkspace(root: string, input: WorkspaceInput): {
         scroll: { entryId: location.position.scrollId, index: location.position.scrollIndex,
           intraRowOffset: location.position.scrollTop % ROW_HEIGHT,
           // The focused row is kept (the selection is not), so coming back focuses it again without selecting it.
-          ...(location.position.focusedId ? { focusId: location.position.focusedId } : {}) } };
+          ...focusId(location.position.focusedId) } };
     });
     if (!tabs.length) {
       let suffix = 0, id = `restored-${index}-${suffix}`;
