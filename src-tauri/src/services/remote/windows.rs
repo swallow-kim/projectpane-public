@@ -3,7 +3,7 @@
 use super::{
     logins::Session,
     paths::ServerPath,
-    sftp::{FSYNC, POSIX_RENAME, STATVFS, fault, is_about_all},
+    sftp::{FSYNC, POSIX_RENAME, STATVFS, fault, is_about_all, is_refusal},
     watched::changed,
 };
 use crate::domain::{Fault, FaultCode, remote::drive};
@@ -68,11 +68,10 @@ impl Junctions {
             return Ok(None);
         }
         let ask = async || {
-            let folder = where_to(session, &ServerPath::top()).await?;
-            // These say nothing about what it is.
-            let says_nothing = [StatusCode::OpUnsupported, StatusCode::PermissionDenied];
-            let folder = folder.filter(|status| !says_nothing.contains(status));
-            Ok(Self { folder })
+            let says = has_said(session, &ServerPath::top()).await?;
+            Ok(Self {
+                folder: says.flatten(),
+            })
         };
         session
             .junctions
@@ -338,6 +337,8 @@ fn is_another(one: &FileAttributes, other: &FileAttributes) -> bool {
 async fn where_to(session: &Session, path: &ServerPath) -> Result<Option<StatusCode>, Fault> {
     match session.sftp.readlink(path).await {
         Ok(_) => Ok(None),
+        // That is no answer to this question.
+        Err(error) if !is_refusal(&error) => Err(fault(error)),
         Err(Error::Status(status)) => Ok(Some(status.status_code)),
         Err(error) => Err(fault(error)),
     }

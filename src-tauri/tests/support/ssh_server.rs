@@ -1485,7 +1485,11 @@ impl russh_sftp::server::Handler for Sftp {
         let folder = self.folders.remove(handle).map(|folder| folder.path);
         let path = file.or(folder).ok_or_else(|| self.stray("close"))?;
         self.shared.log("close", &path);
-        Ok(done(id))
+        // So says a server that has not been able to store it.
+        match self.shared.is_strange(&format!("close {path}")) {
+            true => Err(StatusCode::Failure),
+            false => Ok(done(id)),
+        }
     }
 
     async fn read(
@@ -1558,6 +1562,9 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
         let target = self.disk("readlink", &path).target(&path);
+        if self.shared.is_strange(&format!("readlink {}", said(&path))) {
+            return Err(StatusCode::Eof);
+        }
         let options = &self.shared.options;
         if options.no_readlink {
             return Err(StatusCode::OpUnsupported);

@@ -61,7 +61,11 @@ pub(super) fn is_refusal(error: &Error) -> bool {
     match error {
         Error::Status(status) => !matches!(
             status.status_code,
-            StatusCode::Ok | StatusCode::NoConnection | StatusCode::ConnectionLost
+            // The first two are no answers to a request that changes something.
+            StatusCode::Ok
+                | StatusCode::Eof
+                | StatusCode::NoConnection
+                | StatusCode::ConnectionLost
         ),
         // The client has not even sent it.
         Error::Limited(_) => true,
@@ -439,6 +443,7 @@ mod tests {
         *,
     };
     use crate::domain::remote::ServerName;
+    use russh_sftp::protocol::Status;
     use std::time::Duration;
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _, duplex},
@@ -450,6 +455,30 @@ mod tests {
         let (hub, _root) = hub(&name, server).await;
         let session = hub.browse(&name).await.unwrap();
         Opened::folder(session, "/").await.unwrap()
+    }
+
+    /// After the others nobody knows whether something was changed.
+    #[test]
+    fn only_a_clear_no_is_a_refusal() {
+        use StatusCode::*;
+        let is_refused = |status_code| {
+            is_refusal(&Error::Status(Status {
+                id: 1,
+                status_code,
+                error_message: String::new(),
+                language_tag: String::new(),
+            }))
+        };
+        let clear = [
+            NoSuchFile,
+            PermissionDenied,
+            Failure,
+            BadMessage,
+            OpUnsupported,
+        ];
+        assert_eq!(clear.map(is_refused), [true; 5]);
+        let others = [Ok, Eof, NoConnection, ConnectionLost];
+        assert_eq!(others.map(is_refused), [false; 4]);
     }
 
     #[tokio::test(start_paused = true)]

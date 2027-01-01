@@ -158,11 +158,13 @@ fn with_a_profile(server: &TestServer) {
 /// A server can say the same about both. Then it would look like a full folder.
 #[tokio::test]
 async fn a_full_folder_stays_where_nobody_has_seen_what_a_junction_looks_like() {
-    for (no_openssh, has_profile, junctions_look_like_folders) in [
-        (false, true, true),
-        (true, true, true),
-        (true, false, true),
-        (true, false, false),
+    for (no_openssh, has_profile, junctions_look_like_folders, is_strange) in [
+        (false, true, true, false),
+        (true, true, true, false),
+        (true, false, true, false),
+        (true, false, false, false),
+        // This is another answer, but not about the junction.
+        (true, true, true, true),
     ] {
         let server = windows_with(TestServerOptions {
             home: b"/C:/Users/tester",
@@ -173,6 +175,9 @@ async fn a_full_folder_stays_where_nobody_has_seen_what_a_junction_looks_like() 
         server.make_folder("/C:/Users/tester");
         if has_profile {
             with_a_profile(&server);
+        }
+        if is_strange {
+            server.answer_strangely("readlink /C:/Users/tester/Application Data");
         }
         server.change("/C:/Users/tester", |home| home.time = 1_600_000_000);
         for path in ["/D:/data/keep.txt", "/D:/srv/site/a.txt", "/D:/srv/b.txt"] {
@@ -185,7 +190,8 @@ async fn a_full_folder_stays_where_nobody_has_seen_what_a_junction_looks_like() 
         let paths = ["web/D:/srv/site", "web/D:/srv/b.txt", "web/D:/srv/empty"];
         let done = delete(&app, paths).await.unwrap();
 
-        let what = format!("{no_openssh} {has_profile} {junctions_look_like_folders}");
+        let what = (no_openssh, has_profile, junctions_look_like_folders);
+        let what = format!("{what:?} {is_strange}");
         let why = [("site", UnsupportedProvider)];
         assert_eq!(done.problems(), why, "{what}");
         assert_eq!(server.names("/D:/srv"), ["site"], "{what}");
