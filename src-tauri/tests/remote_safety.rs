@@ -383,6 +383,64 @@ async fn a_move_that_finds_something_else_at_its_old_place_leaves_both() {
     }
 }
 
+/// It has its second name by then, and the first one where its folder is now.
+#[tokio::test]
+async fn a_file_is_not_told_as_moved_when_its_old_name_is_missing_in_another_folder() {
+    for request in ["lstat /in/box/report", "remove /in/box/report"] {
+        let server = that_moves_by_two_names();
+        write(&server, "/in/box/report", "old");
+        server.make_folder("/backup");
+        server.make_folder("/data");
+        let app = App::new([("web", &server)]);
+        server.when("hardlink /in/box/report", 1, move |server| {
+            server.when(request, 1, |server| {
+                server.put_a_link("/in/box", "/data");
+            });
+        });
+
+        let done = move_into(&app, ["web/in/box/report"], "web/backup").await;
+        let done = done.unwrap();
+
+        let unknown = done.sources(ItemStatus::Unknown);
+        assert_eq!(unknown, ["sftp://web/in/box/report"], "{request}");
+        assert_eq!(done.problems(), [("report", RemoteChanged)], "{request}");
+        for path in ["/in/box.old/report", "/backup/report"] {
+            assert_eq!(server.read(path), b"old", "{request}");
+        }
+    }
+}
+
+/// Each answer comes soon enough, but not all of them together.
+#[tokio::test]
+async fn an_old_name_stays_when_its_folder_was_seen_too_long_ago() {
+    let server = TestServer::start(TestServerOptions {
+        rename_replaces: true,
+        // A look holds longer when the server is slow.
+        latency: Duration::from_millis(50),
+        ..Default::default()
+    });
+    for folder in ["/in/box", "/data"] {
+        write(&server, &format!("{folder}/report"), "old");
+    }
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    let wait = || thread::sleep(Duration::from_millis(80));
+    server.when("hardlink /in/box/report", 1, move |server| {
+        wait();
+        server.when("lstat /in/box/report", 1, move |server| {
+            server.put_a_link("/in/box", "/data");
+            wait();
+        });
+    });
+
+    let done = move_into(&app, ["web/in/box/report"], "web/backup").await;
+    let done = done.unwrap();
+
+    assert_eq!(server.names("/data"), ["report"]);
+    assert_eq!(done.problems(), [("report", RemoteChanged)]);
+    assert_eq!(done.sources(ItemStatus::Unknown).len(), 1);
+}
+
 /// The folder that it is in takes no changes any more.
 #[tokio::test]
 async fn a_move_that_does_not_work_takes_away_only_its_own_new_name() {

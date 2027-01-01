@@ -407,6 +407,27 @@ async fn the_mark_of_something_else_stays_when_a_link_takes_the_place() {
     }
 }
 
+/// The answer says nothing, and something else is at the path of its folder when
+/// the app looks for it.
+#[tokio::test]
+async fn a_file_is_not_told_as_deleted_when_it_is_missing_in_another_folder() {
+    let server = windows();
+    server.write("/D:/srv/app/a.txt", "x");
+    server.change("/D:/srv/app/a.txt", |file| file.mode = 0o100_405);
+    let app = App::new([("web", &server)]);
+    server.answer_strangely("remove /D:/srv/app/a.txt");
+    server.when("remove /D:/srv/app/a.txt", 2, |server| {
+        server.when("lstat /D:/srv/app/a.txt", 1, |server| {
+            server.put_a_link("/D:/srv/app", "/D:/data");
+        });
+    });
+
+    let done = delete(&app, ["web/D:/srv/app/a.txt"]).await.unwrap();
+
+    assert_eq!(done.problems(), [("a.txt", ModeNotRestored)]);
+    assert_eq!(done.sources(ItemStatus::Unknown).len(), 1);
+}
+
 /// To take the mark off is another request, and the folder can be another one by
 /// then.
 #[tokio::test]

@@ -134,13 +134,20 @@ impl Removal<'_> {
             Some(fault) => Err(fault.clone()),
             None => self.mark(marked).await,
         };
+        let marked = match marked {
+            Err(fault) if is_unclear && fault.code == FaultCode::NotFound => {
+                // It can still be in the folder that was there before.
+                match self.place.look_anew(self.session).await {
+                    Ok(()) => return Ok(Removed::Gone),
+                    Err(fault) => Err(fault),
+                }
+            }
+            marked => marked,
+        };
         match marked {
             // So it is still there.
             Ok(()) => removed.map_err(|error| error.fault.into()),
-            Err(fault) if fault.code == FaultCode::NotFound => match is_unclear {
-                true => Ok(Removed::Gone),
-                false => Err(fault.into()),
-            },
+            Err(fault) if !is_unclear && fault.code == FaultCode::NotFound => Err(fault.into()),
             Err(fault) => {
                 let status = match is_unclear {
                     true => ItemStatus::Unknown,

@@ -1530,7 +1530,10 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
         self.disk("remove", &path).remove(&path, false)?;
-        Ok(done(id))
+        match self.shared.is_strange(&format!("remove {}", said(&path))) {
+            true => Err(StatusCode::Eof),
+            false => Ok(done(id)),
+        }
     }
 
     async fn mkdir(

@@ -304,7 +304,17 @@ impl Places {
 
     /// Fails when one of them is another folder by now.
     async fn look(&self, server: &Arc<Session>) -> Result<(), Fault> {
+        self.each(server, false).await
+    }
+
+    /// The same after somebody has told what is in them.
+    async fn look_anew(&self, server: &Arc<Session>) -> Result<(), Fault> {
+        self.each(server, true).await
+    }
+
+    async fn each(&self, server: &Arc<Session>, is_anew: bool) -> Result<(), Fault> {
         let look = async |place: &Option<Arc<Watched>>| match place {
+            Some(place) if is_anew => place.look_anew(server).await,
             Some(place) => place.look(server).await,
             None => Ok(()),
         };
@@ -375,6 +385,12 @@ async fn forget_name(
     let has_both = async || {
         let both = has_both(server, old, new);
         let (has_both, ()) = then_look(both, || places.look(server)).await?;
+        match has_both {
+            // It can still be in the folder that was there before.
+            None => places.look_anew(server).await?,
+            // The last look can have been told what was seen a moment before it.
+            Some(_) => places.look(server).await?,
+        }
         Ok::<_, Fault>(has_both)
     };
     if what != What::Part {
@@ -400,7 +416,8 @@ async fn forget_name(
         return Ok(false);
     }
     if refused.fault.code == FaultCode::NotFound {
-        return Ok(true);
+        let is_there = places.look_anew(server).await;
+        return is_there.map(|()| true).map_err(WriteError::unclear);
     }
     // Then it stays where it was.
     let is_back = matches!(has_both().await, Ok(Some(true)))
