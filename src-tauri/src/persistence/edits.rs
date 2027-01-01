@@ -60,7 +60,7 @@ impl TryFrom<String> for Digest {
         if digits.len() != 64 || digits.iter().any(u8::is_ascii_uppercase) {
             return Err(bad);
         }
-        for (byte, digits) in digest.iter_mut().zip(digits.chunks_exact(2)) {
+        for (byte, digits) in digest.iter_mut().zip(digits.as_chunks::<2>().0) {
             let digits = str::from_utf8(digits).map_err(|_| bad)?;
             *byte = u8::from_str_radix(digits, 16).map_err(|_| bad)?;
         }

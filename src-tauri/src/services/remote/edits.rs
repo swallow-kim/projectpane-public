@@ -1038,7 +1038,11 @@ impl Shared {
         };
         work.parts = line.left();
         if edit.record().pending.is_none() {
-            let _ = edit.files.run(|files| Ok(files.settled())).await;
+            let settle = |files: &Files| {
+                files.settled();
+                Ok(())
+            };
+            let _ = edit.files.run(settle).await;
         }
         done
     }
@@ -1258,7 +1262,11 @@ impl Shared {
             record.settle();
             record.uploaded_at_ms = Some(now_ms());
         });
-        let _ = edit.files.run(|files| Ok(files.close_theirs())).await;
+        let close = |files: &Files| {
+            files.close_theirs();
+            Ok(())
+        };
+        let _ = edit.files.run(close).await;
         // If that fails, the next start finds out that it is there.
         let _ = self.save().await;
     }

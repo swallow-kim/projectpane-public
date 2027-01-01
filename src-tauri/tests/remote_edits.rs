@@ -1057,7 +1057,7 @@ async fn files_over_100_mb_and_programs_are_refused() {
     assert!(desk.opened.lock().unwrap().is_empty());
     // Nothing of them is on this PC.
     assert_eq!(count(&server, "read /srv/large.iso"), 0);
-    assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+    assert_eq!(desk.all_files(), Vec::<PathBuf>::new());
 }
 
 #[tokio::test]
@@ -1120,7 +1120,7 @@ async fn a_file_that_is_being_opened_can_be_given_up() {
     assert_eq!(code(opened), Cancelled);
     server.go_on();
     assert!(desk.edits.list().await.is_empty());
-    assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+    assert_eq!(desk.all_files(), Vec::<PathBuf>::new());
 }
 
 #[tokio::test]
@@ -1140,7 +1140,7 @@ async fn nothing_stays_of_a_file_that_could_not_be_opened() {
     let begin = desk.edits.begin(path, EditorChoice::Notepad, launch);
     assert_eq!(code(begin.await), LaunchFailed);
     assert!(desk.edits.list().await.is_empty());
-    assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+    assert_eq!(desk.all_files(), Vec::<PathBuf>::new());
 }
 
 /// Its server is gone for good, and somebody wants to keep the text.
@@ -1650,9 +1650,14 @@ async fn after_a_crash_unsent_copies_are_listed_and_sent_ones_removed() {
     until(|| server.read("/srv/sent.txt") == b"new").await;
     // By then it is written down as well.
     let is_done = |edit: &EditView| edit.state == EditState::Watching && !edit.unsent;
-    while !desk.edits.list().await.iter().all(is_done) {
-        sleep(Duration::from_millis(20)).await;
-    }
+    let all_done = async {
+        while !desk.edits.list().await.iter().all(is_done) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(SOON, all_done)
+        .await
+        .expect("it is written down soon");
 
     desk.start_again();
     fs::write(&unsent, "mine").unwrap();
@@ -1731,7 +1736,7 @@ async fn after_a_crash_nothing_stays_of_a_file_that_was_just_being_opened() {
         crash(&mut desk, "web/srv/data.bin", is).await;
 
         assert!(desk.edits.list().await.is_empty());
-        assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+        assert_eq!(desk.all_files(), Vec::<PathBuf>::new());
         let copy = desk.open("web/srv/data.bin").await;
         assert_eq!(fs::read(&copy).unwrap(), large());
     }
@@ -1749,7 +1754,7 @@ async fn after_a_crash_nothing_stays_of_a_file_that_was_being_fetched_again() {
     crash(&mut desk, "web/srv/data.bin", is_part).await;
 
     assert!(desk.edits.list().await.is_empty());
-    assert_eq!(desk.all_files(), [PathBuf::new(); 0]);
+    assert_eq!(desk.all_files(), Vec::<PathBuf>::new());
 }
 
 /// It was written down before whose the half of it is.
