@@ -869,6 +869,24 @@ async fn nothing_goes_where_a_folder_leads_that_has_become_a_link_meanwhile() {
     }
 }
 
+/// Not everybody who may see the one folder may see the other.
+#[tokio::test]
+async fn nothing_goes_into_a_new_file_that_was_made_where_a_link_leads() {
+    let server = server(Login::Open);
+    server.make_folder("/srv/site");
+    write(&server, "/data/keep.txt", "theirs");
+    let app = App::new([("web", &server)]);
+    server.when("open /srv/site/.projectpane-", 1, |server| {
+        becomes_a_link(server, "/srv/site");
+    });
+
+    let done = app.upload([app.file("a.txt", "mine")], "/srv/site", Overwrite);
+
+    assert_eq!(done.await.problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(count(&server, "write "), 0);
+    assert_eq!(server.names("/data"), ["keep.txt"]);
+}
+
 /// It would have to be looked for where nobody has put it.
 #[tokio::test]
 async fn a_link_does_not_go_where_a_folder_leads_that_has_become_a_link_meanwhile() {
@@ -941,8 +959,10 @@ async fn a_folder_becomes_a_link_at_each_moment(start: fn() -> TestServer) {
 
 /// Tells whether there was this moment at all.
 async fn a_folder_becomes_a_link_at(number: usize, server: TestServer, is_upload: bool) -> bool {
+    // One of the same size is opened in another way.
+    let old = if is_upload { "an old one" } else { "old" };
     for folder in ["/srv/site", "/data"] {
-        write(&server, &format!("{folder}/a.txt"), "old");
+        write(&server, &format!("{folder}/a.txt"), old);
     }
     write(&server, "/data/deep/keep.txt", "theirs");
     server.change("/data/deep", |folder| folder.mode = 0o040_700);
@@ -964,8 +984,9 @@ async fn a_folder_becomes_a_link_at(number: usize, server: TestServer, is_upload
         // This one would be about the other folder by itself. Nobody can notice
         // what comes between a look and the next request.
         let request = server.requests().pop().unwrap();
-        let changes = ["mkdir ", "truncate ", "lsetstat ", "setstat "];
-        let is_change = changes.iter().any(|it| request.starts_with(it));
+        let empties = is_upload && request == "open /srv/site/a.txt";
+        let changes = ["mkdir ", "lsetstat ", "setstat "];
+        let is_change = empties || changes.iter().any(|it| request.starts_with(it));
         if !is_change {
             becomes_a_link(server, "/srv/site");
         }
@@ -1108,9 +1129,18 @@ async fn nothing_more_is_asked(server: &TestServer) {
 /// That can be for hours.
 #[tokio::test]
 async fn a_rename_that_waits_for_a_job_does_not_go_where_its_folder_leads_by_then() {
+    rename_that_waits(false).await;
+    // Nobody is told that a name is taken which is in another folder.
+    rename_that_waits(true).await;
+}
+
+async fn rename_that_waits(is_taken: bool) {
     let server = that_writes_in_place();
     write(&server, "/srv/site/a.bin", "old");
     write(&server, "/data/a.bin", "theirs");
+    if is_taken {
+        write(&server, "/data/b.bin", "theirs");
+    }
     let app = App::new([("web", &server)]);
     let theirs = all_in(&server, "/data");
     let (go_on, held) = mpsc::channel();
@@ -1292,6 +1322,24 @@ async fn nothing_is_copied_from_behind_a_link_that_takes_the_place_of_a_folder()
             break;
         }
     }
+}
+
+/// Nobody asks for anything in there after that, which would show it.
+#[tokio::test]
+async fn a_folder_is_not_copied_as_an_empty_one_when_a_link_has_come_there() {
+    let server = server(Login::Open);
+    write(&server, "/srv/site/config/a.txt", "mine");
+    server.make_folder("/data");
+    server.make_folder("/backup");
+    let app = App::new([("web", &server)]);
+    server.when("opendir /srv/site/config", 1, |server| {
+        becomes_a_link(server, "/srv/site/config");
+    });
+
+    let done = app.copy(["web/srv/site"], "web/backup", Overwrite).await;
+
+    assert_eq!(done.problems(), [("config", RemoteChanged)]);
+    assert!(!is_whole(&done));
 }
 
 /// It was chosen behind a link, and that leads to another release by now. What
@@ -1930,6 +1978,47 @@ async fn a_file_that_changes_shortly_before_it_goes_is_not_replaced() {
         assert_eq!(web.read("/backup/a.bin"), b"of somebody else");
         assert_eq!(web.names("/backup"), ["a.bin"]);
     }
+}
+
+/// Everything is in the new one by then, and it gets its time and permissions.
+#[tokio::test]
+async fn a_file_that_changes_while_the_new_one_is_finished_is_not_replaced() {
+    let server = server(Login::Open);
+    write(&server, "/srv/a.txt", "old");
+    let app = App::new([("web", &server)]);
+    server.when("fsetstat /srv/.projectpane-", 2, |server| {
+        write(server, "/srv/a.txt", "of somebody else");
+        sleep_a_moment();
+    });
+
+    let done = app.upload([app.file("a.txt", "new")], "/srv", Overwrite);
+
+    assert_eq!(done.await.problems(), [("a.txt", RemoteChanged)]);
+    assert_eq!(server.read("/srv/a.txt"), b"of somebody else");
+    assert_eq!(server.names("/srv"), ["a.txt"]);
+}
+
+/// Both looks at the path show the right file, but it is another one that is
+/// open.
+#[tokio::test]
+async fn nothing_goes_into_a_file_that_was_there_only_for_a_moment() {
+    let server = that_writes_in_place();
+    write(&server, "/srv/a.txt", "old");
+    write(&server, "/data/a.txt", "theirs");
+    let app = App::new([("web", &server)]);
+    server.when("open /srv/a.txt", 1, |server| {
+        server.put_a_link("/srv/a.txt", "/data/a.txt");
+        server.when("lstat /srv/a.txt", 1, |server| {
+            let (old, path) = (b"/srv/a.txt.old", b"/srv/a.txt");
+            server.disk().rename(old, path, true).unwrap();
+        });
+    });
+
+    let done = app.upload([app.file("a.txt", "new")], "/srv", Overwrite);
+
+    assert!(is_whole(&done.await));
+    assert_eq!(server.read("/data/a.txt"), b"theirs");
+    assert_eq!(server.read("/srv/a.txt"), b"new");
 }
 
 /// There is no way back once something is written into the old file.
@@ -3488,6 +3577,30 @@ async fn a_file_that_is_another_one_by_now_is_not_told_as_copied() {
         assert_eq!(done.sources(ItemStatus::Unknown).len(), 1, "{is_there}");
         assert_eq!(done.problems(), [("a.txt", RemoteDisconnected)]);
     }
+}
+
+/// What has the name where a link leads by then looks just like it.
+#[tokio::test]
+async fn a_file_is_not_looked_for_in_another_folder_when_no_answer_came() {
+    let server = server(Login::Open);
+    server.make_folder("/srv/site");
+    write(&server, "/data/a.txt", "new");
+    let app = App::new([("web", &server)]);
+    let file = app.file("a.txt", "new");
+    set_time(&file, BEFORE.into());
+    server.when("rename /srv/site/.projectpane-", 1, |server| {
+        server.drop_connections();
+        server.when("lstat /srv/site", 1, |server| {
+            becomes_a_link(server, "/srv/site");
+        });
+    });
+
+    let done = app.upload([file], "/srv/site", Overwrite).await;
+
+    let why = format!("{:?}", done.outcomes);
+    assert_eq!(done.sources(ItemStatus::Changed), [""; 0], "{why}");
+    assert_eq!(done.sources(ItemStatus::Unknown).len(), 1, "{why}");
+    assert_eq!(server.read("/srv/site.old/a.txt"), b"new");
 }
 
 #[tokio::test]

@@ -428,6 +428,8 @@ async fn a_read_only_file_behind_a_junction_that_has_come_up_stays() {
 
     assert_eq!(done.problems(), [("a.txt", RemoteChanged)]);
     assert_eq!(server.inode("/D:/data/a.txt").unwrap().mode, 0o100_405);
+    // Not even for a moment.
+    assert_eq!(count(&server, "setstat "), 0);
 }
 
 #[tokio::test]
@@ -513,6 +515,13 @@ async fn the_home_folder_is_kept_when_what_is_told_about_it_changes() {
     let done = delete(&app, ["web/D:/people/tester"]).await.unwrap();
     assert_eq!(done.problems(), [("tester", ProtectedFolder)]);
 
+    // So it does between the answer about the chosen one and the last one.
+    server.when("stat /C:/Users/tester", 2, |server| {
+        server.change("/D:/people/tester", |folder| folder.time += 100);
+    });
+    let done = delete(&app, ["web/D:/people/tester"]).await.unwrap();
+    assert_eq!(done.problems(), [("tester", ProtectedFolder)]);
+
     server.fail_to_tell("/C:/Users/tester");
     let done = delete(&app, ["web/D:/people/tester"]).await.unwrap();
     assert_eq!(done.problems(), [("tester", IoError)]);
@@ -546,22 +555,26 @@ async fn no_folder_goes_where_nobody_can_say_which_one_is_the_home_folder() {
 /// was there before.
 #[tokio::test]
 async fn a_junction_that_comes_up_during_the_question_about_the_home_folder_is_noticed() {
-    let server = windows();
-    for folder in ["/D:/srv/app/logs", "/D:/data/logs"] {
-        server.make_folder(folder);
-        server.change(folder, |folder| folder.time = 1_600_000_000);
+    // The chosen one, or something in it.
+    for (chosen, told) in [("app/logs", "logs"), ("app", "app")] {
+        let server = windows();
+        for folder in ["/D:/srv/app/logs", "/D:/data/logs"] {
+            server.make_folder(folder);
+            server.change(folder, |folder| folder.time = 1_600_000_000);
+        }
+        server.change("/D:/srv/app", |folder| folder.time = 1_500_000_000);
+        // Only then the home folder could have another path.
+        server.junction("/D:/www", "/D:/srv");
+        let app = App::new([("web", &server)]);
+        server.when("stat /D:/www/app/logs", 1, |server| {
+            becomes_a_junction(server, "/D:/srv/app");
+        });
+
+        let done = delete(&app, [&*format!("web/D:/www/{chosen}")]).await;
+
+        assert_eq!(done.unwrap().problems(), [(told, RemoteChanged)]);
+        assert_eq!(server.names("/D:/data"), ["keep.txt", "logs"]);
     }
-    // Only then the home folder could have another path.
-    server.junction("/D:/www", "/D:/srv");
-    let app = App::new([("web", &server)]);
-    server.when("stat /D:/www/app/logs", 1, |server| {
-        becomes_a_junction(server, "/D:/srv/app");
-    });
-
-    let done = delete(&app, ["web/D:/www/app/logs"]).await.unwrap();
-
-    assert_eq!(done.problems(), [("logs", RemoteChanged)]);
-    assert_eq!(server.names("/D:/data"), ["keep.txt", "logs"]);
 }
 
 /// The home folder has the usual path, and another one through a junction.
