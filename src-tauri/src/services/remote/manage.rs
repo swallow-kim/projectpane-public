@@ -103,10 +103,12 @@ impl RemoteFiles {
             let never = Stop::never();
             let made = match kind {
                 NewKind::Folder => changes::make_folder(&session, &path, None, &never).await,
-                // It is closed as soon as nobody needs it.
                 NewKind::File => {
-                    let made = changes::make_file(&session, &path, None, &never).await;
-                    made.map(drop)
+                    match changes::make_file(&session, &path, None, &never).await {
+                        // Some servers only store it then.
+                        Ok(file) => file.close().await.map_err(WriteError::unclear),
+                        Err(error) => Err(error),
+                    }
                 }
             };
             match made {

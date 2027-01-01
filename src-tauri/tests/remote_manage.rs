@@ -150,6 +150,20 @@ async fn nobody_claims_to_know_what_has_become_of_it_without_an_answer() {
     assert_eq!(server.names("/srv"), ["b.txt", "new", "new.txt"]);
 }
 
+/// Some servers only store a file when it is closed.
+#[tokio::test]
+async fn a_new_file_that_is_not_closed_for_certain_is_not_told_as_made() {
+    let server = server(Login::Open);
+    server.make_folder("/srv");
+    let app = App::new([("web", &server)]);
+    server.answer_strangely("close /srv/new.txt");
+
+    let folder = on("web/srv");
+    let made = app.files.create(&folder, "new.txt", NewKind::File).await;
+
+    assert_eq!(code(made), OutcomeUnknown);
+}
+
 // ------------------------------------------------------------------ renaming
 
 #[tokio::test]
