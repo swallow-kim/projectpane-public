@@ -23,6 +23,12 @@ export function setLanguage(next: Language): boolean {
   applyLanguage(next);
   try { globalThis.localStorage.setItem(LANGUAGE_STORAGE_KEY, next); return true; } catch { return false; }
 }
+/** Starts in `first`, the language of a PC the app was never used on, unless one is stored. */
+export function beginIn(first: Language): void {
+  let stored: string | null = null;
+  try { stored = globalThis.localStorage.getItem(LANGUAGE_STORAGE_KEY); } catch { /* Then nothing can be kept, and `first` holds for this session. */ }
+  if (stored === null) setLanguage(first);
+}
 export function t(ko: string, en: string, values?: Readonly<Record<string, string | number>>): string {
   const message = language === 'ko' ? ko : en;
   return values ? message.replace(/\{(\w+)\}/g, (token, key: string) => Object.hasOwn(values, key) ? String(values[key]) : token) : message;

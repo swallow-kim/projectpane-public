@@ -28,7 +28,9 @@ mod updates;
 mod watch;
 mod window_menu;
 
-use projectpane_core::{domain::StartupConfig, persistence::EventKind, services::Broker};
+use projectpane_core::{
+    domain::StartupConfig, persistence::EventKind, platform::language::Language, services::Broker,
+};
 use runtime::DesktopState;
 use startup::{StartupResponse, StartupState, Warning};
 use std::{io, time::Duration};
@@ -275,7 +277,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             desktop.seed(normal);
-            sender.send_replace(Some(StartupResponse::new(config, warnings)));
+            let first_language = desktop.first_start.then(Language::of_windows);
+            sender.send_replace(Some(StartupResponse::new(config, warnings, first_language)));
             window.show()?;
             Ok(())
         })

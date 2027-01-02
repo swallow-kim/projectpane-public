@@ -177,7 +177,9 @@ export async function installProjects(page: Page, ephemeral = false, readOnly = 
         // Opt-in pushed changes: a spec sets window.p3Push = { watch, operations, copyJobs } before loading; default polls.
         if (command === 'startup_config') {
           const push = Reflect.get(window, 'p3Push');
-          return { folders: ephemeral ? ['C:\\Temporary'] : [], error: null, warnings: [], ...(push ? { push } : {}) };
+          // As on a PC where the app was never used: a spec sets window.p3FirstLanguage to the language of its Windows.
+          const firstLanguage = Reflect.get(window, 'p3FirstLanguage');
+          return { folders: ephemeral ? ['C:\\Temporary'] : [], error: null, warnings: [], ...(push ? { push } : {}), ...(firstLanguage ? { firstLanguage } : {}) };
         }
         if (command === 'list_projects') {
           if (!restoredOrder && Reflect.get(window, 'p3PersistOrder')) {

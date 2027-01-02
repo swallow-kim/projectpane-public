@@ -129,6 +129,11 @@ test('maintenance offers a safe update and rechecks versions for silent installe
   assert.match(checks, /SetErrorLevel 2\s+Abort/);
 });
 
+test('installer is in English where Windows is in none of its languages', () => {
+  // NSIS takes the first of its languages then.
+  assert.deepEqual(config.bundle.windows.nsis.languages, ['English', 'Korean']);
+});
+
 test('only the local main window receives the explicit application permissions', () => {
   const files = readdirSync(new URL('../src-tauri/capabilities/', import.meta.url));
   assert.deepEqual(files, ['main.json']);

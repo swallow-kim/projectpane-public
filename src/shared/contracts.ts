@@ -236,6 +236,8 @@ export const startupSchema = z.strictObject({
   warnings: z.array(startupWarningSchema).max(4).readonly(),
   // Which changes the service sends as events; without it every reader polls.
   push: z.strictObject({ watch: z.boolean(), operations: z.boolean(), copyJobs: z.boolean() }).readonly().optional(),
+  // The language to begin in, only on a PC where the app was never used.
+  firstLanguage: z.enum(['ko', 'en']).optional(),
 }).refine(config => config.error === null || config.folders.length === 0).readonly();
 export type StartupConfig = z.infer<typeof startupSchema>;
 

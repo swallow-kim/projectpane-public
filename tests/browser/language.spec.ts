@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { installProjects } from './p3-project-fixture';
 import { installOperations } from './p4-operation-fixture';
 import { closeSettings, findButton, languageSelect, openSettings } from './v2-ui-fixture';
 
@@ -36,4 +37,19 @@ test('storage failure is visible and does not block switching', async ({ page })
   await expect(page.getByRole('alert').filter({ hasText: 'The language preference could not be saved.' })).toBeVisible();
   await closeSettings(page);
   await expect(findButton(page)).toHaveAccessibleName(/^Find projects/);
+});
+test('the first start is in the language of Windows, and the next ones stay in it', async ({ page }) => {
+  await installProjects(page);
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('started')) return;
+    sessionStorage.setItem('started', 'yes');
+    Reflect.set(window, 'p3FirstLanguage', 'en');
+  });
+  await page.goto('/');
+  await expect(findButton(page)).toHaveAccessibleName(/^Find projects/);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await page.reload();
+  await expect(findButton(page)).toHaveAccessibleName(/^Find projects/);
+  await openSettings(page);
+  await expect(languageSelect(page)).toHaveValue('en');
 });

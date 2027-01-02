@@ -61,8 +61,8 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": [
-          "Korean",
-          "English"
+          "English",
+          "Korean"
         ],
         "template": "installer/template.nsi",
         "installerHooks": "installer/safety.nsh"

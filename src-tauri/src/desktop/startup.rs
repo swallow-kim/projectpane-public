@@ -1,4 +1,7 @@
-use projectpane_core::domain::{Fault, FaultCode, MAX_FRAME, StartupConfig};
+use projectpane_core::{
+    domain::{Fault, FaultCode, MAX_FRAME, StartupConfig},
+    platform::language::Language,
+};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -35,10 +38,17 @@ pub struct StartupResponse {
     pub error: Option<String>,
     pub warnings: Vec<Warning>,
     pub push: Push,
+    /// The language to begin in, only on a PC where the app was never started.
+    #[serde(rename = "firstLanguage", skip_serializing_if = "Option::is_none")]
+    pub first_language: Option<Language>,
 }
 
 impl StartupResponse {
-    pub fn new(config: StartupConfig, warnings: Vec<Warning>) -> Self {
+    pub fn new(
+        config: StartupConfig,
+        warnings: Vec<Warning>,
+        first_language: Option<Language>,
+    ) -> Self {
         let mut unique_warnings = Vec::with_capacity(4);
         for warning in warnings {
             if !unique_warnings.contains(&warning) {
@@ -50,6 +60,7 @@ impl StartupResponse {
             error: config.error,
             warnings: unique_warnings,
             push: Push::DESKTOP,
+            first_language,
         };
         if !serde_json::to_vec(&response).is_ok_and(|bytes| bytes.len() < MAX_FRAME) {
             response.folders.clear();
@@ -94,6 +105,7 @@ mod tests {
                 error: None,
             },
             warnings(),
+            None,
         )));
         drop(sender);
         assert_eq!(response.await.unwrap().warnings, warnings());
@@ -127,11 +139,30 @@ mod tests {
                 error: None,
             },
             vec![],
+            None,
         );
         assert_eq!(
             serde_json::to_value(response).unwrap()["push"],
             serde_json::json!({ "watch": cfg!(windows), "operations": true, "copyJobs": true })
         );
+    }
+
+    #[test]
+    fn only_a_first_start_tells_the_webview_a_language() {
+        let language = |first_language| {
+            let config = StartupConfig {
+                folders: vec![],
+                error: None,
+            };
+            let response = StartupResponse::new(config, vec![], first_language);
+            serde_json::to_value(response)
+                .unwrap()
+                .get("firstLanguage")
+                .cloned()
+        };
+        assert_eq!(language(Some(Language::En)), Some("en".into()));
+        assert_eq!(language(Some(Language::Ko)), Some("ko".into()));
+        assert_eq!(language(None), None);
     }
 
     #[test]
@@ -142,6 +173,7 @@ mod tests {
                 error: None,
             },
             vec![],
+            None,
         );
         assert_eq!(
             serde_json::to_value(response).unwrap()["warnings"],
@@ -157,6 +189,7 @@ mod tests {
                 error: None,
             },
             vec![Warning::StateUnavailable; MAX_FRAME],
+            None,
         );
         assert_eq!(response.warnings, vec![Warning::StateUnavailable]);
         assert!(serde_json::to_vec(&response).unwrap().len() < MAX_FRAME);
@@ -169,6 +202,7 @@ mod tests {
                 error: None,
             },
             warnings(),
+            None,
         );
         let overhead = serde_json::to_vec(&base).unwrap().len();
         for (size, accepted) in [
@@ -181,6 +215,7 @@ mod tests {
                     error: None,
                 },
                 warnings(),
+                None,
             );
             assert_eq!(response.error.is_none(), accepted);
             assert!(serde_json::to_vec(&response).unwrap().len() < MAX_FRAME);
@@ -195,6 +230,7 @@ mod tests {
                 error: None,
             },
             warnings(),
+            None,
         );
         assert!(response.folders.is_empty());
         assert_eq!(response.error.as_deref(), Some("invalid_startup_args"));
