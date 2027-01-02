@@ -12,6 +12,7 @@
 - **내 PC로 옮긴 패널:** 패널을 내 PC로 옮긴 뒤 숨겼다가 다시 보여도 내 PC에 그대로 있습니다. 전에는 프로젝트 루트로 돌아갔습니다.
 - **마지막 탭을 닫으면:** 대신 열리는 새 탭이 프로젝트 루트에서 시작합니다. 전에는 내 PC에서 시작했습니다.
 - **일부만 읽은 목록은 비교하지 않음:** 항목이 너무 많아 일부만 표시한 폴더는 이름 필터를 써도 두 패널 비교에서 비교하지 않습니다. 전에는 필터를 쓰면 있는 파일이 없는 것처럼 표시될 수 있었습니다.
+- **처음 켤 때의 언어:** 새로 설치해 처음 켜면 Windows 표시 언어가 한국어일 때는 한국어로, 그 밖에는 영어로 시작합니다. 전에는 언제나 한국어로 시작했습니다. 이미 쓰던 PC에서는 업데이트해도 지금 보던 언어가 그대로입니다.
 - **필요한 것:** 서버를 쓸 때만 Windows의 OpenSSH 클라이언트 **8.6 이상**이 필요합니다.
 - **저장 호환:** 프로젝트 파일 형식은 그대로여서 2.0.x까지의 이전 버전도 2.4.0이 저장한 프로젝트를 읽습니다. 서버 탭과 서버 루트가 이전 버전에서 어떻게 보이는지는 [이전 버전과의 호환](#이전-버전과의-호환)에 있습니다.
 
@@ -532,9 +533,9 @@ WebView2는 별도 필요하며 패키지에 포함하지 않습니다. 1.1.0 CI
 
 ## 표시 언어 / Display language
 
-**더 보기 → 설정**의 **언어**에서 한국어 또는 English를 선택합니다(2.0.0부터 상단의 언어 선택은 없어졌습니다). 재시작 없이 적용되고 다음 실행에도 유지됩니다. 이전 버전에서 업데이트하거나 설정이 없을 때는 한국어로 시작합니다. 설정 저장이 불가능하면 이번 실행에만 적용된다는 안내가 표시됩니다.
+**더 보기 → 설정**의 **언어**에서 한국어 또는 English를 선택합니다(2.0.0부터 상단의 언어 선택은 없어졌습니다). 재시작 없이 적용되고 다음 실행에도 유지됩니다. 새로 설치해 처음 켜면 Windows 표시 언어가 한국어일 때는 한국어로, 그 밖에는 영어로 시작합니다(2.4.0). 이미 쓰던 PC에서는 업데이트해도 지금 보던 언어가 그대로입니다. 설정 저장이 불가능하면 이번 실행에만 적용된다는 안내가 표시됩니다.
 
-Choose **한국어** or **English** under **Language** in **More → Settings** (the header language selector was removed in 2.0.0). The language changes immediately and is remembered on restart. Korean remains the default for existing users and when no preference is saved. If preference storage is unavailable, the app shows a warning and still applies the choice for the session.
+Choose **한국어** or **English** under **Language** in **More → Settings** (the header language selector was removed in 2.0.0). The language changes immediately and is remembered on restart. From 2.4.0 a new installation starts in Korean if that is the display language of Windows, and in English otherwise. On a PC where the app has been used before, an update does not change the language. If preference storage is unavailable, the app shows a warning and still applies the choice for the session.
 
 파일·폴더·프로젝트 이름과 경로는 번역하지 않습니다. Windows 셸 메뉴 및 외부 앱의 창은 해당 프로그램의 언어를 따릅니다. 날짜는 두 언어에서 동일하게 PC 현지 시간의 YYYY-MM-DD HH:mm 형식을 사용합니다.
 

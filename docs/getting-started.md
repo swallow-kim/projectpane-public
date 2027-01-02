@@ -33,7 +33,7 @@ A project is only a way of looking at folders. Creating or removing one never ch
 - **Finding things:** Ctrl+Shift+P finds projects, tabs, favorites and commands; Ctrl+Shift+F finds file names in the project. Typing in a list starts a name filter (Esc clears it).
 - **Comparing:** Ctrl+Shift+D compares the folders in two panes and marks what differs.
 - **Windows menu:** Shift+right-click an item for the Windows right-click menu. **More → Settings** can make it the default.
-- **Settings:** **More → Settings** chooses the theme (System, Light, Dark) and the language (한국어, English).
+- **Settings:** **More → Settings** chooses the theme (System, Light, Dark) and the language (한국어, English). At the first start the app is in Korean if that is the display language of Windows, and in English otherwise.
 
 ## 4. Use an SSH server
 

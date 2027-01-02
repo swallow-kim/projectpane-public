@@ -18,6 +18,8 @@
 - A pane that was taken to **내 PC** (This PC) is still there after it was hidden and shown again. Before, it began at the root of the project.
 - The tab that takes the place of the last one you close opens at the root of the project, as a new tab does. Before, it was at This PC.
 - **파일 찾기** (Find files) ends the running search as soon as its text changes, not only when the next search begins.
+- A new installation starts in Korean if that is the display language of Windows, and in English otherwise. Before, it always started in Korean. Where the app has been used before, an update does not change the language.
+- The installer is in English when the language of Windows is neither Korean nor English. Before, it was in Korean then.
 
 ### Fixed
 
