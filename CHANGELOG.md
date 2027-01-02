@@ -1,5 +1,36 @@
 # 변경 내역
 
+## 2.4.0 — Unreleased
+
+### New
+
+- **SSH 서버** (SSH servers) is a new group at the end of **내 PC** (This PC). Folders on a server open as tabs like any other, with the same sorting, name filter, shortcuts, favorites and presets. Add a server with **서버 추가…** (Add a server…), or open a host from `~/.ssh/config`, which is listed without being added. The OpenSSH client of Windows logs in, so your keys, config and `known_hosts` work as in a terminal. It has to be version 8.6 or newer, and is only needed for servers. All tabs and projects share one connection to a server, and a connection that nothing uses ends after 30 minutes.
+- **A password is stored only if you want it.** Tick **이 PC에 비밀번호 저장** (Save the password on this PC) in the login window, and it is kept in Windows Credential Manager. Other programs of the same Windows account can read it there. **서버 정보… → 저장한 비밀번호 지우기** (Server details… → Remove the stored password) removes it. No login window comes up by itself, and when the key of a server has changed, the login stops before a password is sent.
+- **Copy to, from and between servers** with copy and paste or by dragging. The app looks at everything first and asks once if names are taken. **덮어쓰기** (Overwrite) is offered only for a copy to a server, where it also merges folders with the same name. A download skips what is there or takes new names, so nothing on this PC is replaced. Items are moved only within one server; between this PC and a server, or between two servers, copy them.
+- **Manage files on a server:** new folder, new file, rename, move and **권한 바꾸기…** (Change permissions…). A server has no Recycle Bin, so Delete asks first and then deletes for good.
+- **Edit files on a server.** A double click opens a copy in VS Code, or in Notepad without VS Code, and every save uploads it. When the file on the server has changed meanwhile, nothing is uploaded until you have chosen what to do. The copy stays on this PC until you choose **편집 끝내기** (End editing) or start the app the next time. What is not on the server by then is kept and shown.
+- **Archives on the server.** **서버에서 압축하기…** makes a tar.gz or zip file and **서버에서 압축 풀기** extracts one into a new folder. The server's own `tar`, `zip` and `unzip` do the work, and nothing is downloaded.
+- **From a server to File Explorer.** Drag items of a server into File Explorer or onto the desktop, or copy them and paste them there. Be careful when File Explorer asks whether to replace a large file: it empties the old one first, so the file on this PC can be gone if the connection is lost for good halfway. Download such files to a pane of the app instead.
+- **A folder on a server can be the root of a project.** Type `sftp://server/path` as the root or choose it with **서버 폴더…** (Server folder…). The folder tree, **파일 찾기** (Find files) and the comparison of two panes work on servers as well, and **여기서 SSH 터미널 열기** (Open an SSH terminal here) opens a terminal in the folder that is shown.
+
+### Changed
+
+- A pane that was taken to **내 PC** (This PC) is still there after it was hidden and shown again. Before, it began at the root of the project.
+- The tab that takes the place of the last one you close opens at the root of the project, as a new tab does. Before, it was at This PC.
+- **파일 찾기** (Find files) ends the running search as soon as its text changes, not only when the next search begins.
+- A new installation starts in Korean if that is the display language of Windows, and in English otherwise. Before, it always started in Korean. Where the app has been used before, an update does not change the language.
+- The installer is in English when the language of Windows is neither Korean nor English. Before, it was in Korean then.
+
+### Fixed
+
+- A folder that has more items than the list can show is no longer compared with the other pane. With a name filter the app did not notice that the list was incomplete, and files could be shown as missing.
+- Closing the search window, or pressing its shortcut, right after switching between its tabs **이동** (Go to) and **파일 찾기** (Find files) no longer moves the focus back to the tabs.
+
+### Upgrade notes
+
+- Project files are unchanged, and versions back to 2.0.x read them. Paths on servers are kept beside them in the app's own settings. In an older version a project with its root on a server opens at the drive named in its file, usually `C:\`, and a server tab shows This PC (an empty tab before 2.2.0). Back in 2.4.0 both return, unless the older version changed them.
+- Uninstalling the app does not remove stored passwords. Remove them in the app first, or delete the entries that begin with `ProjectPane/` in Windows Credential Manager.
+
 ## 2.3.2 — 2026-12-30
 
 ### Changed

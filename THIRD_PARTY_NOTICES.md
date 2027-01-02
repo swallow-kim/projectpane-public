@@ -2,11 +2,12 @@
 
 ProjectPane-owned code and documentation are licensed under [MIT](LICENSE). This does not change the licenses of dependencies, copied upstream material, system components, or external applications.
 
-## Current source inventory (2.0.0)
+## Current source inventory (2.4.0)
 
-The [locked dependency inventory](docs/dependency-licenses-2.3.2.md) records 377 npm/Rust packages from the Windows desktop dependency graph, including build/test tools. It is not a claim that every listed package is linked into the executable. The [collected license texts](docs/third-party-license-texts.md) retain upstream notices for the conservatively classified runtime graph. Optional npm packages for other platforms are listed even when not installed locally. The updater is Tauri updater 2.14.1 (Apache-2.0 OR MIT); it does not relicense the application or the TLS/signature libraries.
+The [locked dependency inventory](docs/dependency-licenses-2.4.0.md) records 439 npm/Rust packages from the Windows desktop dependency graph, including build/test tools. It is not a claim that every listed package is linked into the executable. The [collected license texts](docs/third-party-license-texts.md) retain upstream notices for the conservatively classified runtime graph. Optional npm packages for other platforms are listed even when not installed locally. The updater is Tauri updater 2.14.1 (Apache-2.0 OR MIT); it does not relicense the application or the TLS/signature libraries.
 
 - React, React DOM, scheduler, Zod and the Tauri API retain their upstream licenses and copyright notices.
+- Files on SSH servers are read and written with `russh-sftp` 4.0.0 (Apache-2.0), whose license is in the collected license texts. The SSH server that the tests use (`russh`, Apache-2.0) is marked `dev-only` in the inventory and is not part of the app.
 - The icons are from Fluent UI System Icons (`@fluentui/svg-icons`, Microsoft Corporation) under MIT. The npm package ships no license file, so [the license of its repository](docs/fluent-icons-license.txt) is preserved here. `public/fluent-icons-license.txt` is the same text.
 - The modified NSIS template is derived from Tauri CLI 2.12.1. Its source version and original hash are recorded in the template header; [Tauri's original MIT notice](src-tauri/installer/LICENSE-MIT) remains unchanged.
 - The simple four-pane application artwork originates in this repository's initial implementation. There is no bundled font file; the UI uses system fonts. Repository provenance is not independent proof of ownership or a trademark clearance.
@@ -23,7 +24,7 @@ NSIS 3.11 and its System, nsDialogs, StartMenu and NSISdl plug-ins retain the [N
 
 WebView2 Runtime is not bundled. It is a separately installed Microsoft component; initial installation may download Microsoft's bootstrapper. The static x64 loader in webview2-com-sys 0.39.1 matches Microsoft.Web.WebView2 SDK 1.0.3800.47 byte-for-byte (SHA256 89C6B872783B8F6C3CEDBFF618ADB42082D455C615453AE10CFC753F1E8F25D8). Its [Microsoft license](docs/licenses/Microsoft-WebView2-SDK-LICENSE.txt) and [NOTICE](docs/licenses/Microsoft-WebView2-SDK-NOTICE.txt) are included; the Rust binding MIT does not relicense them. See [Microsoft's deployment guidance](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution).
 
-Installed archive applications are launched externally and are not bundled or relicensed by ProjectPane.
+Installed archive applications, the OpenSSH client (`ssh.exe`), Windows Terminal, VS Code and other editors are launched externally and are not bundled or relicensed by ProjectPane. The `tar`, `zip` and `unzip` programs that make and extract archives on a server belong to that server.
 
 ## Binary distribution checks
 
