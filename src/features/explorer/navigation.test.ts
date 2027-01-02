@@ -115,6 +115,17 @@ describe('independent navigation state', () => {
     expect(last.tabs[0]?.id).not.toBe(tab.id);
   });
 
+  it('a new tab at the root takes the place of the last one', () => {
+    const shown = (pane: ReturnType<typeof createPane>) => pane.tabs.map(tab => currentLocation(tab).path), work = createTab('C:\\Work');
+    const two = addTab({ tabs: [work], activeId: work.id }, 'C:\\Work\\docs');
+    const one = closeTab(two, two.activeId, 'C:\\Root');
+    expect(shown(one)).toEqual(['C:\\Work']);
+    const none = closeTab(one, one.activeId, 'C:\\Root');
+    expect([shown(none), none.tabs[0]!.draft, none.activeId]).toEqual([['C:\\Root'], 'C:\\Root', none.tabs[0]!.id]);
+    // Without a project that is This PC.
+    expect(shown(closeTab(one, one.activeId))).toEqual(['']);
+  });
+
   it('keeps drive and UNC roots intact and handles extended paths without guessing URLs', () => {
     expect(parentPath('C:\\')).toBe(null);
     expect(parentPath('C:\\한글 폴더\\child')).toBe('C:\\한글 폴더');

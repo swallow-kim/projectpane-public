@@ -14,7 +14,7 @@ async function end(command: 'cancel_tree_read' | 'close_tree', identity: TreeIde
 export const treeTransport: TreeTransport = {
   async read(identity, path) {
     const checked = parseReadTreeFolder(identity, path);
-    return parseTreeFolders(await request('read_tree_folder', { request: checked }), checked.identity);
+    return parseTreeFolders(await request('read_tree_folder', { request: checked }), checked);
   },
   cancel: identity => end('cancel_tree_read', identity),
   close: identity => end('close_tree', identity),

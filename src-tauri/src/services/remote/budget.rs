@@ -76,8 +76,10 @@ pub(super) struct Budget {
     is_shared: bool,
     /// Questions about single files and folders before a job.
     looks: Gate,
-    /// Folders that are read before a job.
+    /// Folders that are read before a job or for a search, and how many there can
+    /// be.
     folders: Semaphore,
+    folders_at_once: usize,
     /// Files and folders that jobs are about, and how many there can be.
     work: Arc<Semaphore>,
     at_once: usize,
@@ -97,13 +99,14 @@ impl Budget {
         };
         let (most, folders, looks, soon) = match is_shared {
             true => (AT_ONCE / 8, 4, 64, Duration::from_secs(1)),
-            false => (AT_ONCE, 16, 256, Duration::from_secs(2)),
+            false => (AT_ONCE, 32, 256, Duration::from_secs(2)),
         };
-        let at_once = within(most, 4);
+        let (at_once, folders_at_once) = (within(most, 4), within(folders, 8));
         Self {
             is_shared,
             looks: Gate::new(8, 4..=looks, soon),
-            folders: Semaphore::new(within(folders, 8)),
+            folders: Semaphore::new(folders_at_once),
+            folders_at_once,
             work: Arc::new(Semaphore::new(at_once)),
             at_once,
             large: Arc::new(Semaphore::new(within(LARGE, 8))),
@@ -111,12 +114,22 @@ impl Budget {
         }
     }
 
+    pub(super) fn is_shared(&self) -> bool {
+        self.is_shared
+    }
+
+    /// How many folders are read at once. Whoever asks for more keeps others
+    /// waiting who only want to read one.
+    pub(super) fn folders_at_once(&self) -> usize {
+        self.folders_at_once
+    }
+
     /// Asks something about one file or folder before a job.
     pub(super) async fn look<T>(&self, answer: impl Future<Output = T>) -> T {
         self.looks.in_turn(answer).await
     }
 
-    /// Reads a folder before a job.
+    /// Reads a folder before a job or for a search.
     pub(super) async fn read<T>(&self, names: impl Future<Output = T>) -> T {
         let _turn = self.folders.acquire().await;
         names.await
@@ -235,8 +248,8 @@ mod tests {
     #[test]
     fn a_server_with_few_handles_gets_less_to_do_at_once() {
         for (is_shared, handles, at_once, large, folders) in [
-            (false, None, 64, 8, 16),
-            (false, Some(1_019), 64, 8, 16),
+            (false, None, 64, 8, 32),
+            (false, Some(1_019), 64, 8, 32),
             (false, Some(100), 25, 8, 12),
             (false, Some(24), 6, 3, 3),
             (false, Some(3), 1, 1, 1),
@@ -248,6 +261,7 @@ mod tests {
             assert_eq!(budget.work.available_permits(), at_once);
             assert_eq!(budget.large.available_permits(), large);
             assert_eq!(budget.folders.available_permits(), folders);
+            assert_eq!(budget.folders_at_once(), folders);
             let all = 2 * (at_once + large) + folders;
             assert!(handles.is_none_or(|handles| handles < 8 || all < handles as usize));
         }

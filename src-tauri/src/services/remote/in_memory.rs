@@ -15,6 +15,7 @@ use russh_sftp::{
 };
 use std::{
     collections::HashMap,
+    future::pending,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -41,6 +42,8 @@ pub(super) struct Slow {
     pub large: Option<usize>,
     /// It says without an end that a folder has itself in it.
     pub repeats: bool,
+    /// From the request for names with this number on it says nothing any more.
+    pub silent_from: Option<usize>,
     /// How large it says that each file is, and how large they are. Of a new
     /// one it tells how much has been written.
     pub file: (u64, u64),
@@ -64,6 +67,7 @@ pub(super) async fn hub(name: &ServerName, server: Slow) -> (RemoteHub, TempDir)
     let open = Open {
         server,
         told: 0,
+        asked: 0,
         new: 0,
     };
     run(its, open).await;
@@ -82,6 +86,8 @@ struct Open {
     server: Slow,
     /// How many entries of the folder that was opened last have been told.
     told: usize,
+    /// How many times somebody has asked for names.
+    asked: usize,
     /// How large the new file is.
     new: u64,
 }
@@ -192,6 +198,14 @@ impl Handler for Open {
 
     async fn readdir(&mut self, id: u32, _: SftpHandle) -> Result<Name, StatusCode> {
         let (count, time) = self.server.names;
+        self.asked += 1;
+        if self
+            .server
+            .silent_from
+            .is_some_and(|from| self.asked >= from)
+        {
+            pending::<()>().await;
+        }
         if self.server.repeats {
             sleep(time).await;
             let files = vec![File::dummy(".")];

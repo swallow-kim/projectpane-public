@@ -1,8 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { projectDraft } from './project-actions';
 import { projectFixture } from './project-test-fixture';
-import { copyHomeRoot, forgetHomeRoot, homeWorkspace, readHomeRoot, writeHomeRoot } from './home-root';
+import { homeWorkspace, readHomeRoot, writeHomeRoot } from './home-root';
+import { copyRootBeside, forgetRootBeside } from './root-beside';
 
+const at = (id: string) => ({ id, rootPath: 'C:\\' });
 beforeEach(() => {
   const stored = new Map<string, string>();
   vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); },
@@ -14,9 +16,9 @@ it('keeps the This PC root per project outside the project file', () => {
   writeHomeRoot('a', true);
   expect(readHomeRoot('a')).toBe(true);
   expect(globalThis.localStorage.getItem('projectpane.homeRoot.v1.a')).toBe('1');
-  copyHomeRoot('a', 'copy'); copyHomeRoot('plain', 'other');
+  copyRootBeside(at('a'), at('copy')); copyRootBeside(at('plain'), at('other'));
   expect([readHomeRoot('copy'), readHomeRoot('other')]).toEqual([true, false]);
-  forgetHomeRoot('a');
+  forgetRootBeside(at('a'));
   expect(readHomeRoot('a')).toBe(false);
   expect(globalThis.localStorage.getItem('projectpane.homeRoot.v1.a')).toBeNull();
 });
@@ -26,7 +28,8 @@ it('still answers for this run when storage refuses', () => {
   expect(readHomeRoot('blocked')).toBe(false);
   writeHomeRoot('blocked', true);
   expect(readHomeRoot('blocked')).toBe(true);
-  forgetHomeRoot('blocked');
+  forgetRootBeside(at('blocked'));
+  expect(readHomeRoot('blocked')).toBe(false);
 });
 
 it('a new This PC project opens its root tabs at This PC and leaves other tabs alone', () => {

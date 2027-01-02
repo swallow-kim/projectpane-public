@@ -8,8 +8,8 @@ use super::{
     paths::ServerPath,
     scan::folded,
     sftp::{
-        FSYNC, HARDLINK, Opened, POSIX_RENAME, about_name, all_names, fault, is_about_all, is_file,
-        room, text,
+        FSYNC, HARDLINK, Opened, POSIX_RENAME, STATVFS, about_name, all_names, fault, is_about_all,
+        is_file, room, text,
     },
     turns::{Key, Stop, Turn},
     watched::{Watched, then_look},
@@ -366,10 +366,26 @@ pub(super) async fn rename_new(
             Err(error) => return Err(error),
         }
     }
-    match changes::rename(server, from, to, stop).await {
-        Ok(()) => Ok(true),
-        Err(error) => Err(refusal(server, to, error).await),
+    let Err(error) = changes::rename(server, from, to, stop).await else {
+        return Ok(true);
+    };
+    let error = refusal(server, to, error).await;
+    let is_refused = !error.is_unclear() && error.fault.code == FaultCode::IoError;
+    match is_refused && are_on_other_disks(server, from, to).await {
+        true => Err(Fault::new(FaultCode::OtherDisk).into()),
+        false => Err(error),
     }
+}
+
+/// Whether the folders of two paths are on different disks, if the server tells
+/// it. It does not say that this is why it has refused to move something.
+async fn are_on_other_disks(server: &Session, one: &ServerPath, other: &ServerPath) -> bool {
+    let (one, other) = (one.above(), other.above());
+    if one == other || !server.extensions.contains_key(STATVFS) {
+        return false;
+    }
+    let disks = join!(server.sftp.statvfs(&one), server.sftp.statvfs(&other));
+    matches!(disks, (Ok(one), Ok(other)) if one.fs_id != other.fs_id)
 }
 
 /// Takes away the old name of a file that has a new one by now. It belongs to

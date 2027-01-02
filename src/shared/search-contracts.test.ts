@@ -11,6 +11,10 @@ const code = (run: () => unknown) => { try { run(); } catch (error) { return err
 describe('file name search contract', () => {
   it('accepts the reply the backend documents', () => {
     expect(parseSearchReply(reply(), identity, 0).batch.items[0]).toMatchObject({ name: '메모.txt', path: '문서\\메모.txt' });
+    expect(parseSearchReply(reply(), identity, 0).batch.items[0]).not.toHaveProperty('entryId');
+    // On a server it says which entry of the folder it is.
+    const there = { id: 'r-0', name: 'a', path: 'in/a', kind: 'file', modifiedAtMs: null, sizeBytes: 3, entryId: 'r-61' };
+    expect(parseSearchReply(reply({ items: [there] }), identity, 0).batch.items[0]).toEqual(there);
     expect(parseSearchReply(reply({ items: [], total: 0, status: 'running', capReason: null }), identity, 0).batch.status).toBe('running');
     expect(parseSearchReply(reply({ items: [], total: 0, status: 'error', capReason: null, fault: 'access_denied' }), identity, 0).batch.fault).toBe('access_denied');
   });

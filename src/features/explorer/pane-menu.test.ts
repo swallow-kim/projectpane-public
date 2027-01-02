@@ -209,6 +209,18 @@ describe('pane menu', () => {
       expect(item(buildPaneMenu(server({ selected: 129 })), '서버 경로 복사')?.disabled).toBe(true);
       expect(item(buildPaneMenu(server({ steady: false })), '서버 경로 복사')?.disabled).toBe(true);
     });
+    it('copies paths from the root of the project on while it shows a folder in there', () => {
+      const LABEL = '상대경로 복사 (프로젝트 루트 기준)', root = 'sftp://test-server/var';
+      const menu = server({ projectRoot: root, selected: 2 }), actions = buildPaneMenu(menu);
+      expect(labels(actions)).toEqual(some.flatMap(label => label === '서버 경로 복사' ? [label, LABEL] : [label]));
+      expect(item(actions, LABEL)).toMatchObject({ id: 'relative-path', disabled: false, description: `프로젝트 루트 기준: ${root} · 여러 항목은 한 줄씩 복사합니다.` });
+      item(actions, LABEL)?.run();
+      expect(vi.mocked(menu.run.native).mock.calls).toEqual([['relative_path']]);
+      const relative = (overrides: Partial<PaneMenuContext>) => item(buildPaneMenu(server({ projectRoot: root, ...overrides })), LABEL);
+      for (const overrides of [{ selected: 129 }, { steady: false }]) expect(relative(overrides)?.disabled).toBe(true);
+      // No path can hold that name, and the others are not in the root.
+      for (const overrides of [{ focused: { name: 'a\\xFFb', kind: 'folder', selected: true, locked: true } }, { path: 'sftp://test-server/srv' }, { path: 'sftp://nas/var/www' }, { projectRoot: undefined }] as const) expect(relative(overrides)).toBeUndefined();
+    });
     it('only copies a name that no path can hold', () => {
       const locked = { name: 'a\\xFFb', kind: 'folder', selected: true, locked: true } as const;
       const alone = buildPaneMenu(server({ focused: locked }));

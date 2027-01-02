@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { IpcFault } from './fault';
 import { parsePath } from './contracts';
+import { isRemotePath } from './remote-path';
 
 // Folder trees: the names of the folders directly inside one folder. Mirrors src-tauri/src/domain/tree.rs.
 export const MAX_TREE_FOLDERS = 10_000;
@@ -24,17 +25,19 @@ export function parseReadTreeFolder(identity: TreeIdentity, path: string): ReadT
 const replySchema = z.strictObject({
   identity: treeIdentitySchema,
   // Sorted as a file list sorts names.
-  folders: z.array(z.string().min(1).max(32_768).refine(name => !/[\\/\0]/.test(name))).max(MAX_TREE_FOLDERS).readonly(),
+  folders: z.array(z.string().min(1).max(32_768).refine(name => !/[/\0]/.test(name))).max(MAX_TREE_FOLDERS).readonly(),
   // A limit ended the read; the folder may hold more folders.
   capped: z.boolean(),
 }).readonly();
 export type TreeFolders = Readonly<{ folders: readonly string[]; capped: boolean }>;
 /** The reply to the read `expected`. A reply to another read is stale. */
-export function parseTreeFolders(value: unknown, expected: TreeIdentity): TreeFolders {
+export function parseTreeFolders(value: unknown, expected: ReadTreeFolder): TreeFolders {
   const parsed = replySchema.safeParse(value);
   if (!parsed.success) throw new IpcFault('protocol_error');
   const { identity, folders, capped } = parsed.data;
-  if (identity.treeId !== expected.treeId || identity.generation !== expected.generation) throw new IpcFault('stale_request');
+  if (identity.treeId !== expected.identity.treeId || identity.generation !== expected.identity.generation) throw new IpcFault('stale_request');
+  // On a server it is an ordinary character.
+  if (!isRemotePath(expected.path) && folders.some(name => name.includes('\\'))) throw new IpcFault('protocol_error');
   return { folders, capped };
 }
 

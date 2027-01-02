@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createPane, currentLocation, navigateTab, rememberPosition, type PaneState } from '../explorer/navigation';
 import { placeId } from '../places/places';
-import { captureWorkspace, restoreWorkspace } from './workspace-adapter';
+import { captureWorkspace, restoreProject, restoreWorkspace } from './workspace-adapter';
 import { workspaceSchema } from '../../shared/projects-schema';
+import { saveRemoteTabs } from '../remote/remote-tabs';
+import { projectFixture } from './project-test-fixture';
+import { writeRootBeside } from './root-beside';
+import type { LoadedProject } from './project-client';
+
+vi.mock('../../shared/features', () => ({ REMOTE_SERVERS: true }));
 
 // These tests cover the 100,000-row synthetic tab, which a pane has only when a test asks for it.
 Reflect.set(globalThis, '__projectpaneTest', { syntheticTab: true });
@@ -76,5 +82,34 @@ describe('a tab on a server', () => {
     const [first, ...rest] = captured.workspace.panes;
     const later = workspaceSchema.parse({ ...captured.workspace, panes: [{ ...first, tabs: [{ ...first.tabs[0], path: { kind: 'relative', value: 'child' } }] }, ...rest] });
     expect(currentLocation(restoreWorkspace('C:\\Root', later, captured.remoteTabs).panes[0].tabs[0]).path).toBe('C:\\Root\\child');
+  });
+});
+describe('a project that opens', () => {
+  const stored = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); }, removeItem: (key: string) => { stored.delete(key); } });
+  const { preset: workspace, ...project } = projectFixture(), ROOT = 'sftp://test-server/srv/site';
+  const loaded = (id: string, more: Partial<LoadedProject> = {}, hasPreset = false): LoadedProject => ({ project: { ...project, id: id as typeof project.id, hasPreset }, workspace, source: 'preset', sessionRevision: 0, readOnly: false, warnings: [], ...more });
+  const shown = (loaded: LoadedProject) => restoreProject(loaded).panes.map(pane => pane.tabs.map(tab => currentLocation(tab).path));
+  const everywhere = (path: string) => [0, 1, 2, 3].map(() => [path]);
+
+  it('is at its root in all panes as long as nothing was saved, also when the last session is damaged', () => {
+    expect(shown(loaded('plain'))).toEqual(everywhere(project.rootPath));
+    writeRootBeside({ ...project, id: 'server' }, { remoteRoot: ROOT });
+    expect(shown(loaded('server'))).toEqual(everywhere(ROOT));
+    expect(shown(loaded('server', { readOnly: true, warnings: ['invalid_document'] }))).toEqual(everywhere(ROOT));
+    writeRootBeside({ ...project, id: 'home' }, { homeRoot: true });
+    expect(shown(loaded('home'))).toEqual(everywhere(''));
+    // Nothing is stored for that: the first save does it.
+    expect([...stored.keys()]).toEqual(['projectpane.remoteRoot.v1.server', 'projectpane.homeRoot.v1.home']);
+  });
+  it('is where it was saved, whatever its root is', () => {
+    writeRootBeside({ ...project, id: 'saved' }, { remoteRoot: ROOT });
+    const [first, second] = workspace.panes.map(pane => pane.tabs[0]!.id);
+    const empty = workspaceSchema.parse({ ...workspace, panes: workspace.panes.map((pane, index) => index < 2 ? { ...pane, tabs: pane.tabs.map(tab => ({ ...tab, path: { kind: 'empty', value: '' } })) } : pane) });
+    saveRemoteTabs('saved', { [first!]: `${ROOT}/css` });
+    saveRemoteTabs('saved', { [second!]: `${ROOT}/js` }, 'preset');
+    const rest = [[project.rootPath], [project.rootPath]];
+    expect(shown(loaded('saved', { workspace: empty, source: 'session', sessionRevision: 3 }))).toEqual([[`${ROOT}/css`], [''], ...rest]);
+    expect(shown(loaded('saved', { workspace: empty }, true))).toEqual([[''], [`${ROOT}/js`], ...rest]);
   });
 });

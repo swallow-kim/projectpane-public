@@ -75,6 +75,9 @@ pub enum FaultCode {
     SameFile,
     /// A folder should go into itself.
     IntoItself,
+    /// A server has refused to move something to a folder on another disk. That
+    /// can be the reason.
+    OtherDisk,
     /// The top of a server, or the folder that a login begins in.
     ProtectedFolder,
     /// Something in the folder could not be removed.
@@ -156,6 +159,7 @@ impl FaultCode {
             Self::SpecialFile => "special_file",
             Self::SameFile => "same_file",
             Self::IntoItself => "into_itself",
+            Self::OtherDisk => "other_disk",
             Self::ProtectedFolder => "protected_folder",
             Self::FolderKept => "folder_kept",
             Self::SourceGrew => "source_grew",
@@ -242,6 +246,7 @@ mod tests {
             (FaultCode::SpecialFile, "special_file"),
             (FaultCode::SameFile, "same_file"),
             (FaultCode::IntoItself, "into_itself"),
+            (FaultCode::OtherDisk, "other_disk"),
             (FaultCode::ProtectedFolder, "protected_folder"),
             (FaultCode::FolderKept, "folder_kept"),
             (FaultCode::SourceGrew, "source_grew"),

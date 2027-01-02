@@ -7,7 +7,7 @@ import { FileList, type MenuWait, type OpenFolderMenu } from './FileList';
 import { ListingFeedback, listingStatus } from './ListingFeedback';
 import { HOME, homeLabel } from '../places/places';
 import { PlacesList } from '../places/PlacesList';
-import { currentLocation, entryIdForName, folderName, moveTab, rememberPosition, updateTab, type ListPosition, type PaneState, type PositionUpdate } from './navigation';
+import { currentLocation, emptyPosition, entryIdForName, folderName, moveTab, rememberPosition, updateTab, type ListPosition, type PaneState, type PositionUpdate } from './navigation';
 import type { PaneShortcut } from './shortcuts';
 import { TabBar } from './TabBar';
 import { NameFilter, type NameFilterHandle } from './NameFilter';
@@ -17,7 +17,7 @@ import { BackIcon, CloseIcon, ForwardIcon, RefreshIcon, UpIcon } from '../../sha
 import { usePaneNavigation } from './use-pane-navigation';
 import { PaneFileActions } from '../operations/PaneFileActions';
 import { createsEntry, type FileActionDraft, type FileActionKind } from '../../shared/operations';
-import type { FileTransfer } from '../operations/use-file-transfer';
+import { relativePathsCopied, type FileTransfer } from '../operations/use-file-transfer';
 import { operationError, prepareShellMenu } from '../operations/operation-client';
 import { changesExtension, validRenameName } from '../operations/rename-name';
 import type { RenameEntry, RenameRefusal } from './RenameField';
@@ -39,7 +39,7 @@ import type { ServerItems } from '../../shared/remote-files-ipc';
 import { RemoteBanner } from '../remote/RemoteBanner';
 import { EditStrip } from '../remote/EditStrip';
 import { serverStatus, useServerTab } from '../remote/use-server-tab';
-import { serverPaths } from '../remote/server-paths';
+import { relativeServerPaths, serverPaths } from '../remote/server-paths';
 import { kindShown, serverItems } from '../remote/transfer-plan';
 import type { PaneItems, ServerAction } from '../remote/use-server-transfers';
 import { isRemotePath } from '../../shared/remote-path';
@@ -59,8 +59,8 @@ export type PaneHandle = {
   /** Opens `path` and leaves the keyboard focus where it is. */
   readonly showFolder?: (path: string) => void;
   readonly focusList?: () => void;
-  /** Opens `path` and selects the entry `name` in it, with the keyboard focus in the list. */
-  readonly reveal?: (path: string, name: string) => void;
+  /** Opens `path` and selects this entry in it, or nothing when nobody knows which one it is, with the keyboard focus in the list. */
+  readonly reveal?: (path: string, entryId: string | null) => void;
   /** What is selected in the shown folder now, for `selectCreated`; null when the pane shows no folder. */
   readonly selectionMark?: () => SelectionMark | null;
   /**
@@ -273,7 +273,7 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
   const compareCut = listingShown && listing.state.status === 'capped';
   const compareTooMany = compareCut || (listingShown && listing.state.total > MAX_COMPARE_ENTRIES);
   useEffect(() => { if (compared) compareChanged?.(); }, [compared, compareChanged, compareKey, compareReady, compareError, compareTooMany, visible, tab.source]);
-  const treePath = tab.source === 'real' && location.path && !server ? location.path : null;
+  const treePath = tab.source === 'real' && location.path ? location.path : null;
   const treeListed = treePath && compareReady ? `${listing.requestId}/${listing.syncs}` : null;
   useEffect(() => { onTreeTarget?.(pane, { path: treePath, listed: treeListed }); }, [onTreeTarget, pane, treePath, treeListed]);
   // A narrow pane shortens this with an ellipsis; its tooltip keeps the whole text.
@@ -369,21 +369,20 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     selectTab: id => { nav.select(id); setTabFocusRequest(value => value + 1); },
     openFolder: path => { if (showFolder(path)) requestAnimationFrame(focusAddress); },
     showFolder, focusList,
-    reveal: (path, name) => {
+    reveal: (path, entryId) => {
       if (tab.source === 'synthetic') {
         if (nav.state.tabs.length >= 32) { setTabNotice(["탭이 32개입니다. 실제 폴더 탭에서 열거나 탭을 닫으세요.", "There are 32 tabs. Open this folder in an existing folder tab or close a tab."]); return; }
         nav.add(path);
       } else {
         // The same place the pane goes to when it moves up: the entry is selected, focused and scrolled to.
-        const id = entryIdForName(name, path);
-        const shown: ListPosition = { ...location.position, selected: new Set([id]), focusedId: id, anchorId: id, scrollId: id };
+        const shown: ListPosition = entryId === null ? emptyPosition() : { ...location.position, selected: new Set([entryId]), focusedId: entryId, anchorId: entryId, scrollId: entryId };
         if (path === location.path) {
           // Already here: read the folder again without its name filter, which may hide the entry, and place the list on it.
           nav.scroll.current?.flush();
           const view = { ...tab.view, filter: '' };
           nav.update(value => ({ ...rememberPosition(value, shown), view }));
           listing.refresh(location.path, tab.id, view);
-        } else nav.navigate(path, id);
+        } else nav.navigate(path, entryId ?? undefined);
       }
       setListFocusRequest(value => value + 1);
     },
@@ -471,19 +470,23 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
     if (items === 'unnamable') { tellUnnamable(); transfer?.notTaken(); return; }
     if (items) { if (action === 'copy') transfer?.copy(items); else transfer?.cut(items); }
   };
+  // Where relative paths begin. The root of the project is no place for them when one of the two is on a server and the other is not.
+  const pathsBegin = projectRoot !== undefined && isRemotePath(projectRoot) === isRemotePath(location.path) ? projectRoot : undefined;
   const nativeAction = (action: 'reveal' | 'properties' | 'absolute_path' | 'relative_path') => {
     if (!filesReady || composition.current) return;
     const selection = captureSelection();
-    if (selection) transfer?.exportNative(selection, action, action === 'relative_path' ? projectRoot ?? location.path : null);
+    if (selection) transfer?.exportNative(selection, action, action === 'relative_path' ? pathsBegin ?? location.path : null);
   };
-  const copyServerPaths = () => {
+  const copyServerPaths = (action?: NativeMenuAction) => {
     const { selected } = location.position;
     if (!rowsReady || composition.current || !selected.size) return;
     if (selected.size > MAX_ITEMS_AT_ONCE) { setTabNotice(["경로는 한 번에 128개까지 복사합니다. 선택을 줄여 다시 시도하세요.", "Up to 128 paths can be copied at a time. Select fewer items and try again."]); return; }
-    const copied = serverPaths(location.path, [...selected], focusedEntry);
+    const relative = action === 'relative_path', base = pathsBegin ?? location.path;
+    const below = relative ? relativeServerPaths(base, location.path, [...selected]) : null;
+    const copied = !relative ? serverPaths(location.path, [...selected], focusedEntry) : below === null ? null : { paths: below };
     if (!copied) { setTabNotice(["경로로 쓸 수 없는 이름이 있어 복사하지 않았습니다. 그 항목을 빼고 다시 시도하세요.", "Nothing was copied, because one of the names cannot be part of a path. Leave that item out and try again."]); return; }
     if ('name' in copied) transfer?.copyText(copied.name, () => t("이름을 텍스트로 복사했습니다", "Copied the name as text"));
-    else transfer?.copyText(copied.paths, () => t('서버 경로 {count}개를 텍스트로 복사했습니다', 'Copied {count} server paths as text', { count: selected.size }));
+    else transfer?.copyText(copied.paths, () => relative ? relativePathsCopied(selected.size, base) : t('서버 경로 {count}개를 텍스트로 복사했습니다', 'Copied {count} server paths as text', { count: selected.size }));
   };
   const openNativeMenu = (at: { x: number; y: number }, entryId?: string) => {
     if (!filesReady || composition.current || transfer?.busy) return false;
@@ -789,14 +792,14 @@ export function ExplorerPane({ pane, initialPath, projectRoot, projectName, home
         typeFilter={key => nameFilter.current?.typeFilter(key) ?? false} eraseFilter={() => nameFilter.current?.eraseFilter() ?? false} onBack={() => nav.travel(-1)} onNativeMenu={canNavigate ? openNativeMenu : undefined}
         menuActions={canNavigate ? buildPaneMenu({
           selected: location.position.selected.size, focused: menuEntry, steady: server ? rowsSteady && serverActionsAvailable : filesSteady,
-          server: server ? { beside: beside?.() ?? null, terminal: openTerminal, download, permissions: () => requestOnServer('permissions') } : undefined, path: location.path, projectRoot, recycleEligible,
+          server: server ? { beside: beside?.() ?? null, terminal: openTerminal, download, permissions: () => requestOnServer('permissions') } : undefined, path: location.path, projectRoot: pathsBegin, recycleEligible,
           transfer: { available: Boolean(transfer), busy: Boolean(transfer?.busy) },
           commands,
           more: !moreShown ? undefined : more !== null && more.target === menuTarget ? more.found : 'waiting',
           programs: shownPrograms,
           run: {
             open: verb => { if (location.position.focusedId) nav.activate(location.position.focusedId, { name: focusedEntry?.name, kind: focusedEntry?.kind, locked: focusedEntry?.remote?.locked, ...(verb ? { verb } : {}) }); },
-            native: (action: NativeMenuAction) => { if (server) copyServerPaths(); else nativeAction(action); },
+            native: (action: NativeMenuAction) => { if (server) copyServerPaths(action); else nativeAction(action); },
             windowsMenu: at => { if (location.position.selected.size) openNativeMenu(at ?? focusedRowPoint()); else openFolderMenu(at ?? focusedRowPoint()); },
             openFolderIn: openFolder,
             openItemsIn: openItems,

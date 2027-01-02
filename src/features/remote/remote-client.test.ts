@@ -8,7 +8,7 @@ const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 /** The desktop side: `open` are the questions that are not answered yet. */
 function desk(...open: LoginPrompt[]) {
   let changed = () => { /* Nobody listens yet. */ };
-  const state = { open, answers: [] as unknown[][], inUse: false };
+  const state = { open, answers: [] as unknown[][], inUse: false, unwanted: [] as string[] };
   const service = {
     listen: vi.fn(async (handler: () => void) => { changed = handler; }),
     prompts: vi.fn(async (): Promise<readonly LoginPrompt[]> => [...state.open]),
@@ -17,7 +17,7 @@ function desk(...open: LoginPrompt[]) {
       state.open = state.open.filter(prompt => prompt.id !== id);
     }),
   } satisfies LoginService;
-  const questions = new LoginQuestions(service, () => state.inUse);
+  const questions = new LoginQuestions(service, () => state.inUse, server => state.unwanted.includes(server));
   return { state, service, questions, shown: () => questions.current()?.id ?? null, change: (...now: LoginPrompt[]) => { state.open = now; changed(); } };
 }
 
@@ -166,5 +166,46 @@ describe('a question that comes while somebody does something else', () => {
     await new Promise(resolve => setTimeout(resolve, 250));
     expect(shown()).toBeNull();
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe('a question of a login that nobody waits for any more', () => {
+  const other = { ...question('b'), server: 'other-server' };
+
+  it('is cancelled without a word, and another one is shown', async () => {
+    const { questions, state, service, shown } = desk(question('a'), other, question('c'));
+    const listener = vi.fn();
+    questions.subscribe(listener);
+    state.unwanted = ['test-server'];
+    await questions.start();
+    expect(shown()).toBe('b');
+    await settle();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(state.answers).toEqual([['a', null, false], ['c', null, false]]);
+    await questions.read();
+    expect(service.answer).toHaveBeenCalledTimes(2);
+  });
+
+  it('goes away when it waits for its turn, or is on the screen', async () => {
+    for (const inUse of [true, false]) {
+      const { questions, state, shown } = desk(question('a'));
+      state.inUse = inUse;
+      await questions.start();
+      expect(shown()).toBe(inUse ? null : 'a');
+      state.unwanted = ['test-server'];
+      questions.again();
+      state.inUse = false;
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect([shown(), state.answers]).toEqual([null, [['a', null, false]]]);
+    }
+  });
+
+  it('is not cancelled twice when that did not arrive', async () => {
+    const { questions, state, service, shown } = desk(question('a'));
+    state.unwanted = ['test-server'];
+    service.answer.mockRejectedValue(new Error('lost'));
+    await questions.start();
+    for (let time = 0; time < 3; time++) { await questions.read(); await settle(); }
+    expect([shown(), service.answer.mock.calls.length]).toEqual([null, 1]);
   });
 });

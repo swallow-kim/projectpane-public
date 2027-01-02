@@ -9,6 +9,7 @@ use russh_sftp::{
     protocol::{File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, StatusCode},
 };
 use std::{
+    collections::HashMap,
     mem,
     sync::{
         Arc, Mutex, PoisonError,
@@ -319,16 +320,11 @@ pub(super) async fn all_names(
     };
     let mut names = Names::of(folder, at_once);
     let (mut rows, mut taken) = (Vec::new(), take(0)?);
-    let mut in_vain = 0;
     while let Some(told) = names.next().await? {
         let Told::Names(new) = told else {
-            (rows, taken, in_vain) = (Vec::new(), take(0)?, 0);
+            (rows, taken) = (Vec::new(), take(0)?);
             continue;
         };
-        in_vain = if new.is_empty() { in_vain + 1 } else { 0 };
-        if in_vain > IN_VAIN {
-            return Err(Fault::new(FaultCode::ProtocolError));
-        }
         let size = new.iter().map(|row| 1 + row.name.len() as u32 / 256);
         taken.merge(take(size.sum())?);
         rows.extend(new);
@@ -342,18 +338,29 @@ pub(super) enum Told {
     Again,
 }
 
+/// The names, or `None` at the end.
+type Answer = Result<Option<Vec<File>>, Fault>;
+
 /// Reads the names in a folder. The server is asked for more of them several
 /// times at once.
 pub(super) struct Names {
     folder: Arc<Opened>,
-    /// Gives `None` at the end.
-    asked: JoinSet<Result<Option<Vec<File>>, Fault>>,
+    /// The questions that are under way, with their numbers.
+    asked: JoinSet<(usize, Answer)>,
+    /// What has come before the answer to an earlier question.
+    early: HashMap<usize, Answer>,
+    /// How many questions there were, and how many of their answers were taken.
+    questions: usize,
+    answers: usize,
     /// Nothing was told yet, not even the folder itself.
     is_first: bool,
+    /// There are no more names, or something went wrong. Nothing else is asked.
     has_ended: bool,
     failure: Option<Fault>,
     /// It is asked for one after the other.
     is_again: bool,
+    /// So many of the last answers had no name.
+    in_vain: usize,
 }
 
 impl Names {
@@ -361,10 +368,14 @@ impl Names {
         let mut names = Self {
             folder: Arc::new(folder),
             asked: JoinSet::new(),
+            early: HashMap::new(),
+            questions: 0,
+            answers: 0,
             is_first: true,
             has_ended: false,
             failure: None,
             is_again: false,
+            in_vain: 0,
         };
         for _ in 0..at_once {
             names.ask();
@@ -373,20 +384,40 @@ impl Names {
     }
 
     fn ask(&mut self) {
-        let folder = self.folder.clone();
-        self.asked.spawn(async move { folder.names().await });
+        let (number, folder) = (self.questions, self.folder.clone());
+        self.questions += 1;
+        let ask = async move { (number, folder.names().await) };
+        self.asked.spawn(ask);
     }
 
-    /// The next names, in no order, or `None` at the end.
+    /// The answer to the next question, or `None` when all were answered. They
+    /// come in the order of the questions, however fast each of them was: so the
+    /// same names are told first every time.
+    async fn answer(&mut self) -> Result<Option<Answer>, Fault> {
+        loop {
+            if let Some(answer) = self.early.remove(&self.answers) {
+                self.answers += 1;
+                return Ok(Some(answer));
+            }
+            let Some(answer) = self.asked.join_next().await else {
+                return Ok(None);
+            };
+            let (number, answer) = answer.map_err(|_| Fault::new(FaultCode::IoError))?;
+            match &answer {
+                Err(fault) if is_about_all(fault) => return Err(fault.clone()),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => self.has_ended = true,
+            }
+            self.early.insert(number, answer);
+        }
+    }
+
+    /// The next names, as the server orders them, or `None` at the end.
     pub(super) async fn next(&mut self) -> Result<Option<Told>, Fault> {
-        while let Some(answer) = self.asked.join_next().await {
-            let files = match answer.map_err(|_| Fault::new(FaultCode::IoError))? {
+        while let Some(answer) = self.answer().await? {
+            let files = match answer {
                 Ok(Some(files)) => files,
-                Ok(None) => {
-                    self.has_ended = true;
-                    continue;
-                }
-                Err(fault) if is_about_all(&fault) => return Err(fault),
+                Ok(None) => continue,
                 Err(fault) => {
                     self.failure.get_or_insert(fault);
                     continue;
@@ -395,14 +426,19 @@ impl Names {
             // The first names are followed by the answer whether there are more,
             // so it is not asked for these again: a small folder is read by then.
             let is_first = mem::take(&mut self.is_first) && !self.is_again;
-            if !is_first && !self.has_ended && self.failure.is_none() {
+            if !is_first && !self.has_ended {
                 self.ask();
             }
             // The folder itself and the one above are in the list too.
             let files = files.into_iter();
             let files =
                 files.filter(|file| !matches!(file.filename.as_bytes(), b"" | b"." | b".."));
-            return Ok(Some(Told::Names(files.map(row).collect())));
+            let rows: Vec<_> = files.map(row).collect();
+            self.in_vain = if rows.is_empty() { self.in_vain + 1 } else { 0 };
+            if self.in_vain > IN_VAIN {
+                return Err(Fault::new(FaultCode::ProtocolError));
+            }
+            return Ok(Some(Told::Names(rows)));
         }
         if let Some(fault) = self.failure.take() {
             return match self.is_again {
@@ -431,6 +467,7 @@ impl Names {
         self.is_first = true;
         self.has_ended = false;
         self.is_again = true;
+        self.in_vain = 0;
         self.ask();
         Ok(Told::Again)
     }
@@ -574,9 +611,7 @@ mod tests {
         let session = Arc::new(Session::over(ours).await);
         let folder = Opened::folder(session, "/").await?;
         let (names, _) = all_names(folder, 3, &room()).await?;
-        let mut names: Vec<_> = names.iter().map(|row| row.name[0]).collect();
-        names.sort_unstable();
-        Ok(names)
+        Ok(names.iter().map(|row| row.name[0]).collect())
     }
 
     /// A server can do them in another order than it was asked. So nobody knows
@@ -590,7 +625,12 @@ mod tests {
             let missing = Fault::new(FaultCode::IoError);
             assert_eq!(names, Err(missing), "{first:?}");
         }
-        let names = answers([b'a', b'b', END], &[]).await;
-        assert_eq!(names, Ok(vec![b'a', b'b']));
+    }
+
+    /// Whoever only looks at some of them finds the same ones every time.
+    #[tokio::test]
+    async fn names_come_in_the_order_in_which_they_were_asked_for() {
+        let names = answers([b'b', b'a', END], &[]).await;
+        assert_eq!(names, Ok(vec![b'b', b'a']));
     }
 }

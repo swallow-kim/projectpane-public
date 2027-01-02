@@ -5,8 +5,8 @@ import type { Favorite } from '../favorites/favorites';
 
 export type PaletteAction = { kind: 'project'; id: string } | { kind: 'tab'; pane: number; id: string }
   | { kind: 'folder'; path: string } | { kind: 'command'; command: 'new-tab' | 'reopen-tab' | 'refresh' | 'address' | 'protect' | 'compare' | 'tree' | 'add-server' }
-  // Opens `path` in the active pane and selects the entry `name` in it (a file search result).
-  | { kind: 'reveal'; path: string; name: string };
+  // Opens `path` in the active pane and selects this entry in it, if it is known which one it is (a file search result).
+  | { kind: 'reveal'; path: string; entryId: string | null };
 /** `disabled` items are listed with the reason as their detail and cannot be run. */
 export type PaletteItem = { id: string; label: string; detail: string; group: string; action: PaletteAction; disabled?: boolean; localize?: () => Pick<PaletteItem, 'label' | 'detail' | 'group'> };
 /** The state of "compare two panes" when the palette opens: whether it is on, and whether two panes are visible. */

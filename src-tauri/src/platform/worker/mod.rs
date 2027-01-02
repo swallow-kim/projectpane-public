@@ -26,6 +26,7 @@ use entry::StoredEntry;
 use remote::RemoteFolder;
 pub use remote::{Pushed, RemoteRow, RemoteStat, RemoteTarget};
 pub(crate) use remote_name::show as show_name;
+pub(crate) use search::{End, Found, Query, Results};
 pub(crate) use view::compare_names;
 
 #[cfg(test)]

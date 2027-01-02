@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import table from '../../src-tauri/tests/fixtures/remote-paths.json';
+import { parsePath } from './contracts';
 import { IpcFault } from './fault';
 import { hasDrive, isRemotePath, joinRemote, parseRemotePath, remoteParent, typedRemotePath } from './remote-path';
 
@@ -26,11 +27,14 @@ describe('paths on a server', () => {
     }
   });
 
-  it('takes a server name of 255 characters and a path of 32768 bytes, and no more', () => {
+  it('takes a server name of 255 characters and 32768 bytes with the name of the server, and no more', () => {
     expect(parseRemotePath(`sftp://${'a'.repeat(255)}/`)?.server).toHaveLength(255);
     expect(parseRemotePath(`sftp://${'a'.repeat(256)}/`)).toBeNull();
-    expect(parseRemotePath(`sftp://web/${'한'.repeat(10_922)}`)?.path).toHaveLength(10_923);
-    expect(parseRemotePath(`sftp://web/${'한'.repeat(10_923)}`)).toBeNull();
+    const long = `sftp://web/${'한'.repeat(10_918)}/ab`;
+    expect(text(parseRemotePath(long))).toBe(long);
+    // What is taken here can also be read.
+    expect(parsePath(long)).toBe(long);
+    for (const longer of [`${long}c`, long.replace('web', 'web2')]) expect(parseRemotePath(longer)).toBeNull();
   });
 
   it('joins one name and refuses what would leave the folder', () => {

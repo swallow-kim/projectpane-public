@@ -36,6 +36,14 @@ it('shows a folder on a server from the server on, in every project', () => {
   expect(addressParts('sftp://web/a/A/a', undefined, undefined).segments.map(segment => segment.label)).toEqual(['web', 'a', 'A', 'a']);
 });
 
+it('a project rooted at a server shows its folders from the project name', () => {
+  const shop = { label: '쇼핑몰', path: 'sftp://web/srv/site', server: true };
+  expect(addressParts('sftp://web/srv/site/config', 'sftp://web/srv/site', '쇼핑몰')).toEqual({ root: shop, segments: [{ label: 'config', path: 'sftp://web/srv/site/config' }] });
+  expect(addressParts('sftp://web/srv/site', 'sftp://web/srv/site', '쇼핑몰')).toEqual({ root: shop, segments: [] });
+  // Another folder there, another server and this PC are outside of it.
+  for (const path of ['sftp://web/srv/Site', 'sftp://web/srv/site-old', 'sftp://db/srv/site', 'C:\\srv\\site']) expect(addressParts(path, 'sftp://web/srv/site', '쇼핑몰').root, path).toBe(null);
+});
+
 it('a project rooted at This PC shows every folder from the project name, the drive or share first', () => {
   expect(addressParts('D:\\Work\\docs', undefined, '모든 드라이브', true)).toEqual({
     root: { label: '모든 드라이브', path: '' },

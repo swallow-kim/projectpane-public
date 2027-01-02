@@ -1,5 +1,8 @@
 import { normalizeAbsolutePath } from '../../shared/projects-path';
-import { isRemotePath, parseRemotePath, showRemotePath, typedRemotePath } from '../../shared/remote-path';
+import { isRemotePath, parseRemotePath, showRemotePath, typedBelow, typedRemotePath } from '../../shared/remote-path';
+
+/** From the top of a drive or a server, or from where a drive is now: what it belongs to is not said. */
+const isAmbiguous = (input: string) => /^(?:[\\/]|[A-Za-z]:)/.test(input);
 
 /**
  * Address-bar relative paths belong to the project, never to a pane's current
@@ -9,16 +12,15 @@ import { isRemotePath, parseRemotePath, showRemotePath, typedRemotePath } from '
  */
 export function resolveNavigationPath(input: string, projectRoot?: string, fullOnly = false, shown = '', read = typedRemotePath): string {
   const server = parseRemotePath(shown)?.server;
-  const place = server && /^\/(?!\/)/.test(input) ? showRemotePath({ server, path: input }) : input;
-  if (isRemotePath(place)) {
-    const parsed = read(place);
-    if (!parsed) throw new Error('invalid_path');
-    return showRemotePath(parsed);
-  }
+  const there = isRemotePath(input) ? read(input)
+    : server && /^\/(?!\/)/.test(input) ? read(showRemotePath({ server, path: input }))
+    : projectRoot && isRemotePath(projectRoot) && !isAmbiguous(input) ? typedBelow(projectRoot, input) : undefined;
+  if (there === null) throw new Error('invalid_path');
+  if (there) return showRemotePath(there);
   if (/^[A-Za-z]:[\\/]/.test(input) || /^[\\/]{2}/.test(input)) return input;
   // A project rooted at This PC has no folder to resolve against, and its saved tabs hold full paths only.
   if (!projectRoot) { if (fullOnly) throw new Error('invalid_path'); return input; }
   // Drive-relative and volume-root-relative input is ambiguous; require an absolute path instead.
-  if (/^[\\/]/.test(input) || input.includes(':')) throw new Error('invalid_path');
+  if (isAmbiguous(input) || input.includes(':')) throw new Error('invalid_path');
   return normalizeAbsolutePath(projectRoot.replace(/[\\/]+$/, '') + '\\' + input);
 }

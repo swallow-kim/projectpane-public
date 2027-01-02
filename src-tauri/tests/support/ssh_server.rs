@@ -113,6 +113,8 @@ pub struct TestServerOptions {
     pub handles: u64,
     /// On Windows nobody can tell a junction from a folder.
     pub junctions_look_like_folders: bool,
+    /// The folders that other disks begin with.
+    pub disks: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +159,7 @@ impl Default for TestServerOptions {
             makes_files_open: false,
             handles: MAX_HANDLES,
             junctions_look_like_folders: false,
+            disks: &[],
         }
     }
 }
@@ -478,7 +481,12 @@ impl Shared {
     /// is about. Whoever goes on asking gets those after them. It does so only
     /// once, or `always` when somebody opens a folder.
     pub fn leave_out_names(&self, number: usize, always: bool) {
-        *self.left_out_names.lock().unwrap() = Some((number, always));
+        *self.left_out_names.lock().unwrap() = Some((None, number, always));
+    }
+
+    /// The same for one folder.
+    pub fn leave_out_names_in(&self, folder: &str, number: usize, always: bool) {
+        *self.left_out_names.lock().unwrap() = Some((Some(folder.to_owned()), number, always));
     }
 
     /// Fails when it is asked for more names after it has said that a folder
@@ -557,7 +565,7 @@ pub struct Shared {
     /// How many requests to copy come until one is cut.
     cut_copy: AtomicUsize,
     /// How many requests for names come until one fails.
-    left_out_names: Mutex<Option<(usize, bool)>>,
+    left_out_names: Mutex<Option<(Option<String>, usize, bool)>>,
     waits: Mutex<Vec<Wait>>,
     hangs_at: Mutex<String>,
     unclear: Mutex<Vec<String>>,
@@ -1141,7 +1149,26 @@ impl Sftp {
         if self.unstored.values().any(|path| **path == said(from)) {
             return Err(StatusCode::NoSuchFile);
         }
+        self.are_on_one_disk(from, to)?;
         self.shared.disk().rename(from, to, replaces)
+    }
+
+    /// The number of the disk that something is on.
+    fn disk_of(&self, path: &[u8]) -> u64 {
+        let path = said(path);
+        let begins = |disk: &&str| path == *disk || path.starts_with(&format!("{disk}/"));
+        let mut disks = self.shared.options.disks.iter();
+        disks.rposition(begins).map_or(7, |place| 8 + place as u64)
+    }
+
+    /// Nothing goes from one to another by another name alone. Whether it is there
+    /// at all is looked at before.
+    fn are_on_one_disk(&self, from: &[u8], to: &[u8]) -> Result<(), StatusCode> {
+        if self.disk_of(from) == self.disk_of(to) {
+            return Ok(());
+        }
+        self.shared.disk().find(from, false)?;
+        Err(StatusCode::Failure)
     }
 
     /// The answer to a request that has worked.
@@ -1322,8 +1349,19 @@ impl russh_sftp::server::Handler for Sftp {
                 let to = fields.bytes().ok_or(StatusCode::BadMessage)?;
                 let paths = format!("{} {}", said(from), said(to));
                 self.shared.log("hardlink", &paths);
+                self.are_on_one_disk(from, to)?;
                 self.shared.disk().give_another_name(from, to)?;
                 Ok(self.done(id, &format!("hardlink {paths}")))
+            }
+            "statvfs@openssh.com" if options.is_openssh() => {
+                let path = Fields(&data).bytes().ok_or(StatusCode::BadMessage)?;
+                self.disk("statvfs", path).find(path, true)?;
+                // The ninth is the number of the disk.
+                let mut told = [1; 11];
+                told[8] = self.disk_of(path);
+                let data = told.iter().flat_map(|number: &u64| number.to_be_bytes());
+                let data = data.collect();
+                Ok(Packet::ExtendedReply(ExtendedReply { id, data }))
             }
             // Never about what a link leads to.
             "lsetstat@openssh.com" if options.is_openssh() => {
@@ -1469,8 +1507,13 @@ impl russh_sftp::server::Handler for Sftp {
         let files: Vec<File> = names.take(NAMES_PER_REPLY).collect();
         folder.asked += 1;
         let mut left_out = self.shared.left_out_names.lock().unwrap();
-        if let Some((_, always)) = left_out.filter(|(number, _)| *number == folder.asked) {
-            *left_out = left_out.filter(|_| always);
+        if let Some((only, number, always)) = &*left_out
+            && only.as_ref().is_none_or(|only| *only == folder.path)
+            && *number == folder.asked
+        {
+            if !always {
+                *left_out = None;
+            }
             return Err(StatusCode::Failure);
         }
         drop(left_out);

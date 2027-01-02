@@ -5,7 +5,7 @@ import { folderName, isVolumeRoot, parentPath } from './navigation';
 export type AddressSegment = {
   readonly label: string;
   readonly path: string;
-  /** The top of a server, which is drawn as its sign. */
+  /** The top of a server, or a project root on one, which is drawn with the sign of a server. */
   readonly server?: true;
 };
 export type AddressParts = {
@@ -43,5 +43,6 @@ export function addressParts(path: string, projectRoot: string | undefined, proj
   };
   const rootIndex = projectRoot ? chain.findIndex(item => comparable(item) === comparable(projectRoot)) : -1;
   if (rootIndex < 0) return { root: home, segments: chain.map(segment) };
-  return { root: { label: projectName || folderName(chain[rootIndex]!), path: chain[rootIndex]! }, segments: chain.slice(rootIndex + 1).map(segment) };
+  const root = chain[rootIndex]!;
+  return { root: { label: projectName || folderName(root), path: root, ...(isRemotePath(root) ? { server: true } : {}) }, segments: chain.slice(rootIndex + 1).map(segment) };
 }

@@ -26,6 +26,8 @@ export type FeatureOptions = {
     readonly step?: number;
     /** The wait before every search reply. */
     readonly delayMs?: number;
+    /** Only the first step is revealed until `searchGoesOn`. */
+    readonly held?: boolean;
     /** A longer wait before the start reply of these queries, to answer them late. */
     readonly startDelayMs?: Readonly<Record<string, number>>;
     readonly resultLimit?: number;
@@ -72,7 +74,7 @@ export async function installFeatures(page: Page, options: FeatureOptions = {}) 
       total: listing.rows.length, complete: true, capped: false, snapshotBytes: 128, capReason: null, revision: listing.revision } });
 
     // Search: every match is found at the start; reads reveal them `step` at a time.
-    const search = { step: 64, delayMs: 0, resultLimit: 2000, visitedLimit: 50_000, skippedDirectories: 0, ...options.search };
+    const search = { step: 64, delayMs: 0, resultLimit: 2000, visitedLimit: 50_000, skippedDirectories: 0, held: false, ...options.search };
     let searchGeneration = 0;
     let current: { identity: SearchIdentity; matches: Row[]; paths: string[]; revealed: number; visited: number; status: string; capReason: string | null; fault: string | null; cancelled: boolean } | null = null;
     const wait = (ms: number) => ms > 0 ? new Promise<void>(resolve => setTimeout(resolve, ms)) : Promise.resolve();
@@ -144,7 +146,7 @@ export async function installFeatures(page: Page, options: FeatureOptions = {}) 
         }
         await wait(search.delayMs);
         const state = current as typeof current;
-        if (state && state.identity.generation === request.identity.generation && !state.cancelled) state.revealed = Math.min(state.matches.length, state.revealed + search.step);
+        if (state && state.identity.generation === request.identity.generation && !state.cancelled && !(search.held && state.revealed > 0)) state.revealed = Math.min(state.matches.length, state.revealed + search.step);
         return searchReply(request.identity, request.offset);
       }
       if (command === 'cancel_tree_read' || command === 'close_tree') return null;
@@ -183,7 +185,7 @@ export async function installFeatures(page: Page, options: FeatureOptions = {}) 
       }
       return base(command, args);
     };
-    Object.assign(window, { featureCalls: calls, featureSetFolder: setFolder });
+    Object.assign(window, { featureCalls: calls, featureSetFolder: setFolder, featureSearchGoesOn: () => { search.held = false; } });
   }, options);
 }
 
@@ -193,3 +195,5 @@ export const featureCalls = (page: Page, command: string) => page.evaluate(comma
 /** Replaces a folder's entries; the next read of the folder lists them. */
 export const setFeatureFolder = (page: Page, path: string, folder: FeatureFolder) => page.evaluate(([path, folder]) =>
   (Reflect.get(window, 'featureSetFolder') as (path: string, folder: unknown) => void)(path as string, folder), [path, folder] as const);
+/** Lets a `held` search reveal the rest. */
+export const searchGoesOn = (page: Page) => page.evaluate(() => (Reflect.get(window, 'featureSearchGoesOn') as () => void)());

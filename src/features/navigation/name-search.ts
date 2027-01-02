@@ -1,4 +1,6 @@
 import { toFaultCode, type FaultCode } from '../../shared/fault';
+import { volumeRoot } from '../../shared/folder-path';
+import { isRemotePath } from '../../shared/remote-path';
 import { MAX_SEARCH_QUERY_UNITS, type SearchBatch, type SearchCapReason, type SearchIdentity, type SearchItem, type SearchTransport } from '../../shared/search-contracts';
 
 /** How long typing rests before a search starts: every start spawns a worker process. */
@@ -7,6 +9,19 @@ export const SEARCH_DEBOUNCE_MS = 250;
 export const SEARCH_POLL_MS = 80;
 /** Folder names a search neither reports nor enters. Shown as a hint; not editable in 2.0. */
 export const DEFAULT_SEARCH_EXCLUDES: readonly string[] = ['.git', 'node_modules', 'target', 'dist', '.venv', '__pycache__'];
+
+/** The folder whose names are searched. */
+export type SearchRoot = { readonly path: string; readonly isProject: boolean };
+/**
+ * The folder of the project, or the one that is `shown` if only that is on a
+ * server. A project without a folder of its own (`root`) has the drive that is
+ * shown, or the one that its file names (`fileRoot`). Without a project, so
+ * without both, there is nowhere else to search.
+ */
+export function searchRoot(root: string | undefined, shown: string, fileRoot: string | undefined): SearchRoot | null {
+  if (isRemotePath(shown) && !(root && isRemotePath(root))) return { path: shown, isProject: false };
+  return fileRoot ? { path: root ?? volumeRoot(shown) ?? fileRoot, isProject: true } : null;
+}
 
 /** The query a typed text searches for: at least two characters, or one with a wildcard; null when it is too short. */
 export function searchQuery(text: string): string | null {
@@ -85,6 +100,7 @@ export class NameSearch {
   private readonly searchId = crypto.randomUUID();
   private token = 0;
   private timer: unknown;
+  private disposed = false;
   // The search the backend holds for this field: running, or ended and still readable.
   private held?: SearchIdentity;
   constructor(private readonly api: SearchTransport, private readonly root: string, private readonly changed: () => void,
@@ -95,8 +111,9 @@ export class NameSearch {
     if (query !== null && query === this.state.query && this.state.phase !== 'cancelled') return;
     this.token++;
     this.timers.clear(this.timer);
+    // Nobody reads it any more, and it would go on until typing rests.
+    this.release();
     if (query === null) {
-      this.release();
       this.set({ phase: text.trim() ? 'short' : 'idle', ...EMPTY });
       return;
     }
@@ -105,7 +122,21 @@ export class NameSearch {
     this.timer = this.timers.set(() => { void this.run(query, token); }, SEARCH_DEBOUNCE_MS);
   }
 
+  /**
+   * Searches again at once after a search that has failed, such as one on a
+   * server that waited for a login. Where the server was stuck it would be
+   * again, so then only if the person has asked for it.
+   */
+  retry(byPerson: boolean) {
+    const { phase, query, fault } = this.state;
+    if (this.disposed || phase !== 'error' || (fault === 'timeout' && !byPerson)) return;
+    this.token++;
+    this.set({ phase: 'pending', ...EMPTY, query });
+    void this.run(query, this.token);
+  }
+
   dispose() {
+    this.disposed = true;
     this.token++;
     this.timers.clear(this.timer);
     this.release();

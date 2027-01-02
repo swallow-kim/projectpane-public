@@ -7,6 +7,7 @@
 //! Everything else that ssh.exe asks is shown to the person: new host keys,
 //! codes and the passwords of jump hosts.
 use super::{
+    ANSWER,
     budget::Budget,
     turns::Turns,
     windows::{Junctions, has_windows},
@@ -33,11 +34,7 @@ use std::{
     collections::HashMap,
     io, mem,
     pin::Pin,
-    sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::AtomicBool,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, atomic::AtomicBool},
     task::{Context, Poll},
     time::Duration,
 };
@@ -45,7 +42,7 @@ use tokio::{
     io::{AsyncRead, ReadBuf},
     join,
     sync::{OnceCell, mpsc, oneshot},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 
 /// As long as a person may take for one question.
@@ -179,16 +176,29 @@ impl Session {
         time: Duration,
         answer: impl Future<Output = T>,
     ) -> Option<T> {
-        let heard = || self.heard.bytes.load(Ordering::Relaxed);
         tokio::pin!(answer);
+        let mut since = Instant::now();
         loop {
-            let before = heard();
-            match timeout(time, &mut answer).await {
-                Ok(answer) => return Some(answer),
-                Err(_) if heard() == before => return None,
-                Err(_) => {}
+            if let Ok(answer) = timeout_at(since + time, &mut answer).await {
+                return Some(answer);
             }
+            since = self.heard.last().filter(|last| *last > since)?;
         }
+    }
+
+    /// The answer to something that nobody has to have, unless the server says
+    /// nothing at all. A pane can wait behind it when it uses the same connection,
+    /// so that is not for long then.
+    pub(super) async fn patiently<T>(
+        &self,
+        answer: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        let time = match self.budget.is_shared() {
+            true => ANSWER,
+            false => REQUEST,
+        };
+        let answer = self.unless_silent(time, answer).await;
+        answer.unwrap_or_else(|| Err(Fault::new(FaultCode::Timeout)))
     }
 
     #[cfg(test)]
@@ -801,10 +811,21 @@ struct Hearing<R> {
     heard: Arc<Heard>,
 }
 
+/// The first thing that the server has said, and when it has said the last one.
 #[derive(Default)]
 struct Heard {
     first: OnceLock<u8>,
-    bytes: AtomicUsize,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Heard {
+    fn lock(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn last(&self) -> Option<Instant> {
+        *self.lock()
+    }
 }
 
 impl<R: AsyncRead + Unpin> AsyncRead for Hearing<R> {
@@ -818,7 +839,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for Hearing<R> {
         let new = &buffer.filled()[before..];
         if let Some(byte) = new.first() {
             let _ = self.heard.first.set(*byte);
-            self.heard.bytes.fetch_add(new.len(), Ordering::Relaxed);
+            *self.heard.lock() = Some(Instant::now());
         }
         result
     }
@@ -827,6 +848,11 @@ impl<R: AsyncRead + Unpin> AsyncRead for Hearing<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::pending;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt, duplex},
+        time::sleep,
+    };
 
     fn target() -> ResolvedTarget {
         ResolvedTarget {
@@ -839,6 +865,30 @@ mod tests {
 
     fn web() -> ServerName {
         ServerName::parse("web").unwrap()
+    }
+
+    /// What others have asked before can still be answered.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_is_silent_from_the_last_thing_that_it_has_said() {
+        let (ours, mut its) = duplex(1 << 10);
+        let began = Instant::now();
+        tokio::spawn(async move {
+            let length = its.read_u32().await.unwrap();
+            its.read_exact(&mut vec![0; length as usize]).await.unwrap();
+            its.write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3]).await.unwrap();
+            sleep(Duration::from_secs(5)).await;
+            // The answer to something that nobody waits for any more.
+            let status = [101, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            its.write_u32(status.len() as u32).await.unwrap();
+            its.write_all(&status).await.unwrap();
+            pending::<()>().await;
+        });
+        let session = Session::over(ours).await;
+
+        let answer = session.unless_silent(ANSWER, pending::<()>()).await;
+
+        assert_eq!(answer, None);
+        assert_eq!(began.elapsed().as_secs(), 5 + ANSWER.as_secs());
     }
 
     #[test]

@@ -74,13 +74,27 @@ impl Links {
     /// Those that there are, as long as they have not ended without anybody
     /// having noticed it.
     pub(super) async fn to_work(hub: &RemoteHub, route: &Route) -> Result<Self, Fault> {
+        Self::alive(hub, route, false).await
+    }
+
+    /// The same for something that can also be done later. It does not keep panes
+    /// waiting for a server that says nothing.
+    pub(super) async fn to_look(hub: &RemoteHub, route: &Route) -> Result<Self, Fault> {
+        Self::alive(hub, route, true).await
+    }
+
+    async fn alive(hub: &RemoteHub, route: &Route, is_look: bool) -> Result<Self, Fault> {
         let mut links = Self::open(hub, route).await?;
         let sessions = links.each.iter().map(|(_, link)| link.session.clone());
         let sessions: Vec<_> = sessions.collect();
         let ask = async {
             let mut gone = Vec::new();
             for session in &sessions {
-                let answer = session.sftp.realpath(".").await.map_err(fault);
+                let answer = async { session.sftp.realpath(".").await.map_err(fault) };
+                let answer = match is_look {
+                    true => session.patiently(answer).await,
+                    false => answer.await,
+                };
                 match answer.err().map(|fault| fault.code) {
                     Some(FaultCode::Timeout) => return Err(Fault::new(FaultCode::Timeout)),
                     code => gone.push(code == Some(FaultCode::RemoteDisconnected)),

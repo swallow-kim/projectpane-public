@@ -1,4 +1,5 @@
 import { REMOTE_SERVERS } from '../../shared/features';
+import { keepText, keptText } from '../../shared/kept-text';
 import { parseRemotePath } from '../../shared/remote-path';
 
 // The tabs of a project that show a folder on a server. Kept here and not in
@@ -11,13 +12,11 @@ export type RemoteTabs = Readonly<Record<string, string>>;
 export type TabSource = 'session' | 'preset';
 
 const storageKey = (projectId: string, source: TabSource) => `projectpane.${source === 'preset' ? 'remotePresetTabs' : 'remoteTabs'}.v1.${projectId}`;
-/** What is stored for each key, as text, so that nothing is written as long as nothing changes. */
-const known = new Map<string, string>();
 
 export function loadRemoteTabs(projectId: string, source: TabSource = 'session'): RemoteTabs {
   if (!REMOTE_SERVERS) return {};
   try {
-    const stored: unknown = JSON.parse(read(storageKey(projectId, source)) || '{}');
+    const stored: unknown = JSON.parse(keptText(storageKey(projectId, source)) || '{}');
     if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return {};
     return Object.fromEntries(Object.entries(stored).filter((tab): tab is [string, string] => typeof tab[1] === 'string' && parseRemotePath(tab[1]) !== null));
   } catch { return {}; }
@@ -25,23 +24,7 @@ export function loadRemoteTabs(projectId: string, source: TabSource = 'session')
 
 export function saveRemoteTabs(projectId: string, tabs: RemoteTabs, source: TabSource = 'session'): void {
   if (!REMOTE_SERVERS) return;
-  const key = storageKey(projectId, source);
-  const text = Object.keys(tabs).length ? JSON.stringify(tabs) : '';
-  if (read(key) === text) return;
-  known.set(key, text);
-  try {
-    if (text) globalThis.localStorage.setItem(key, text);
-    else globalThis.localStorage.removeItem(key);
-  } catch { /* The tabs are known for this run only. */ }
-}
-
-function read(key: string): string {
-  let text = known.get(key);
-  if (text === undefined) {
-    try { text = globalThis.localStorage.getItem(key) ?? ''; } catch { text = ''; }
-    known.set(key, text);
-  }
-  return text;
+  keepText(storageKey(projectId, source), Object.keys(tabs).length ? JSON.stringify(tabs) : '');
 }
 
 const SOURCES = ['session', 'preset'] as const;

@@ -119,13 +119,17 @@ pub struct SearchItem {
     /// Stays the same for this match for the life of its search.
     pub id: String,
     pub name: String,
-    /// Relative to the search root, separated by `\`.
+    /// Relative to the search root, separated by `\`, or by `/` on a server.
     pub path: String,
     pub kind: EntryKind,
     #[serde(deserialize_with = "Option::deserialize")]
     pub modified_at_ms: Option<i64>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub size_bytes: Option<u64>,
+    /// On a server: its id in a listing of its folder. Several can look the same
+    /// there, as a name that no path can hold is shown by other letters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
 }
 
 /// Matches from `offset` on and how far the walk has come.
@@ -316,6 +320,7 @@ mod tests {
                     kind: EntryKind::File,
                     modified_at_ms: None,
                     size_bytes: Some(3),
+                    entry_id: None,
                 }],
                 total: 1,
                 visited: 2,

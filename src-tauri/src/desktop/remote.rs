@@ -25,7 +25,9 @@ use projectpane_core::{
             listing::RemoteListings,
             logins::{LoginAnswer, Prompt},
             manage::RemoteFiles,
+            search::RemoteSearch,
             transfer::RemoteTransfers,
+            trees::RemoteTrees,
         },
     },
 };
@@ -50,6 +52,8 @@ pub struct DesktopRemote {
 struct Servers {
     hub: RemoteHub,
     listings: RemoteListings,
+    trees: RemoteTrees,
+    search: RemoteSearch,
     jobs: RemoteJobs,
     transfers: RemoteTransfers,
     files: RemoteFiles,
@@ -97,6 +101,8 @@ impl DesktopRemote {
             Ok(Servers {
                 edits,
                 listings: RemoteListings::new(hub.clone()),
+                trees: RemoteTrees::new(hub.clone()),
+                search: RemoteSearch::new(hub.clone()),
                 transfers: RemoteTransfers::new(hub.clone(), jobs.clone()),
                 files: RemoteFiles::new(hub.clone(), jobs.clone()),
                 jobs,
@@ -115,14 +121,27 @@ impl DesktopRemote {
         Ok(&self.servers(app)?.hub)
     }
 
-    /// For a folder on a server.
-    pub fn listings(&self, app: &AppHandle) -> Result<&RemoteListings, Fault> {
-        Ok(&self.servers(app)?.listings)
+    /// Makes what a folder on a server needs. Nothing for one on this PC.
+    pub fn prepare(&self, app: &AppHandle, folder: &str) -> Result<(), Fault> {
+        match RemotePath::parse(folder) {
+            Some(_) => self.servers(app).map(drop),
+            None => Ok(()),
+        }
     }
 
     /// `None` as long as no server is used.
     pub fn current_listings(&self) -> Option<&RemoteListings> {
         Some(&self.current()?.listings)
+    }
+
+    /// `None` as long as no server is used.
+    pub fn current_trees(&self) -> Option<&RemoteTrees> {
+        Some(&self.current()?.trees)
+    }
+
+    /// `None` as long as no server is used.
+    pub fn current_search(&self) -> Option<&RemoteSearch> {
+        Some(&self.current()?.search)
     }
 
     pub fn transfers(&self, app: &AppHandle) -> Result<&RemoteTransfers, Fault> {

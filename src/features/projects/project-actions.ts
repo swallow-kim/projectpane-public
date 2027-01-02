@@ -3,11 +3,15 @@ import type { ProjectColor } from '../../shared/projects';
 
 export type ProjectSummary = { readonly id: string; readonly name: string; readonly rootPath: string; readonly hasPreset: boolean; readonly color?: string | null;
   /** The project's root is "This PC"; `rootPath` is then only the drive its file names. */
-  readonly homeRoot?: boolean };
+  readonly homeRoot?: boolean;
+  /** The project's root is this folder on a server; `rootPath` is then only the drive its file names. */
+  readonly remoteRoot?: string };
 /** `color` is only read when creating: null or absent follows the Windows accent color. */
 export type ProjectCreation = { readonly name: string; readonly rootPath: string; readonly color?: ProjectColor | null;
   /** Creating and editing: the root is "This PC", above every drive. */
-  readonly homeRoot?: boolean };
+  readonly homeRoot?: boolean;
+  /** Creating and editing: the root is this folder on a server. */
+  readonly remoteRoot?: string };
 export type ProjectToolbarCapabilities = {
   readonly select?: boolean;
   readonly create?: boolean;
@@ -80,8 +84,9 @@ export const projectColorText = (color: ProjectColor | null): string => color ==
  * The project the create dialog asks for: the trimmed name and root path and the chosen color.
  * Editing and duplicating carry no color; editing changes it on its own, and a copy keeps the original's.
  */
-export function projectDraft(action: ProjectAction, name: string, rootPath: string, color: ProjectColor | null, homeRoot = false): ProjectCreation {
-  const draft = { name: name.trim(), rootPath: rootPath.trim(), ...(homeRoot && (action === 'create' || action === 'edit') ? { homeRoot: true } : {}) };
+export function projectDraft(action: ProjectAction, name: string, rootPath: string, color: ProjectColor | null, homeRoot = false, remoteRoot?: string): ProjectCreation {
+  const kind = action !== 'create' && action !== 'edit' ? {} : homeRoot ? { homeRoot } : remoteRoot ? { remoteRoot } : {};
+  const draft = { name: name.trim(), rootPath: rootPath.trim(), ...kind };
   return action === 'create' ? { ...draft, color } : draft;
 }
 /** Create options for a draft: a chosen color goes with the create request; the Windows accent sends none, as before. */

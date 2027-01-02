@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test';
 import type { Entry } from '../../src/shared/contracts';
 import type { ServerJob, ServerOutcomePage } from '../../src/features/operations/server-job-client';
 import type { TransferItems, TransferPlan } from '../../src/shared/remote-files-ipc';
+import type { SearchBatch } from '../../src/shared/search-contracts';
 import type { EditView, LostEdit } from '../../src/shared/remote-edit-ipc';
 import type { ServerRow } from '../../src/shared/remote-ipc';
 import { entryIdForName } from '../../src/features/explorer/navigation';
@@ -43,6 +44,12 @@ export type RemoteWorld = {
   readonly lost?: readonly LostEdit[];
   /** A file was edited before on this PC, and nothing of it is left. */
   readonly edited?: boolean;
+  /** Folders that a tree only learns a part of. */
+  readonly partly?: readonly string[];
+  /** Folders that may be entered, but not listed. */
+  readonly closed?: readonly string[];
+  /** A search goes on until `endSearch`, and tells so many more matches each time that it is asked. Without it each tells all at once. */
+  readonly searchStep?: number;
   /** Commands that fail from the beginning. */
   readonly faults?: Readonly<Record<string, string>>;
 };
@@ -54,7 +61,7 @@ export const remoteFolder = (name: string, mode = 0o755, more: Partial<NonNullab
 
 export async function installRemote(page: Page, { servers = true, ...world }: { readonly servers?: boolean } & RemoteWorld = {}) {
   if (servers) await page.route('**/src/shared/features.ts', route => route.fulfill({ contentType: 'text/javascript', body: 'export const REMOTE_SERVERS = true;' }));
-  await page.addInitScript(({ list = [], folders = {}, favorites = [], slowList = false, starts = {}, silent = {}, jobs = [], edits = [], lost = [], edited = edits.length + lost.length > 0, faults = {} }: RemoteWorld) => {
+  await page.addInitScript(({ list = [], folders = {}, favorites = [], slowList = false, starts = {}, silent = {}, jobs = [], edits = [], lost = [], edited = edits.length + lost.length > 0, partly = [], closed = [], searchStep, faults = {} }: RemoteWorld) => {
     type Open = { prompt: Record<string, unknown>; answer: (answer: string | null) => void };
     type Row = { -readonly [K in keyof ServerRow]: ServerRow[K] };
     type Job = { -readonly [K in keyof ServerJob]: ServerJob[K] };
@@ -73,7 +80,7 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const newEdit = (edit: RemoteEdit): Edit => ({ id: `edit-${++editIds}`, to: null, state: { kind: 'watching' }, uploadedAtMs: null, opened: { size: 12, mtime: 1_798_700_000 }, mine: { size: 12, modifiedMs: 1_798_700_000_000 }, unsent: false, held: false, broken: false, leftover: edit.state?.kind === 'leftover', version: '12 1', ...edit });
     const state = { calls, refused, copied, login: {} as { asks?: Record<string, unknown>[]; fault?: string; notStored?: boolean; late?: boolean }, faults: { ...faults } as Record<string, string | undefined>, end: () => { /* No late login yet. */ },
       rows, folders: { ...folders }, favorites: [...favorites], starts, silent: { ...silent } as Record<string, string | undefined>, changed: () => changed(), showList: () => { /* Not held. */ },
-      reading: undefined as Promise<void> | undefined,
+      reading: undefined as Promise<void> | undefined, search: undefined as { identity: unknown; items: unknown[]; visited: number; told: number; end: Partial<SearchBatch> | null } | undefined,
       jobs: jobs.map(newJob), outcomes: {} as Record<string, RemoteOutcome[] | undefined>, plan: {} as Partial<TransferPlan>, planning: undefined as Promise<void> | undefined, picked: null as string | null, endJobs: (more: Partial<Job>) => endJobs(more),
       edits: edits.map(newEdit), lost: [...lost], edited, addEdit: (edit: RemoteEdit) => { state.edits.push(newEdit(edit)); tellEdits(); } };
     const held = slowList ? new Promise<void>(resolve => { state.showList = resolve; }) : undefined;
@@ -125,16 +132,20 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     // As the core: a pane has one listing, and the one before of the same folder until the new one is there.
     const listings: Listing[] = [];
     const page = ({ identity, entries, revision }: Listing, offset: number) => ({ identity, batch: { offset, entries: entries.slice(offset, offset + 64), total: entries.length, revision, complete: true, capped: false, capReason: null, snapshotBytes: 0 } });
+    const serverOf = (path: string) => path.slice('sftp://'.length).split('/')[0]!;
+    const reach = async (path: string, again = false) => {
+      const row = known(serverOf(path));
+      if (row.state === 'connected') return;
+      if (row.fault && !again) throw { code: row.fault };
+      await silently(row);
+    };
     const startListing = async ({ identity, path, again }: { identity: Identity; path: string; again?: boolean }) => {
-      const row = known(path.slice('sftp://'.length).split('/')[0]!);
-      if (row.state !== 'connected') {
-        if (row.fault && !again) throw { code: row.fault };
-        await silently(row);
-      }
+      await reach(path, again);
       // It tells what is there when it is asked.
       const entries = state.folders[path];
       await state.reading;
       for (let index = listings.length - 1; index >= 0; index--) if (listings[index]!.identity.pane === identity.pane) listings.splice(index, 1);
+      if (closed.includes(path)) throw { code: 'access_denied' };
       if (!entries) throw { code: 'not_found' };
       const listing = { identity, path, entries, revision: 1 };
       listings.push(listing);
@@ -156,7 +167,6 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
       }
       tellJobs();
     };
-    const serverOf = (path: string) => path.slice('sftp://'.length).split('/')[0]!;
     const isIn = (names: readonly string[]) => ({ name }: Entry) => names.includes(name);
     const change = (folder: string, entries: (before: readonly Entry[]) => readonly Entry[]) => { if (state.folders[folder]) state.folders[folder] = entries(state.folders[folder]); };
     const add = (folder: string, added: readonly Entry[]) => change(folder, before => [...before.filter(entry => !isIn(added.map(({ name }) => name))(entry)), ...added]);
@@ -171,6 +181,36 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
       return { id, files, folders: 0, bytes: 12 * files, conflictCount: 0, conflicts: [], skippedCount: 0, ...state.plan };
     };
     const pathIn = (folder: string, name: string) => `${folder.replace(/\/$/, '')}/${name}`;
+    // A tree reads the names of the folders.
+    const readTree = async ({ identity, path }: { identity: unknown; path: string }) => {
+      await reach(path);
+      const entries = state.folders[path];
+      await state.reading;
+      if (closed.includes(path)) throw { code: 'access_denied' };
+      if (!entries) throw { code: 'not_found' };
+      return { identity, folders: entries.filter(({ kind, remote }) => kind === 'folder' && !remote?.locked).map(({ name }) => name).sort(), capped: partly.includes(path) };
+    };
+    // As the core: there is one search, and it can be read after its end.
+    const searchPage = (offset: number) => {
+      const { identity, items, visited, told, end } = state.search!, batch = { offset, items: items.slice(offset, told), total: Math.min(told, items.length), visited: Math.min(told, visited), skippedDirectories: 0, status: 'running', capReason: null, fault: null };
+      return structuredClone({ identity, batch: end ? { ...batch, visited, status: 'complete', ...end } : batch });
+    };
+    const isSearched = (request: unknown) => state.search !== undefined && JSON.stringify((request as { identity: unknown }).identity) === JSON.stringify(state.search.identity);
+    const startSearch = async ({ identity, root, query, exclude }: { identity: unknown; root: string; query: string; exclude: readonly string[] }) => {
+      await reach(root);
+      await state.reading;
+      if (!state.folders[root]) throw { code: 'not_found' };
+      const items: unknown[] = [], folders = [{ folder: root, below: '' }];
+      let visited = 0;
+      for (const { folder, below } of folders) for (const { id: entryId, name, kind, sizeBytes, modifiedAtMs, remote } of state.folders[folder] ?? []) {
+        if (kind === 'folder' && exclude.includes(name.toLowerCase())) continue;
+        visited += 1;
+        if (kind === 'folder' && !remote?.link && !remote?.locked) folders.push({ folder: pathIn(folder, name), below: `${below}${name}/` });
+        if (name.toLowerCase().includes(query.toLowerCase())) items.push({ id: `r-${items.length}`, name, path: below + name, kind: remote?.locked ? 'unknown' : kind, sizeBytes: remote?.locked ? null : sizeBytes, modifiedAtMs, entryId });
+      }
+      state.search = { identity, items, visited, told: searchStep ?? items.length, end: searchStep === undefined ? {} : null };
+      return searchPage(0);
+    };
     const isAllowed = (name: string) => name !== '' && !name.includes('/');
     const isTaken = (folder: string, name: string) => state.folders[folder]?.some(isIn([name])) ?? false;
     const onFiles = (command: string, args: Record<string, unknown>) => {
@@ -261,6 +301,20 @@ export async function installRemote(page: Page, { servers = true, ...world }: { 
     const editCommands = ['begin_edit', 'cancel_edit_opening', 'list_edits', 'reopen_edit', 'resolve_edit', 'compare_edit', 'upload_edit', 'finish_edit', 'discard_edit'];
     bridge.invoke = async (command, args = {}) => {
       if (command === 'start_listing' && String(args.path).startsWith('sftp://')) { calls.push([command, structuredClone(args)]); return startListing(args as Parameters<typeof startListing>[0]); }
+      const { path: branch = '', root = '' } = (args.request ?? {}) as { path?: string; root?: string };
+      if ((command === 'read_tree_folder' && branch.startsWith('sftp://')) || (command === 'start_name_search' && root.startsWith('sftp://'))) {
+        calls.push([command, structuredClone(args)]);
+        if (state.faults[command]) throw { code: state.faults[command] };
+        return branch ? readTree(args.request as Parameters<typeof readTree>[0]) : startSearch(args.request as Parameters<typeof startSearch>[0]);
+      }
+      if (['read_name_search', 'cancel_name_search'].includes(command) && isSearched(args.request)) {
+        calls.push([command, structuredClone(args)]);
+        if (command === 'cancel_name_search') { state.search = undefined; return null; }
+        const { offset } = args.request as { offset: number };
+        // Nothing more is found after its end.
+        if (!state.search!.end && offset >= state.search!.told) state.search!.told += searchStep!;
+        return searchPage(offset);
+      }
       const place = listings.findIndex(({ identity }) => identity.requestId === (args.identity as Identity | undefined)?.requestId), shown = listings[place];
       if (shown) switch (command) {
         case 'read_listing': return page(shown, (args.offset as number | null) ?? 0);
@@ -345,18 +399,31 @@ export const showList = (page: Page) => page.evaluate(() => Reflect.get(window, 
 /** Folders on servers wait from now on, once the server is connected, until `goOn`. */
 export const holdReadings = (page: Page) => page.evaluate(() => { const remote = Reflect.get(window, 'remote'); remote.reading = new Promise<void>(resolve => { remote.goOn = resolve; }); });
 export const goOn = (page: Page) => page.evaluate(() => { const remote = Reflect.get(window, 'remote'); remote.reading = undefined; remote.goOn(); });
-/** The connection to a server ends by itself. With a fault it waits for the person. */
-export const loseServer = (page: Page, name: string, fault: ServerRow['fault'] = null) => page.evaluate(([name, fault]) => {
+const turnServer = (page: Page, name: string, state: ServerRow['state'], fault: ServerRow['fault']) => page.evaluate(([name, state, fault]) => {
   const remote = Reflect.get(window, 'remote');
-  Object.assign(remote.rows.find((row: ServerRow) => row.name === name), { state: 'lost', fault });
+  Object.assign(remote.rows.find((row: ServerRow) => row.name === name), { state, fault });
   remote.changed();
-}, [name, fault] as const);
+}, [name, state, fault] as const);
+/** The connection to a server ends by itself. With a fault it waits for the person. */
+export const loseServer = (page: Page, name: string, fault: ServerRow['fault'] = null) => turnServer(page, name, 'lost', fault);
+/** The core has made another connection by itself, as it does for one on which nothing comes any more. */
+export const serverIsBack = (page: Page, name: string) => turnServer(page, name, 'connected', null);
 /** Whether, and why, a login without the person fails from now on. */
 export const silentLogin = (page: Page, name: string, fault?: string) => page.evaluate(([name, fault]) => { Reflect.get(window, 'remote').silent[name!] = fault; }, [name, fault]);
 /** Something else on the server has changed the folder, or removed it. */
 export const changeFolder = (page: Page, path: string, entries?: readonly Entry[]) => page.evaluate(([path, entries]) => { Reflect.get(window, 'remote').folders[path] = entries; }, [path, entries] as const);
 /** The folders on servers that were read, and whether that was to connect again. */
 export const remoteReads = async (page: Page) => (await remoteCalls(page)).filter(([command]) => command === 'start_listing').map(([, args]) => [args?.path, args?.again === true]);
+/** The folders on servers that a tree has read. */
+export const treeReads = async (page: Page) => (await callsOf(page, 'read_tree_folder')).map(args => (args!.request as { path: string }).path);
+/** The search of `searchStep` is over, with what it has told by now if that says so. */
+export const endSearch = (page: Page, end: Partial<Pick<SearchBatch, 'status' | 'capReason' | 'fault' | 'skippedDirectories'>> = {}) => page.evaluate(end => {
+  const { search } = Reflect.get(window, 'remote');
+  if (!end.status || end.status === 'complete') search.told = search.items.length;
+  search.end = end;
+}, end);
+/** The folders on servers that were searched, and for what. */
+export const searches = async (page: Page) => (await callsOf(page, 'start_name_search')).map(args => args!.request as { root: string; query: string }).map(({ root, query }) => [root, query]);
 /** For the end of each test: nothing was asked for a folder on a server that only works for folders of this PC. */
 export const nothingRefused = async ({ page }: { readonly page: Page }) => { expect(await page.evaluate(() => Reflect.get(window, 'remote').refused as string[])).toEqual([]); };
 /** The texts put on the clipboard by the window itself. */

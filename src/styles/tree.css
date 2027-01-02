@@ -24,6 +24,9 @@
 .tree-name { flex: 0 1 auto; min-width: 24px; overflow: hidden; text-overflow: ellipsis; }
 .tree-note { flex: 1 1 0; min-width: 40px; margin-left: var(--space-3); overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-2); color: var(--text-2); }
 .tree-note[data-error] { color: var(--warn); }
+.tree-connect { flex: none; min-height: 0; height: 20px; margin-left: var(--space-3); padding: 0 var(--space-3); font-size: var(--fs-2); }
+/* The whole text is in the title of the row. */
+.tree-row:has(> .tree-connect) > .tree-note { min-width: 0; }
 .tree-row[aria-selected=true] > .tree-note { color: var(--text); }
 /* Most folders answer at once; the note appears only for one that does not. */
 .tree-reading { animation: tree-reading 0s linear 150ms both; }

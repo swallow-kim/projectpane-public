@@ -3,6 +3,7 @@
 //! with the process. At most one search exists in the application.
 use crate::{domain::*, platform::session::Session};
 use std::{
+    mem,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -75,23 +76,13 @@ impl NameSearch {
         if self.stopping.load(Ordering::Acquire) {
             return Err(Fault::new(FaultCode::Cancelled));
         }
-        let previous = {
-            let mut state = self.state();
-            if identity.generation <= state.generation {
-                return Err(Fault::new(FaultCode::StaleRequest));
-            }
-            state.generation = identity.generation;
-            state.current.replace(Current {
-                identity: identity.clone(),
-                session: None,
-                last: (0, 0, 0),
-                cancelled: false,
-            })
+        let current = Current {
+            identity: identity.clone(),
+            session: None,
+            last: (0, 0, 0),
+            cancelled: false,
         };
-        // Ends an exchange in flight as cancelled, then reaps the process.
-        if let Some(session) = previous.and_then(|previous| previous.session) {
-            session.stop().await;
-        }
+        self.advance_to(&identity, Some(current)).await?;
         let session = {
             let _starting = self.starting.lock().await;
             self.admitted(&identity)?;
@@ -123,6 +114,32 @@ impl NameSearch {
         };
         let result = self.exchange(&session, request).await;
         self.settle(&identity, &session, result).await
+    }
+
+    /// A search on a server takes the place of the one here.
+    pub async fn leave(&self, identity: &SearchIdentity) -> Result<(), Fault> {
+        identity.validate()?;
+        self.advance_to(identity, None).await
+    }
+
+    async fn advance_to(
+        &self,
+        identity: &SearchIdentity,
+        next: Option<Current>,
+    ) -> Result<(), Fault> {
+        let previous = {
+            let mut state = self.state();
+            if identity.generation <= state.generation {
+                return Err(Fault::new(FaultCode::StaleRequest));
+            }
+            state.generation = identity.generation;
+            mem::replace(&mut state.current, next)
+        };
+        // Ends an exchange in flight as cancelled, then reaps the process.
+        if let Some(session) = previous.and_then(|previous| previous.session) {
+            session.stop().await;
+        }
+        Ok(())
     }
 
     /// The matches from `offset` on and the walk's progress.

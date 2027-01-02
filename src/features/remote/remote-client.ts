@@ -18,7 +18,8 @@ const WAIT_MS = 100;
  * What logins ask the person, one question at a time and the oldest first. It
  * does nothing before the first server is used. A question waits as long as the
  * window `isInUse` for something else: what is typed there would become a part
- * of the password, and Enter would send it.
+ * of the password, and Enter would send it. One of a login that `isUnwanted` by
+ * now is cancelled and never shown.
  */
 export class LoginQuestions {
   private open: readonly LoginPrompt[] = [];
@@ -30,7 +31,7 @@ export class LoginQuestions {
 
   private waiting: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly service: LoginService, private readonly isInUse: () => boolean = () => false) {
+  constructor(private readonly service: LoginService, private readonly isInUse: () => boolean = () => false, private readonly isUnwanted: (server: string) => boolean = () => false) {
     this.followed = new Followed({ listen: changed => service.listen(changed), read: () => service.prompts() }, open => { this.open = open; this.show(); });
   }
 
@@ -58,7 +59,15 @@ export class LoginQuestions {
     this.show();
   }
 
+  /** Somebody does not want a login any more. */
+  again(): void { this.show(); }
+
   private show(): void {
+    for (const { id, server } of this.open) if (!this.answered.has(id) && this.isUnwanted(server)) {
+      // It stays answered: nobody would notice whether that has arrived.
+      this.answered.add(id);
+      void this.service.answer(id, null, false).catch(() => undefined);
+    }
     const next = this.open.find(prompt => !this.answered.has(prompt.id)) ?? null;
     if (next?.id === this.shown?.id) return;
     if (next && this.isInUse()) {
@@ -74,31 +83,44 @@ export class LoginQuestions {
   }
 }
 
-/** The logins that may ask something, and what the person does meanwhile. */
-let logins = 0, use: ReturnType<typeof watchUse> | null = null;
-async function asking<T>(login: () => Promise<T>): Promise<T> {
+/** The logins that may ask something, and what the person does meanwhile. `left` is aborted when whoever waits for one has gone. */
+interface Asking { readonly server: string; readonly left?: AbortSignal }
+const logins = new Set<Asking>();
+let use: ReturnType<typeof watchUse> | null = null;
+const again = () => loginQuestions.again();
+async function asking<T>(login: Asking, run: () => Promise<T>): Promise<T> {
   use ??= watchUse({ own: '.login-dialog' });
-  logins += 1;
-  try { return await login(); } finally {
-    logins -= 1;
-    if (!logins) { use?.stop(); use = null; }
+  logins.add(login);
+  login.left?.addEventListener('abort', again);
+  try { return await run(); } finally {
+    logins.delete(login);
+    if (!logins.size) { use?.stop(); use = null; }
   }
 }
+/** The same login can be wanted from several places. */
+const isUnwanted = (server: string) => {
+  const those = [...logins].filter(login => login.server === server);
+  return those.length > 0 && those.every(({ left }) => left?.aborted);
+};
 
-export const loginQuestions = new LoginQuestions({ listen: changed => listen(REMOTE_EVENT, changed), prompts: loginPrompts, answer: answerLoginPrompt }, () => use?.isInUse() ?? false);
+export const loginQuestions = new LoginQuestions({ listen: changed => listen(REMOTE_EVENT, changed), prompts: loginPrompts, answer: answerLoginPrompt }, () => use?.isInUse() ?? false, isUnwanted);
 
 export function useLoginQuestion(): LoginPrompt | null {
   return useSyncExternalStore(loginQuestions.subscribe, loginQuestions.current, loginQuestions.current);
 }
 
-/** Connects to a server. What the login asks comes up in `LoginDialog`. */
-export async function connect(name: string, how: ConnectHow) {
-  const login = async () => { await loginQuestions.start(); return connectServer(name, how); };
-  return how === 'ask' ? asking(login) : login();
+/** Connects to a server. What the login asks comes up in `LoginDialog`, as long as nobody has `left`. */
+export async function connect(name: string, how: ConnectHow, left?: AbortSignal) {
+  const login = async () => {
+    await loginQuestions.start();
+    if (left?.aborted) throw new IpcFault('cancelled');
+    return connectServer(name, how);
+  };
+  return how === 'ask' ? asking({ server: name, left }, login) : login();
 }
 
 /** Logs in to a server that is not in the list yet, to see whether that works. */
-export const tryLogin = (server: SavedServer, isWanted: () => boolean) => asking(async () => {
+export const tryLogin = (server: SavedServer, isWanted: () => boolean) => asking({ server: server.name }, async () => {
   await loginQuestions.start();
   // Nobody would end one that begins after it was stopped.
   if (!isWanted()) throw new IpcFault('cancelled');

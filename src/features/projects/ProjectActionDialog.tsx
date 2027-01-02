@@ -6,28 +6,44 @@ import { PROJECT_COLORS, type ProjectColor } from '../../shared/projects';
 import { accentName } from '../../shared/theme';
 import { useModal } from '../../shared/use-modal';
 import { BrowseFolderButton } from '../../shared/BrowseFolderButton';
+import { serverFaultMessage } from '../../shared/fault';
+import { REMOTE_SERVERS } from '../../shared/features';
 import { desktop } from '../../shared/ipc';
+import { isRemotePath, parseRemotePath, showRemotePath, typedRemotePath } from '../../shared/remote-path';
 import { isDrive, listPlaces } from '../places/places';
+import { rowOf, useServers } from '../remote/server-list';
+import { ServerFolderButton } from '../remote/ServerFolderButton';
 import { projectActionAllowed, projectActionText, projectColorText, projectDraft, selectedProject, type ProjectAction, type ProjectCreation, type ProjectToolbarProps } from './project-actions';
 
 /** Confirms one project action: a form for creating, editing and duplicating, a plain confirmation for the rest. */
-export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarProps & { readonly action: ProjectAction; readonly close: () => void }) {
+export function ProjectActionDialog({ action, close, serverFolders, notStored, ...props }: ProjectToolbarProps & {
+  readonly action: ProjectAction; readonly close: () => void;
+  /** The folders on servers that tabs show when the dialog opens. */
+  readonly serverFolders: () => readonly string[];
+  /** Windows did not keep the password of a server that was connected from here. */
+  readonly notStored: () => void;
+}) {
   useLanguage();
   const actions = projectActionText();
   const id = useId();
+  const [openFolders] = useState(serverFolders);
   const dialog = useRef<HTMLDialogElement>(null);
   useModal(dialog);
   const selected = selectedProject(props);
   const enabled = projectActionAllowed(props, action);
   const [name, setName] = useState(action === 'create' ? '' : action === 'duplicate' ? t('{name} 복사본', '{name} copy', { name: selected?.name ?? '' }) : selected?.name ?? '');
-  // A project rooted at "This PC" keeps a drive in its file (see home-root.ts); the path box does not show it.
+  // A project rooted at "This PC" or on a server keeps a drive in its file (see home-root.ts, remote-root.ts); the path box does not show it.
+  const namesDrive = action === 'edit' && (selected?.homeRoot === true || selected?.remoteRoot !== undefined);
   const [homeRoot, setHomeRoot] = useState(action === 'edit' && selected?.homeRoot === true);
-  const [rootPath, setRootPath] = useState(action === 'edit' && !selected?.homeRoot ? selected?.rootPath ?? '' : '');
-  // The drive the file of a "This PC" project names: the one it has, or the first fixed drive.
-  const [homeDrive, setHomeDrive] = useState(action === 'edit' && selected?.homeRoot ? selected.rootPath : 'C:\\');
+  // A path that nobody has typed is taken as it is.
+  const [given, setGiven] = useState(action === 'edit' && !selected?.homeRoot ? selected?.remoteRoot ?? selected?.rootPath ?? '' : '');
+  const [rootPath, setRootPath] = useState(given);
+  const give = (path: string) => { setGiven(path); setRootPath(path); };
+  // The drive the file of such a project names: the one it has, or the first fixed drive.
+  const [homeDrive, setHomeDrive] = useState(selected && namesDrive ? selected.rootPath : 'C:\\');
   const rooted = action === 'create' || action === 'edit';
   useEffect(() => {
-    if (!desktop || !rooted || (action === 'edit' && selected?.homeRoot)) return;
+    if (!desktop || !rooted || namesDrive) return;
     let live = true;
     void listPlaces().then(places => {
       const drive = places.find(place => place.kind === 'fixed' && isDrive(place));
@@ -42,7 +58,14 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
   const composing = useRef(false);
   const settling = useRef(false);
   const named = action === 'create' || action === 'edit' || action === 'duplicate';
-  const valid = !named || (name.trim().length > 0 && (!rooted || homeRoot || rootPath.trim().length > 0));
+  // The folder on a server; `null` when that is no address, and `undefined` for a folder of this PC.
+  const remote = !REMOTE_SERVERS || !isRemotePath(rootPath.trim()) ? undefined : rootPath === given ? parseRemotePath(rootPath) : typedRemotePath(rootPath.trim());
+  // Nobody else asks about servers from here.
+  const servers = useServers(remote != null);
+  const isUnknown = remote != null && servers.list !== null && servers.list.fault === null && !rowOf(servers, remote.server);
+  // The server of the folder that was chosen: until it is connected the field holds what was there before.
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const valid = !named || (connecting === null && name.trim().length > 0 && (!rooted || homeRoot || (rootPath.trim().length > 0 && remote !== null)));
   useEffect(() => { (input.current ?? cancel.current)?.focus(); }, []);
   const keyDown = (event: KeyboardEvent<HTMLElement>) => {
     event.stopPropagation();
@@ -56,7 +79,7 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
   };
   const submit = () => {
     if (!enabled || !valid || composing.current || settling.current) return;
-    const draft: ProjectCreation = projectDraft(action, name, homeRoot ? homeDrive : rootPath, color, homeRoot);
+    const draft: ProjectCreation = projectDraft(action, name, homeRoot || remote ? homeDrive : rootPath, color, homeRoot, remote ? showRemotePath(remote) : undefined);
     switch (action) {
       case 'create': props.onCreate(draft); break;
       case 'edit': if (selected) props.onEdit(selected.id, draft); break;
@@ -88,8 +111,11 @@ export function ProjectActionDialog({ action, close, ...props }: ProjectToolbarP
           <label htmlFor={`${id}-root`}>{t("루트 경로", "Root path")}</label>
           <div className="path-field__row">
             <input id={`${id}-root`} value={homeRoot ? '' : rootPath} required={!homeRoot} disabled={!enabled || homeRoot} autoComplete="off" spellCheck={false}
-              placeholder={homeRoot ? t("내 PC (모든 드라이브)", "This PC (all drives)") : t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
-            <BrowseFolderButton start={rootPath} choose={setRootPath} disabled={!enabled || homeRoot} />
+              placeholder={homeRoot ? t("내 PC (모든 드라이브)", "This PC (all drives)") : REMOTE_SERVERS ? t("D:\\작업 폴더 또는 sftp://서버/경로", "D:\\Work folder or sftp://server/path") : t("D:\\작업 폴더", "D:\\Work folder")} onChange={event => setRootPath(event.currentTarget.value)} />
+            <BrowseFolderButton start={remote === undefined ? rootPath : ''} choose={give} disabled={!enabled || homeRoot} />
+            {REMOTE_SERVERS && desktop && <ServerFolderButton current={rootPath} folders={openFolders} choose={give} connecting={connecting} setConnecting={setConnecting} notStored={notStored} disabled={!enabled || homeRoot} />}
+            {!homeRoot && (remote === null || isUnknown) && <span className="browse-folder__failed" role="status">{remote === null
+              ? t("서버의 폴더는 sftp://서버/경로 로 적으세요.", "Write a folder on a server as sftp://server/path.") : serverFaultMessage('not_found')}</span>}
           </div>
           <label className="path-field__home"><input type="checkbox" checked={homeRoot} disabled={!enabled} onChange={event => setHomeRoot(event.currentTarget.checked)} />
             {t("내 PC를 루트로 사용 (모든 드라이브, 네트워크 위치, WSL)", "Use This PC as the root (all drives, network locations, WSL)")}</label>

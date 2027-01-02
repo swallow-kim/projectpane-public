@@ -11,7 +11,7 @@ import { ProjectTabs } from '../features/projects/ProjectTabs';
 import { ProjectActionDialog } from '../features/projects/ProjectActionDialog';
 import { projectActionAllowed, projectPresetMissing, selectedProject, type ProjectAction } from '../features/projects/project-actions';
 import { useProjectWorkspace } from '../features/projects/use-project-workspace';
-import { captureWorkspace, restoreWorkspace } from '../features/projects/workspace-adapter';
+import { captureWorkspace, restoreProject } from '../features/projects/workspace-adapter';
 import { PROJECT_SWITCH_WAIT_MS, waitAtMost } from '../features/projects/switch-hold';
 import { currentLocation, entryIdForName, type PaneState } from '../features/explorer/navigation';
 import type { TallSide } from '../shared/projects';
@@ -35,13 +35,14 @@ import type { Favorite } from '../features/favorites/favorites';
 import { FavoritesContext, useFavoritesStore } from '../features/favorites/use-favorites';
 import { FavoritesDialog } from '../features/favorites/FavoritesDialog';
 import { PreferencesDialog } from './PreferencesDialog';
+import { searchRoot, type SearchRoot } from '../features/navigation/name-search';
 import { QuickPalette, type PaletteMode } from '../features/navigation/QuickPalette';
 import { COMPARE_SHORTCUT, compareLabel, compareUnavailable, paletteItems, TREE_SHORTCUT, treeLabel, type PaletteItem, type PaletteAction } from '../features/navigation/palette';
 import { comparePair } from '../features/compare/compare-diff';
 import { CompareRunner, type CompareResult } from '../features/compare/compare-runner';
 import { releaseInfo, releaseText, setWindowProject, type ReleaseInfo } from '../shared/window-ipc';
 import { UpdateControl, type UpdateSummary } from '../features/updates/UpdateControl';
-import { MenuButton } from './MenuButton';
+import { MenuButton } from '../features/explorer/MenuButton';
 import { JobsPanel } from './JobsPanel';
 import { DRAG_REGION, titleBarContextMenu, useWindowActive, WindowControls } from './WindowControls';
 import { HelpDialog } from './HelpDialog';
@@ -55,7 +56,6 @@ import { LoginDialog } from '../features/remote/LoginDialog';
 import { EditDialogs } from '../features/remote/EditsDialog';
 import { EditsButton } from '../features/remote/EditStrip';
 import { remoteEdits } from '../features/remote/remote-edits';
-import { loadRemoteTabs } from '../features/remote/remote-tabs';
 import { ServerUse } from '../features/remote/server-use';
 import { ServerDialog } from '../features/remote/ServerDialog';
 import { version as packageVersion } from '../../package.json';
@@ -70,7 +70,6 @@ import { followCreatedEntries } from '../features/operations/created-entries';
 import { readPreference, usePreference } from '../shared/preferences';
 import type { ClipboardRecord } from '../features/operations/clipboard-record';
 import { FolderTree } from '../features/tree/FolderTree';
-import { volumeRoot } from '../features/tree/tree-model';
 import { TreeTargets, useTreeTarget } from '../features/tree/tree-targets';
 import { treeAt, useFolderTrees } from '../features/tree/use-folder-trees';
 import { TREE_MAX_WIDTH, TREE_MIN_WIDTH } from '../shared/projects-schema';
@@ -121,6 +120,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const [addingServer, setAddingServer] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
   const closeUpdate = useCallback(() => setShowUpdate(false), []);
+  // Once for each login from the tree or the search whose password Windows did not keep.
+  const [notStored, setNotStored] = useState(0);
+  const passwordNotStored = useCallback(() => setNotStored(count => count + 1), []);
   const [showJobs, setShowJobs] = useState(false);
   const closeJobs = useCallback(() => setShowJobs(false), []);
   // Raised to show the results that tell which files on servers are not whole.
@@ -136,7 +138,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const shellMenuWarmed = useRef(false);
   const [listed, setListed] = useState(false);
   const listingComplete = useCallback(() => setListed(true), []);
-  const [palette, setPalette] = useState<{ readonly items: (onServers: readonly Favorite[]) => readonly PaletteItem[]; readonly mode: PaletteMode } | null>(null);
+  const [palette, setPalette] = useState<{ readonly items: (onServers: readonly Favorite[]) => readonly PaletteItem[]; readonly mode: PaletteMode; readonly findRoot: SearchRoot | null } | null>(null);
   const panes = useRef<Array<PaneHandle | null>>([]);
   const active = useRef<number | null>(null);
   // The pane that was active before the active one; "compare two panes" pairs the two.
@@ -204,17 +206,21 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   }, [created, refreshFiles]);
   const operations = useOperationState(operationDone, startup.push?.operations === true);
   const [restored, setRestored] = useState<readonly PaneState[] | undefined>();
+  /** So many panes were on the screen since the project was opened, each with what the person has left in it. */
+  const panesShown = useRef(0);
   const projects = useProjectWorkspace(startup, root => captureWorkspace(root,
     { layout, columns, rows, tallSide, activePane: Math.min(active.current ?? 0, layout - 1) }, panes.current), loaded => {
     if (!loaded) return;
-    const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
+    const next = restoreProject(loaded);
+    // A change of the open project gives its panes back as they were.
+    panesShown.current = Math.max(loaded.source === 'session' && loaded.project.id === projectId.current ? panesShown.current : 0, next.layout);
     setActive(next.activePane); setLayout(next.layout); setColumns(next.columns); setRows(next.rows); setTallSide(next.tallSide); folderTrees.restore(loaded.project.id, loaded.workspace.trees);
     setRestored(next.panes);
     next.panes.forEach((state, index) => panes.current[index]?.restore(state));
   }, favorites.flush, {
     // The panes the next project shows read their saved rows while this one stays on screen.
     prepare: async loaded => {
-      const next = restoreWorkspace(loaded.project.rootPath, loaded.workspace, loadRemoteTabs(loaded.project.id, loaded.source));
+      const next = restoreProject(loaded);
       const waits = next.panes.slice(0, next.layout).map((state, index) => panes.current[index]?.prepare?.(state) ?? Promise.resolve());
       await waitAtMost(waits, PROJECT_SWITCH_WAIT_MS);
     },
@@ -222,18 +228,23 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   });
   const { capture } = projects;
   // What panes, the tree and searches take as the project's root folder; none for a project rooted at "This PC".
-  const uiRoot = projects.homeRoot ? undefined : projects.rootPath;
+  const uiRoot = projects.homeRoot ? undefined : projects.remoteRoot ?? projects.rootPath;
   // A pane's folder or tab changed, so its watch target may have too.
   const projectId = useRef(projects.toolbar.selectedId); projectId.current = projects.toolbar.selectedId;
+  const roots = useRef(projects); roots.current = projects;
   const serverUse = useRef<ServerUse>(null); serverUse.current ??= new ServerUse();
   const [serversShown, setServersShown] = useState(false);
-  const workspaceChanged = useCallback(() => {
-    capture(); watchBinding.current?.check();
+  const shownFolders = useCallback(() => panes.current.flatMap(pane => pane?.snapshot().tabs.map(tab => currentLocation(tab).path) ?? []), []);
+  const followServers = useCallback(() => {
     if (!desktop || !REMOTE_SERVERS) return;
-    const folders = panes.current.flatMap(pane => pane?.snapshot().tabs.map(tab => currentLocation(tab).path) ?? []);
-    serverUse.current?.show(projectId.current, folders);
+    const folders = shownFolders(), { remoteRoot, toolbar } = roots.current;
+    // The list of projects can still tell what the root of this one was before.
+    serverUse.current?.show(projectId.current, remoteRoot ? [...folders, remoteRoot] : folders, id => toolbar.projects.find(project => project.id === id)?.remoteRoot);
     if (folders.some(isRemotePath)) setServersShown(true);
-  }, [capture]);
+  }, [shownFolders]);
+  const workspaceChanged = useCallback(() => { capture(); watchBinding.current?.check(); followServers(); }, [capture, followServers]);
+  // When a project is taken off the list its root goes, and nothing changes in a pane.
+  useEffect(followServers, [followServers, projects.toolbar.selectedId, projects.remoteRoot]);
   const transferTarget = useCallback((x: number, y: number) => {
     if (document.querySelector('dialog[open]') || composing.current || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     const list = document.elementFromPoint(x, y)?.closest('.file-list');
@@ -348,7 +359,8 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
   const openPalette = (mode: PaletteMode = 'go') => {
     if (!projects.ready || projects.busy || closing || composing.current || document.querySelector('dialog[open]')) return;
     const now = panes.current.map(pane => pane?.snapshot()), activeNow = Math.min(active.current ?? 0, layout - 1);
-    setPalette({ mode, items: onServers => paletteItems(projects.toolbar.projects, now, [...favorites.here, ...onServers], activeNow, layout,
+    const findRoot = desktop ? searchRoot(uiRoot, panes.current[activeNow]?.folder?.() ?? '', projectsShown ? projects.rootPath : undefined) : null;
+    setPalette({ mode, findRoot, items: onServers => paletteItems(projects.toolbar.projects, now, [...favorites.here, ...onServers], activeNow, layout,
       { on: compare !== null, available: layout >= 2 }, desktop ? { on: treeShown } : undefined, desktop && REMOTE_SERVERS) });
   };
   const paletteOpen = useRef(openPalette); paletteOpen.current = openPalette;
@@ -385,7 +397,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
       setActive(action.pane); panes.current[action.pane]?.selectTab?.(action.id); return;
     }
     if (action.kind === 'folder') { pane?.openFolder?.(action.path); return; }
-    if (action.kind === 'reveal') { pane?.reveal?.(action.path, action.name); return; }
+    if (action.kind === 'reveal') { pane?.reveal?.(action.path, action.entryId); return; }
     if (action.command === 'compare') { toggleCompare(); return; }
     if (action.command === 'tree') { toggleTree(); return; }
     if (action.command === 'add-server') { setAddingServer(true); return; }
@@ -501,9 +513,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
 
   const changeLayout = (count: LayoutCount, side: TallSide = tallSide) => {
     setTallSide(side);
-    if (count > layout && uiRoot) {
-      for (let index = layout; index < count; index++) panes.current[index]?.initializeRoot?.(uiRoot);
-    }
+    // A pane that comes for the first time and shows no folder begins at the root. This PC can be where the person has gone.
+    if (uiRoot) for (let index = Math.max(layout, panesShown.current); index < count; index++) panes.current[index]?.initializeRoot?.(uiRoot);
+    panesShown.current = Math.max(panesShown.current, count);
     setLayout(count);
     if (active.current !== null && active.current >= count) {
       setActive(0);
@@ -545,6 +557,7 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     ...(desktop && favorites.error ? [{ id: 'favorites-error', role: 'alert' as const, text: favorites.error,
       action: { label: t("즐겨찾기 다시 불러오기", "Reload favorites"), run: () => { void favorites.reload(); }, disabled: favorites.busy } }] : []),
     ...(desktop && transfer.error ? [{ id: 'transfer-error', role: 'alert' as const, text: transfer.error }] : []),
+    ...(notStored ? [{ id: `password-${notStored}`, role: 'status' as const, text: t("접속했습니다. 입력한 비밀번호를 저장하지 못해 다음에 다시 묻습니다.", "Connected. The password could not be stored, so you will be asked again.") }] : []),
   ];
   const shownActive = Math.min(activePane, layout - 1);
   // A project switch leaves the screen as it is (inert, nothing greyed out) until the next project is shown.
@@ -563,8 +576,9 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     {showFavorites && <FavoritesDialog close={() => setShowFavorites(false)} />}
     {showPreferences && <PreferencesDialog close={() => setShowPreferences(false)} version={versionText} />}
     {showHelp && <HelpDialog close={() => setShowHelp(false)} />}
-    {palette && <QuickPalette items={palette.items} mode={palette.mode} findRoot={projectsShown && projects.rootPath ? uiRoot ?? volumeRoot(panes.current[shownActive]?.folder?.() ?? '') ?? projects.rootPath : null} dismiss={() => setPalette(null)} run={runPalette} />}
-    {projectsShown && projectAction && <ProjectActionDialog key={`${projectAction}-${project?.id ?? ''}`} {...projects.toolbar} action={projectAction} close={() => setProjectAction(null)} />}
+    {palette && <QuickPalette items={palette.items} mode={palette.mode} findRoot={palette.findRoot} dismiss={() => setPalette(null)} run={runPalette} notStored={passwordNotStored} />}
+    {projectsShown && projectAction && <ProjectActionDialog key={`${projectAction}-${project?.id ?? ''}`} {...projects.toolbar} action={projectAction} close={() => setProjectAction(null)}
+      serverFolders={() => [...new Set(shownFolders().filter(isRemotePath))]} notStored={passwordNotStored} />}
     {desktop && <UpdateControl ready={projects.ready} persisted={Boolean(projects.toolbar.selectedId) && !projects.toolbar.readOnly} readOnly={Boolean(projects.toolbar.readOnly)} onPreparing={setUpdatePreparing}
       open={showUpdate} close={closeUpdate} onSummary={setUpdate} />}
     {/* One row, which is also the window's title bar: project tabs on the left; the pane map, layout presets, search,
@@ -603,12 +617,12 @@ export function App({ startup }: { readonly startup: StartupConfig }) {
     <div className="explorer-workspace" id="project-workspace" role={projectsShown ? 'tabpanel' : undefined} aria-label={t("현재 프로젝트 탐색기", "Current project explorer")} data-tree={treeShown || undefined}>
     {treeShown && <div className="tree-side" inert={projects.busy}>
       <PaneFolderTree key={windowTree.id} id={windowTree.id} width={windowTree.width} pane={shownActive} targets={treeTargets} projectRoot={uiRoot} projectName={project?.name}
-        paused={projects.busy} takeFocus={treeFocus} open={path => panes.current[shownActive]?.showFolder?.(path)} close={toggleTree} />
+        paused={projects.busy} takeFocus={treeFocus} open={path => panes.current[shownActive]?.showFolder?.(path)} close={toggleTree} notStored={passwordNotStored} />
       <Splitter axis="columns" value={windowTree.width} change={width => folderTrees.resize(windowTree.id, width)}
         pixels={{ min: TREE_MIN_WIDTH, max: TREE_MAX_WIDTH, label: t("폴더 트리 폭", "Folder tree width") }} />
     </div>}
     <div inert={projects.busy} className={`panes layout-${layout}${layout === 3 ? ` tall-${tallSide}` : ''}`} style={{ gridTemplateColumns: layout === 1 ? 'minmax(0, 1fr)' : `minmax(0, ${columns}fr) var(--pane-gap) minmax(0, ${100 - columns}fr)`, gridTemplateRows: layout >= 3 ? `minmax(min-content, ${rows}fr) var(--pane-gap) minmax(min-content, ${100 - rows}fr)` : 'minmax(min-content, 1fr)' }}>
-      {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.homeRoot ? '' : projects.rootPath ?? startup.folders[pane]} projectRoot={uiRoot} homeRoot={projects.homeRoot} projectName={project?.name}
+      {projects.ready && [0, 1, 2, 3].map(pane => <ExplorerPane key={pane} pane={pane} visible={pane < layout} active={pane === shownActive} initialPath={projects.homeRoot ? '' : uiRoot ?? startup.folders[pane]} projectRoot={uiRoot} homeRoot={projects.homeRoot} projectName={project?.name}
         restored={restored?.[pane]} onWorkspaceChange={workspaceChanged} fileActionsAvailable={operations.available && !shownBusy} serverActionsAvailable={!shownBusy} beside={() => besideFolder(pane)} onFileAction={changeFileAction} onRename={(draft, name) => rename(pane, draft, name)} transfer={transfer} onShellMenuPending={changeShellMenuPending} onListingComplete={listingComplete} onReload={paneReloaded} onWatchRead={paneWatchRead} onTreeTarget={treeShown ? treeTargets.report : undefined}
         compare={compare && compare.panes.includes(pane) ? { other: compare.panes[compare.panes[0] === pane ? 1 : 0], status: compare.result.status, marks: compare.result.marks[compare.panes[0] === pane ? 0 : 1], changed: compareChanged, off: stopCompare } : undefined}
         ref={handle => { panes.current[pane] = handle; }} activate={() => { if (active.current !== pane) setActive(pane); projects.capture(); }} />)}
