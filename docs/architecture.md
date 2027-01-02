@@ -1,6 +1,6 @@
 # 아키텍처
 
-ProjectPane 1.2.1은 React·TypeScript 프런트엔드와 Tauri·Rust 데스크톱 호스트, 별도 읽기 worker로 구성됩니다.
+ProjectPane은 React·TypeScript 프런트엔드와 Tauri·Rust 데스크톱 호스트, 별도 읽기 worker로 구성됩니다. SSH 서버(2.4.0)에는 Windows에 있는 `ssh.exe`를 실행해 접속합니다.
 
 ## 경계
 
@@ -9,11 +9,14 @@ ProjectPane 1.2.1은 React·TypeScript 프런트엔드와 Tauri·Rust 데스크�
 - src/features/tree: 폴더 트리의 상태 모델·화면·대상 패널 연결.
 - src/features/projects: 프로젝트 저장·복원·프리셋과 종료 흐름.
 - src/features/operations: 파일 작업 준비·실행·진행·결과 및 드롭 처리.
+- src/features/remote: SSH 서버의 목록·로그인·탭·주고받기·편집 화면.
 - src/shared: IPC 계약과 입력·응답 검증.
 - src-tauri/src/domain: 경로·식별자·오류·목록·파일 작업 계약.
 - src-tauri/src/services: 목록 broker, 프로젝트·파일 작업 서비스와 실행 수명.
+- src-tauri/src/services/remote: 서버 연결과 서버 폴더의 목록·전송·관리·편집·트리·찾기.
 - src-tauri/src/platform: worker 통신, 파일 시스템·Windows Shell/COM, 감시.
-- src-tauri/src/persistence: 설정·프로젝트·작업 기록·복구 저장.
+- src-tauri/src/platform/ssh: `ssh.exe` 찾기와 실행, 로그인 질문 전달, `~/.ssh/config`의 이름 읽기, 터미널.
+- src-tauri/src/persistence: 설정·프로젝트·작업 기록·복구, 서버 목록과 편집 기록 저장.
 - src-tauri/src/desktop: Tauri 명령과 서비스 조립·창 수명.
 - src-tauri/src/bin/read-worker.rs: 별도 읽기 프로세스.
 
@@ -58,8 +61,38 @@ ProjectPane 1.2.1은 React·TypeScript 프런트엔드와 Tauri·Rust 데스크�
 
 프로젝트 프리셋과 마지막 세션은 별개입니다. 저장 응답 확인과 파일 작업 종료 상태를 확인한 뒤 정상 종료합니다. 설치 중 실행 중인 앱을 강제 종료하지 않습니다. 외부 MOVE 실험 코드는 시험 전용이며 제품에서 비활성입니다.
 
+## SSH 서버
+
+### 연결과 로그인
+
+- SSH를 앱 안에 구현하지 않습니다. Windows의 `ssh.exe`(8.6 이상)를 창 없이 `-s … sftp`로 실행하고 표준 입출력으로 SFTP를 주고받습니다(`platform/ssh/{installed,launch}.rs`, `russh-sftp`). `ssh.exe`는 앱과 함께 끝나는 job 안에서 돕니다. 포트 전달, 에이전트 전달, 설정 파일의 `RemoteCommand`와 `LocalCommand`는 끕니다.
+- 로그인 질문은 `ssh.exe`가 `SSH_ASKPASS`로 부르는 앱의 도우미가 받아, 이 Windows 계정만 열 수 있는 파이프로 앱에 넘깁니다(`askpass.rs`, `pipe.rs`). 저장한 비밀번호를 쓸지 사람에게 물을지는 `services/remote/logins.rs`가 정합니다.
+- 비밀번호는 Windows 자격 증명 관리자에만 있습니다(`platform/credentials.rs`). `servers.json`에는 그 항목의 이름만 있고, 창에는 저장한 것이 있는지만 알려 줍니다.
+- `RemoteHub`(`services/remote/mod.rs`)가 서버마다 연결 하나를 두고 모든 탭과 프로젝트가 함께 씁니다. 전송과 찾기는 묻지 않고 만들 수 있으면 연결을 하나 더 씁니다. 창은 어느 서버가 탭에 있는지 알려 주고(`server-use.ts`), 쓰는 곳이 없는 연결은 30분 뒤 끊습니다.
+- 경로는 `sftp://<서버 이름>/<절대 경로>`로 씁니다. `domain/remote.rs`와 `src/shared/remote-path.ts`가 같은 규칙을 따르며 같은 표(`src-tauri/tests/fixtures/remote-paths.json`)로 시험합니다.
+
+### 목록, 트리, 찾기
+
+- 서버 폴더는 worker가 아니라 앱이 비동기로 읽습니다. `services/{listings,trees,searches}.rs`가 경로를 보고 이 PC와 서버로 나누므로 창이 부르는 명령은 같습니다. 감시와 색인은 없습니다.
+- 서버 항목의 id는 이름의 바이트로 만듭니다. 화면에서 똑같이 보이는 이름이 둘 있을 수 있으므로 항목은 이름이 아니라 id로 고릅니다.
+
+### 서버의 파일 바꾸기
+
+- 서버의 파일을 바꾸는 요청은 모두 `services/remote/changes.rs`에서 보냅니다. 답은 됨, 거절, 모름 세 가지이며, 다른 파일에서 보내지 않는지를 시험이 확인합니다.
+- 복사는 먼저 계획을 만들어(`scan.rs`, `transfer.rs`) 이름이 겹치면 한 번 묻고, 작업으로 실행합니다(`jobs.rs`). 서버 작업은 메모리에만 둡니다. 작업 기록 파일은 이전 버전도 읽어야 해서 바꾸지 않았습니다.
+- 서버에는 다른 이름으로 다 쓴 파일을 원래 이름으로 바꿉니다(`replace.rs`). 내려받는 파일도 다 받은 뒤에 이름을 얻고, 이미 있는 파일을 대신하지 않습니다(`fetch.rs`).
+- 편집은 `edits.rs`(편집마다의 흐름), `edit_copies.rs`(이 PC의 사본), `edit_upload.rs`(서버와 비교하고 올리기)로 나뉩니다. 서버에 있는 것이 마지막으로 확인한 내용일 때만 바꾸고, 아니면 묻습니다. 사본은 내용이 서버에 모두 있다고 확인됐거나 사용자가 버렸을 때만 지웁니다.
+<!-- 6단계 병합 뒤 확인: 아래 두 줄은 계획만 보고 썼다. 실제 구조와 파일 이름을 맞춘 뒤 이 줄을 지운다. -->
+- 앱이 서버에서 명령을 실행하는 것은 압축하기와 풀기, 터미널을 열 때뿐입니다. 압축하기와 풀기는 `ssh.exe`로 `sh -s`를 실행하고 스크립트를 명령줄이 아니라 표준 입력으로 보냅니다.
+- 탐색기로 보내는 항목은 파일 경로가 아니라 가상 파일(`CFSTR_FILEDESCRIPTORW`, `CFSTR_FILECONTENTS`)로 넘기고, 끌기는 화면과 다른 스레드에서 처리합니다.
+
+### 저장
+
+- `foundation/servers-v1/servers.json`과 `foundation/remote-edits/index.json`은 2.4.0에서 생긴 파일이며 이전 버전은 읽지 않습니다(`persistence/{servers,edits}.rs`).
+- 서버 탭과 서버 루트의 경로는 프로젝트 파일이 아니라 WebView `localStorage`의 `projectpane.remoteTabs.v1.<프로젝트 id>`, `projectpane.remotePresetTabs.v1.<프로젝트 id>`, `projectpane.remoteRoot.v1.<프로젝트 id>`에 둡니다. 2.0.x는 모르는 주소가 든 문서를 거부하기 때문입니다. 프로젝트 루트가 이 PC, 내 PC, 서버 중 어디인지는 `src/features/projects/root-beside.ts` 한 곳에서 정합니다.
+
 ## 보안과 검증
 
-Tauri capability는 로컬 main 창에 명시적 앱 명령만 허용합니다. CSP는 로컬 스크립트와 IPC로 제한됩니다. 전체 파일시스템·shell·opener 기본 권한을 부여하지 않습니다. Shell 메뉴에서 위임한 외부 명령은 앱의 작업 저널·복구와 구분됩니다.
+Tauri capability는 로컬 main 창에 명시적 앱 명령만 허용합니다. CSP는 로컬 스크립트와 IPC로 제한됩니다. 전체 파일시스템·shell·opener 기본 권한을 부여하지 않습니다. 로그에는 서버의 주소·이름·경로를 남기지 않습니다. Shell 메뉴에서 위임한 외부 명령은 앱의 작업 저널·복구와 구분됩니다.
 
 [검증 범위](validation.md), [사용·복구 안내](user-guide.md), [외부 MOVE 제한](external-move-boundaries.md)을 참고하세요. 모든 파일 시스템 호출이 비동기이거나 모든 Shell 확장이 호환된다는 보장은 하지 않습니다.
