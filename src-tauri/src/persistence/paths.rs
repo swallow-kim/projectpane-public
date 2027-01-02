@@ -9,6 +9,15 @@ pub fn resolve_data_root(
     default: &Path,
     override_path: Option<&OsStr>,
 ) -> Result<PathBuf, StateError> {
+    make_data_root(default, override_path).map(|(directory, _)| directory)
+}
+
+/// The same folder, and whether it was not there yet. Every start makes it, so
+/// without it the app was never started on this PC.
+pub fn make_data_root(
+    default: &Path,
+    override_path: Option<&OsStr>,
+) -> Result<(PathBuf, bool), StateError> {
     let root = override_path.map_or(default, Path::new);
     validate_local(root)?;
     #[cfg(windows)]
@@ -16,9 +25,10 @@ pub fn resolve_data_root(
     check_ancestors(root)?;
     let directory = root.join("foundation");
     check_ancestors(&directory)?;
+    let new = matches!(directory.try_exists(), Ok(false));
     fs::create_dir_all(&directory)?;
     check_ancestors(&directory)?;
-    Ok(directory)
+    Ok((directory, new))
 }
 
 #[cfg(windows)]

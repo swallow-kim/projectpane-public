@@ -10,6 +10,7 @@ pub mod editors;
 pub mod explorer;
 #[cfg(windows)]
 pub mod file_operations;
+pub mod language;
 #[cfg(windows)]
 pub mod places;
 #[cfg(windows)]

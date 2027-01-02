@@ -23,6 +23,11 @@ describe('read-only startup options', () => {
     vi.mocked(invoke).mockResolvedValue({ folders: [], error: null, warnings: [], push });
     expect(await loadStartupConfig()).toEqual({ folders: [], error: null, warnings: [], push });
   });
+  it('loads the language of a first start', async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValue({ folders: [], error: null, warnings: [], firstLanguage: 'en' });
+    expect(await loadStartupConfig()).toEqual({ folders: [], error: null, warnings: [], firstLanguage: 'en' });
+  });
   it('surfaces startup transport failure without inventing folders', async () => {
     vi.mocked(isTauri).mockReturnValue(true);
     vi.mocked(invoke).mockRejectedValue(new Error('unavailable'));

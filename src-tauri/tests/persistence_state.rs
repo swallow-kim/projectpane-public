@@ -1,5 +1,5 @@
 use projectpane_core::persistence::{
-    WindowBounds, WindowStateStore, WorkArea, clamp_window, resolve_data_root,
+    WindowBounds, WindowStateStore, WorkArea, clamp_window, make_data_root, resolve_data_root,
 };
 use std::{ffi::OsStr, fs};
 
@@ -143,6 +143,15 @@ fn data_override_fails_closed_and_only_creates_foundation() {
     ] {
         assert!(resolve_data_root(default.path(), Some(OsStr::new(invalid))).is_err());
     }
+}
+
+#[test]
+fn the_data_root_is_new_only_at_the_first_start() {
+    let default = tempfile::tempdir().unwrap();
+    let foundation = default.path().join("foundation");
+    let start = || make_data_root(default.path(), None).unwrap();
+    assert_eq!(start(), (foundation.clone(), true));
+    assert_eq!(start(), (foundation, false));
 }
 
 #[cfg(windows)]

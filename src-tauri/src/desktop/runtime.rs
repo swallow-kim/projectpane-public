@@ -3,7 +3,7 @@ use projectpane_core::{
     domain::FaultCode,
     persistence::{
         BoundedLogger, EventKind, LogEvent, StateError, WindowBounds, WindowStateStore,
-        resolve_data_root,
+        make_data_root,
     },
 };
 use std::{
@@ -22,6 +22,8 @@ pub struct DesktopState {
     normal: Mutex<Option<WindowBounds>>,
     pub ready: AtomicBool,
     stopped: AtomicBool,
+    /// Whether the app was never started on this PC before.
+    pub first_start: bool,
     /// Events the window has added to the log in this run (see `diagnostics`).
     pub client_events: AtomicU32,
 }
@@ -33,16 +35,17 @@ impl DesktopState {
     ) -> (Self, Option<WindowBounds>) {
         let override_path = std::env::var_os("PROJECTPANE_DATA_DIR");
         let root = match override_path.as_deref() {
-            Some(value) => resolve_data_root(Path::new(""), Some(value)),
+            Some(value) => make_data_root(Path::new(""), Some(value)),
             None => app
                 .path()
                 .app_local_data_dir()
                 .map_err(|_| StateError::InvalidPath)
-                .and_then(|path| resolve_data_root(&path, None)),
+                .and_then(|path| make_data_root(&path, None)),
         };
+        let first_start = matches!(root, Ok((_, true)));
         let mut saved = None;
         let (logger, store) = match root {
-            Ok(root) => {
+            Ok((root, _)) => {
                 let logger = BoundedLogger::start(root.clone()).ok();
                 if logger.is_none() {
                     warnings.push(Warning::LogUnavailable);
@@ -98,6 +101,7 @@ impl DesktopState {
                 normal: Mutex::new(None),
                 ready: AtomicBool::new(false),
                 stopped: AtomicBool::new(false),
+                first_start,
                 client_events: AtomicU32::new(0),
             },
             saved,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getLanguage, LANGUAGE_STORAGE_KEY, locale, parseLanguage, setLanguage, t } from './i18n';
+import { beginIn, getLanguage, LANGUAGE_STORAGE_KEY, locale, parseLanguage, setLanguage, t } from './i18n';
 import { faultMessage } from './fault';
 
 beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi.fn(() => null) }); setLanguage('ko'); });
@@ -26,5 +26,27 @@ describe('language preference', () => {
   it('localizes structured errors without exposing native exception text', () => {
     expect(faultMessage('not_found')).toContain('폴더');
     setLanguage('en'); expect(faultMessage('not_found')).toBe('The folder was not found. Check the path.');
+  });
+});
+describe('the first start', () => {
+  const keep = (stored: string | null) => {
+    const kept = new Map(stored === null ? [] : [[LANGUAGE_STORAGE_KEY, stored]]);
+    vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); } });
+  };
+  it('is in the language of Windows, which is kept for the next ones', () => {
+    keep(null);
+    beginIn('en');
+    expect(getLanguage()).toBe('en'); expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('en');
+  });
+  it('leaves a language that was kept before', () => {
+    keep('ko');
+    beginIn('en');
+    expect(getLanguage()).toBe('ko'); expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('ko');
+  });
+  it('is in the language of Windows even when storage is blocked', () => {
+    const blocked = () => { throw new Error('unavailable'); };
+    vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked });
+    beginIn('en');
+    expect(getLanguage()).toBe('en');
   });
 });
